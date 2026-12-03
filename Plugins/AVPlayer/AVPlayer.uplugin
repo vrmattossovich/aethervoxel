@@ -1,0 +1,25 @@
+{
+	"FileVersion": 3,
+	"Version": 1,
+	"VersionName": "0.1.0",
+	"FriendlyName": "AetherVoxel Player",
+	"Description": "[WS4] Player: gravity-aware character, camera rig, movement states, interaction, suit readouts.",
+	"Category": "AetherVoxel",
+	"CreatedBy": "AetherVoxel",
+	"CanContainContent": true,
+	"IsBetaVersion": true,
+	"Installed": false,
+	"Modules": [
+		{
+			"Name": "AVPlayer",
+			"Type": "Runtime",
+			"LoadingPhase": "Default"
+		}
+	],
+	"Plugins": [
+		{
+			"Name": "AVCore",
+			"Enabled": true
+		}
+	]
+}

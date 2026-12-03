@@ -1,0 +1,25 @@
+{
+	"FileVersion": 3,
+	"Version": 1,
+	"VersionName": "0.1.0",
+	"FriendlyName": "AetherVoxel Render",
+	"Description": "[WS3] Rendering and atmosphere: terrain material, per-planet Sky Atmosphere and Volumetric Clouds, spherical ocean, weather visuals, post.",
+	"Category": "AetherVoxel",
+	"CreatedBy": "AetherVoxel",
+	"CanContainContent": true,
+	"IsBetaVersion": true,
+	"Installed": false,
+	"Modules": [
+		{
+			"Name": "AVRender",
+			"Type": "Runtime",
+			"LoadingPhase": "Default"
+		}
+	],
+	"Plugins": [
+		{
+			"Name": "AVCore",
+			"Enabled": true
+		}
+	]
+}

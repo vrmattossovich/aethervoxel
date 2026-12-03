@@ -1,0 +1,19 @@
+{
+	"FileVersion": 3,
+	"Version": 1,
+	"VersionName": "0.1.0",
+	"FriendlyName": "AetherVoxel Core",
+	"Description": "Coordinate tiers, reference frames and SOI handoff, floating-origin rebasing, universal clock, typed event bus, service registry, cross-system contracts and stubs. Every other AetherVoxel plugin depends on this one and nothing else.",
+	"Category": "AetherVoxel",
+	"CreatedBy": "AetherVoxel",
+	"CanContainContent": false,
+	"IsBetaVersion": true,
+	"Installed": false,
+	"Modules": [
+		{
+			"Name": "AVCore",
+			"Type": "Runtime",
+			"LoadingPhase": "PreDefault"
+		}
+	]
+}

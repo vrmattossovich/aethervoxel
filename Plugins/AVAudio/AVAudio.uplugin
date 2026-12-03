@@ -1,0 +1,29 @@
+{
+	"FileVersion": 3,
+	"Version": 1,
+	"VersionName": "0.1.0",
+	"FriendlyName": "AetherVoxel Audio",
+	"Description": "[WS7] Audio and 432 Hz radio: broadcast timelines on universal time, MetaSounds generative channels, acoustic spaces (helmet, cockpit, open air), Doppler, blackout.",
+	"Category": "AetherVoxel",
+	"CreatedBy": "AetherVoxel",
+	"CanContainContent": true,
+	"IsBetaVersion": true,
+	"Installed": false,
+	"Modules": [
+		{
+			"Name": "AVAudio",
+			"Type": "Runtime",
+			"LoadingPhase": "Default"
+		}
+	],
+	"Plugins": [
+		{
+			"Name": "AVCore",
+			"Enabled": true
+		},
+		{
+			"Name": "Metasound",
+			"Enabled": true
+		}
+	]
+}

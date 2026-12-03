@@ -1,0 +1,62 @@
+{
+	"FileVersion": 3,
+	"EngineAssociation": "5.8",
+	"Category": "",
+	"Description": "AetherVoxel: first-person exploration and flight across seamless voxel planets.",
+	"Modules": [
+		{
+			"Name": "AetherVoxel",
+			"Type": "Runtime",
+			"LoadingPhase": "Default",
+			"AdditionalDependencies": [
+				"Engine",
+				"AVCore"
+			]
+		}
+	],
+	"Plugins": [
+		{
+			"Name": "AVCore",
+			"Enabled": true
+		},
+		{
+			"Name": "AVVoxel",
+			"Enabled": true
+		},
+		{
+			"Name": "AVPlanetGen",
+			"Enabled": true
+		},
+		{
+			"Name": "AVRender",
+			"Enabled": true
+		},
+		{
+			"Name": "AVPlayer",
+			"Enabled": true
+		},
+		{
+			"Name": "AVFlight",
+			"Enabled": true
+		},
+		{
+			"Name": "AVOrbital",
+			"Enabled": true
+		},
+		{
+			"Name": "AVAudio",
+			"Enabled": true
+		},
+		{
+			"Name": "AVUI",
+			"Enabled": true
+		},
+		{
+			"Name": "Metasound",
+			"Enabled": true
+		}
+	],
+	"TargetPlatforms": [
+		"Windows"
+	]
+}

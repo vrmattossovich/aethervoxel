@@ -1,0 +1,160 @@
+// Copyright AetherVoxel. All rights reserved.
+//
+// AVCoreTypes.h — Unreal-side data shared across the contracts.
+//
+// Position convention used by every contract:
+//   * "Engine" positions are Unreal world space (cm), valid only for the current active frame
+//     and rebase origin. Gameplay code uses these.
+//   * "FrameLocal" positions are metres in the active body's rotating frame and never change
+//     when the origin is rebased. World generation and persistence use these.
+// UAVFrameSubsystem converts between them.
+
+#pragma once
+
+#include "CoreMinimal.h"
+#include "AVCoreTypes.generated.h"
+
+/** One voxel sample. Distance < 0 is solid, > 0 is air (metres). */
+USTRUCT(BlueprintType)
+struct AVCORE_API FAVVoxelSample
+{
+	GENERATED_BODY()
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "AetherVoxel|Voxel")
+	float Distance = 1.0f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "AetherVoxel|Voxel")
+	uint8 Material = 0;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "AetherVoxel|Voxel")
+	uint8 SecondaryMaterial = 0;
+
+	/** 0..255 weight of SecondaryMaterial. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "AetherVoxel|Voxel")
+	uint8 Blend = 0;
+};
+
+/** Local environment at a point. Produced by IAVEnvironmentQuery. */
+USTRUCT(BlueprintType)
+struct AVCORE_API FAVEnvironmentSample
+{
+	GENERATED_BODY()
+
+	/** Body whose frame this sample was taken in. */
+	UPROPERTY(BlueprintReadOnly, Category = "AetherVoxel|Environment")
+	FName BodyId;
+
+	/** Gravity acceleration in engine axes, cm/s^2 (Unreal units). Zero in deep space. */
+	UPROPERTY(BlueprintReadOnly, Category = "AetherVoxel|Environment")
+	FVector Gravity = FVector::ZeroVector;
+
+	/** Air velocity relative to the body surface, engine axes, cm/s. */
+	UPROPERTY(BlueprintReadOnly, Category = "AetherVoxel|Environment")
+	FVector Wind = FVector::ZeroVector;
+
+	/** kg/m^3. */
+	UPROPERTY(BlueprintReadOnly, Category = "AetherVoxel|Environment")
+	double AirDensity = 0.0;
+
+	/** Pa. */
+	UPROPERTY(BlueprintReadOnly, Category = "AetherVoxel|Environment")
+	double Pressure = 0.0;
+
+	/** K. */
+	UPROPERTY(BlueprintReadOnly, Category = "AetherVoxel|Environment")
+	double Temperature = 0.0;
+
+	/** Metres above the body's mean radius. */
+	UPROPERTY(BlueprintReadOnly, Category = "AetherVoxel|Environment")
+	double Altitude = 0.0;
+};
+
+/** What the streaming director needs from anything that wants terrain around it. */
+USTRUCT(BlueprintType)
+struct AVCORE_API FAVStreamingFocus
+{
+	GENERATED_BODY()
+
+	UPROPERTY(BlueprintReadWrite, Category = "AetherVoxel|Streaming")
+	FVector EnginePosition = FVector::ZeroVector;
+
+	/** cm/s, engine axes. Drives velocity look-ahead. */
+	UPROPERTY(BlueprintReadWrite, Category = "AetherVoxel|Streaming")
+	FVector Velocity = FVector::ZeroVector;
+
+	/** Seconds of predicted travel to pre-stream (2..5 s for aircraft, ~0.5 s on foot). */
+	UPROPERTY(BlueprintReadWrite, Category = "AetherVoxel|Streaming")
+	float LookAheadSeconds = 0.5f;
+
+	/** Relative weight when several foci compete for the budget. */
+	UPROPERTY(BlueprintReadWrite, Category = "AetherVoxel|Streaming")
+	float Priority = 1.0f;
+
+	/** Whether this focus needs collision (physics bodies) or only visuals (cameras). */
+	UPROPERTY(BlueprintReadWrite, Category = "AetherVoxel|Streaming")
+	bool bNeedsCollision = true;
+};
+
+/** Published flight state. AVFlight fills it; AVUI and AVAudio read it. */
+USTRUCT(BlueprintType)
+struct AVCORE_API FAVCockpitState
+{
+	GENERATED_BODY()
+
+	UPROPERTY(BlueprintReadOnly, Category = "AetherVoxel|Cockpit") double UniversalTime = 0.0;
+	/** m/s, true airspeed relative to the local air mass. */
+	UPROPERTY(BlueprintReadOnly, Category = "AetherVoxel|Cockpit") double TrueAirspeed = 0.0;
+	/** m/s, speed in the active body frame. */
+	UPROPERTY(BlueprintReadOnly, Category = "AetherVoxel|Cockpit") double GroundSpeed = 0.0;
+	UPROPERTY(BlueprintReadOnly, Category = "AetherVoxel|Cockpit") double AltitudeASL = 0.0;
+	UPROPERTY(BlueprintReadOnly, Category = "AetherVoxel|Cockpit") double AltitudeAGL = 0.0;
+	UPROPERTY(BlueprintReadOnly, Category = "AetherVoxel|Cockpit") double VerticalSpeed = 0.0;
+	/** Attitude relative to the local horizon (up = away from body centre). */
+	UPROPERTY(BlueprintReadOnly, Category = "AetherVoxel|Cockpit") FRotator HorizonAttitude = FRotator::ZeroRotator;
+	/** Radians. */
+	UPROPERTY(BlueprintReadOnly, Category = "AetherVoxel|Cockpit") float AngleOfAttack = 0.0f;
+	UPROPERTY(BlueprintReadOnly, Category = "AetherVoxel|Cockpit") float LoadFactorG = 1.0f;
+	UPROPERTY(BlueprintReadOnly, Category = "AetherVoxel|Cockpit") float Throttle01 = 0.0f;
+	UPROPERTY(BlueprintReadOnly, Category = "AetherVoxel|Cockpit") float Fuel01 = 1.0f;
+	UPROPERTY(BlueprintReadOnly, Category = "AetherVoxel|Cockpit") bool bGearDown = true;
+	UPROPERTY(BlueprintReadOnly, Category = "AetherVoxel|Cockpit") bool bStallWarning = false;
+	/** 1 = fully sealed cabin, 0 = canopy open / breached. Drives audio muffling. */
+	UPROPERTY(BlueprintReadOnly, Category = "AetherVoxel|Cockpit") float CabinSeal01 = 1.0f;
+	/** Re-entry heating 0..1, drives plasma VFX and radio blackout. */
+	UPROPERTY(BlueprintReadOnly, Category = "AetherVoxel|Cockpit") float Heating01 = 0.0f;
+};
+
+UENUM(BlueprintType)
+enum class EAVAcousticSpace : uint8
+{
+	/** Suit/helmet radio; the only path audible in vacuum. */
+	Helmet,
+	/** Inside a vehicle cabin. */
+	Cockpit,
+	/** Unenclosed, in an atmosphere. */
+	OpenAir,
+};
+
+/** Where and how the listener hears the world. Produced by AVPlayer/AVFlight, read by AVAudio. */
+USTRUCT(BlueprintType)
+struct AVCORE_API FAVListenerContext
+{
+	GENERATED_BODY()
+
+	UPROPERTY(BlueprintReadOnly, Category = "AetherVoxel|Audio") EAVAcousticSpace Space = EAVAcousticSpace::OpenAir;
+	UPROPERTY(BlueprintReadOnly, Category = "AetherVoxel|Audio") float CabinSeal01 = 0.0f;
+	/** kg/m^3 outside the listener; 0 = vacuum. */
+	UPROPERTY(BlueprintReadOnly, Category = "AetherVoxel|Audio") float ExternalAirDensity = 1.225f;
+	/** cm/s, engine axes, for Doppler. */
+	UPROPERTY(BlueprintReadOnly, Category = "AetherVoxel|Audio") FVector Velocity = FVector::ZeroVector;
+	UPROPERTY(BlueprintReadOnly, Category = "AetherVoxel|Audio") bool bRadioBlackout = false;
+};
+
+UENUM(BlueprintType)
+enum class EAVInteractionPhase : uint8
+{
+	Pressed,
+	Held,
+	Released,
+	Cancelled,
+};
