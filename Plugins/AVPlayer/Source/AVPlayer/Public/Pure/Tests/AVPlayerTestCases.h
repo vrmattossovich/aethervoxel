@@ -1,0 +1,317 @@
+// Copyright AetherVoxel. All rights reserved.
+//
+// AVPlayerTestCases.h — WS4 player math test cases.
+//
+// Written once, run by two harnesses (same pattern as AVCore):
+//   * Plugins/AVPlayer/Tests/PlayerMathTests (plain C++, CI, no Unreal)
+//   * AetherVoxel.Player.Math automation test inside the editor
+// The walk tests use the real WS0 home-planet radius (500 km) and the stub environment model.
+
+#pragma once
+
+#include "Pure/AVPlayerMath.h"
+#include "Pure/AVEnvironmentModel.h"
+#include "Pure/Tests/AVCoreTestCases.h" // AV::Tests::Reporter
+
+#include <cmath>
+
+namespace AV::Tests::Player
+{
+	using namespace AV::Player;
+
+	inline double Dist(const DVec3& A, const DVec3& B) { return (A - B).Length(); }
+
+	/** Orthonormality error of a basis: |X.Y| + |Y.Z| + |Z.X| + sum of | |axis| - 1 |. */
+	inline double OrthoError(const GravityBasis& B)
+	{
+		const DVec3 X = B.Forward(), Y = B.Right(), Z = B.Up();
+		return std::fabs(Dot(X, Y)) + std::fabs(Dot(Y, Z)) + std::fabs(Dot(Z, X)) +
+			std::fabs(X.Length() - 1.0) + std::fabs(Y.Length() - 1.0) + std::fabs(Z.Length() - 1.0);
+	}
+
+	// --- Rotations ---------------------------------------------------------------------------
+
+	inline void MinimalRotationCases(Reporter& R)
+	{
+		const DVec3 Pairs[][2] = {
+			{{0, 0, 1}, {0, 0, 1}},
+			{{0, 0, 1}, {1, 0, 0}},
+			{{0, 0, 1}, DVec3{1, 1, 1}.Normalized()},
+			{{0, 0, 1}, {0, 0, -1}},                       // antiparallel: upside down
+			{{1, 0, 0}, {-1, 0, 0}},
+			{DVec3{0.3, -0.2, 0.9}.Normalized(), DVec3{-0.3, 0.2, -0.9}.Normalized()},
+			{DVec3{0.6, 0.0, 0.8}, DVec3{0.6, 1e-9, 0.8}.Normalized()}, // nearly identical
+		};
+		double WorstMap = 0.0;
+		double WorstTwist = 0.0;
+		for (const auto& P : Pairs)
+		{
+			const DQuat Q = MinimalRotation(P[0], P[1]);
+			WorstMap = std::fmax(WorstMap, Dist(Q.Rotate(P[0]), P[1]));
+			// Minimal rotation's axis is perpendicular to both vectors: rotation angle equals the
+			// angle between them (no extra twist).
+			const double Angle = 2.0 * std::acos(Clamp(std::fabs(Q.W), 0.0, 1.0));
+			WorstTwist = std::fmax(WorstTwist, std::fabs(Angle - AngleBetween(P[0], P[1])));
+		}
+		R.Near("MinimalRotation maps A onto B (incl. antiparallel)", WorstMap, 1e-12);
+		R.Near("MinimalRotation angle equals angle(A,B): no twist", WorstTwist, 1e-7);
+	}
+
+	inline void RotateTowardsCases(Reporter& R)
+	{
+		const DVec3 A{0, 0, 1};
+		const DVec3 B{1, 0, 0};
+		const DVec3 Step = RotateTowards(A, B, 0.25);
+		R.Near("RotateTowards limits the step angle", std::fabs(AngleBetween(A, Step) - 0.25), 1e-12);
+		R.Near("RotateTowards stays on the great circle", std::fabs(Step.Y), 1e-15);
+		R.Near("RotateTowards snaps when within reach", Dist(RotateTowards(A, B, 2.0), B), 0.0);
+		const DVec3 Flip = RotateTowards(A, DVec3{0, 0, -1}, 0.1);
+		R.Near("RotateTowards handles antiparallel", std::fabs(AngleBetween(A, Flip) - 0.1), 1e-12);
+	}
+
+	// --- Gravity basis ------------------------------------------------------------------------
+
+	inline void BasisYawPitch(Reporter& R)
+	{
+		GravityBasis B;
+		B.AddYaw(Pi / 2.0); // turn right 90 degrees
+		R.Near("AddYaw +90 deg faces old right (+Y)", Dist(B.Forward(), DVec3{0, 1, 0}), 1e-12);
+		R.Near("AddYaw keeps up", Dist(B.Up(), DVec3{0, 0, 1}), 1e-12);
+
+		const double Pitch = 30.0 * Pi / 180.0;
+		const DVec3 Look = B.ViewOrientation(Pitch).Rotate(DVec3{1, 0, 0});
+		R.Near("Positive pitch looks up", std::fabs(Dot(Look, B.Up()) - std::sin(Pitch)), 1e-12);
+		R.Near("Pitch keeps heading in the vertical plane", std::fabs(Dot(Look, B.Right())), 1e-12);
+	}
+
+	/**
+	 * Walk once around a great circle of the 500 km home planet at walking pace with a 60 Hz
+	 * tick, through the "south pole" where engine-space up is -Z. The basis must stay aligned
+	 * with gravity, stay orthonormal, keep the heading tangent, and come back with the heading
+	 * it started with (a great circle has no holonomy).
+	 */
+	inline void WalkGreatCircle(Reporter& R)
+	{
+		const BodyEnvironmentModel Env; // WS0 home planet: 500 km, 1 g
+		DVec3 Pos{0.0, 0.0, Env.Radius};  // north pole
+		GravityBasis B; // forward +X, up +Z
+		const double Dt = 1.0 / 60.0;
+		const double Speed = 2000.0; // m/s: a sped-up walk so the loop takes ~26 simulated minutes
+		const int Steps = static_cast<int>(std::ceil(TwoPi * Env.Radius / (Speed * Dt)));
+		double WorstUp = 0.0, WorstOrtho = 0.0, WorstTangent = 0.0;
+		bool bPassedSouthPole = false;
+		for (int I = 0; I < Steps; ++I)
+		{
+			// Move along the current heading, then project back onto the sphere (ground snap).
+			Pos = (Pos + B.Forward() * (Speed * Dt)).Normalized() * Env.Radius;
+			const DVec3 Up = (Env.Gravity(Pos) * -1.0).Normalized();
+			B.Transport(Up);
+			WorstUp = std::fmax(WorstUp, Dist(B.Up(), Up));
+			WorstOrtho = std::fmax(WorstOrtho, OrthoError(B));
+			WorstTangent = std::fmax(WorstTangent, std::fabs(Dot(B.Forward(), Up)));
+			bPassedSouthPole = bPassedSouthPole || Pos.Z < -0.999 * Env.Radius;
+		}
+		R.True("Walk: passed the south pole (engine up = -Z)", bPassedSouthPole);
+		R.Near("Walk: body up == -gravity every tick", WorstUp, 1e-12);
+		R.Near("Walk: basis stays orthonormal after ~94k transports", WorstOrtho, 1e-9);
+		R.Near("Walk: heading stays tangent to the ground", WorstTangent, 1e-12);
+		R.Near("Walk: back near the start after one circumference (m)", Dist(Pos, DVec3{0, 0, Env.Radius}), Speed * Dt);
+		R.Near("Walk: heading returns to +X (no drift, no twist)", Dist(B.Forward(), DVec3{1, 0, 0}), 1e-3);
+	}
+
+	/** Teleport straight to the antipode: the basis must re-align without NaNs. */
+	inline void BasisFlip(Reporter& R)
+	{
+		GravityBasis B;
+		B.AddYaw(0.7);
+		B.Transport(DVec3{0, 0, -1});
+		const bool bFinite = std::isfinite(B.Orientation.W) && std::isfinite(B.Orientation.X) &&
+			std::isfinite(B.Orientation.Y) && std::isfinite(B.Orientation.Z);
+		R.True("Flip: orientation finite", bFinite);
+		R.Near("Flip: up is now -Z", Dist(B.Up(), DVec3{0, 0, -1}), 1e-12);
+		R.Near("Flip: orthonormal", OrthoError(B), 1e-12);
+		const GravityBasis S = GravityBasis::FromOrientation(DQuat::FromAxisAngle(DVec3{1, 2, 3}, 2.0), DVec3{0, 1, 0});
+		R.Near("FromOrientation aligns up", Dist(S.Up(), DVec3{0, 1, 0}), 1e-12);
+	}
+
+	// --- Springs ------------------------------------------------------------------------------
+
+	inline void Springs(Reporter& R)
+	{
+		// Exact critical spring: 30 fps and 240 fps land on the same value.
+		CriticalSpring<double> A, B;
+		A.Value = B.Value = 0.0;
+		A.Velocity = B.Velocity = -3.0; // landing kick
+		for (int I = 0; I < 30; ++I) A.Step(1.0, 12.0, 1.0 / 30.0);
+		for (int I = 0; I < 240; ++I) B.Step(1.0, 12.0, 1.0 / 240.0);
+		R.Near("CriticalSpring: frame-rate independent", std::fabs(A.Value - B.Value) + std::fabs(A.Velocity - B.Velocity), 1e-9);
+		R.Near("CriticalSpring: settles in 1 s at w=12", std::fabs(A.Value - 1.0), 1e-3);
+
+		// Critical damping never overshoots from rest.
+		CriticalSpring<double> C;
+		double Max = 0.0;
+		for (int I = 0; I < 600; ++I) { C.Step(1.0, 8.0, 1.0 / 120.0); Max = std::fmax(Max, C.Value); }
+		R.True("CriticalSpring: no overshoot from rest", Max <= 1.0 + 1e-12);
+
+		// Under-damped spring overshoots a little, stays stable at a 10 fps hitch, and is close
+		// to frame-rate independent thanks to fixed sub-steps.
+		DampedSpring<double> D30, D144, DHitch;
+		double Peak = 0.0;
+		for (int I = 0; I < 30; ++I) { D30.Step(1.0, 14.0, 0.5, 1.0 / 30.0); Peak = std::fmax(Peak, D30.Value); }
+		for (int I = 0; I < 144; ++I) D144.Step(1.0, 14.0, 0.5, 1.0 / 144.0);
+		for (int I = 0; I < 10; ++I) DHitch.Step(1.0, 14.0, 0.5, 0.1);
+		R.True("DampedSpring: zeta 0.5 overshoots (physical dip)", Peak > 1.05 && Peak < 1.25);
+		R.Near("DampedSpring: 30 vs 144 fps within 1%", std::fabs(D30.Value - D144.Value), 0.01);
+		R.Near("DampedSpring: stable through 100 ms hitches", std::fabs(DHitch.Value - 1.0), 0.01);
+
+		// Works for vector types (camera offsets).
+		CriticalSpring<DVec3> V;
+		for (int I = 0; I < 120; ++I) V.Step(DVec3{1, 2, 3}, 10.0, 1.0 / 60.0);
+		R.Near("CriticalSpring<DVec3> converges", Dist(V.Value, DVec3{1, 2, 3}), 1e-3);
+	}
+
+	// --- Jump assist --------------------------------------------------------------------------
+
+	/** Runs a scripted sequence at 120 Hz. Returns the time the jump fired, or -1. */
+	inline double RunJump(double LeaveGroundAt, double PressAt, double LandAt, double EndAt)
+	{
+		JumpAssist J;
+		const double Dt = 1.0 / 120.0;
+		bool bPressed = false;
+		for (double T = 0.0; T < EndAt; T += Dt)
+		{
+			const bool bGrounded = T < LeaveGroundAt || T >= LandAt;
+			J.Tick(Dt, bGrounded);
+			if (!bPressed && T >= PressAt)
+			{
+				J.PressJump();
+				bPressed = true;
+			}
+			if (J.ShouldJump(bGrounded))
+			{
+				J.ConsumeJump();
+				return T;
+			}
+		}
+		return -1.0;
+	}
+
+	inline void JumpAssistCases(Reporter& R)
+	{
+		R.True("Jump: grounded press fires immediately", std::fabs(RunJump(10.0, 1.0, 20.0, 2.0) - 1.0) < 0.01);
+		R.True("Coyote: press 80 ms after leaving the ledge fires", RunJump(1.0, 1.08, 5.0, 2.0) > 0.0);
+		R.True("Coyote: press 250 ms after leaving the ledge does not", RunJump(1.0, 1.25, 5.0, 2.0) < 0.0);
+		const double Buffered = RunJump(0.5, 0.9, 1.0, 2.0);
+		R.True("Buffer: press 100 ms before landing fires on landing", Buffered >= 1.0 && Buffered < 1.01);
+		R.True("Buffer: press 300 ms before landing is dropped", RunJump(0.5, 0.7, 1.0, 2.0) < 0.0);
+
+		// No double jump: after a coyote jump, a second press while still airborne is refused.
+		JumpAssist J;
+		J.Tick(0.01, true);
+		J.Tick(0.05, false);
+		J.PressJump();
+		const bool bFirst = J.ShouldJump(false);
+		J.ConsumeJump();
+		J.Tick(0.01, false);
+		J.PressJump();
+		R.True("Coyote: one jump per ledge", bFirst && !J.ShouldJump(false));
+	}
+
+	// --- Movement state -----------------------------------------------------------------------
+
+	inline void MoveStateCases(Reporter& R)
+	{
+		MoveStateInputs In;
+		In.bGrounded = true;
+		R.True("State: grounded", SelectMoveState(MoveState::Airborne, In) == MoveState::Grounded);
+		In.bGrounded = false;
+		R.True("State: airborne", SelectMoveState(MoveState::Grounded, In) == MoveState::Airborne);
+
+		In.GravityMagnitude = 0.1; // inside the hysteresis band
+		R.True("ZeroG: not entered inside the band", SelectMoveState(MoveState::Airborne, In) == MoveState::Airborne);
+		R.True("ZeroG: not left inside the band", SelectMoveState(MoveState::ZeroG, In) == MoveState::ZeroG);
+		In.GravityMagnitude = 0.01;
+		R.True("ZeroG: entered below the enter threshold", SelectMoveState(MoveState::Airborne, In) == MoveState::ZeroG);
+		In.bGrounded = true;
+		R.True("ZeroG: never entered while standing", SelectMoveState(MoveState::Grounded, In) == MoveState::Grounded);
+		In.bGrounded = false;
+		In.GravityMagnitude = 0.2;
+		R.True("ZeroG: left above the exit threshold", SelectMoveState(MoveState::ZeroG, In) == MoveState::Airborne);
+
+		In.bInWater = true;
+		R.True("Priority: water over air", SelectMoveState(MoveState::Airborne, In) == MoveState::Swimming);
+		In.bOnLadder = true;
+		R.True("Priority: ladder over water", SelectMoveState(MoveState::Swimming, In) == MoveState::Ladder);
+		In.bSeated = true;
+		R.True("Priority: seat over everything", SelectMoveState(MoveState::Ladder, In) == MoveState::Seated);
+	}
+
+	// --- Suit -------------------------------------------------------------------------------
+
+	inline void SuitCases(Reporter& R)
+	{
+		const BodyEnvironmentModel Home;
+		BodyEnvironmentModel Moon;
+		Moon.Radius = 150000.0;
+		Moon.SurfaceGravity = 1.6;
+		Moon.SeaLevelDensity = 0.0;
+
+		SuitParams P;
+		SuitState S;
+		const DVec3 HomeSurface{0, 0, Home.Radius};
+		SuitReadoutValues A = S.Step(P, Home.Gravity(HomeSurface).Length(), Home.Pressure(HomeSurface), Home.Temperature(HomeSurface), 1.0, 1.0);
+		R.Near("Suit: home surface reads 1.00 g", std::fabs(A.GravityG - 9.81 / StandardGravity), 1e-12);
+		R.Near("Suit: home surface 101.3 kPa", std::fabs(A.PressureKPa - 101.325), 1e-9);
+		R.Near("Suit: home surface 15 C", std::fabs(A.TemperatureC - 15.0), 1e-9);
+		R.True("Suit: breathable on the home surface, helmet open", A.bBreathable && !A.bHelmetSealed);
+
+		const DVec3 MoonSurface{0, 0, Moon.Radius};
+		const double MoonG = Moon.Gravity(MoonSurface).Length();
+		for (int I = 0; I < 600; ++I) // 10 minutes at rest on the moon
+		{
+			A = S.Step(P, MoonG, Moon.Pressure(MoonSurface), 250.0, 1.0, 1.0);
+		}
+		R.True("Suit: vacuum seals the helmet", !A.bBreathable && A.bHelmetSealed);
+		R.Near("Suit: 10 min at rest burns 600 s of O2", std::fabs(S.O2Seconds - (P.O2CapacitySeconds - 600.0)), 1e-9);
+		R.Near("Suit: moon reads 0.163 g", std::fabs(A.GravityG - 1.6 / StandardGravity), 1e-12);
+
+		for (int I = 0; I < 1000; ++I) // sprinting until empty
+		{
+			A = S.Step(P, MoonG, 0.0, 250.0, 1.0, 1.6);
+		}
+		R.True("Suit: reserve clamps at zero and warns", S.O2Seconds == 0.0 && A.bO2Warning);
+
+		// High altitude on the home planet: below 50 kPa the helmet seals (~5.9 km scale).
+		const DVec3 High{0, 0, Home.Radius + 7000.0};
+		A = S.Step(P, Home.Gravity(High).Length(), Home.Pressure(High), Home.Temperature(High), 1.0, 1.0);
+		R.True("Suit: 7 km altitude is not breathable", !A.bBreathable);
+		A = S.Step(P, 9.81, 101325.0, 288.15, 10.0, 1.0); // reserve was empty
+		R.Near("Suit: refills in breathable air", std::fabs(S.O2Seconds - 10.0 * P.RefillRate), 1e-9);
+		A = S.Step(P, 9.81, 101325.0, 288.15, 3600.0, 1.0);
+		R.Near("Suit: refill clamps at capacity", std::fabs(S.O2Seconds - P.O2CapacitySeconds), 0.0);
+		A = S.Step(P, 9.81, 101325.0, 200.0, 0.0, 1.0);
+		R.True("Suit: cold warning below -20 C", A.bTemperatureWarning);
+	}
+
+	inline void LadderMath(Reporter& R)
+	{
+		const DVec3 Bottom{0, 0, 0}, Top{0, 0, 4};
+		R.Near("Ladder: mid", std::fabs(SegmentParameter(Bottom, Top, DVec3{1, 0, 2}) - 0.5), 1e-15);
+		R.True("Ladder: above top", SegmentParameter(Bottom, Top, DVec3{0, 0, 5}) > 1.0);
+		R.True("Ladder: below bottom", SegmentParameter(Bottom, Top, DVec3{0, 0, -1}) < 0.0);
+	}
+
+	inline void RunAll(Reporter& R)
+	{
+		MinimalRotationCases(R);
+		RotateTowardsCases(R);
+		BasisYawPitch(R);
+		WalkGreatCircle(R);
+		BasisFlip(R);
+		Springs(R);
+		JumpAssistCases(R);
+		MoveStateCases(R);
+		SuitCases(R);
+		LadderMath(R);
+	}
+} // namespace AV::Tests::Player
