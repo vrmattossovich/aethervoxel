@@ -496,20 +496,25 @@ namespace AV::PlanetGen
 		}
 
 		/**
-		 * Radial columns (AVVoxel's chunk layout): Out[R * NumDirs + D] = Sample(Dirs[D] * Radii[R]).
-		 * The point is formed exactly as the caller does (dir * r, per component), then sampled
-		 * like Sample(), so results are bit-identical; lattice nodes are shared across the call.
+		 * Radial columns (AVVoxel's chunk layout): Out[R * NumDirs + D] = f(Dirs[D], Radii[R], Lod).
+		 *
+		 * Contract (agreed with WS1): a pure function of (dir, r, lod). A one-element call gives the
+		 * same bits as that (dir, r) inside any larger call. It is NOT required to equal Sample(P):
+		 * the column path uses the given unit direction and radius directly instead of re-deriving
+		 * them from P, which lets the ground be evaluated once per column. AVVoxel routes every
+		 * density read through this path so seams agree.
 		 */
 		void SampleColumns(const DVec3* Dirs, int32_t NumDirs, const double* Radii, int32_t NumRadii, int32_t Lod, VoxelSample* Out) const
 		{
 			SampleContext Ctx;
 			for (int32_t D = 0; D < NumDirs; ++D)
 			{
+				ColumnGround Column;
 				for (int32_t R = 0; R < NumRadii; ++R)
 				{
 					const DVec3 P = Dirs[D] * Radii[R];
 					Out[static_cast<size_t>(R) * static_cast<size_t>(NumDirs) + static_cast<size_t>(D)] =
-						Arch.Kind == WorldKind::GasGiant ? SampleGasGiant(P, Lod) : SampleRocky(P, Lod, &Ctx);
+						Arch.Kind == WorldKind::GasGiant ? SampleGasGiant(P, Lod) : SampleRockyAt(P, Dirs[D], Radii[R], Lod, &Ctx, &Column);
 				}
 			}
 		}
@@ -910,8 +915,21 @@ namespace AV::PlanetGen
 
 		VoxelSample SampleRocky(const DVec3& P, int32_t Lod, SampleContext* Ctx) const
 		{
-			VoxelSample Out;
 			const double R = P.Length();
+			return SampleRockyAt(P, R > 0.0 ? P / R : DVec3{0, 0, 1}, R, Lod, Ctx, nullptr);
+		}
+
+		/** One column's ground, computed on first use and shared by every radius of that column. */
+		struct ColumnGround
+		{
+			bool bValid = false;
+			SurfaceInfo Surface;
+		};
+
+		/** The volume at P = Dir * R, with Dir and R given (column path) or derived from P (point path). */
+		VoxelSample SampleRockyAt(const DVec3& P, const DVec3& Dir, double R, int32_t Lod, SampleContext* Ctx, ColumnGround* Column) const
+		{
+			VoxelSample Out;
 			const double D0 = R - Radius;
 
 			// Far above everything: air, distance is a safe lower bound.
@@ -929,8 +947,17 @@ namespace AV::PlanetGen
 				return Out;
 			}
 
-			const DVec3 Dir = P / R;
-			const SurfaceInfo S = InterpolatedSurface(Dir, Lod, Ctx);
+			SurfaceInfo Local;
+			if (Column && !Column->bValid)
+			{
+				Column->Surface = InterpolatedSurface(Dir, Lod, Ctx);
+				Column->bValid = true;
+			}
+			if (!Column)
+			{
+				Local = InterpolatedSurface(Dir, Lod, Ctx);
+			}
+			const SurfaceInfo& S = Column ? Column->Surface : Local;
 			const double Depth = (Radius + S.Height) - R; // > 0 below ground
 			double D = -Depth / std::sqrt(1.0 + S.Slope * S.Slope);
 			bool bSpire = false;

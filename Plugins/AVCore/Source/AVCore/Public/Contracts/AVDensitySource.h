@@ -58,10 +58,15 @@ public:
 	}
 
 	/**
-	 * Fill radial columns: Out[R * NumDirs + D] = Sample(UnitDirections[D] * Radii[R]).
-	 * Matches how AVVoxel lays out cube-sphere chunks (directions x radii), so a generator can share
-	 * per-direction work across a column. Must be bit-identical to Sample() at the same point
-	 * (the point is UnitDirections[D] * Radii[R], computed exactly like that; no renormalising).
+	 * Fill radial columns: Out[R * NumDirs + D] = f(UnitDirections[D], Radii[R], Lod).
+	 * Matches how AVVoxel lays out cube-sphere chunks (directions x radii), so a generator can
+	 * evaluate the ground once per column.
+	 *
+	 * Contract: f is a pure function of (direction, radius, lod). A one-element call returns the
+	 * same bits as that (direction, radius) inside any larger call, so neighbouring chunks agree on
+	 * seams. It need not be bit-equal to Sample(direction * radius), only close (sub-millimetre);
+	 * callers that need seam agreement route every read through this function. Directions are
+	 * used as given (not renormalised). The default implementation evaluates Sample(dir * r).
 	 */
 	virtual void SampleColumns(TArrayView<const FVector3d> UnitDirections, TArrayView<const double> Radii, int32 Lod, TArrayView<FAVVoxelSample> Out) const
 	{

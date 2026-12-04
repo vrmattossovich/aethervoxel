@@ -279,8 +279,12 @@ namespace AV::PlanetGen::Tests
 		}
 	}
 
-	/** SampleColumns (AVVoxel's radial chunk layout) must equal Sample() bit for bit. */
-	inline void ColumnsEqualPointSamples(Reporter& R)
+	/**
+	 * SampleColumns (AVVoxel's radial chunk layout) is a pure function of (dir, r, lod): a single
+	 * column/radius call gives the same bits as the same (dir, r) inside a large call, and the
+	 * result agrees with Sample(dir * r) to well under a millimetre (it need not be bit-equal).
+	 */
+	inline void ColumnsAreSelfConsistent(Reporter& R)
 	{
 		for (int P = 0; P < static_cast<int>(Presets::Id::Count); ++P)
 		{
@@ -301,14 +305,21 @@ namespace AV::PlanetGen::Tests
 			std::vector<VoxelSample> Out(Dirs.size() * Radii.size());
 			G.SampleColumns(Dirs.data(), static_cast<int32_t>(Dirs.size()), Radii.data(), N, Lod, Out.data());
 			bool bSame = true;
+			double WorstVsPoint = 0.0;
 			for (size_t Rr = 0; Rr < Radii.size(); ++Rr)
 				for (size_t D = 0; D < Dirs.size(); D += 3)
 				{
-					const VoxelSample S = G.Sample(Dirs[D] * Radii[Rr], Lod);
+					VoxelSample One;
+					G.SampleColumns(&Dirs[D], 1, &Radii[Rr], 1, Lod, &One);
 					const VoxelSample& B = Out[Rr * Dirs.size() + D];
-					bSame &= S.Distance == B.Distance && S.Material == B.Material && S.SecondaryMaterial == B.SecondaryMaterial && S.Blend == B.Blend;
+					bSame &= One.Distance == B.Distance && One.Material == B.Material && One.SecondaryMaterial == B.SecondaryMaterial && One.Blend == B.Blend;
+					const double E = std::fabs(static_cast<double>(G.Sample(Dirs[D] * Radii[Rr], Lod).Distance) - static_cast<double>(B.Distance));
+					WorstVsPoint = E > WorstVsPoint ? E : WorstVsPoint;
 				}
-			R.True(("Determinism: SampleColumns == Sample bit for bit: " + G.Archetype().Name).c_str(), bSame);
+			const std::string N1 = "Determinism: SampleColumns single == batched, bit for bit: " + G.Archetype().Name;
+			const std::string N2 = "Determinism: SampleColumns vs Sample distance (m): " + G.Archetype().Name;
+			R.True(N1.c_str(), bSame);
+			R.Near(N2.c_str(), WorstVsPoint, 1e-3);
 		}
 	}
 
@@ -623,7 +634,7 @@ namespace AV::PlanetGen::Tests
 		GoldenPlanets(R);
 		SeedsChangeTheWorld(R);
 		BlockEqualsPointSamples(R);
-		ColumnsEqualPointSamples(R);
+		ColumnsAreSelfConsistent(R);
 		RadiusBoundsHold(R);
 		DistanceFieldQuality(R);
 		LodConsistency(R);

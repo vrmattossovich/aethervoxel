@@ -55,20 +55,21 @@ In game: `AV.PlanetGen.Enable 0|1`, `AV.PlanetGen.Preview <Body> [Width]`, overl
 
 ## Performance (scalar, one thread, cloud container)
 
-| World | 33³ surface chunk, LOD 0 |
-| --- | --- |
-| TemperateHome | ~7 ms (inside a cave region; ~5 ms outside) |
-| AirlessMoon | ~4.4 ms |
-| DuneWorld | ~5 ms |
-| CloudGiant | ~0.7 ms |
+| World | 33³ `SampleBlock`, LOD 0 | 35³ `SampleColumns`, LOD 0 |
+| --- | --- | --- |
+| TemperateHome (in a cave region) | ~7 ms | ~4.8 ms |
+| AirlessMoon | ~4.4 ms | ~1.8 ms |
+| DuneWorld | ~5 ms | ~3.0 ms |
+| CloudGiant | ~0.7 ms | ~0.7 ms |
 
-Above the 2 ms per-chunk budget on one core. Chunks fully above or below the radius bounds cost
-nothing. Next steps, in order: 4-wide SIMD noise, a face-aligned sampling call for WS1's cube-sphere
-chunks (cuts ground nodes ~3x), then GPU evaluation if still needed.
+`SampleColumns` (directions x radii, the layout AVVoxel uses) evaluates the ground once per column.
+Its contract: a pure function of (direction, radius, lod), single and batched calls bit-identical,
+sub-millimetre from `Sample()`. Chunks fully above or below the radius bounds cost nothing. The
+home planet is still over the 2 ms budget inside cave regions (tunnels are per sample). Next:
+4-wide SIMD noise, then GPU evaluation if still needed.
 
 ## Proposed AVCore follow-ups (separate PRs)
 
 - Shared terrain material table (ids + names) so AVRender reads the same ids without AVPlanetGen.
-- Shared cube-sphere face convention (`CubeSphere` in `AVPGGenerator.h`) for AVVoxel chunks and scatter.
 - A planet-description contract (atmosphere, possibilities, surface query) for AVRender, AVPlayer,
   AVFlight, AVAudio; and frames taking their `BodyEnvironmentModel` from the archetype.
