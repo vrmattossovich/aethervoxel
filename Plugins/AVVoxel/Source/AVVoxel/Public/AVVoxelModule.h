@@ -1,8 +1,10 @@
 // Copyright AetherVoxel. All rights reserved.
 //
-// AVVoxel — WS1. Voxel engine: cube-sphere octree LOD, Surface Nets meshing with Transvoxel seams, streaming director, collision, delta persistence.
+// AVVoxel — WS1. Voxel engine: cube-sphere octree LOD, crack-free Surface Nets meshing,
+// streaming director, collision, edit-log delta persistence. See Plugins/AVVoxel/README.md.
 //
-// Contracts: Consumes IAVDensitySource (per body) and IAVStreamingFocus; listens for FAVFrameHandoffEvent / FAVOriginRebasedEvent.
+// Contracts: consumes IAVDensitySource (per body) and IAVStreamingFocus; follows
+// FAVFrameHandoffEvent / FAVServiceChangedEvent. Entry point: UAVVoxelWorldSubsystem.
 
 #pragma once
 

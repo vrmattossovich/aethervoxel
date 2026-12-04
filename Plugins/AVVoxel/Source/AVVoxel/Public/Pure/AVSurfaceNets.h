@@ -237,28 +237,35 @@ namespace AV::Voxel
 			{
 				Grid.assign(size_t(GridCount), QSample{});
 				const double Voxel = L->VoxelSize(Lod);
-				std::array<double, GridDim> Radii;
-				for (int32_t Z = -1; Z <= ChunkCells + 1; ++Z)
-				{
-					Radii[size_t(Z + 1)] = L->Radius(double(ExtC(Z)));
-				}
+				// One column call: in-face directions x the chunk's 35 radii.
+				ColumnDirs.clear();
+				ColumnIndex.clear();
 				for (int32_t Y = -1; Y <= ChunkCells + 1; ++Y)
 				{
 					for (int32_t X = -1; X <= ChunkCells + 1; ++X)
 					{
 						const int64_t A = ExtA(X), B = ExtB(Y);
-						if (!InFace(A, B))
+						if (InFace(A, B))
 						{
-							continue;
+							ColumnDirs.push_back(L->Direction(Key.Face, double(A), double(B)));
+							ColumnIndex.push_back(GridIndex(X, Y, -1));
 						}
-						const DVec3 Dir = L->Direction(Key.Face, double(A), double(B));
-						for (int32_t Z = -1; Z <= ChunkCells + 1; ++Z)
-						{
-							const double R = Radii[size_t(Z + 1)];
-							const DVec3 P{Dir.X * R, Dir.Y * R, Dir.Z * R};
-							Grid[size_t(GridIndex(X, Y, Z))] = Quantize(Density->Sample(P, Lod), Voxel);
-							++RawSamples;
-						}
+					}
+				}
+				double Radii[GridDim];
+				for (int32_t Z = -1; Z <= ChunkCells + 1; ++Z)
+				{
+					Radii[Z + 1] = L->Radius(double(ExtC(Z)));
+				}
+				const int32_t NumDirs = int32_t(ColumnDirs.size());
+				ColumnOut.resize(size_t(NumDirs) * GridDim);
+				Density->SampleColumns(ColumnDirs.data(), NumDirs, Radii, GridDim, Lod, ColumnOut.data());
+				RawSamples += NumDirs * GridDim;
+				for (int32_t Z = 0; Z < GridDim; ++Z)
+				{
+					for (int32_t D = 0; D < NumDirs; ++D)
+					{
+						Grid[size_t(ColumnIndex[size_t(D)] + Z * GridDim * GridDim)] = Quantize(ColumnOut[size_t(Z * NumDirs + D)], Voxel);
 					}
 				}
 			}
@@ -283,7 +290,11 @@ namespace AV::Voxel
 				auto It = RawCache.find(RK);
 				if (It == RawCache.end())
 				{
-					Q = Quantize(Density->Sample(L->World(Face, double(A), double(B), double(C)), Lv), Voxel);
+					const DVec3 Dir = L->Direction(Face, double(A), double(B));
+					const double Rad = L->Radius(double(C));
+					VoxelSample S;
+					Density->SampleColumns(&Dir, 1, &Rad, 1, Lv, &S);
+					Q = Quantize(S, Voxel);
 					++RawSamples;
 					RawCache.emplace(RK, Q);
 				}
@@ -838,6 +849,9 @@ namespace AV::Voxel
 		int32_t RawSamples = 0;
 
 		std::vector<QSample> Grid;
+		std::vector<DVec3> ColumnDirs;
+		std::vector<int32_t> ColumnIndex;
+		std::vector<VoxelSample> ColumnOut;
 		std::vector<Memo> MemoGrid;
 		std::unordered_map<RawKey, QSample, RawKeyHash> RawCache;
 		std::vector<int32_t> OwnCellVertex;

@@ -27,11 +27,30 @@
 
 namespace AV::Voxel
 {
-	/** Engine-independent density callback. Must be pure and thread-safe. */
+	/**
+	 * Engine-independent density callback. Must be pure and thread-safe.
+	 *
+	 * AVVoxel reads density only through SampleColumns (mirrors IAVDensitySource::SampleColumns):
+	 * Out[r * NumDirs + d] = density at UnitDirections[d] * Radii[r]. The column path must be a
+	 * pure function of (direction, radius, lod): a one-element call returns the same bits as the
+	 * same (direction, radius) inside any larger call. It need not match Sample(P) bit for bit.
+	 */
 	struct DensityFunction
 	{
 		virtual ~DensityFunction() = default;
 		virtual VoxelSample Sample(const DVec3& FrameLocal, int32_t Lod) const = 0;
+
+		virtual void SampleColumns(const DVec3* UnitDirections, int32_t NumDirs, const double* Radii, int32_t NumRadii, int32_t Lod, VoxelSample* Out) const
+		{
+			for (int32_t R = 0; R < NumRadii; ++R)
+			{
+				for (int32_t D = 0; D < NumDirs; ++D)
+				{
+					const DVec3& U = UnitDirections[D];
+					Out[R * NumDirs + D] = Sample({U.X * Radii[R], U.Y * Radii[R], U.Z * Radii[R]}, Lod);
+				}
+			}
+		}
 	};
 
 	/** Adapts the WS0 analytic sphere to DensityFunction (tests, tools). */
