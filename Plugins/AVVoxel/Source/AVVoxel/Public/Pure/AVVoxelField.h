@@ -1,0 +1,179 @@
+// Copyright AetherVoxel. All rights reserved.
+//
+// AVVoxelField.h — how AVVoxel turns a density source into lattice values.
+//
+//   Raw(P, L)    = Dequantize(Quantize(Density(World(P), L)))     base terrain, quantized
+//   Field(P, L)  = ApplyEdits(Raw(P, L), World(P), L)              plus the player's edits
+//
+// Quantization is part of the definition, not a storage detail: every chunk that needs the
+// value of a lattice point gets exactly the same float, whether it sampled the generator or
+// decoded a cached grid. That is what lets independently meshed chunks share bit-identical
+// seam vertices.
+//
+// Distances are stored as int16 in 1/128 voxel steps, clamped to +-8 voxels of the lattice
+// LOD. The mesher only interpolates zero crossings between adjacent lattice points, so values
+// further than a few voxels from the surface carry no information.
+
+#pragma once
+
+#include "Pure/AVMath.h"
+#include "Pure/AVDensity.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <cstring>
+#include <vector>
+
+namespace AV::Voxel
+{
+	/** Engine-independent density callback. Must be pure and thread-safe. */
+	struct DensityFunction
+	{
+		virtual ~DensityFunction() = default;
+		virtual VoxelSample Sample(const DVec3& FrameLocal, int32_t Lod) const = 0;
+	};
+
+	/** Adapts the WS0 analytic sphere to DensityFunction (tests, tools). */
+	struct SphereDensityFunction final : DensityFunction
+	{
+		SphereDensityModel Model;
+		uint64_t Seed = 0;
+		VoxelSample Sample(const DVec3& P, int32_t Lod) const override { return Model.Sample(Seed, P, Lod); }
+	};
+
+	constexpr int32_t QuantStepsPerVoxel = 128;
+	constexpr int32_t QuantClampVoxels = 8;
+	constexpr int32_t QuantMax = QuantStepsPerVoxel * QuantClampVoxels;
+
+	/** One quantized lattice value. Five bytes of payload. */
+	struct QSample
+	{
+		int16_t Q = int16_t(QuantMax);
+		uint8_t Material = 0;
+		uint8_t Secondary = 0;
+		uint8_t Blend = 0;
+
+		bool operator==(const QSample& O) const
+		{
+			return Q == O.Q && Material == O.Material && Secondary == O.Secondary && Blend == O.Blend;
+		}
+	};
+
+	inline QSample Quantize(const VoxelSample& S, double VoxelSize)
+	{
+		QSample Out;
+		const double Steps = std::nearbyint(double(S.Distance) / VoxelSize * QuantStepsPerVoxel);
+		Out.Q = int16_t(std::clamp(Steps, -double(QuantMax), double(QuantMax)));
+		Out.Material = S.Material;
+		Out.Secondary = S.SecondaryMaterial;
+		Out.Blend = S.Blend;
+		return Out;
+	}
+
+	/** Field value used by the mesher: distance in metres plus material. */
+	struct FieldValue
+	{
+		float Distance = 1.0f;
+		uint8_t Material = 0;
+		uint8_t Secondary = 0;
+		uint8_t Blend = 0;
+	};
+
+	inline FieldValue Dequantize(const QSample& Q, double VoxelSize)
+	{
+		FieldValue V;
+		V.Distance = float(double(Q.Q) * (VoxelSize / QuantStepsPerVoxel));
+		V.Material = Q.Material;
+		V.Secondary = Q.Secondary;
+		V.Blend = Q.Blend;
+		return V;
+	}
+
+	// --- Compressed grid storage ----------------------------------------------------------------
+
+	/**
+	 * Run-length codec for dense QSample grids. A chunk's in-face sample grid is mostly
+	 * clamped air above the surface and clamped rock below it, so runs are long; fully
+	 * uniform grids collapse to a single run (9 bytes).
+	 * Format: repeated [varint run length][int16 Q LE][Material][Secondary][Blend].
+	 */
+	struct GridCodec
+	{
+		static void PutVarint(std::vector<uint8_t>& Out, uint32_t V)
+		{
+			while (V >= 0x80)
+			{
+				Out.push_back(uint8_t(V | 0x80));
+				V >>= 7;
+			}
+			Out.push_back(uint8_t(V));
+		}
+
+		static bool GetVarint(const uint8_t*& P, const uint8_t* End, uint32_t& V)
+		{
+			V = 0;
+			for (int32_t Shift = 0; Shift < 35; Shift += 7)
+			{
+				if (P >= End)
+				{
+					return false;
+				}
+				const uint8_t B = *P++;
+				V |= uint32_t(B & 0x7F) << Shift;
+				if (!(B & 0x80))
+				{
+					return true;
+				}
+			}
+			return false;
+		}
+
+		static void Encode(const std::vector<QSample>& Grid, std::vector<uint8_t>& Out)
+		{
+			Out.clear();
+			size_t I = 0;
+			while (I < Grid.size())
+			{
+				size_t J = I + 1;
+				while (J < Grid.size() && Grid[J] == Grid[I])
+				{
+					++J;
+				}
+				PutVarint(Out, uint32_t(J - I));
+				const uint16_t Q = uint16_t(Grid[I].Q);
+				Out.push_back(uint8_t(Q & 0xFF));
+				Out.push_back(uint8_t(Q >> 8));
+				Out.push_back(Grid[I].Material);
+				Out.push_back(Grid[I].Secondary);
+				Out.push_back(Grid[I].Blend);
+				I = J;
+			}
+		}
+
+		static bool Decode(const std::vector<uint8_t>& In, size_t Count, std::vector<QSample>& Grid)
+		{
+			Grid.resize(Count);
+			const uint8_t* P = In.data();
+			const uint8_t* End = P + In.size();
+			size_t I = 0;
+			while (P < End)
+			{
+				uint32_t Run = 0;
+				if (!GetVarint(P, End, Run) || End - P < 5 || I + Run > Count)
+				{
+					return false;
+				}
+				QSample S;
+				S.Q = int16_t(uint16_t(P[0]) | uint16_t(P[1]) << 8);
+				S.Material = P[2];
+				S.Secondary = P[3];
+				S.Blend = P[4];
+				P += 5;
+				std::fill(Grid.begin() + std::ptrdiff_t(I), Grid.begin() + std::ptrdiff_t(I + Run), S);
+				I += Run;
+			}
+			return I == Count;
+		}
+	};
+} // namespace AV::Voxel
