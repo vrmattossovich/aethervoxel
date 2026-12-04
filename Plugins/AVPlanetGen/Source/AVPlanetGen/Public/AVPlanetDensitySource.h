@@ -49,6 +49,7 @@ public:
 	virtual void GetRadiusBounds(double& OutMin, double& OutMax) const override;
 	virtual FAVVoxelSample Sample(double X, double Y, double Z, int32 Lod) const override;
 	virtual void SampleBlock(double OriginX, double OriginY, double OriginZ, double Spacing, int32 Dim, int32 Lod, TArrayView<FAVVoxelSample> Out) const override;
+	virtual void SampleColumns(TArrayView<const FVector3d> UnitDirections, TArrayView<const double> Radii, int32 Lod, TArrayView<FAVVoxelSample> Out) const override;
 
 	/** Ground under a frame-local position (metres, body frame), as the LOD 0 mesh sees it. */
 	FAVPlanetSurfaceInfo QuerySurfaceAt(const AV::DVec3& FrameLocal) const;

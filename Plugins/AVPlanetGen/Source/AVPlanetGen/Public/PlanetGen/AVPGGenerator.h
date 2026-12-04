@@ -495,6 +495,25 @@ namespace AV::PlanetGen
 			return true;
 		}
 
+		/**
+		 * Radial columns (AVVoxel's chunk layout): Out[R * NumDirs + D] = Sample(Dirs[D] * Radii[R]).
+		 * The point is formed exactly as the caller does (dir * r, per component), then sampled
+		 * like Sample(), so results are bit-identical; lattice nodes are shared across the call.
+		 */
+		void SampleColumns(const DVec3* Dirs, int32_t NumDirs, const double* Radii, int32_t NumRadii, int32_t Lod, VoxelSample* Out) const
+		{
+			SampleContext Ctx;
+			for (int32_t D = 0; D < NumDirs; ++D)
+			{
+				for (int32_t R = 0; R < NumRadii; ++R)
+				{
+					const DVec3 P = Dirs[D] * Radii[R];
+					Out[static_cast<size_t>(R) * static_cast<size_t>(NumDirs) + static_cast<size_t>(D)] =
+						Arch.Kind == WorldKind::GasGiant ? SampleGasGiant(P, Lod) : SampleRocky(P, Lod, &Ctx);
+				}
+			}
+		}
+
 	private:
 		PlanetArchetype Arch;
 		uint64_t Seed;

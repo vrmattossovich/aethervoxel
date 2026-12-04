@@ -56,4 +56,24 @@ public:
 			}
 		}
 	}
+
+	/**
+	 * Fill radial columns: Out[R * NumDirs + D] = Sample(UnitDirections[D] * Radii[R]).
+	 * Matches how AVVoxel lays out cube-sphere chunks (directions x radii), so a generator can share
+	 * per-direction work across a column. Must be bit-identical to Sample() at the same point
+	 * (the point is UnitDirections[D] * Radii[R], computed exactly like that; no renormalising).
+	 */
+	virtual void SampleColumns(TArrayView<const FVector3d> UnitDirections, TArrayView<const double> Radii, int32 Lod, TArrayView<FAVVoxelSample> Out) const
+	{
+		const int32 NumDirs = UnitDirections.Num();
+		check(Out.Num() >= NumDirs * Radii.Num());
+		for (int32 R = 0; R < Radii.Num(); ++R)
+		{
+			for (int32 D = 0; D < NumDirs; ++D)
+			{
+				const FVector3d P = UnitDirections[D] * Radii[R];
+				Out[R * NumDirs + D] = Sample(P.X, P.Y, P.Z, Lod);
+			}
+		}
+	}
 };

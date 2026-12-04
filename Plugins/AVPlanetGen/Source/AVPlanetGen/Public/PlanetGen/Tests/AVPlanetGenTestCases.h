@@ -279,6 +279,39 @@ namespace AV::PlanetGen::Tests
 		}
 	}
 
+	/** SampleColumns (AVVoxel's radial chunk layout) must equal Sample() bit for bit. */
+	inline void ColumnsEqualPointSamples(Reporter& R)
+	{
+		for (int P = 0; P < static_cast<int>(Presets::Id::Count); ++P)
+		{
+			const PlanetGenerator G = MakePlanet(static_cast<Presets::Id>(P), 91);
+			const bool bGas = G.Archetype().Kind == WorldKind::GasGiant;
+			const int32_t Lod = P % 3;
+			const double Vs = PlanetGenerator::VoxelSize(Lod);
+			const DVec3 C = Fibonacci(P * 53 + 11, 300);
+			const DVec3 T1 = Cross(C, DVec3{0.2, 0.3, 1.0}).Normalized(), T2 = Cross(C, T1);
+			constexpr int32_t N = 13;
+			std::vector<DVec3> Dirs;
+			for (int32_t J = 0; J < N; ++J)
+				for (int32_t I = 0; I < N; ++I)
+					Dirs.push_back((C + T1 * (I * Vs / G.GetRadius()) + T2 * (J * Vs / G.GetRadius())).Normalized());
+			const double Ground = bGas ? 3000.0 : G.QuerySurface(C, Lod).Height;
+			std::vector<double> Radii;
+			for (int32_t K = 0; K < N; ++K) Radii.push_back(G.GetRadius() + Ground + (K - N / 2) * Vs);
+			std::vector<VoxelSample> Out(Dirs.size() * Radii.size());
+			G.SampleColumns(Dirs.data(), static_cast<int32_t>(Dirs.size()), Radii.data(), N, Lod, Out.data());
+			bool bSame = true;
+			for (size_t Rr = 0; Rr < Radii.size(); ++Rr)
+				for (size_t D = 0; D < Dirs.size(); D += 3)
+				{
+					const VoxelSample S = G.Sample(Dirs[D] * Radii[Rr], Lod);
+					const VoxelSample& B = Out[Rr * Dirs.size() + D];
+					bSame &= S.Distance == B.Distance && S.Material == B.Material && S.SecondaryMaterial == B.SecondaryMaterial && S.Blend == B.Blend;
+				}
+			R.True(("Determinism: SampleColumns == Sample bit for bit: " + G.Archetype().Name).c_str(), bSame);
+		}
+	}
+
 	// --- Density contract ---------------------------------------------------------------------
 
 	inline void RadiusBoundsHold(Reporter& R)
@@ -590,6 +623,7 @@ namespace AV::PlanetGen::Tests
 		GoldenPlanets(R);
 		SeedsChangeTheWorld(R);
 		BlockEqualsPointSamples(R);
+		ColumnsEqualPointSamples(R);
 		RadiusBoundsHold(R);
 		DistanceFieldQuality(R);
 		LodConsistency(R);

@@ -68,6 +68,29 @@ void UAVPlanetDensitySource::SampleBlock(double OriginX, double OriginY, double 
 	}
 }
 
+void UAVPlanetDensitySource::SampleColumns(TArrayView<const FVector3d> UnitDirections, TArrayView<const double> Radii, int32 Lod, TArrayView<FAVVoxelSample> Out) const
+{
+	AV_SCOPE_CYCLE(STAT_AV_PlanetGenSampleBlock, PlanetGen_SampleBlock);
+	check(Generator.IsValid());
+	const int32 Count = UnitDirections.Num() * Radii.Num();
+	check(Out.Num() >= Count);
+	INC_DWORD_STAT_BY(STAT_AV_PlanetGenSamples, Count);
+
+	TArray<AV::DVec3> Dirs;
+	Dirs.SetNumUninitialized(UnitDirections.Num());
+	for (int32 I = 0; I < Dirs.Num(); ++I)
+	{
+		Dirs[I] = {UnitDirections[I].X, UnitDirections[I].Y, UnitDirections[I].Z};
+	}
+	TArray<AV::VoxelSample> Scratch;
+	Scratch.SetNumUninitialized(Count);
+	Generator->SampleColumns(Dirs.GetData(), Dirs.Num(), Radii.GetData(), Radii.Num(), Lod, Scratch.GetData());
+	for (int32 I = 0; I < Count; ++I)
+	{
+		Out[I] = ToUnreal(Scratch[I]);
+	}
+}
+
 FAVPlanetSurfaceInfo UAVPlanetDensitySource::QuerySurfaceAt(const AV::DVec3& FrameLocal) const
 {
 	FAVPlanetSurfaceInfo Info;
