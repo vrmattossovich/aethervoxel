@@ -16,6 +16,8 @@ foreach(T av_planetgen_tests av_planetgen_preview)
 	# Determinism: no FMA contraction, no fast-math. Golden hashes depend on it.
 	if(MSVC)
 		target_compile_options(${T} PRIVATE /W4 /WX /fp:precise)
+		# The preview tool writes files with fopen; the CRT's *_s variants are not portable.
+		target_compile_definitions(${T} PRIVATE _CRT_SECURE_NO_WARNINGS)
 	else()
 		target_compile_options(${T} PRIVATE -Wall -Wextra -Wpedantic -Wshadow -Wconversion -Werror -ffp-contract=off)
 	endif()
