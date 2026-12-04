@@ -1,0 +1,400 @@
+// Copyright AetherVoxel. All rights reserved.
+
+#include "AVPlanetArchetype.h"
+#include "PlanetGen/AVPGPresets.h"
+#include "Misc/DataValidation.h"
+
+#define LOCTEXT_NAMESPACE "AVPlanetArchetype"
+
+namespace
+{
+	namespace PG = AV::PlanetGen;
+
+	std::string ToStd(const FString& S) { return std::string(TCHAR_TO_UTF8(*S)); }
+	std::string ToStd(const FName& N) { return N.IsNone() ? std::string() : ToStd(N.ToString()); }
+	FString ToFString(const std::string& S) { return FString(UTF8_TO_TCHAR(S.c_str())); }
+	FName ToFName(const std::string& S) { return S.empty() ? NAME_None : FName(*ToFString(S)); }
+
+	/** Slopes are authored in degrees and stored as rise/run (generation never calls tan). */
+	double SlopeFromDegrees(double Deg) { return FMath::Tan(FMath::DegreesToRadians(FMath::Clamp(Deg, 0.0, 89.0))); }
+	double DegreesFromSlope(double Slope) { return FMath::RadiansToDegrees(FMath::Atan(Slope)); }
+
+	PG::Rgb8 ToRgb(const FColor& C) { return {C.R, C.G, C.B}; }
+	FColor ToColor(const PG::Rgb8& C) { return FColor(C.R, C.G, C.B); }
+
+	PG::NoiseLayer ToPure(const FAVNoiseLayer& L)
+	{
+		PG::NoiseLayer O;
+		O.Kind = static_cast<PG::NoiseKind>(L.Kind);
+		O.Wavelength = L.Wavelength;
+		O.Octaves = L.Octaves;
+		O.Lacunarity = L.Lacunarity;
+		O.Gain = L.Gain;
+		O.Erosion = L.Erosion;
+		O.Salt = static_cast<uint64>(static_cast<uint32>(L.Salt));
+		return O;
+	}
+
+	FAVNoiseLayer FromPure(const PG::NoiseLayer& L)
+	{
+		FAVNoiseLayer O;
+		O.Kind = static_cast<EAVNoiseKind>(L.Kind);
+		O.Wavelength = L.Wavelength;
+		O.Octaves = L.Octaves;
+		O.Lacunarity = L.Lacunarity;
+		O.Gain = L.Gain;
+		O.Erosion = L.Erosion;
+		O.Salt = static_cast<int32>(static_cast<uint32>(L.Salt));
+		return O;
+	}
+} // namespace
+
+void UAVPlanetArchetype::ToPure(PG::PlanetArchetype& O) const
+{
+	O = PG::PlanetArchetype{};
+	O.Name = ToStd(GetName());
+	O.Description = ToStd(Description.ToString());
+	O.Kind = static_cast<PG::WorldKind>(Kind);
+	O.DefaultRadius = DefaultRadius;
+	O.SurfaceGravity = SurfaceGravity;
+
+	PG::TerrainShape& T = O.Terrain;
+	T.Warp = ::ToPure(Terrain.Warp);
+	T.WarpAmplitude = Terrain.WarpAmplitude;
+	T.Continents = ::ToPure(Terrain.Continents);
+	T.SeaLevelBias = Terrain.SeaLevelBias;
+	T.LandHeight = Terrain.LandHeight;
+	T.OceanDepth = Terrain.OceanDepth;
+	T.bHasOcean = Terrain.bHasOcean;
+	T.Mountains = ::ToPure(Terrain.Mountains);
+	T.MountainHeight = Terrain.MountainHeight;
+	T.MountainMaskStart = Terrain.MountainMaskStart;
+	T.MountainMaskEnd = Terrain.MountainMaskEnd;
+	T.Hills = ::ToPure(Terrain.Hills);
+	T.HillHeight = Terrain.HillHeight;
+	T.Detail = ::ToPure(Terrain.Detail);
+	T.DetailHeight = Terrain.DetailHeight;
+
+	PG::ClimateModel& C = O.Climate;
+	C.EquatorTempC = Climate.EquatorTempC;
+	C.PoleTempC = Climate.PoleTempC;
+	C.LatitudeCurve = Climate.LatitudeCurve;
+	C.LapseRatePerKm = Climate.LapseRatePerKm;
+	C.TemperatureNoise = ::ToPure(Climate.TemperatureNoise);
+	C.TemperatureNoiseC = Climate.TemperatureNoiseC;
+	C.MoistureBase = Climate.MoistureBase;
+	C.MoistureNoise = ::ToPure(Climate.MoistureNoise);
+	C.MoistureNoiseAmount = Climate.MoistureNoiseAmount;
+	C.ContinentalDrying = Climate.ContinentalDrying;
+	C.InlandScale = Climate.InlandScale;
+
+	for (const FAVBiomeDef& B : Biomes)
+	{
+		PG::BiomeDef P;
+		P.Name = ToStd(B.Name);
+		P.PreviewColor = ToRgb(B.PreviewColor);
+		P.TempCenterC = B.TempCenterC;
+		P.TempRangeC = B.TempRangeC;
+		P.MoistureCenter = B.MoistureCenter;
+		P.MoistureRange = B.MoistureRange;
+		P.MinAltitude = B.MinAltitude;
+		P.MaxAltitude = B.MaxAltitude;
+		P.SurfaceMaterial = B.SurfaceMaterial;
+		P.SubsurfaceMaterial = B.SubsurfaceMaterial;
+		P.CliffMaterial = B.CliffMaterial;
+		P.TopsoilDepth = B.TopsoilDepth;
+		P.SoilDepth = B.SoilDepth;
+		P.CliffSlope = SlopeFromDegrees(B.CliffSlopeDegrees);
+		P.Relief = ::ToPure(B.Relief);
+		P.ReliefHeight = B.ReliefHeight;
+		for (const FAVVegetationEntry& V : B.Vegetation)
+		{
+			PG::VegetationEntry E;
+			E.Name = ToStd(V.Name);
+			E.Kind = static_cast<PG::VegetationKind>(V.Kind);
+			E.DensityPer100m2 = V.DensityPer100m2;
+			E.MaxSlope = SlopeFromDegrees(V.MaxSlopeDegrees);
+			E.MinAltitude = V.MinAltitude;
+			E.MaxAltitude = V.MaxAltitude;
+			E.MinScale = V.MinScale;
+			E.MaxScale = V.MaxScale;
+			E.bAlignToNormal = V.bAlignToNormal;
+			P.Vegetation.push_back(E);
+		}
+		O.Biomes.push_back(P);
+	}
+	O.BiomeBlendWidth = BiomeBlendWidth;
+	O.BiomeAltitudeSoftness = BiomeAltitudeSoftness;
+
+	for (const FAVStratum& S : Strata.Layers)
+	{
+		O.Strata.Layers.push_back({S.Material, S.Thickness});
+	}
+	O.Strata.BedrockMaterial = Strata.BedrockMaterial;
+	O.Strata.Warp = ::ToPure(Strata.Warp);
+	O.Strata.WarpAmplitude = Strata.WarpAmplitude;
+
+	O.Caves.bEnabled = Caves.bEnabled;
+	O.Caves.Tunnels = ::ToPure(Caves.Tunnels);
+	O.Caves.Radius = Caves.Radius;
+	O.Caves.MinDepth = Caves.MinDepth;
+	O.Caves.MaxDepth = Caves.MaxDepth;
+	O.Caves.RegionMask = ::ToPure(Caves.RegionMask);
+	O.Caves.RegionThreshold = Caves.RegionThreshold;
+	O.Caves.MaxLod = Caves.MaxLod;
+
+	for (const FAVLandmarkLayer& L : Landmarks)
+	{
+		PG::LandmarkLayer P;
+		P.Name = ToStd(L.Name);
+		P.Kind = static_cast<PG::LandmarkKind>(L.Kind);
+		P.CellSize = L.CellSize;
+		P.Probability = L.Probability;
+		P.RadiusMin = L.RadiusMin;
+		P.RadiusMax = L.RadiusMax;
+		P.HeightMin = L.HeightMin;
+		P.HeightMax = L.HeightMax;
+		P.DepthRatio = L.DepthRatio;
+		P.RimRatio = L.RimRatio;
+		P.Material = L.Material;
+		O.Landmarks.push_back(P);
+	}
+
+	PG::GasWorldDef& G = O.Gas;
+	G.CoreRadiusFraction = Gas.CoreRadiusFraction;
+	G.CoreMaterial = Gas.CoreMaterial;
+	G.IslandCellSize = Gas.IslandCellSize;
+	G.IslandProbability = Gas.IslandProbability;
+	G.IslandRadiusMin = Gas.IslandRadiusMin;
+	G.IslandRadiusMax = Gas.IslandRadiusMax;
+	G.IslandAltitudeMin = Gas.IslandAltitudeMin;
+	G.IslandAltitudeMax = Gas.IslandAltitudeMax;
+	G.IslandDepthRatio = Gas.IslandDepthRatio;
+	G.IslandTopThickness = Gas.IslandTopThickness;
+	G.IslandNoise = ::ToPure(Gas.IslandNoise);
+	G.IslandNoiseAmount = Gas.IslandNoiseAmount;
+	G.IslandRockMaterial = Gas.IslandRockMaterial;
+	for (const FColor& Band : Gas.BandColors)
+	{
+		G.BandColors.push_back(ToRgb(Band));
+	}
+
+	PG::AtmosphereDef& A = O.Atmosphere;
+	A.SeaLevelDensity = Atmosphere.SeaLevelDensity;
+	A.ScaleHeight = Atmosphere.ScaleHeight;
+	A.SeaLevelPressure = Atmosphere.SeaLevelPressure;
+	A.SeaLevelTemperatureK = Atmosphere.SeaLevelTemperatureK;
+	A.bBreathable = Atmosphere.bBreathable;
+	A.Composition = ToStd(Atmosphere.Composition);
+	A.CloudCoverage = Atmosphere.CloudCoverage;
+	A.SkyTint = ToRgb(Atmosphere.SkyTint);
+
+	PG::WorldPossibilities& W = O.World;
+	for (const FAVResourceDef& R : World.Resources)
+	{
+		PG::ResourceDef P;
+		P.Name = ToStd(R.Name);
+		P.HostBiome = ToStd(R.HostBiome);
+		P.MinDepth = R.MinDepth;
+		P.MaxDepth = R.MaxDepth;
+		P.Abundance = R.Abundance;
+		W.Resources.push_back(P);
+	}
+	for (const FName& H : World.Hazards) W.Hazards.push_back(ToStd(H));
+	for (const FName& Act : World.Activities) W.Activities.push_back(ToStd(Act));
+	W.MeanWindSpeed = World.MeanWindSpeed;
+	W.Turbulence = World.Turbulence;
+	W.RadioReception = World.RadioReception;
+	W.RadioInterference = World.RadioInterference;
+}
+
+void UAVPlanetArchetype::FromPure(const PG::PlanetArchetype& In)
+{
+	DisplayName = FText::FromString(ToFString(In.Name));
+	Description = FText::FromString(ToFString(In.Description));
+	Kind = static_cast<EAVWorldKind>(In.Kind);
+	DefaultRadius = In.DefaultRadius;
+	SurfaceGravity = In.SurfaceGravity;
+
+	const PG::TerrainShape& T = In.Terrain;
+	Terrain.Warp = ::FromPure(T.Warp);
+	Terrain.WarpAmplitude = T.WarpAmplitude;
+	Terrain.Continents = ::FromPure(T.Continents);
+	Terrain.SeaLevelBias = T.SeaLevelBias;
+	Terrain.LandHeight = T.LandHeight;
+	Terrain.OceanDepth = T.OceanDepth;
+	Terrain.bHasOcean = T.bHasOcean;
+	Terrain.Mountains = ::FromPure(T.Mountains);
+	Terrain.MountainHeight = T.MountainHeight;
+	Terrain.MountainMaskStart = T.MountainMaskStart;
+	Terrain.MountainMaskEnd = T.MountainMaskEnd;
+	Terrain.Hills = ::FromPure(T.Hills);
+	Terrain.HillHeight = T.HillHeight;
+	Terrain.Detail = ::FromPure(T.Detail);
+	Terrain.DetailHeight = T.DetailHeight;
+
+	const PG::ClimateModel& C = In.Climate;
+	Climate.EquatorTempC = C.EquatorTempC;
+	Climate.PoleTempC = C.PoleTempC;
+	Climate.LatitudeCurve = C.LatitudeCurve;
+	Climate.LapseRatePerKm = C.LapseRatePerKm;
+	Climate.TemperatureNoise = ::FromPure(C.TemperatureNoise);
+	Climate.TemperatureNoiseC = C.TemperatureNoiseC;
+	Climate.MoistureBase = C.MoistureBase;
+	Climate.MoistureNoise = ::FromPure(C.MoistureNoise);
+	Climate.MoistureNoiseAmount = C.MoistureNoiseAmount;
+	Climate.ContinentalDrying = C.ContinentalDrying;
+	Climate.InlandScale = C.InlandScale;
+
+	Biomes.Reset();
+	for (const PG::BiomeDef& B : In.Biomes)
+	{
+		FAVBiomeDef& U = Biomes.AddDefaulted_GetRef();
+		U.Name = ToFName(B.Name);
+		U.PreviewColor = ToColor(B.PreviewColor);
+		U.TempCenterC = B.TempCenterC;
+		U.TempRangeC = B.TempRangeC;
+		U.MoistureCenter = B.MoistureCenter;
+		U.MoistureRange = B.MoistureRange;
+		U.MinAltitude = B.MinAltitude;
+		U.MaxAltitude = B.MaxAltitude;
+		U.SurfaceMaterial = B.SurfaceMaterial;
+		U.SubsurfaceMaterial = B.SubsurfaceMaterial;
+		U.CliffMaterial = B.CliffMaterial;
+		U.TopsoilDepth = B.TopsoilDepth;
+		U.SoilDepth = B.SoilDepth;
+		U.CliffSlopeDegrees = DegreesFromSlope(B.CliffSlope);
+		U.Relief = ::FromPure(B.Relief);
+		U.ReliefHeight = B.ReliefHeight;
+		for (const PG::VegetationEntry& V : B.Vegetation)
+		{
+			FAVVegetationEntry& E = U.Vegetation.AddDefaulted_GetRef();
+			E.Name = ToFName(V.Name);
+			E.Kind = static_cast<EAVVegetationKind>(V.Kind);
+			E.DensityPer100m2 = V.DensityPer100m2;
+			E.MaxSlopeDegrees = DegreesFromSlope(V.MaxSlope);
+			E.MinAltitude = V.MinAltitude;
+			E.MaxAltitude = V.MaxAltitude;
+			E.MinScale = V.MinScale;
+			E.MaxScale = V.MaxScale;
+			E.bAlignToNormal = V.bAlignToNormal;
+		}
+	}
+	BiomeBlendWidth = In.BiomeBlendWidth;
+	BiomeAltitudeSoftness = In.BiomeAltitudeSoftness;
+
+	Strata.Layers.Reset();
+	for (const PG::Stratum& S : In.Strata.Layers)
+	{
+		FAVStratum& U = Strata.Layers.AddDefaulted_GetRef();
+		U.Material = S.Material;
+		U.Thickness = S.Thickness;
+	}
+	Strata.BedrockMaterial = In.Strata.BedrockMaterial;
+	Strata.Warp = ::FromPure(In.Strata.Warp);
+	Strata.WarpAmplitude = In.Strata.WarpAmplitude;
+
+	Caves.bEnabled = In.Caves.bEnabled;
+	Caves.Tunnels = ::FromPure(In.Caves.Tunnels);
+	Caves.Radius = In.Caves.Radius;
+	Caves.MinDepth = In.Caves.MinDepth;
+	Caves.MaxDepth = In.Caves.MaxDepth;
+	Caves.RegionMask = ::FromPure(In.Caves.RegionMask);
+	Caves.RegionThreshold = In.Caves.RegionThreshold;
+	Caves.MaxLod = In.Caves.MaxLod;
+
+	Landmarks.Reset();
+	for (const PG::LandmarkLayer& L : In.Landmarks)
+	{
+		FAVLandmarkLayer& U = Landmarks.AddDefaulted_GetRef();
+		U.Name = ToFName(L.Name);
+		U.Kind = static_cast<EAVLandmarkKind>(L.Kind);
+		U.CellSize = L.CellSize;
+		U.Probability = L.Probability;
+		U.RadiusMin = L.RadiusMin;
+		U.RadiusMax = L.RadiusMax;
+		U.HeightMin = L.HeightMin;
+		U.HeightMax = L.HeightMax;
+		U.DepthRatio = L.DepthRatio;
+		U.RimRatio = L.RimRatio;
+		U.Material = L.Material;
+	}
+
+	const PG::GasWorldDef& G = In.Gas;
+	Gas.CoreRadiusFraction = G.CoreRadiusFraction;
+	Gas.CoreMaterial = G.CoreMaterial;
+	Gas.IslandCellSize = G.IslandCellSize;
+	Gas.IslandProbability = G.IslandProbability;
+	Gas.IslandRadiusMin = G.IslandRadiusMin;
+	Gas.IslandRadiusMax = G.IslandRadiusMax;
+	Gas.IslandAltitudeMin = G.IslandAltitudeMin;
+	Gas.IslandAltitudeMax = G.IslandAltitudeMax;
+	Gas.IslandDepthRatio = G.IslandDepthRatio;
+	Gas.IslandTopThickness = G.IslandTopThickness;
+	Gas.IslandNoise = ::FromPure(G.IslandNoise);
+	Gas.IslandNoiseAmount = G.IslandNoiseAmount;
+	Gas.IslandRockMaterial = G.IslandRockMaterial;
+	Gas.BandColors.Reset();
+	for (const PG::Rgb8& Band : G.BandColors)
+	{
+		Gas.BandColors.Add(ToColor(Band));
+	}
+
+	const PG::AtmosphereDef& A = In.Atmosphere;
+	Atmosphere.SeaLevelDensity = A.SeaLevelDensity;
+	Atmosphere.ScaleHeight = A.ScaleHeight;
+	Atmosphere.SeaLevelPressure = A.SeaLevelPressure;
+	Atmosphere.SeaLevelTemperatureK = A.SeaLevelTemperatureK;
+	Atmosphere.bBreathable = A.bBreathable;
+	Atmosphere.Composition = ToFString(A.Composition);
+	Atmosphere.CloudCoverage = A.CloudCoverage;
+	Atmosphere.SkyTint = ToColor(A.SkyTint);
+
+	World.Resources.Reset();
+	for (const PG::ResourceDef& R : In.World.Resources)
+	{
+		FAVResourceDef& U = World.Resources.AddDefaulted_GetRef();
+		U.Name = ToFName(R.Name);
+		U.HostBiome = ToFName(R.HostBiome);
+		U.MinDepth = R.MinDepth;
+		U.MaxDepth = R.MaxDepth;
+		U.Abundance = R.Abundance;
+	}
+	World.Hazards.Reset();
+	for (const std::string& H : In.World.Hazards) World.Hazards.Add(ToFName(H));
+	World.Activities.Reset();
+	for (const std::string& Act : In.World.Activities) World.Activities.Add(ToFName(Act));
+	World.MeanWindSpeed = In.World.MeanWindSpeed;
+	World.Turbulence = In.World.Turbulence;
+	World.RadioReception = In.World.RadioReception;
+	World.RadioInterference = In.World.RadioInterference;
+}
+
+PG::PlanetArchetype UAVPlanetArchetype::MakePresetPure(EAVPlanetPreset Preset)
+{
+	return PG::Presets::Make(static_cast<PG::Presets::Id>(Preset));
+}
+
+#if WITH_EDITOR
+void UAVPlanetArchetype::LoadPreset()
+{
+	Modify();
+	FromPure(MakePresetPure(PresetToLoad));
+	MarkPackageDirty();
+}
+
+EDataValidationResult UAVPlanetArchetype::IsDataValid(FDataValidationContext& Context) const
+{
+	EDataValidationResult Result = Super::IsDataValid(Context);
+	PG::PlanetArchetype Pure;
+	ToPure(Pure);
+	for (const std::string& Error : Pure.Validate())
+	{
+		Context.AddError(FText::FromString(ToFString(Error)));
+		Result = EDataValidationResult::Invalid;
+	}
+	return Result;
+}
+#endif
+
+#undef LOCTEXT_NAMESPACE
