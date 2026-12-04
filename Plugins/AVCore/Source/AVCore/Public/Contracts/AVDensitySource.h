@@ -15,6 +15,9 @@
 #include "AVCoreTypes.h"
 #include "AVDensitySource.generated.h"
 
+/** Feature macro: IAVDensitySource::SampleColumns exists (lets AVVoxel build before and after it lands). */
+#define AV_DENSITY_SAMPLE_COLUMNS 1
+
 UINTERFACE(MinimalAPI, meta = (CannotImplementInterfaceInBlueprint))
 class UAVDensitySource : public UInterface
 {
