@@ -3,7 +3,7 @@
 	"Version": 1,
 	"VersionName": "0.1.0",
 	"FriendlyName": "AetherVoxel Render",
-	"Description": "[WS3] Rendering and atmosphere: terrain material, per-planet Sky Atmosphere and Volumetric Clouds, spherical ocean, weather visuals, post.",
+	"Description": "[WS3] Rendering and atmosphere: triplanar terrain material binding, spherical ocean and lakes, biome vegetation streamed with terrain chunks; later per-planet sky, clouds, weather, post.",
 	"Category": "AetherVoxel",
 	"CreatedBy": "AetherVoxel",
 	"CanContainContent": true,
@@ -19,6 +19,10 @@
 	"Plugins": [
 		{
 			"Name": "AVCore",
+			"Enabled": true
+		},
+		{
+			"Name": "ProceduralMeshComponent",
 			"Enabled": true
 		}
 	]
