@@ -66,7 +66,7 @@ never includes AVPlanetGen or AVVoxel. It reads the surface contract and the chu
   and a cluster is rebuilt when one of its chunks changes. The first build had one component per
   chunk, which made 3,200 draws at the spawn; clusters cut component count by about 10×.
 * **Distance thinning**: past each kind's full-density LOD (trees 3, rocks 2, shrubs 1, grass 0),
-  every LOD step keeps `AV.Vegetation.Thinning` (0.5) of the instances. The draw is deterministic
+  every LOD step keeps `AV.Vegetation.Thinning` (0.35) of the instances. The draw is deterministic
   per instance, and survivors grow by up to 30% so canopy cover holds. The second Kanpeki build
   showed 1.58M placeholder instances at the spawn (26 ms GPU); thinning removes about 85% of the
   distant trees. Vegetation on chunks coarser than `AV.Vegetation.ShadowMaxLod` (4) casts no shadow.
@@ -166,7 +166,7 @@ needs DX12 with SM6 and an editor restart. GPUs without ray tracing fall back to
 | `AV.Vegetation.CullScale` | 1.0 | scales every cull distance |
 | `AV.Vegetation.CollisionMaxLod` | 1 | coarsest chunk LOD with vegetation collision |
 | `AV.Vegetation.HoldSeconds` | 1.5 | longest no-pop handover |
-| `AV.Vegetation.Thinning` | 0.5 | share kept per LOD step past full density |
+| `AV.Vegetation.Thinning` | 0.35 | share kept per LOD step past full density |
 | `AV.Vegetation.ShadowMaxLod` | 4 | coarsest chunk LOD whose vegetation casts shadows |
 | `AV.Voxel.GameThreadBudgetMs` | 1.0 | upload time slice (the total including the swap stays near 1.5 ms) |
 | `AV.Atmosphere.Enable` | 1 | planet-centred SkyAtmosphere, hide flat height fog |

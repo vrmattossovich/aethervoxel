@@ -35,9 +35,9 @@ static TAutoConsoleVariable<float> CVarVegDensity(TEXT("AV.Vegetation.CullScale"
 	TEXT("Multiplies every cull distance (lower on weak GPUs)."));
 static TAutoConsoleVariable<int32> CVarVegCollisionLod(TEXT("AV.Vegetation.CollisionMaxLod"), 1,
 	TEXT("Coarsest chunk LOD whose trees and rocks get collision."));
-static TAutoConsoleVariable<float> CVarVegThinning(TEXT("AV.Vegetation.Thinning"), 0.5f,
+static TAutoConsoleVariable<float> CVarVegThinning(TEXT("AV.Vegetation.Thinning"), 0.35f,
 	TEXT("Fraction of instances kept per LOD step past each kind's full-density LOD (1 = no thinning). ")
-	TEXT("Distant chunks are coarse, so they keep fewer, slightly larger trees: 1.58M instances at the spawn was GPU-bound."));
+	TEXT("Distant chunks are coarse, so they keep fewer, slightly larger trees (0.35: same look as 0.5 on the ground, 2 km view 58 -> 80 fps on Kanpeki)."));
 static TAutoConsoleVariable<int32> CVarVegShadowLod(TEXT("AV.Vegetation.ShadowMaxLod"), 4,
 	TEXT("Coarsest chunk LOD whose vegetation casts shadows (distant forests are shaded by the terrain's AO and the sky)."));
 static TAutoConsoleVariable<float> CVarVegHoldSeconds(TEXT("AV.Vegetation.HoldSeconds"), 1.5f,

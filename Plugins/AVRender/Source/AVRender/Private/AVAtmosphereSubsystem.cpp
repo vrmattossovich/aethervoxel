@@ -134,6 +134,16 @@ void UAVAtmosphereSubsystem::Bind()
 			{
 				L->SetRealTimeCaptureEnabled(true);
 			}
+			// A movable real-time sky light captures the atmosphere's "ground" below the horizon
+			// (grey 0.4 albedo by default). That grey lower hemisphere fed the ambient of the
+			// Single Layer Water and turned the ocean grey; the terrain and sea below are lit from
+			// above, so the lower hemisphere is a dark solid colour instead.
+			if (!L->bLowerHemisphereIsBlack)
+			{
+				L->bLowerHemisphereIsBlack = true;
+				L->LowerHemisphereColor = FLinearColor(0.01f, 0.015f, 0.02f);
+				L->MarkRenderStateDirty();
+			}
 		}
 	}
 }
@@ -165,6 +175,9 @@ void UAVAtmosphereSubsystem::ApplyBody()
 	}
 	S->TransformMode = ESkyAtmosphereTransformMode::PlanetCenterAtComponentTransform;
 	S->SetBottomRadius(float(BottomRadiusKm));
+	// The atmosphere's planet ground (seen from altitude and in sky-light captures) should look
+	// like this body from afar: deep sea on ocean worlds, dusty rock otherwise.
+	S->SetGroundAlbedo(SeaRadius > 0.0 ? FColor(8, 18, 30) : FColor(90, 82, 72));
 	S->SetVisibility(bHasAtmosphere);
 	if (bHasAtmosphere)
 	{
