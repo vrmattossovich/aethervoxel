@@ -52,7 +52,7 @@ DECLARE_DWORD_COUNTER_STAT(TEXT("Voxel pending meshes"), STAT_AV_VoxelPending, S
 static TAutoConsoleVariable<bool> CVarVoxelEnable(TEXT("AV.Voxel.Enable"), true, TEXT("Stream voxel terrain for the active body."));
 static TAutoConsoleVariable<float> CVarPixelError(TEXT("AV.Voxel.PixelError"), 4.0f, TEXT("Target projected voxel size in pixels (lower = more detail, more chunks)."));
 static TAutoConsoleVariable<float> CVarHysteresis(TEXT("AV.Voxel.Hysteresis"), 0.25f, TEXT("Split at PixelError*(1+h), merge at PixelError*(1-h)."));
-static TAutoConsoleVariable<int32> CVarMaxNewChunks(TEXT("AV.Voxel.MaxNewChunks"), 384, TEXT("New chunks one selection may ask for (bounds the time to each commit)."));
+static TAutoConsoleVariable<int32> CVarMaxNewChunks(TEXT("AV.Voxel.MaxNewChunks"), 48, TEXT("New chunks one selection may ask for (bounds the time to each commit; 2:1 balance adds more). 48 shows ground ~5 s after spawn on a 16-core PC; 384 took ~25 s."));
 static TAutoConsoleVariable<int32> CVarMaxJobs(TEXT("AV.Voxel.MaxJobs"), 0, TEXT("Mesh jobs in flight; 0 = 2 x worker threads."));
 static TAutoConsoleVariable<float> CVarSelectInterval(TEXT("AV.Voxel.SelectInterval"), 0.1f, TEXT("Seconds between LOD selections."));
 static TAutoConsoleVariable<float> CVarGameThreadBudget(TEXT("AV.Voxel.GameThreadBudgetMs"), 1.5f, TEXT("Game-thread streaming budget per frame (ms)."));
