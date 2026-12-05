@@ -616,9 +616,9 @@ bool AAVPlayerCharacter::ExitSeat(const FTransform& ExitTransform, const FVector
 
 // --- Contracts -------------------------------------------------------------------------------
 
-FAVStreamingFocus AAVPlayerCharacter::GetStreamingFocus() const
+FAVStreamingFocusInfo AAVPlayerCharacter::GetStreamingFocus() const
 {
-	FAVStreamingFocus Focus;
+	FAVStreamingFocusInfo Focus;
 	Focus.EnginePosition = GetActorLocation();
 	Focus.Velocity = GetVelocity();
 	Focus.LookAheadSeconds = 0.5f;

@@ -80,7 +80,7 @@ public:
 
 	// --- Contracts -----------------------------------------------------------------------------
 
-	virtual FAVStreamingFocus GetStreamingFocus() const override;
+	virtual FAVStreamingFocusInfo GetStreamingFocus() const override;
 	virtual FAVListenerContext GetListenerContext() const override;
 	virtual FAVSuitReadout GetSuitReadout() const override;
 	virtual bool CanEnterSeat(const FAVSeatRequest& Request) const override;
