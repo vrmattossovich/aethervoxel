@@ -42,7 +42,7 @@ static TAutoConsoleVariable<bool> CVarSkyEnable(TEXT("AV.Sky.Enable"), true,
 static TAutoConsoleVariable<bool> CVarCloudsEnable(TEXT("AV.Clouds.Enable"), true, TEXT("Volumetric clouds on the active body."));
 static TAutoConsoleVariable<int32> CVarCloudQuality(TEXT("AV.Clouds.Quality"), 2,
 	TEXT("0 off, 1 low (half samples, 50 km), 2 default (80 km), 3 high (double samples, 120 km)."));
-static TAutoConsoleVariable<float> CVarCloudExtinction(TEXT("AV.Clouds.Extinction"), 0.05f,
+static TAutoConsoleVariable<float> CVarCloudExtinction(TEXT("AV.Clouds.Extinction"), 0.035f,
 	TEXT("Cloud extinction per metre at full density (thicker, darker clouds when higher)."));
 static TAutoConsoleVariable<float> CVarCloudCover(TEXT("AV.Clouds.CoverOffset"), 0.0f,
 	TEXT("Added to the weather atlas cloud cover in the material (-1..1, debugging and tuning)."));
@@ -50,6 +50,8 @@ static TAutoConsoleVariable<bool> CVarStars(TEXT("AV.Sky.Stars"), true, TEXT("St
 static TAutoConsoleVariable<float> CVarStarBrightness(TEXT("AV.Sky.StarBrightness"), 1.0f, TEXT("Star field brightness scale."));
 static TAutoConsoleVariable<float> CVarNightLight(TEXT("AV.Sky.NightLight"), 0.08f,
 	TEXT("Full-moon light as a fraction of the sun's authored intensity (artistic: real moonlight is ~2e-6)."));
+static TAutoConsoleVariable<float> CVarNightFill(TEXT("AV.Sky.NightFill"), 0.006f,
+	TEXT("Starlight/airglow fill on moonless nights, as a fraction of the sun's authored intensity (0 = pitch dark)."));
 static TAutoConsoleVariable<bool> CVarNightShadows(TEXT("AV.Sky.NightShadows"), true,
 	TEXT("The night light casts shadows while the sun is down (only one directional light ever casts)."));
 static TAutoConsoleVariable<bool> CVarPerPixelTransmittance(TEXT("AV.Sky.PerPixelTransmittance"), true,
@@ -284,35 +286,47 @@ void UAVSkySubsystem::BindScene()
 		Parameters = Settings->SkyParameters.LoadSynchronous();
 	}
 
-	if (!StarDome)
+	// Stars: an after-tonemapping post-process material on its own unbound volume. A translucent
+	// dome showed through trees at night on Kanpeki and smeared under TSR during warp; a
+	// post-process pass sees the final scene depth (sky pixels only) and runs after upscaling.
+	if (!StarVolume)
 	{
-		UMaterialInterface* StarMat = Settings->StarMaterial.LoadSynchronous();
-		UStaticMesh* Mesh = Settings->StarDomeMesh.LoadSynchronous();
-		if (StarMat && Mesh)
+		if (UMaterialInterface* StarMat = Settings->StarMaterial.LoadSynchronous())
 		{
 			FActorSpawnParameters SP;
-			SP.Name = TEXT("AV_StarDome");
+			SP.Name = TEXT("AV_StarsPostProcess");
 			SP.ObjectFlags |= RF_Transient;
-			StarDome = World->SpawnActor<AActor>(AActor::StaticClass(), FTransform::Identity, SP);
-			if (StarDome)
+			StarVolume = World->SpawnActor<APostProcessVolume>(APostProcessVolume::StaticClass(), FTransform::Identity, SP);
+			if (StarVolume)
 			{
-				StarMesh = NewObject<UStaticMeshComponent>(StarDome, TEXT("Stars"));
-				StarDome->SetRootComponent(StarMesh);
-				StarMesh->SetMobility(EComponentMobility::Movable);
-				StarMesh->SetStaticMesh(Mesh);
-				StarMesh->SetMaterial(0, StarMat);
-				StarMesh->SetCollisionEnabled(ECollisionEnabled::NoCollision);
-				StarMesh->SetCastShadow(false);
-				StarMesh->bVisibleInRayTracing = false;
-				StarMesh->bVisibleInReflectionCaptures = false;
-				StarMesh->bVisibleInRealTimeSkyCaptures = false;
-				StarMesh->bAffectDistanceFieldLighting = false;
-				StarMesh->bNeverDistanceCull = true;
-				StarMesh->SetTranslucentSortPriority(-100);
-				// The engine sphere is 100 cm across: a 10,000 km dome, beyond any terrain or ocean
-				// in view (reversed-Z depth has no far plane).
-				StarMesh->SetWorldScale3D(FVector(2.0e7));
-				StarMesh->RegisterComponent();
+				StarVolume->bUnbound = true;
+				StarVolume->Priority = -9.0f;
+				StarVolume->BlendWeight = 1.0f;
+				StarVolume->Settings.WeightedBlendables.Array.Add(FWeightedBlendable(1.0f, StarMat));
+			}
+		}
+	}
+
+	// Night fill: starlight and airglow, a dim non-atmosphere light from the zenith, so moonless
+	// nights are dark but readable (Kanpeki: the moon was below the horizon all night, ground black).
+	if (!NightFill.IsValid())
+	{
+		FActorSpawnParameters SP;
+		SP.Name = TEXT("AV_NightFill");
+		SP.ObjectFlags |= RF_Transient;
+		if (ADirectionalLight* A = World->SpawnActor<ADirectionalLight>(ADirectionalLight::StaticClass(), FTransform::Identity, SP))
+		{
+			if (UDirectionalLightComponent* L = Cast<UDirectionalLightComponent>(A->GetLightComponent()))
+			{
+				L->SetMobility(EComponentMobility::Movable);
+				L->SetAtmosphereSunLight(false);
+				L->SetAtmosphereSunLightIndex(2); // never picked as the sun (index 0) or night light (1)
+				L->SetCastShadows(false);
+				L->SetLightColor(FLinearColor(0.55f, 0.65f, 1.0f));
+				L->SetLightSourceAngle(60.0f); // broad, soft: reads as sky light rather than a sun
+				L->SetIntensity(0.0f);
+				L->SetVisibility(false);
+				NightFill = L;
 			}
 		}
 	}
@@ -331,11 +345,11 @@ void UAVSkySubsystem::BindScene()
 		}
 	}
 
-	if (!bWarnedMaterials && (!CloudMID || !Parameters || !StarDome))
+	if (!bWarnedMaterials && (!CloudMID || !Parameters || !StarVolume))
 	{
 		bWarnedMaterials = true;
 		UE_LOG(LogAetherVoxel, Warning, TEXT("AVRender: sky assets missing (clouds %s, MPC %s, stars %s). Run Tools/Editor/av_setup_sky.py."),
-			CloudMID ? TEXT("ok") : TEXT("missing"), Parameters ? TEXT("ok") : TEXT("missing"), StarDome ? TEXT("ok") : TEXT("missing"));
+			CloudMID ? TEXT("ok") : TEXT("missing"), Parameters ? TEXT("ok") : TEXT("missing"), StarVolume ? TEXT("ok") : TEXT("missing"));
 	}
 }
 
@@ -473,6 +487,26 @@ void UAVSkySubsystem::UpdateSunAndNight(const FVector& CamEngine, double& OutDay
 	{
 		N->SetVisibility(bNightVisible);
 	}
+	// Night fill: tops up whatever the moon does not provide, from the zenith at the camera.
+	if (UDirectionalLightComponent* F = NightFill.Get())
+	{
+		const float MoonShare = FMath::Clamp(NI / FMath::Max(1e-6f, SunBaseIntensity * CVarNightLight.GetValueOnGameThread()), 0.0f, 1.0f);
+		const float FI = SunBaseIntensity * CVarNightFill.GetValueOnGameThread() * float(1.0 - OutDaylight) * (1.0f - 0.7f * MoonShare);
+		const bool bFill = FI > 1e-5f;
+		if (bFill)
+		{
+			F->SetWorldRotation((-ToF(P.Normalized())).Rotation());
+			if (!FMath::IsNearlyEqual(F->Intensity, FI, FMath::Max(1e-5f, 0.01f * FI)))
+			{
+				F->SetIntensity(FI);
+			}
+		}
+		if (F->IsVisible() != bFill)
+		{
+			F->SetVisibility(bFill);
+		}
+	}
+
 	// One shadow-casting directional light at a time: the night light casts only when the sun is off.
 	const bool bNightShadows = CVarNightShadows.GetValueOnGameThread() && SunFactor <= 0.001;
 	if (N->CastShadows != bNightShadows)
@@ -511,7 +545,7 @@ void UAVSkySubsystem::UpdateClouds(const FVector& CamEngine, double AltitudeM, d
 		C->SetLayerBottomAltitude(float(BottomKm));
 		C->SetLayerHeight(float(HeightKm));
 		C->SetbUsePerSampleAtmosphericLightTransmittance(true);
-		C->SetSkyLightCloudBottomOcclusion(0.6f);
+		C->SetSkyLightCloudBottomOcclusion(0.35f); // 0.6 made partly cloudy days dim
 		C->SetStopTracingTransmittanceThreshold(0.005f);
 	}
 	// Quality: sample counts and how far rays march inside the layer.
@@ -519,17 +553,23 @@ void UAVSkySubsystem::UpdateClouds(const FVector& CamEngine, double AltitudeM, d
 	static const float ShadowScale[4] = {0.0f, 0.5f, 0.75f, 1.0f};
 	static const float ReflectScale[4] = {0.0f, 0.25f, 0.5f, 1.0f};
 	static const float MarchKm[4] = {0.0f, 50.0f, 80.0f, 120.0f};
-	if (AppliedQuality != Q)
+	// Above the layer (flying high, orbit) grazing rays cross 100+ km of cloud at the limb: march
+	// a shorter distance with more samples (the deck is opaque within a few km anyway), which
+	// removes the step streaks seen from orbit. Terrain is cheap from up there.
+	const double LayerTopM = (BottomKm + HeightKm) * 1000.0;
+	const bool bAbove = AltitudeM > LayerTopM + 2000.0;
+	const int32 Key = Q * 2 + (bAbove ? 1 : 0);
+	if (AppliedQuality != Key)
 	{
-		AppliedQuality = Q;
-		C->SetViewSampleCountScale(ViewScale[Q]);
+		AppliedQuality = Key;
+		const float Boost = bAbove ? 1.5f : 1.0f;
+		C->SetViewSampleCountScale(ViewScale[Q] * Boost);
 		C->SetShadowViewSampleCountScale(ShadowScale[Q]);
 		C->SetReflectionViewSampleCountScale(ReflectScale[Q]);
 		C->SetShadowReflectionViewSampleCountScale(ReflectScale[Q] * 0.5f);
-		C->SetTracingMaxDistance(MarchKm[Q]);
+		C->SetTracingMaxDistance(bAbove ? 30.0f : MarchKm[Q]);
 	}
 	// From altitude the layer is seen across the whole visible disc: start tracing up to the horizon.
-	const double LayerTopM = (BottomKm + HeightKm) * 1000.0;
 	const double H = FMath::Max(0.0, AltitudeM - LayerTopM);
 	const double HorizonKm = FMath::Sqrt(H * H + 2.0 * BottomRadiusM * H) / 1000.0;
 	const float StartMax = float(FMath::Clamp(HorizonKm + 200.0, 350.0, 4000.0));
@@ -551,22 +591,19 @@ void UAVSkySubsystem::UpdateClouds(const FVector& CamEngine, double AltitudeM, d
 
 void UAVSkySubsystem::UpdateStars(const FVector& CamEngine, double Daylight)
 {
-	if (!StarDome || !StarMesh)
+	if (!StarVolume)
 	{
 		return;
 	}
 	const UAVWeatherSubsystem* Weather = GetWorld()->GetSubsystem<UAVWeatherSubsystem>();
 	const bool bAir = Weather && Weather->HasAtmosphere();
 	const float Vis = CVarStars.GetValueOnGameThread() ? float(bAir ? FMath::Square(1.0 - Daylight) : 1.0) : 0.0f;
-	const bool bShow = Vis > 0.002f;
-	if (StarMesh->IsVisible() != bShow)
+	const bool bShow = Vis > 0.002f; // the pass costs nothing by day
+	if (bool(StarVolume->bEnabled) != bShow)
 	{
-		StarMesh->SetVisibility(bShow);
+		StarVolume->bEnabled = bShow;
 	}
-	if (bShow)
-	{
-		StarDome->SetActorLocation(CamEngine);
-	}
+	(void)CamEngine;
 }
 
 void UAVSkySubsystem::UpdateSkyLight(const FVector& CamEngine)

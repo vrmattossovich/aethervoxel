@@ -29,7 +29,7 @@ MPC_PATH = MAT_DIR + "/" + MPC_NAME
 
 VECTORS = {
     "PlanetCentre": (0.0, 0.0, -50000000.0, 50000000.0),
-    "CloudLayer": (1500.0, 8000.0, 0.0, 0.05),
+    "CloudLayer": (1500.0, 8000.0, 0.0, 0.035),
     "CloudWind": (0.0, 0.0, 0.0, 0.0),
     "CloudTint": (1.0, 1.0, 1.0, 1.0),
     "FrameToSystemX": (1.0, 0.0, 0.0, 0.0),

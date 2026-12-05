@@ -289,7 +289,7 @@ namespace AV::PlanetGen::Presets
 			Veg("Willow", VK::Tree, 0.8, 0.3, 0.8, 1.3)};
 
 		A.Atmosphere = AtmosphereDef{};
-		A.Atmosphere.CloudCoverage = 0.55;
+		A.Atmosphere.CloudCoverage = 0.45;    // fair-weather cumulus is the usual sky
 		A.Atmosphere.CloudBase = 1400.0;      // cumulus over temperate land
 		A.Atmosphere.CloudThickness = 8500.0;
 		A.Atmosphere.Precipitation = 1.0;

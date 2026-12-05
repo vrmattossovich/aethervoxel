@@ -48,12 +48,9 @@ public:
 	UPROPERTY(Config, EditAnywhere, Category = "Sky")
 	TSoftObjectPtr<UMaterialInterface> CloudMaterial = TSoftObjectPtr<UMaterialInterface>(FSoftObjectPath(TEXT("/Game/AVRender/Materials/M_AVClouds.M_AVClouds")));
 
-	/** Star field on a camera-centred dome (additive, fixed in the System frame). */
+	/** Star field: after-tonemapping post-process material on sky pixels (fixed in the System frame). */
 	UPROPERTY(Config, EditAnywhere, Category = "Sky")
 	TSoftObjectPtr<UMaterialInterface> StarMaterial = TSoftObjectPtr<UMaterialInterface>(FSoftObjectPath(TEXT("/Game/AVRender/Materials/M_AVStars.M_AVStars")));
-
-	UPROPERTY(Config, EditAnywhere, Category = "Sky")
-	TSoftObjectPtr<UStaticMesh> StarDomeMesh = TSoftObjectPtr<UStaticMesh>(FSoftObjectPath(TEXT("/Engine/BasicShapes/Sphere.Sphere")));
 
 	/** Rain, snow and blowing dust on camera-centred cylinders. */
 	UPROPERTY(Config, EditAnywhere, Category = "Weather")

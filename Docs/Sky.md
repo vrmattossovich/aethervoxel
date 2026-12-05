@@ -42,9 +42,15 @@ about the spin axis +Z), the solar day `2π / (ω_spin − n_orbit)` and the pha
 * **Night light**: the brightest body in `NightLightBodies` (phase / distance²: the moon on the
   home planet, planetshine on the moon) drives a second atmosphere light (index 1). It casts
   shadows only while the sun is off, so only one directional light ever casts.
-* **Stars**: an additive dome around the camera. The material rotates view directions into System
-  axes (the `FrameToSystem` columns), so the sky turns as the planet spins. Faded by daylight,
-  airmass `1/cos z` and cloud cover; always visible on airless bodies.
+* **Stars**: an after-tonemapping post-process (`M_AVStars` on its own unbound volume). It draws
+  only on sky pixels (scene depth beyond 10,000 km), so trees, terrain and the planet seen from
+  orbit hide it. It also draws only where the sky is dark. Running after upscaling means no
+  temporal smear during warp. (The first version, a translucent dome, showed through trees on
+  Kanpeki.) View directions are rotated into System axes, so the sky turns as the planet spins.
+  Stars fade with daylight, airmass and cloud cover, and are always on for airless bodies.
+* **Night fill**: when the moon is down, a dim, shadowless, non-atmosphere light from the zenith
+  (`AV.Sky.NightFill`, 0.006 of the sun) stands in for starlight and airglow, so moonless nights
+  are dark but readable.
 * **Sky light**: moved to the camera. Its real-time capture is taken at the actor, and at the
   origin of a planet-centred sky it missed the clouds in reflections (Epic forum report on
   planet-centred SkyAtmosphere and clouds; the suggested fix is moving the sky light).
@@ -74,6 +80,8 @@ by world XY, which only works on a flat world. `M_AVClouds` works in planet-rela
   4.5–7.5 km (dusty tint), CloudGiant 0–20 km (tan ammonia decks).
 * **Far field**: past ~30 km the shape blends toward a 51.2 km octave, detail erosion fades and the
   coverage edge softens, so the 12.8 km tile never reads as a grid of dots from orbit.
+* **Lighting**: a multiple-scattering approximation (one octave) keeps thick clouds white rather
+  than dark grey. Above the layer, rays march 30 km with 1.5× samples, which removes limb streaks.
 * **Tracing**: the start distance grows with altitude to the horizon distance
   `√(h² + 2Rh)` plus 200 km (350–4,000 km), so the clouds are seen across the disc from orbit.
 
@@ -104,7 +112,7 @@ nothing to save, time warp just works, and every client agrees:
 
 | Archetype | Clouds | Weather |
 |---|---|---|
-| TemperateHome | cumulus 1.4 km base, 55% cover | rain, thunderstorms in the rainforest belt, snow on cold ground |
+| TemperateHome | cumulus 1.4 km base, 45% cover | rain, thunderstorms in the rainforest belt, snow on cold ground |
 | DuneWorld | thin dusty deck at 4.5 km, 10% | haboobs (`DustStorms` 0.7), a rare oasis shower, 22 m/s wind |
 | CloudGiant | 20 km ammonia decks, full cover | constant lightning, ammonia snow, 120 m/s jets |
 | AirlessMoon | none | none; stars by day, sharp sunset, planetshine at night |
@@ -133,11 +141,12 @@ log and on screen. Run it at the spawn, at 2 km and from orbit.
 | `AV.Sky.Warp <x>` | | clock warp (600 = a 12 h day in 72 s) |
 | `AV.Sky.Stars` / `AV.Sky.StarBrightness` | 1 / 1 | star field |
 | `AV.Sky.NightLight` | 0.08 | full-moon light as a fraction of the sun |
+| `AV.Sky.NightFill` | 0.006 | moonless-night fill light (fraction of the sun) |
 | `AV.Sky.NightShadows` | 1 | night light casts while the sun is down |
 | `AV.Sky.PerPixelTransmittance` | 1 | per-pixel atmosphere transmittance on the sun |
 | `AV.Sky.Exposure` / `AV.Sky.NightExposureBias` | 1 / −0.75 | post-process volume |
 | `AV.Clouds.Enable` / `AV.Clouds.Quality` | 1 / 2 | volumetric clouds |
-| `AV.Clouds.Extinction` | 0.05 | extinction per metre at full density |
+| `AV.Clouds.Extinction` | 0.035 | extinction per metre at full density |
 | `AV.Clouds.CoverOffset` | 0 | added to atlas cover in the material (tuning) |
 | `AV.Weather.Enable` | 1 | weather model, atlas, effects |
 | `AV.Weather.AtlasSeconds` | 2 | real seconds between atlas rebuilds (at most 120 game s apart) |

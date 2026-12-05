@@ -17,8 +17,9 @@
 //     material samples UAVWeatherSubsystem's cube-sphere weather atlas by direction from the
 //     planet centre (never by world XY, which only works on a flat world). Layer base/thickness
 //     and tint are archetype data. Tracing distances grow with altitude for views from orbit.
-//   * Stars: an additive dome around the camera; the material turns view directions into System
-//     axes, so the sky turns overhead as the planet spins. Faded by daylight, airmass and cloud.
+//   * Stars: an after-tonemapping post-process on sky pixels (scene depth); view directions turn
+//     into System axes, so the sky turns as the planet spins. Faded by daylight, airmass, cloud.
+//   * Night fill: a dim, shadowless zenith light (starlight, airglow) when the moon is down.
 //   * Sky light: moved to the camera (its real-time capture is taken at the actor; at the origin
 //     of a planet-centred sky it misses the clouds in reflections).
 //   * Exposure: an unbound post-process volume with a wide auto-exposure range, darker nights and
@@ -85,8 +86,8 @@ private:
 	TWeakObjectPtr<UVolumetricCloudComponent> Clouds;
 	TWeakObjectPtr<AActor> SkyLightActor;
 	UPROPERTY(Transient) TObjectPtr<APostProcessVolume> PostVolume = nullptr;
-	UPROPERTY(Transient) TObjectPtr<AActor> StarDome = nullptr;
-	UPROPERTY(Transient) TObjectPtr<UStaticMeshComponent> StarMesh = nullptr;
+	UPROPERTY(Transient) TObjectPtr<APostProcessVolume> StarVolume = nullptr;
+	TWeakObjectPtr<UDirectionalLightComponent> NightFill;
 	UPROPERTY(Transient) TObjectPtr<UMaterialInstanceDynamic> CloudMID = nullptr;
 	UPROPERTY(Transient) TObjectPtr<UMaterialParameterCollection> Parameters = nullptr;
 	UPROPERTY(Transient) TObjectPtr<UTexture> BoundWeatherTexture = nullptr;

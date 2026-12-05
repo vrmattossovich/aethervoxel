@@ -239,7 +239,7 @@ float3 Dn = Fn.Pv(DetailTex, DetailTexSampler, Q / 1600.0 + float3(0.0, 0.0, H *
 float Fbm = Dn.r * 0.625 + Dn.g * 0.25 + Dn.b * 0.125;
 float Ero = lerp(Fbm, 1.0 - Fbm, saturate(H * 4.0)) * 0.35 * (1.0 - Far); // wispy bases, billowy tops
 float D = saturate((Base - Ero) / (1.0 - Ero));
-D *= lerp(0.8, 1.6, Conv) * (1.0 + Rain); // rain clouds are denser, so darker underneath
+D *= lerp(0.8, 1.4, Conv) * (1.0 + 0.5 * Rain); // rain clouds are denser, so darker underneath
 Extinction = D * Layer.w;
 Emissive = Flash * D * smoothstep(0.3, 0.7, Conv) * float3(0.8, 0.85, 1.0) * 40.0;
 return Tint.rgb * lerp(0.97, 0.85, Rain);
@@ -275,6 +275,17 @@ def build_clouds(mpc, shape, detail, default_weather):
     to_prop(c, "", unreal.MaterialProperty.MP_BASE_COLOR)
     to_prop(c, "Extinction", unreal.MaterialProperty.MP_SUBSURFACE_COLOR)
     to_prop(c, "Emissive", unreal.MaterialProperty.MP_EMISSIVE_COLOR)
+    # Multiple scattering approximation: without it thick clouds render dark grey (blotchy dark
+    # patches from orbit on Kanpeki). One extra octave keeps the cost moderate.
+    try:
+        adv = node(mat, unreal.MaterialExpressionVolumetricAdvancedMaterialOutput, -300, 600)
+        for prop, val in (("multi_scattering_approximation_octave_count", 1),
+                          ("const_multi_scattering_contribution", 0.6),
+                          ("const_multi_scattering_occlusion", 0.4),
+                          ("const_multi_scattering_eccentricity", 0.6)):
+            try_set(adv, prop, val)
+    except Exception as e:
+        warn("no VolumetricAdvancedMaterialOutput (%s): clouds without multiple scattering" % e)
     finish(mat)
 
 
@@ -297,18 +308,20 @@ struct AVStarFns
 };
 AVStarFns Fn;
 
-// Only where nothing opaque is in front of the dome. Depth testing alone let stars fill tree
-// silhouettes at night on Kanpeki; the scene-depth test also hides them behind the planet from orbit.
-if (SceneD < PixelD * 0.5)
+// Post-process after tonemapping: Scene is the final display colour. Stars only on sky pixels
+// (nothing opaque within 10,000 km: trees, terrain and the planet from orbit all hide them) and
+// only where the sky is dark (twilight and moonlit clouds hide them too).
+float Lum = dot(Scene.rgb, float3(0.2126, 0.7152, 0.0722));
+float Mask = (SceneD > 1.0e9 ? 1.0 : 0.0) * saturate(1.0 - Lum * 5.0);
+if (Mask <= 0.0 || Star.x <= 0.0)
 {
-    return 0;
+    return Scene.rgb;
 }
-float3 V = normalize(WP - Cam);
+float3 V = normalize(View);
 float3 S = normalize(V.x * FX.xyz + V.y * FY.xyz + V.z * FZ.xyz); // System axes: fixed in space
 float3 Up = normalize(Cam - Centre.xyz);
 float CosZ = dot(V, Up);
 
-float Acc = 0.0;
 float3 Colour = 0.0;
 [unroll] for (int L = 0; L < 2; ++L)
 {
@@ -322,41 +335,39 @@ float3 Colour = 0.0;
     float Dd = length(G - C - Off);
     float Spot = saturate(1.0 - Dd / (1.3 * Px));
     float Tmp = Fn.Unit(H * 2891336453u + 3u);
-    float3 Tint = lerp(float3(1.0, 0.75, 0.55), float3(0.7, 0.8, 1.0), Tmp);
-    Acc += Mag * Spot;
-    Colour += Tint * Mag * Spot;
+    Colour += lerp(float3(1.0, 0.8, 0.62), float3(0.75, 0.84, 1.0), Tmp) * Mag * Spot;
 }
-// A faint galactic band (fixed System-frame normal).
 float3 Ng = normalize(float3(0.3, -0.5, 0.81));
 float Band = exp(-pow(dot(S, Ng), 2.0) / 0.015) * (0.6 + 0.4 * sin(dot(S, float3(7.0, 3.0, 5.0)) * 3.0));
 float Airmass = 1.0 / max(CosZ + 0.03, 0.03);
 float Ext = exp(-0.25 * Star.z * Airmass) * (1.0 - 0.95 * Star.w);
-return (Colour * 8.0 + float3(0.55, 0.6, 0.75) * Band * 0.05) * Star.x * Star.y * Ext;
+float3 Add = (Colour * 1.3 + float3(0.10, 0.11, 0.14) * Band * 0.25) * Star.x * Star.y * Ext * Mask;
+return Scene.rgb + Add;
 """
 
 
 def build_stars(mpc):
     mat = fresh_material("M_AVStars")
-    mat.set_editor_property("blend_mode", unreal.BlendMode.BLEND_ADDITIVE)
-    mat.set_editor_property("shading_model", unreal.MaterialShadingModel.MSM_UNLIT)
-    mat.set_editor_property("two_sided", True)
-    try_set(mat, "use_translucency_vertex_fog", False)  # "Apply Fogging": the sky is already there
-    try_set(mat, "apply_cloud_fogging", False)
-    try_set(mat, "used_with_static_mesh", True)
-    try_set(mat, "enable_responsive_aa", True)  # no temporal smear as the sky turns (warp) or jumps
-    wp = node(mat, unreal.MaterialExpressionWorldPosition, -1300, -200)
-    cam = node(mat, unreal.MaterialExpressionCameraPositionWS, -1300, -50)
-    sd = node(mat, unreal.MaterialExpressionSceneDepth, -1300, -350)
-    pd = node(mat, unreal.MaterialExpressionPixelDepth, -1300, -450)
-    ins = {"WP": wp, "Cam": cam, "SceneD": sd, "PixelD": pd}
-    y = 100
+    mat.set_editor_property("material_domain", unreal.MaterialDomain.MD_POST_PROCESS)
+    try_set(mat, "blendable_location", unreal.BlendableLocation.BL_SCENE_COLOR_AFTER_TONEMAPPING)
+    scene = node(mat, unreal.MaterialExpressionSceneTexture, -1300, -350,
+                 scene_texture_id=unreal.SceneTextureId.PPI_POST_PROCESS_INPUT0)
+    depth = node(mat, unreal.MaterialExpressionSceneTexture, -1300, -200,
+                 scene_texture_id=unreal.SceneTextureId.PPI_SCENE_DEPTH)
+    camv = node(mat, unreal.MaterialExpressionCameraVectorWS, -1300, -50)
+    view = node(mat, unreal.MaterialExpressionMultiply, -1100, -50)
+    link(camv, "", view, "A")
+    try_set(view, "const_b", -1.0)  # CameraVector points toward the camera; we want the view ray
+    cam = node(mat, unreal.MaterialExpressionCameraPositionWS, -1300, 50)
+    ins = {"Scene": (scene, "Color"), "SceneD": (depth, "Color"), "View": (view, ""), "Cam": (cam, "")}
+    y = 150
     for n, p in (("Centre", "PlanetCentre"), ("FX", "FrameToSystemX"), ("FY", "FrameToSystemY"),
                  ("FZ", "FrameToSystemZ"), ("Star", "StarParams")):
-        ins[n] = av_mpc.collection_param(MEL, mat, mpc, p, -1300, y)
+        ins[n] = (av_mpc.collection_param(MEL, mat, mpc, p, -1300, y), "")
         y += 150
-    c = custom(mat, -700, 100, "AV star field (System frame)", STARS_HLSL, list(ins.keys()), F3)
-    for n, src in ins.items():
-        link(src, "", c, n)
+    c = custom(mat, -700, 100, "AV star field (post-process, System frame)", STARS_HLSL, list(ins.keys()), F3)
+    for n, (src, out) in ins.items():
+        link(src, out, c, n)
     to_prop(c, "", unreal.MaterialProperty.MP_EMISSIVE_COLOR)
     finish(mat)
 
