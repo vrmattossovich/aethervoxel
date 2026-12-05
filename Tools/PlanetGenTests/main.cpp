@@ -6,7 +6,9 @@
 //   cmake --build Build/PlanetGenTests && ./Build/PlanetGenTests/av_planetgen_tests
 //
 // --print-golden prints the current golden hashes (only after an intentional generation change).
-// --bench prints SampleBlock timings for a 33^3 surface chunk per preset.
+// --bench prints SampleBlock timings for a 33^3 surface chunk per preset, then the SampleColumns
+// timings AVVoxel actually pays: a 35x35 direction x 35 radius LOD 0 chunk inside a cave region,
+// "cold" (a new chunk position every call) and "stacked" (the next chunk down the same columns).
 
 #include "PlanetGen/Tests/AVPlanetGenTestCases.h"
 
@@ -48,6 +50,66 @@ namespace
 		}
 	}
 
+	void BenchColumns()
+	{
+		using namespace AV;
+		using namespace AV::PlanetGen;
+		for (int P = 0; P < static_cast<int>(Presets::Id::Count); ++P)
+		{
+			const PlanetGenerator G = PlanetGen::Tests::MakePlanet(static_cast<Presets::Id>(P), Presets::HomePlanetSeed);
+			if (G.Archetype().Kind == WorldKind::GasGiant)
+			{
+				continue;
+			}
+			const double R = G.GetRadius();
+			const double Vs = PlanetGenerator::VoxelSize(0);
+			// A dry direction deep inside a cave region (the worst case).
+			DVec3 Centre{1, 0, 0};
+			for (int I = 0; I < 4000; ++I)
+			{
+				const double U = -0.7 + 1.4 * ((I * 37) % 4000) / 4000.0, V = -0.7 + 1.4 * ((I * 91) % 4000) / 4000.0;
+				const DVec3 D = DVec3{1, U, V}.Normalized();
+				const SurfaceInfo S = G.QuerySurface(D, 4);
+				if (!S.bUnderwater && S.CaveRegion > G.Archetype().Caves.RegionThreshold + 0.2)
+				{
+					Centre = D;
+					break;
+				}
+			}
+			const CubeSphere::FaceCoord F = CubeSphere::FromDirection(Centre);
+			const double Step = Vs / R;
+			std::vector<VoxelSample> Out(35 * 35 * 35);
+			for (int Mode = 0; Mode < 2; ++Mode)
+			{
+				double Best = 1e9, Sum = 0.0;
+				int Count = 0;
+				for (int Rep = 0; Rep < 16; ++Rep)
+				{
+					const double Shift = Mode == 0 ? Rep * 32 * Step : 0.0;
+					std::vector<DVec3> Dirs;
+					for (int Y = 0; Y < 35; ++Y)
+						for (int X = 0; X < 35; ++X)
+							Dirs.push_back(CubeSphere::ToCube(F.Face, F.U + Shift + (X - 17) * Step, F.V + (Y - 17) * Step).Normalized());
+					const double Ground = G.InterpolatedSurface(Dirs[17 * 35 + 17], 0).Height;
+					const double Top = Mode == 0 ? Ground - 40.0 : Ground - 40.0 - Rep * 16.0;
+					double Radii[35];
+					for (int Z = 0; Z < 35; ++Z) Radii[Z] = R + Top + (Z - 17) * Vs;
+					const auto T0 = std::chrono::steady_clock::now();
+					G.SampleColumns(Dirs.data(), 35 * 35, Radii, 35, 0, Out.data());
+					const double Ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - T0).count();
+					if (Rep > 0)
+					{
+						Best = Ms < Best ? Ms : Best;
+						Sum += Ms;
+						++Count;
+					}
+				}
+				std::printf("%-14s LOD 0  35^3 SampleColumns, cave region, %-7s  min %5.2f ms  mean %5.2f ms\n",
+					G.Archetype().Name.c_str(), Mode == 0 ? "cold" : "stacked", Best, Sum / Count);
+			}
+		}
+	}
+
 	void Bench()
 	{
 		using namespace AV;
@@ -72,6 +134,7 @@ namespace
 				std::printf("%-14s LOD %d  33^3 surface chunk  %6.2f ms  (%4.0f ns/sample)\n", G.Archetype().Name.c_str(), Lod, Ms, Ms * 1e6 / (33 * 33 * 33));
 			}
 		}
+		BenchColumns();
 	}
 } // namespace
 

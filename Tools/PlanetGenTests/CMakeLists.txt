@@ -10,8 +10,11 @@ set(AV_INCLUDES
 
 add_executable(av_planetgen_tests main.cpp)
 add_executable(av_planetgen_preview preview.cpp)
+# Same tests with the SIMD paths compiled out: the golden hashes must not change.
+add_executable(av_planetgen_tests_scalar main.cpp)
+target_compile_definitions(av_planetgen_tests_scalar PRIVATE AV_PG_NO_SIMD=1)
 
-foreach(T av_planetgen_tests av_planetgen_preview)
+foreach(T av_planetgen_tests av_planetgen_tests_scalar av_planetgen_preview)
 	target_include_directories(${T} PRIVATE ${AV_INCLUDES})
 	# Determinism: no FMA contraction, no fast-math. Golden hashes depend on it.
 	if(MSVC)
@@ -25,3 +28,4 @@ endforeach()
 
 enable_testing()
 add_test(NAME av_planetgen_tests COMMAND av_planetgen_tests)
+add_test(NAME av_planetgen_tests_scalar COMMAND av_planetgen_tests_scalar)

@@ -72,16 +72,17 @@ namespace AV::PlanetGen
 	};
 
 	/**
-	 * floor() without a libm call. Exact: for |V| < 2^52 the truncating conversion is exact and one
-	 * correction step gives floor; zeros are returned unchanged so -0.0 keeps its sign, exactly as
-	 * std::floor; anything else (huge, inf, NaN) goes to std::floor. Same bits as std::floor always.
+	 * floor() without a libm call, same bits as std::floor. For |V| < 2^52 the truncating
+	 * conversion is exact and one correction step gives the floor's magnitude. A floor always has
+	 * the sign of its argument (floor(-0.5) = -1, floor(0.5) = +0, floor(-0.0) = -0.0), so
+	 * copysign restores the one case truncation gets wrong, -0.0. Huge, inf and NaN go to std::floor.
 	 */
 	inline double FastFloor(double V)
 	{
-		if (V > -4.0e15 && V < 4.0e15 && V != 0.0)
+		if (V > -4.0e15 && V < 4.0e15)
 		{
 			const double T = static_cast<double>(static_cast<int64_t>(V));
-			return T > V ? T - 1.0 : T;
+			return std::copysign(T > V ? T - 1.0 : T, V);
 		}
 		return std::floor(V);
 	}

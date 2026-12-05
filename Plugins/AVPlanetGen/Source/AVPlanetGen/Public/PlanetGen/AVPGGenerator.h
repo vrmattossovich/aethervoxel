@@ -173,13 +173,15 @@ namespace AV::PlanetGen
 	};
 
 	/**
-	 * The same node packed as {A, B, GA.x, GA.y, GA.z, GB.x, GB.y, GB.z} for the 2-wide SIMD
-	 * trilinear (four SSE2 / NEON lanes pairs per node). Lane arithmetic is the scalar arithmetic in
-	 * the same order, so packed and unpacked interpolation give the same bits.
+	 * What the volume needs from the tunnel fields at a cave-lattice node, packed for one 2-wide
+	 * SIMD lane pair: V[0] = tube value sqrt(A^2 + B^2) (noise units, 0 on a tunnel axis),
+	 * V[1] = metres per tube unit, 1 / |grad tube|. Samples interpolate these two values
+	 * trilinearly (generation v2; v1 interpolated A, B and both gradients, then took the square
+	 * roots per sample, which was four times the arithmetic for a visually identical tunnel).
 	 */
 	struct alignas(16) CavePacked
 	{
-		double V[8];
+		double V[2];
 	};
 
 	/**
@@ -198,6 +200,9 @@ namespace AV::PlanetGen
 		std::vector<uint32_t> Stamps;     // == Epoch when the node is filled
 		std::vector<uint32_t> CellStamps; // == Epoch when all eight corners of the cell are filled
 		int64_t CornerOffset[8] = {};
+		int64_t LastBase = -1;                  // consecutive samples usually share a cell
+		double ExactInvSpacing = 0.0;           // 1 / spacing when that is exact (power of two), else 0
+		const CavePacked* LastCorners[8] = {};
 		uint32_t Epoch = 1;
 
 		/** Start a block (all nodes empty) in O(1); false when the box is too large (hash path then). */
@@ -228,6 +233,7 @@ namespace AV::PlanetGen
 			{
 				CornerOffset[K] = (K & 1) + NX * (((K >> 1) & 1) + NY * (K >> 2));
 			}
+			LastBase = -1;
 			Lod = InLod;
 			X0 = InX0;
 			Y0 = InY0;
@@ -354,7 +360,7 @@ namespace AV::PlanetGen
 		// Cave keys carry no LOD, so that memo is per call.
 		NodeCache<SurfaceInfo> Surface{13, true};
 		NodeCache<MacroInfo> Macro{9, true};
-		NodeCache<CaveNode> Caves{12};
+		NodeCache<CavePacked> Caves{12};
 		NodeCache<LakeSite> Lakes{7, true};
 		CaveGrid CaveBlock;
 
@@ -362,7 +368,7 @@ namespace AV::PlanetGen
 		uint64_t LastSurfaceKey = ~0ull;
 		const SurfaceInfo* LastSurface[4] = {};
 		uint64_t LastCaveKey = ~0ull;
-		const CaveNode* LastCave[8] = {};
+		const CavePacked* LastCave[8] = {};
 
 		/** Start a call for the generator with cache id Owner (see PlanetGenerator::CacheId). */
 		void Reset(uint32_t Owner = 0)
@@ -1021,73 +1027,54 @@ namespace AV::PlanetGen
 
 		static CavePacked PackCave(const CaveNode& N)
 		{
-			return CavePacked{{N.A, N.B, N.GA.X, N.GA.Y, N.GA.Z, N.GB.X, N.GB.Y, N.GB.Z}};
+			const double Tube = std::sqrt(N.A * N.A + N.B * N.B);
+			const DVec3 GTube = Tube > 1e-12 ? (N.GA * N.A + N.GB * N.B) / Tube : N.GA;
+			const double GLen = GTube.Length();
+			return CavePacked{{Tube, 1.0 / (GLen > 1e-6 ? GLen : 1e-6)}};
 		}
 
 		/**
-		 * Trilinear blend of eight packed nodes. Same weights, same accumulation order (corner 0..7,
-		 * starting from +0.0) and no contraction, so it matches the scalar loop below bit for bit.
+		 * Trilinear blend of eight packed nodes: W[k] = (wx * wy) * wz, accumulated corner 0..7 from
+		 * +0.0 with separate multiply and add. The SIMD and scalar branches give the same bits.
 		 */
-		static CaveNode TrilinearPacked(const CavePacked* Base, const int64_t (&Offset)[8], double TX, double TY, double TZ)
+		static CavePacked TrilinearPacked(const CavePacked* const (&Nodes)[8], double TX, double TY, double TZ)
 		{
-			alignas(16) double Acc[8];
+			alignas(16) double Acc[2];
 #if AV_PG_SIMD_SSE2
-			// Weights two at a time: (wx0, wx1) * wy, then * wz -> W[k] = (wx * wy) * wz, as scalar.
 			const __m128d VX = _mm_set_pd(TX, 1.0 - TX);
 			const __m128d XY0 = _mm_mul_pd(VX, _mm_set1_pd(1.0 - TY));
 			const __m128d XY1 = _mm_mul_pd(VX, _mm_set1_pd(TY));
 			const __m128d Z0 = _mm_set1_pd(1.0 - TZ), Z1 = _mm_set1_pd(TZ);
 			const __m128d WP[4] = {_mm_mul_pd(XY0, Z0), _mm_mul_pd(XY1, Z0), _mm_mul_pd(XY0, Z1), _mm_mul_pd(XY1, Z1)};
-			__m128d A0 = _mm_setzero_pd(), A1 = _mm_setzero_pd(), A2 = _mm_setzero_pd(), A3 = _mm_setzero_pd();
-			auto Accumulate = [&](const double* V, __m128d WW)
-			{
-				A0 = _mm_add_pd(A0, _mm_mul_pd(_mm_load_pd(V + 0), WW));
-				A1 = _mm_add_pd(A1, _mm_mul_pd(_mm_load_pd(V + 2), WW));
-				A2 = _mm_add_pd(A2, _mm_mul_pd(_mm_load_pd(V + 4), WW));
-				A3 = _mm_add_pd(A3, _mm_mul_pd(_mm_load_pd(V + 6), WW));
-			};
+			__m128d A = _mm_setzero_pd();
 			for (int32_t P = 0; P < 4; ++P)
 			{
-				Accumulate(Base[Offset[2 * P]].V, _mm_unpacklo_pd(WP[P], WP[P]));
-				Accumulate(Base[Offset[2 * P + 1]].V, _mm_unpackhi_pd(WP[P], WP[P]));
+				A = _mm_add_pd(A, _mm_mul_pd(_mm_load_pd(Nodes[2 * P]->V), _mm_unpacklo_pd(WP[P], WP[P])));
+				A = _mm_add_pd(A, _mm_mul_pd(_mm_load_pd(Nodes[2 * P + 1]->V), _mm_unpackhi_pd(WP[P], WP[P])));
 			}
-			_mm_store_pd(Acc + 0, A0);
-			_mm_store_pd(Acc + 2, A1);
-			_mm_store_pd(Acc + 4, A2);
-			_mm_store_pd(Acc + 6, A3);
+			_mm_store_pd(Acc, A);
 #elif AV_PG_SIMD_NEON
-			const double WX[2] = {1.0 - TX, TX}, WY[2] = {1.0 - TY, TY}, WZ[2] = {1.0 - TZ, TZ}; // W = (wx * wy) * wz
-			float64x2_t A0 = vdupq_n_f64(0.0), A1 = A0, A2 = A0, A3 = A0;
+			const double WX[2] = {1.0 - TX, TX}, WY[2] = {1.0 - TY, TY}, WZ[2] = {1.0 - TZ, TZ};
+			float64x2_t A = vdupq_n_f64(0.0);
 			for (int32_t K = 0; K < 8; ++K)
 			{
 				const double W = WX[K & 1] * WY[(K >> 1) & 1] * WZ[K >> 2];
-				const float64x2_t WW = vdupq_n_f64(W);
-				const double* V = Base[Offset[K]].V;
 				// vmulq + vaddq (never vfmaq / vmlaq): two roundings, like the scalar code.
-				A0 = vaddq_f64(A0, vmulq_f64(vld1q_f64(V + 0), WW));
-				A1 = vaddq_f64(A1, vmulq_f64(vld1q_f64(V + 2), WW));
-				A2 = vaddq_f64(A2, vmulq_f64(vld1q_f64(V + 4), WW));
-				A3 = vaddq_f64(A3, vmulq_f64(vld1q_f64(V + 6), WW));
+				A = vaddq_f64(A, vmulq_f64(vld1q_f64(Nodes[K]->V), vdupq_n_f64(W)));
 			}
-			vst1q_f64(Acc + 0, A0);
-			vst1q_f64(Acc + 2, A1);
-			vst1q_f64(Acc + 4, A2);
-			vst1q_f64(Acc + 6, A3);
+			vst1q_f64(Acc, A);
 #else
-			const double WX[2] = {1.0 - TX, TX}, WY[2] = {1.0 - TY, TY}, WZ[2] = {1.0 - TZ, TZ}; // W = (wx * wy) * wz
-			for (double& A : Acc) A = 0.0;
+			const double WX[2] = {1.0 - TX, TX}, WY[2] = {1.0 - TY, TY}, WZ[2] = {1.0 - TZ, TZ};
+			Acc[0] = 0.0;
+			Acc[1] = 0.0;
 			for (int32_t K = 0; K < 8; ++K)
 			{
 				const double W = WX[K & 1] * WY[(K >> 1) & 1] * WZ[K >> 2];
-				for (int32_t F = 0; F < 8; ++F) Acc[F] += Base[Offset[K]].V[F] * W;
+				Acc[0] += Nodes[K]->V[0] * W;
+				Acc[1] += Nodes[K]->V[1] * W;
 			}
 #endif
-			CaveNode Out;
-			Out.A = Acc[0];
-			Out.B = Acc[1];
-			Out.GA = DVec3{Acc[2], Acc[3], Acc[4]};
-			Out.GB = DVec3{Acc[5], Acc[6], Acc[7]};
-			return Out;
+			return CavePacked{{Acc[0], Acc[1]}};
 		}
 
 		/** Point the dense cave block at the bounding box of a column call (no-op when caves cannot appear). */
@@ -1141,15 +1128,23 @@ namespace AV::PlanetGen
 				I0[A] = static_cast<int64_t>(L);
 				I1[A] = static_cast<int64_t>(H) + 1;
 			}
-			Ctx.CaveBlock.Begin(Lod, I0[0], I0[1], I0[2], I1[0], I1[1], I1[2]);
+			if (Ctx.CaveBlock.Begin(Lod, I0[0], I0[1], I0[2], I1[0], I1[1], I1[2]))
+			{
+				int Exp = 0;
+				Ctx.CaveBlock.ExactInvSpacing = std::frexp(Sp, &Exp) == 0.5 ? 1.0 / Sp : 0.0;
+			}
 		}
 
 		/** Tunnel fields, trilinear over a global frame-local lattice (CaveSpacing). */
-		CaveNode CaveAt(const DVec3& P, int32_t Lod, SampleContext* Ctx) const
+		CavePacked CaveAt(const DVec3& P, int32_t Lod, SampleContext* Ctx) const
 		{
 			const double Sp = CaveSpacing(Lod);
 			const double MinWave = 2.0 * VoxelSize(Lod);
-			const double GX = P.X / Sp, GY = P.Y / Sp, GZ = P.Z / Sp;
+			// Spacing is usually a power of two (4 voxels), and then x / Sp == x * (1 / Sp) exactly.
+			const double InvSp = (Ctx && Ctx->CaveBlock.bActive && Ctx->CaveBlock.Lod == Lod) ? Ctx->CaveBlock.ExactInvSpacing : 0.0;
+			const double GX = InvSp > 0.0 ? P.X * InvSp : P.X / Sp;
+			const double GY = InvSp > 0.0 ? P.Y * InvSp : P.Y / Sp;
+			const double GZ = InvSp > 0.0 ? P.Z * InvSp : P.Z / Sp;
 			const double FX = FastFloor(GX), FY = FastFloor(GY), FZ = FastFloor(GZ);
 			const double TX = GX - FX, TY = GY - FY, TZ = GZ - FZ;
 			const int64_t IX = static_cast<int64_t>(FX), IY = static_cast<int64_t>(FY), IZ = static_cast<int64_t>(FZ);
@@ -1161,27 +1156,35 @@ namespace AV::PlanetGen
 				const int64_t Base = Gd.CellIndex(IX, IY, IZ);
 				if (Base >= 0)
 				{
-					if (Gd.CellStamps[static_cast<size_t>(Base)] != Gd.Epoch)
+					if (Base != Gd.LastBase)
 					{
+						if (Gd.CellStamps[static_cast<size_t>(Base)] != Gd.Epoch)
+						{
+							for (int32_t K = 0; K < 8; ++K)
+							{
+								const size_t Idx = static_cast<size_t>(Base + Gd.CornerOffset[K]);
+								if (Gd.Stamps[Idx] != Gd.Epoch)
+								{
+									Gd.Nodes[Idx] = PackCave(EvalCaveNode(IX + (K & 1), IY + ((K >> 1) & 1), IZ + (K >> 2), Sp, MinWave));
+									Gd.Stamps[Idx] = Gd.Epoch;
+								}
+							}
+							Gd.CellStamps[static_cast<size_t>(Base)] = Gd.Epoch;
+						}
 						for (int32_t K = 0; K < 8; ++K)
 						{
-							const size_t Idx = static_cast<size_t>(Base + Gd.CornerOffset[K]);
-							if (Gd.Stamps[Idx] != Gd.Epoch)
-							{
-								Gd.Nodes[Idx] = PackCave(EvalCaveNode(IX + (K & 1), IY + ((K >> 1) & 1), IZ + (K >> 2), Sp, MinWave));
-								Gd.Stamps[Idx] = Gd.Epoch;
-							}
+							Gd.LastCorners[K] = &Gd.Nodes[static_cast<size_t>(Base + Gd.CornerOffset[K])];
 						}
-						Gd.CellStamps[static_cast<size_t>(Base)] = Gd.Epoch;
+						Gd.LastBase = Base;
 					}
-					return TrilinearPacked(Gd.Nodes.data() + Base, Gd.CornerOffset, TX, TY, TZ);
+					return TrilinearPacked(Gd.LastCorners, TX, TY, TZ);
 				}
 			}
 
 			constexpr int64_t Range = int64_t(1) << 20;
 			const bool bKeyable = IX > -Range && IX < Range - 1 && IY > -Range && IY < Range - 1 && IZ > -Range && IZ < Range - 1;
-			const CaveNode* Nodes[8];
-			CaveNode Local[8];
+			const CavePacked* Nodes[8];
+			CavePacked Local[8];
 			const uint64_t CellKey = bKeyable
 				? (static_cast<uint64_t>(IX + Range) << 42) | (static_cast<uint64_t>(IY + Range) << 21) | static_cast<uint64_t>(IZ + Range)
 				: ~0ull;
@@ -1196,7 +1199,7 @@ namespace AV::PlanetGen
 				{
 					const int64_t X = IX + (K & 1), Y = IY + ((K >> 1) & 1), Z = IZ + (K >> 2);
 					bool bFound = false;
-					CaveNode* Slot = nullptr;
+					CavePacked* Slot = nullptr;
 					if (Ctx && bKeyable)
 					{
 						const uint64_t Key = (static_cast<uint64_t>(X + Range) << 42) | (static_cast<uint64_t>(Y + Range) << 21) | static_cast<uint64_t>(Z + Range);
@@ -1209,7 +1212,7 @@ namespace AV::PlanetGen
 					}
 					if (!bFound)
 					{
-						*Slot = EvalCaveNode(X, Y, Z, Sp, MinWave);
+						*Slot = PackCave(EvalCaveNode(X, Y, Z, Sp, MinWave));
 					}
 					Nodes[K] = Slot;
 				}
@@ -1220,16 +1223,7 @@ namespace AV::PlanetGen
 				}
 			}
 
-			CaveNode Out;
-			for (int32_t K = 0; K < 8; ++K)
-			{
-				const double W = ((K & 1) ? TX : 1.0 - TX) * (((K >> 1) & 1) ? TY : 1.0 - TY) * ((K >> 2) ? TZ : 1.0 - TZ);
-				Out.A += Nodes[K]->A * W;
-				Out.B += Nodes[K]->B * W;
-				Out.GA += Nodes[K]->GA * W;
-				Out.GB += Nodes[K]->GB * W;
-			}
-			return Out;
+			return TrilinearPacked(Nodes, TX, TY, TZ);
 		}
 
 		// --- Lakes (private) ------------------------------------------------------------------
@@ -1685,12 +1679,8 @@ namespace AV::PlanetGen
 							* (1.0 - SmoothStep(Cv.MaxDepth - 60.0, Cv.MaxDepth, Depth));
 					if (Fade > 0.0)
 					{
-						const CaveNode Cn = CaveAt(P, Lod, Ctx);
-						const double Tube = std::sqrt(Cn.A * Cn.A + Cn.B * Cn.B);
-						const DVec3 GTube = Tube > 1e-12 ? (Cn.GA * Cn.A + Cn.GB * Cn.B) / Tube : Cn.GA;
-						const double GLen = GTube.Length();
-						const double MetresPerUnit = 1.0 / (GLen > 1e-6 ? GLen : 1e-6);
-						const double CaveD = (Tube - Cv.Radius * Fade) * MetresPerUnit; // < 0 inside the tunnel
+						const CavePacked Cn = CaveAt(P, Lod, Ctx); // {tube, metres per unit}
+						const double CaveD = (Cn.V[0] - Cv.Radius * Fade) * Cn.V[1]; // < 0 inside the tunnel
 						const double Carved = SmoothMax(D, -CaveD, 1.0);
 						if (-CaveD > D)
 						{
