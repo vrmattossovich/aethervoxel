@@ -1,8 +1,9 @@
 // Copyright AetherVoxel. All rights reserved.
 //
-// Tests for AVRender's pure layer (water surfaces). Built by CI without Unreal.
+// Tests for AVRender's pure layer (water surfaces, weather model). Built by CI without Unreal.
 
 #include "Pure/AVWaterMesh.h"
+#include "Pure/AVWeatherModel.h"
 
 #include <cmath>
 #include <cstdio>
@@ -144,6 +145,281 @@ namespace
 		P.Segments = 24;
 		CapIsOnSphereAndWoundOutward(P, "south pole cap");
 	}
+
+	// --- Weather ---------------------------------------------------------------------------------
+
+	namespace W = AV::Render::Weather;
+
+	DVec3 RandomDir(uint64_t& S)
+	{
+		for (;;)
+		{
+			S = AV::Mix64(S);
+			const double X = AV::HashToUnit(S) * 2.0 - 1.0;
+			S = AV::Mix64(S);
+			const double Y = AV::HashToUnit(S) * 2.0 - 1.0;
+			S = AV::Mix64(S);
+			const double Z = AV::HashToUnit(S) * 2.0 - 1.0;
+			const DVec3 D{X, Y, Z};
+			const double L = D.Length();
+			if (L > 0.1 && L < 1.0)
+			{
+				return D / L;
+			}
+		}
+	}
+
+	void AtlasMapping()
+	{
+		W::Atlas A;
+		A.FaceSize = 32;
+		Check(A.Width() == 102 && A.Height() == 68, "atlas: size with gutters");
+		// Every interior texel's direction maps back to the centre of the same texel.
+		double Worst = 0.0;
+		for (int Y = 0; Y < A.Height(); ++Y)
+		{
+			for (int X = 0; X < A.Width(); ++X)
+			{
+				const int LX = X % A.Stride(), LY = Y % A.Stride();
+				if (LX == 0 || LY == 0 || LX == A.Stride() - 1 || LY == A.Stride() - 1)
+				{
+					continue;
+				}
+				double TX = 0.0, TY = 0.0;
+				A.DirectionToTexel(A.TexelDirection(X, Y), TX, TY);
+				Worst = std::fmax(Worst, std::fmax(std::fabs(TX - (X + 0.5)), std::fabs(TY - (Y + 0.5))));
+			}
+		}
+		Check(Worst < 1e-9, "atlas: texel -> direction -> texel round trip (worst " + std::to_string(Worst) + ")");
+
+		// Gutter texels point just past the face edge: their direction lands on the neighbouring face
+		// within one texel of its border, so bilinear filtering across faces is continuous.
+		bool bGutterOk = true;
+		for (int Y = 0; Y < A.Height() && bGutterOk; ++Y)
+		{
+			for (int X = 0; X < A.Width(); ++X)
+			{
+				const int LX = X % A.Stride(), LY = Y % A.Stride();
+				const bool bGutter = LX == 0 || LY == 0 || LX == A.Stride() - 1 || LY == A.Stride() - 1;
+				const bool bCorner = (LX == 0 || LX == A.Stride() - 1) && (LY == 0 || LY == A.Stride() - 1);
+				if (!bGutter || bCorner)
+				{
+					continue;
+				}
+				int OwnFace = 0, F = 0;
+				const DVec3 D = A.TexelDirection(X, Y, &OwnFace);
+				double Wc = 0.0, Vc = 0.0;
+				W::DirectionToFace(D, F, Wc, Vc);
+				const double Edge = 1.0 - 2.0 / A.FaceSize;
+				if (F == OwnFace || (std::fabs(Wc) < Edge && std::fabs(Vc) < Edge))
+				{
+					bGutterOk = false;
+					break;
+				}
+			}
+		}
+		Check(bGutterOk, "atlas: gutters continue onto the neighbouring faces");
+
+		// Equal-angle warp keeps texel areas within 1.5x across a face.
+		const DVec3 C0 = W::FaceToDirection(0, 0.0, 0.0), C1 = W::FaceToDirection(0, 2.0 / 32, 0.0);
+		const DVec3 E0 = W::FaceToDirection(0, 1.0 - 2.0 / 32, 0.0), E1 = W::FaceToDirection(0, 1.0, 0.0);
+		const double Ratio = std::acos(AV::Dot(C0, C1)) / std::acos(AV::Dot(E0, E1));
+		Check(Ratio > 0.67 && Ratio < 1.5, "atlas: equal-angle texel size ratio " + std::to_string(Ratio));
+	}
+
+	W::WorldParams TemperateParams()
+	{
+		W::WorldParams P;
+		P.Seed = 0xAE7E4;
+		P.Radius = 500000.0;
+		P.Coverage = 0.55;
+		P.Precipitation = 1.0;
+		P.Storminess = 0.45;
+		P.WindSpeed = 14.0;
+		return P;
+	}
+
+	W::Climate ClimateOf(const DVec3& D)
+	{
+		W::Climate C;
+		const double Lat = W::Latitude(D);
+		C.TemperatureC = 30.0 * std::cos(Lat) * std::cos(Lat) - 12.0;
+		C.Moisture = 0.35 + 0.3 * std::sin(D.X * 3.0 + D.Y * 2.0);
+		C.bWater = std::sin(D.X * 5.0 + D.Z * 4.0) > 0.4;
+		return C;
+	}
+
+	void WeatherDeterminismAndRange()
+	{
+		const W::WorldParams P = TemperateParams();
+		uint64_t S = 7;
+		bool bSame = true, bRange = true;
+		double CoverSum = 0.0, RainArea = 0.0, StormArea = 0.0;
+		const int N = 4000;
+		for (int I = 0; I < N; ++I)
+		{
+			const DVec3 D = RandomDir(S);
+			const W::Climate C = ClimateOf(D);
+			const W::Cell A = W::Evaluate(P, D, C, 123456.0);
+			const W::Cell B = W::Evaluate(P, D, C, 123456.0);
+			bSame = bSame && A.Coverage == B.Coverage && A.Precipitation == B.Precipitation && A.WindEast == B.WindEast;
+			for (double V : {A.Coverage, A.Convection, A.Precipitation, A.Dust, A.Storm})
+			{
+				bRange = bRange && V >= 0.0 && V <= 1.0;
+			}
+			CoverSum += A.Coverage;
+			RainArea += A.Precipitation > 0.1 ? 1.0 : 0.0;
+			StormArea += A.Storm > 0.3 ? 1.0 : 0.0;
+		}
+		Check(bSame, "weather: deterministic");
+		Check(bRange, "weather: every channel in [0, 1]");
+		const double Mean = CoverSum / N;
+		Check(Mean > 0.35 && Mean < 0.8, "weather: mean cover near the archetype's (" + std::to_string(Mean) + ")");
+		Check(RainArea / N > 0.03 && RainArea / N < 0.5, "weather: it rains somewhere, not everywhere (" + std::to_string(RainArea / N) + ")");
+		Check(StormArea / N > 0.002 && StormArea / N < 0.2, "weather: storms are rare cells (" + std::to_string(StormArea / N) + ")");
+
+		W::WorldParams Seeded = P;
+		Seeded.Seed ^= 1;
+		const DVec3 D{0.3, 0.5, 0.81};
+		Check(W::Evaluate(Seeded, D.Normalized(), ClimateOf(D.Normalized()), 1000.0).Coverage !=
+			W::Evaluate(P, D.Normalized(), ClimateOf(D.Normalized()), 1000.0).Coverage, "weather: seed matters");
+	}
+
+	void WeatherIsContinuousInTime()
+	{
+		const W::WorldParams P = TemperateParams();
+		uint64_t S = 99;
+		double Worst = 0.0;
+		// One-minute steps, straddling an epoch boundary at 6 h.
+		for (int I = 0; I < 400; ++I)
+		{
+			const DVec3 D = RandomDir(S);
+			const W::Climate C = ClimateOf(D);
+			for (double T : {6.0 * 3600.0 - 60.0, 6.0 * 3600.0, 9.0 * 3600.0, 100.0 * 86400.0})
+			{
+				const double A = W::Evaluate(P, D, C, T).Coverage;
+				const double B = W::Evaluate(P, D, C, T + 60.0).Coverage;
+				Worst = std::fmax(Worst, std::fabs(A - B));
+			}
+		}
+		Check(Worst < 0.08, "weather: cover changes slowly minute to minute (worst " + std::to_string(Worst) + ")");
+
+		// The field after a day differs from now (weather moves).
+		S = 5;
+		double Diff = 0.0;
+		for (int I = 0; I < 400; ++I)
+		{
+			const DVec3 D = RandomDir(S);
+			const W::Climate C = ClimateOf(D);
+			Diff += std::fabs(W::Evaluate(P, D, C, 0.0).Coverage - W::Evaluate(P, D, C, 86400.0).Coverage);
+		}
+		Check(Diff / 400.0 > 0.05, "weather: the field evolves over a day");
+	}
+
+	void WeatherWorldPersonality()
+	{
+		W::WorldParams Dry = TemperateParams();
+		Dry.Precipitation = 0.0;
+		Dry.DustStorms = 0.0;
+		W::WorldParams Airless = TemperateParams();
+		Airless.bHasAtmosphere = false;
+		W::WorldParams Dune = TemperateParams();
+		Dune.Coverage = 0.1;
+		Dune.Precipitation = 0.05;
+		Dune.DustStorms = 0.7;
+		Dune.WindSpeed = 22.0;
+		uint64_t S = 3;
+		bool bNoRain = true, bNoDust = true, bAirless = true;
+		double DustArea = 0.0;
+		for (int I = 0; I < 3000; ++I)
+		{
+			const DVec3 D = RandomDir(S);
+			W::Climate C = ClimateOf(D);
+			const W::Cell A = W::Evaluate(Dry, D, C, 5000.0);
+			bNoRain = bNoRain && A.Precipitation == 0.0;
+			bNoDust = bNoDust && A.Dust == 0.0;
+			const W::Cell M = W::Evaluate(Airless, D, C, 5000.0);
+			bAirless = bAirless && M.Coverage == 0.0 && M.WindEast == 0.0;
+			C.Moisture = 0.08;
+			C.bWater = false;
+			C.TemperatureC = 30.0;
+			DustArea += W::Evaluate(Dune, D, C, 5000.0).Dust > 0.3 ? 1.0 : 0.0;
+		}
+		Check(bNoRain, "weather: Precipitation 0 never rains");
+		Check(bNoDust, "weather: DustStorms 0 never raises dust");
+		Check(bAirless, "weather: airless bodies have no weather");
+		Check(DustArea / 3000.0 > 0.02, "weather: a dusty desert world has dust storms (" + std::to_string(DustArea / 3000.0) + ")");
+
+		W::Climate Cold;
+		Cold.TemperatureC = -8.0;
+		Check(W::Evaluate(TemperateParams(), DVec3{0, 0, 1}, Cold, 0.0).bSnow, "weather: snow below freezing");
+	}
+
+	void WindBandsAndIntegrators()
+	{
+		Check(W::ZonalWind(0.0, 10.0) < 0.0, "wind: easterly trades at the equator");
+		Check(W::ZonalWind(45.0 * AV::Pi / 180.0, 10.0) > 0.0, "wind: westerlies at 45 deg");
+		Check(std::fabs(W::ZonalWind(AV::Pi / 2.0, 10.0)) < 1e-9, "wind: calm at the pole");
+		Check(std::isfinite(W::ZonalDriftRate(AV::Pi / 2.0, 10.0, 5e5)), "wind: drift finite at the pole");
+
+		double Wet = 0.0;
+		for (int I = 0; I < 600; ++I)
+		{
+			Wet = W::StepWetness(Wet, 1.0, 15.0, 1.0);
+		}
+		Check(Wet > 0.99, "wetness: ten minutes of heavy rain soaks the ground");
+		const double Soaked = Wet;
+		for (int I = 0; I < 600; ++I)
+		{
+			Wet = W::StepWetness(Wet, 0.0, 20.0, 1.0);
+		}
+		Check(Wet < Soaked && Wet > 0.0, "wetness: dries slowly after rain");
+		for (int I = 0; I < 3600; ++I)
+		{
+			Wet = W::StepWetness(Wet, 0.0, 30.0, 1.0);
+		}
+		Check(Wet == 0.0, "wetness: dry after an hour of heat");
+
+		double Snow = 0.0;
+		for (int I = 0; I < 900; ++I)
+		{
+			Snow = W::StepSnow(Snow, 1.0, -5.0, 1.0);
+		}
+		Check(Snow > 0.99, "snow: covers in fifteen minutes of heavy snow");
+		Check(W::StepSnow(Snow, 0.0, -5.0, 1000.0) == Snow, "snow: does not melt below freezing");
+		Check(W::StepSnow(Snow, 0.0, 10.0, 600.0) < Snow, "snow: melts above freezing");
+
+		Check(std::fabs(W::WrapPeriodic(-1.0, 51200.0) - 51199.0) < 1e-9, "wrap: negative offsets wrap up");
+		W::Cell Clear;
+		W::Cell Storm;
+		Storm.Precipitation = 1.0;
+		Check(W::Visibility(Clear) > 100000.0 && W::Visibility(Storm) < 10000.0, "visibility: clear vs heavy rain");
+		Check(W::LightningRate(0.2) == 0.0 && W::LightningRate(1.0) > 0.3, "lightning: only in real storms");
+	}
+
+	void AtlasFillSmoke()
+	{
+		W::Atlas A;
+		A.FaceSize = 16;
+		const W::WorldParams P = TemperateParams();
+		std::vector<uint8_t> Px(size_t(A.Width()) * size_t(A.Height()) * 4u, 0);
+		std::vector<W::Climate> Cl(size_t(A.Width()) * size_t(A.Height()));
+		for (int Y = 0; Y < A.Height(); ++Y)
+		{
+			for (int X = 0; X < A.Width(); ++X)
+			{
+				Cl[size_t(Y) * size_t(A.Width()) + size_t(X)] = ClimateOf(A.TexelDirection(X, Y));
+			}
+		}
+		W::FillAtlasRows(A, P, 3600.0, [&](int I) { return Cl[size_t(I)]; }, 0, A.Height(), Px.data());
+		int Min = 255, Max = 0;
+		for (size_t I = 0; I < Px.size(); I += 4)
+		{
+			Min = Px[I] < Min ? Px[I] : Min;
+			Max = Px[I] > Max ? Px[I] : Max;
+		}
+		Check(Max - Min > 100, "atlas fill: cover varies across the planet");
+	}
 } // namespace
 
 int main()
@@ -152,6 +428,12 @@ int main()
 		{"OceanCoversHorizon", OceanCoversHorizon},
 		{"LakeCap", LakeCap},
 		{"PolarCentre", PolarCentre},
+		{"AtlasMapping", AtlasMapping},
+		{"WeatherDeterminismAndRange", WeatherDeterminismAndRange},
+		{"WeatherIsContinuousInTime", WeatherIsContinuousInTime},
+		{"WeatherWorldPersonality", WeatherWorldPersonality},
+		{"WindBandsAndIntegrators", WindBandsAndIntegrators},
+		{"AtlasFillSmoke", AtlasFillSmoke},
 	};
 	for (const auto& T : Tests)
 	{
