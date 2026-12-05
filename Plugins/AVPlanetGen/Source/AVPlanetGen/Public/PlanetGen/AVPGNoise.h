@@ -409,17 +409,17 @@ namespace AV::PlanetGen
 				// Offset each octave so lattice points never line up across octaves.
 				const uint64_t OctSeed = SubSeed(LayerSeed, static_cast<uint64_t>(I) + 1);
 				const DVec3 Shift{static_cast<double>(I) * 17.31, static_cast<double>(I) * -9.77, static_cast<double>(I) * 4.13};
-				const DVec3 Pi = P * Freq + Shift;
+				const DVec3 OctP = P * Freq + Shift;
 				Fades[Count] = Fade;
 				Freqs[Count] = Freq;
 				if (Count & 1)
 				{
-					GradientNoise2(PendingSeed, PendingP, OctSeed, Pi, Raw[Count - 1], Raw[Count]);
+					GradientNoise2(PendingSeed, PendingP, OctSeed, OctP, Raw[Count - 1], Raw[Count]);
 				}
 				else
 				{
 					PendingSeed = OctSeed;
-					PendingP = Pi;
+					PendingP = OctP;
 				}
 				++Count;
 				Freq *= L.Lacunarity;

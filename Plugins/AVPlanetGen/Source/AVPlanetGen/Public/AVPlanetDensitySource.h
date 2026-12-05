@@ -14,6 +14,7 @@
 #include "UObject/Object.h"
 #include "Contracts/AVDensitySource.h"
 #include "Contracts/AVPlanetSurface.h"
+#include "Contracts/AVPlanetDescription.h"
 #include "PlanetGen/AVPGGenerator.h"
 #include "PlanetGen/AVPGScatter.h"
 #include "AVPlanetDensitySource.generated.h"
@@ -38,10 +39,11 @@ class UAVPlanetArchetype;
 /**
  * One planet as the rest of the game sees it: the voxel density (IAVDensitySource, hot path for
  * AVVoxel) and the descriptive surface (IAVPlanetSurface: water, vegetation, spawn) for AVRender
- * and gameplay. Both read the same immutable generator, so they always agree.
+ * and gameplay, and the body-wide facts (IAVPlanetDescription: air, wind, radio, hazards) for
+ * AVAudio, AVFlight, AVPlayer and AVUI. All read the same immutable generator, so they always agree.
  */
 UCLASS(BlueprintType)
-class AVPLANETGEN_API UAVPlanetDensitySource final : public UObject, public IAVDensitySource, public IAVPlanetSurface
+class AVPLANETGEN_API UAVPlanetDensitySource final : public UObject, public IAVDensitySource, public IAVPlanetSurface, public IAVPlanetDescription
 {
 	GENERATED_BODY()
 
@@ -74,11 +76,17 @@ public:
 	virtual void ScatterVegetation(const FVector3d (&Corners)[4], int32 Lod, TArray<FAVScatterInstance>& Out) const override;
 	virtual bool FindSpawnDirection(FVector3d& OutUnitDirection) const override;
 
+	// IAVPlanetDescription
+	virtual const FAVPlanetDescription& GetPlanetDescription() const override { return Description; }
+
 private:
+	void BuildDescription();
+
 	FName BodyId;
 	TSharedPtr<const AV::PlanetGen::PlanetGenerator> Generator;
 	TUniquePtr<AV::PlanetGen::VegetationCatalog> Catalog;
 	UPROPERTY() TArray<FAVVegetationType> VegetationTypes;
+	UPROPERTY() FAVPlanetDescription Description;
 	FVector3d SpawnDirection = FVector3d::UnitZ();
 	bool bHasSpawn = false;
 };

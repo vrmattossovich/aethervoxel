@@ -98,4 +98,35 @@ bool FAVPlanetGenDensitySourceTest::RunTest(const FString& Parameters)
 	return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAVPlanetGenDescriptionTest, "AetherVoxel.PlanetGen.Description",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::ProductFilter)
+
+bool FAVPlanetGenDescriptionTest::RunTest(const FString& Parameters)
+{
+	using namespace AV::PlanetGen;
+	auto Make = [](Presets::Id Id, FName Body)
+	{
+		PlanetDesc Desc;
+		Desc.Archetype = Presets::Make(Id);
+		Desc.Seed = 7;
+		UAVPlanetDensitySource* Source = NewObject<UAVPlanetDensitySource>();
+		Source->Initialize(Body, MakeShared<const PlanetGenerator>(Desc));
+		return Source;
+	};
+	const FAVPlanetDescription& Home = Make(Presets::Id::TemperateHome, TEXT("HomePlanet"))->GetPlanetDescription();
+	TestEqual(TEXT("Description: body id"), Home.BodyId, FName(TEXT("HomePlanet")));
+	TestTrue(TEXT("Description: home air is breathable"), Home.Atmosphere.bBreathable);
+	TestTrue(TEXT("Description: home speed of sound is Earth-like (320..360 m/s)"), Home.Atmosphere.SpeedOfSound > 320.0 && Home.Atmosphere.SpeedOfSound < 360.0);
+	TestTrue(TEXT("Description: home lists biomes, hazards and activities"), Home.Biomes.Num() > 3 && Home.Hazards.Num() > 0 && Home.Activities.Num() > 0);
+	const AV::BodyEnvironmentModel Env = AV::MakeEnvironmentModel(Home);
+	TestEqual(TEXT("Description: environment model radius"), Env.Radius, Home.MeanRadius);
+
+	const FAVPlanetDescription& Moon = Make(Presets::Id::AirlessMoon, TEXT("Moon"))->GetPlanetDescription();
+	TestTrue(TEXT("Description: airless moon carries no sound, no wind"), Moon.Atmosphere.SpeedOfSound == 0.0 && Moon.Wind.MeanSurfaceSpeed == 0.0 && !Moon.Atmosphere.bBreathable);
+
+	const FAVPlanetDescription& Giant = Make(Presets::Id::CloudGiant, TEXT("Giant"))->GetPlanetDescription();
+	TestFalse(TEXT("Description: gas giant has no solid surface"), Giant.bSolidSurface);
+	return true;
+}
+
 #endif // WITH_DEV_AUTOMATION_TESTS
