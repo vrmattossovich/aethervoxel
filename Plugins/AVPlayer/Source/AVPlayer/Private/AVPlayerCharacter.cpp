@@ -13,6 +13,8 @@
 #include "Debug/AVDebugSubsystem.h"
 #include "Events/AVCoreEvents.h"
 #include "Frames/AVFrameAnchorComponent.h"
+#include "Frames/AVFrameSubsystem.h"
+#include "Contracts/AVDensitySource.h"
 #include "Services/AVServiceRegistry.h"
 
 #include "Camera/CameraComponent.h"
@@ -103,6 +105,8 @@ void AAVPlayerCharacter::BeginPlay()
 	if (GravityMovement)
 	{
 		GravityMovement->RefreshGravity();
+		// Hold still until the terrain under us has collision (see UpdateAwaitGround).
+		GravityMovement->SetMovementMode(MOVE_None);
 	}
 	ResyncBodyFrame();
 
@@ -320,6 +324,10 @@ void AAVPlayerCharacter::Tick(float DeltaSeconds)
 	const UAVPlayerTuning& T = GetTuning();
 
 	UpdateBodyFrame(DeltaSeconds);
+	if (bAwaitingGround)
+	{
+		UpdateAwaitGround(DeltaSeconds);
+	}
 	if (bSeated)
 	{
 		UpdateSeatBlend(DeltaSeconds);
@@ -670,8 +678,99 @@ void AAVPlayerCharacter::SetAcousticOverride(bool bActive, EAVAcousticSpace Spac
 
 // --- Debug -----------------------------------------------------------------------------------
 
+bool AAVPlayerCharacter::TryPlaceOnTerrainSurface()
+{
+	const UAVFrameSubsystem* Frames = UAVFrameSubsystem::Get(this);
+	const UAVServiceRegistry* Registry = UAVServiceRegistry::Get(this);
+	if (!Frames || !Registry)
+	{
+		return false;
+	}
+	const IAVDensitySource* Density = Cast<IAVDensitySource>(Registry->GetRaw(UAVDensitySource::StaticClass(), Frames->GetActiveFrameId()));
+	if (!Density)
+	{
+		return false; // no terrain body (yet, or deep space)
+	}
+
+	const AV::DVec3 P = Frames->EngineToFrameLocal(GetActorLocation());
+	const double Len = P.Length();
+	const AV::DVec3 Dir = Len > 1.0 ? P / Len : AV::DVec3{0.0, 0.0, 1.0};
+	double MinR = 0.0, MaxR = 0.0;
+	Density->GetRadiusBounds(MinR, MaxR);
+	if (Len > MaxR + 1.0)
+	{
+		return true; // spawned above everything: just fall
+	}
+
+	// March down from the top of the terrain to the first solid sample (the outermost surface,
+	// so caves and overhangs never trap us), then bisect to ~1 cm.
+	constexpr double Step = 4.0;
+	auto IsSolid = [&](double R) { return Density->Sample(Dir.X * R, Dir.Y * R, Dir.Z * R, 0).Distance < 0.0f; };
+	double Air = MaxR + Step, Solid = Air;
+	for (double R = MaxR; R >= MinR - Step; R -= Step)
+	{
+		if (IsSolid(R))
+		{
+			Solid = R;
+			break;
+		}
+		Air = R;
+	}
+	if (Solid >= Air)
+	{
+		return true; // no solid found along this ray
+	}
+	for (int32 I = 0; I < 12; ++I)
+	{
+		const double Mid = 0.5 * (Air + Solid);
+		(IsSolid(Mid) ? Solid : Air) = Mid;
+	}
+
+	const double HalfHeightM = GetCapsuleComponent()->GetScaledCapsuleHalfHeight() * 0.01;
+	const double TargetR = Air + HalfHeightM + 0.5;
+	if (Len < TargetR)
+	{
+		SetActorLocation(Frames->FrameLocalToEngine(Dir * TargetR), false, nullptr, ETeleportType::TeleportPhysics);
+		UE_LOG(LogAVPlayer, Log, TEXT("Spawn lifted %.1f m onto the terrain surface (r = %.1f m)."), TargetR - Len, Air);
+	}
+	return true;
+}
+
+void AAVPlayerCharacter::UpdateAwaitGround(float DeltaSeconds)
+{
+	if (!bPlacedOnSurface)
+	{
+		bPlacedOnSurface = TryPlaceOnTerrainSurface();
+	}
+	AwaitGroundElapsed += DeltaSeconds;
+
+	// Release once collision exists under our feet, or after a timeout (no terrain, deep space).
+	const FVector Down = -AV::ToFVector(Basis.Up());
+	const FVector Start = GetActorLocation();
+	const FVector End = Start + Down * (GetCapsuleComponent()->GetScaledCapsuleHalfHeight() + 300.0);
+	FCollisionQueryParams Params(SCENE_QUERY_STAT(AVAwaitGround), false, this);
+	FHitResult Hit;
+	const bool bGround = bPlacedOnSurface && GetWorld()->LineTraceSingleByChannel(Hit, Start, End, ECC_Pawn, Params);
+	if (bGround || AwaitGroundElapsed > 20.0f)
+	{
+		bAwaitingGround = false;
+		if (GravityMovement && GravityMovement->MovementMode == MOVE_None && !bSeated)
+		{
+			GravityMovement->SetMovementMode(MOVE_Falling);
+		}
+		if (!bGround)
+		{
+			UE_LOG(LogAVPlayer, Warning, TEXT("No ground collision under the player after %.0f s; releasing anyway."), AwaitGroundElapsed);
+		}
+	}
+}
+
 void AAVPlayerCharacter::CollectOverlay(TArray<FString>& Lines) const
 {
+	if (bAwaitingGround)
+	{
+		Lines.Add(FString::Printf(TEXT("Player  waiting for terrain collision  %.1f s"), AwaitGroundElapsed));
+	}
 	if (!Controller || !Controller->IsLocalPlayerController())
 	{
 		return;

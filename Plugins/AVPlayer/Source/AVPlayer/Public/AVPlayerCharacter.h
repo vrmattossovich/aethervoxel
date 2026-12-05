@@ -218,6 +218,10 @@ private:
 	void UnregisterServices();
 	void CollectOverlay(TArray<FString>& Lines) const;
 
+	/** Spawn safety: lift onto the terrain surface, then hold still until ground collision exists. */
+	bool TryPlaceOnTerrainSurface();
+	void UpdateAwaitGround(float DeltaSeconds);
+
 	void OnMoveAction(const FInputActionValue& Value);
 	void OnLookAction(const FInputActionValue& Value);
 	void OnVerticalThrustAction(const FInputActionValue& Value);
@@ -259,6 +263,11 @@ private:
 	bool bAcousticOverride = false;
 	EAVAcousticSpace AcousticOverrideSpace = EAVAcousticSpace::Cockpit;
 	float AcousticOverrideSeal = 1.0f;
+
+	// Spawn: voxel terrain streams in after BeginPlay, so the player waits for ground collision.
+	bool bAwaitingGround = true;
+	bool bPlacedOnSurface = false;
+	float AwaitGroundElapsed = 0.0f;
 
 	// Plumbing
 	bool bServicesRegistered = false;
