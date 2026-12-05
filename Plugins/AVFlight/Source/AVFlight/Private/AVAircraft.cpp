@@ -41,7 +41,7 @@
 
 namespace
 {
-	constexpr float M = 100.0f; // metres -> UU
+	constexpr float UUPerMetre = 100.0f; // metres -> UU
 
 	const TCHAR* AssistName(AV::Flight::AssistMode Mode)
 	{
@@ -84,7 +84,7 @@ AAVAircraft::AAVAircraft(const FObjectInitializer& ObjectInitializer)
 	UStaticMesh* Sphere = SphereF.Object;
 
 	Hull = CreateDefaultSubobject<UBoxComponent>(TEXT("Hull"));
-	Hull->SetBoxExtent(FVector(2.9f * M, 0.65f * M, 0.7f * M));
+	Hull->SetBoxExtent(FVector(2.9f * UUPerMetre, 0.65f * UUPerMetre, 0.7f * UUPerMetre));
 	Hull->SetCollisionProfileName(UCollisionProfile::BlockAllDynamic_ProfileName);
 	Hull->SetMobility(EComponentMobility::Movable);
 	Hull->SetHiddenInGame(true);
@@ -145,12 +145,12 @@ AAVAircraft::AAVAircraft(const FObjectInitializer& ObjectInitializer)
 	// Cockpit: seat, head + camera, panel, gauges, controls.
 	Seat = CreateDefaultSubobject<USceneComponent>(TEXT("Seat"));
 	Seat->SetupAttachment(Hull);
-	Seat->SetRelativeLocation(FVector(0.3f * M, 0.0f, 0.25f * M));
+	Seat->SetRelativeLocation(FVector(0.3f * UUPerMetre, 0.0f, 0.25f * UUPerMetre));
 	PilotSeatMesh = MakePart(TEXT("PilotSeatMesh"), Cube, Hull, FVector(-0.05, 0, 0.15), FRotator(-12.0f, 0.0f, 0.0f), FVector(0.12, 0.5, 0.75), false);
 
 	Head = CreateDefaultSubobject<USceneComponent>(TEXT("Head"));
 	Head->SetupAttachment(Hull);
-	Head->SetRelativeLocation(FVector(0.45f * M, 0.0f, 0.82f * M));
+	Head->SetRelativeLocation(FVector(0.45f * UUPerMetre, 0.0f, 0.82f * UUPerMetre));
 	PilotCamera = CreateDefaultSubobject<UCameraComponent>(TEXT("PilotCamera"));
 	PilotCamera->SetupAttachment(Head);
 	PilotCamera->SetFieldOfView(85.0f);
@@ -158,8 +158,8 @@ AAVAircraft::AAVAircraft(const FObjectInitializer& ObjectInitializer)
 
 	ChaseArm = CreateDefaultSubobject<USpringArmComponent>(TEXT("ChaseArm"));
 	ChaseArm->SetupAttachment(Hull);
-	ChaseArm->TargetArmLength = 14.0f * M;
-	ChaseArm->SocketOffset = FVector(0.0f, 0.0f, 3.0f * M);
+	ChaseArm->TargetArmLength = 14.0f * UUPerMetre;
+	ChaseArm->SocketOffset = FVector(0.0f, 0.0f, 3.0f * UUPerMetre);
 	ChaseArm->bDoCollisionTest = false;
 	ChaseArm->bEnableCameraLag = true;
 	ChaseArm->CameraLagSpeed = 8.0f;
@@ -188,10 +188,10 @@ AAVAircraft::AAVAircraft(const FObjectInitializer& ObjectInitializer)
 
 	LandingLight = CreateDefaultSubobject<USpotLightComponent>(TEXT("LandingLight"));
 	LandingLight->SetupAttachment(Hull);
-	LandingLight->SetRelativeLocation(FVector(2.3f * M, 0.0f, -0.35f * M));
+	LandingLight->SetRelativeLocation(FVector(2.3f * UUPerMetre, 0.0f, -0.35f * UUPerMetre));
 	LandingLight->SetRelativeRotation(FRotator(-6.0f, 0.0f, 0.0f));
 	LandingLight->SetIntensity(60000.0f);
-	LandingLight->SetAttenuationRadius(400.0f * M);
+	LandingLight->SetAttenuationRadius(400.0f * UUPerMetre);
 	LandingLight->SetOuterConeAngle(20.0f);
 	LandingLight->SetInnerConeAngle(10.0f);
 	LandingLight->SetVisibility(false);
@@ -208,7 +208,7 @@ UStaticMeshComponent* AAVAircraft::MakePart(FName Name, UStaticMesh* Mesh, UScen
 		C->SetStaticMesh(Mesh);
 	}
 	// Basic shapes are 1 m cubes/cylinders/spheres, so the scale is the size in metres.
-	C->SetRelativeLocation(LocM * M);
+	C->SetRelativeLocation(LocM * UUPerMetre);
 	C->SetRelativeRotation(Rot);
 	C->SetRelativeScale3D(SizeM);
 	C->SetCanEverAffectNavigation(false);
@@ -227,7 +227,7 @@ USceneComponent* AAVAircraft::MakeHinge(FName Name, USceneComponent* Parent, con
 {
 	USceneComponent* H = CreateDefaultSubobject<USceneComponent>(Name);
 	H->SetupAttachment(Parent);
-	H->SetRelativeLocation(LocM * M);
+	H->SetRelativeLocation(LocM * UUPerMetre);
 	return H;
 }
 
@@ -237,7 +237,7 @@ UAVCockpitControlComponent* AAVAircraft::MakeControl(FName Name, EAVCockpitContr
 	C->SetupAttachment(Hull);
 	C->SetMobility(EComponentMobility::Movable);
 	C->SetStaticMesh(Mesh);
-	C->SetRelativeLocation(LocM * M);
+	C->SetRelativeLocation(LocM * UUPerMetre);
 	C->SetRelativeScale3D(FVector(0.03, 0.045, 0.045));
 	C->Control = Control;
 	CockpitControls.Add(C);
@@ -248,7 +248,7 @@ UTextRenderComponent* AAVAircraft::MakeText(FName Name, const FVector& LocM, flo
 {
 	UTextRenderComponent* T = CreateDefaultSubobject<UTextRenderComponent>(Name);
 	T->SetupAttachment(Hull);
-	T->SetRelativeLocation(LocM * M);
+	T->SetRelativeLocation(LocM * UUPerMetre);
 	T->SetRelativeRotation(FRotator(0.0f, 180.0f, 0.0f)); // readable from the seat (facing -X)
 	T->SetWorldSize(SizeCm);
 	T->SetHorizontalAlignment(EHTA_Left);
@@ -687,7 +687,7 @@ FTransform AAVAircraft::MakeExitTransform(const FVector& OffsetM) const
 	{
 		Fwd = FVector::VectorPlaneProject(Body.GetUnitAxis(EAxis::Z), Up).GetSafeNormal();
 	}
-	return FTransform(FRotationMatrix::MakeFromXZ(Fwd, Up).ToQuat(), Body.TransformPosition(OffsetM * M));
+	return FTransform(FRotationMatrix::MakeFromXZ(Fwd, Up).ToQuat(), Body.TransformPosition(OffsetM * UUPerMetre));
 }
 
 bool AAVAircraft::ExitAircraft(bool bEject)
@@ -705,7 +705,7 @@ bool AAVAircraft::ExitAircraft(bool bEject)
 	FVector Inherited = AV::ToUU(AV::Flight::PointVelocity(FlightMovement->GetState(), Offset));
 	if (bEject)
 	{
-		Inherited += GetActorUpVector() * (EjectSpeed * M);
+		Inherited += GetActorUpVector() * (EjectSpeed * UUPerMetre);
 	}
 	bCanopyWantsOpen = true;
 	if (bEject)
@@ -723,7 +723,7 @@ bool AAVAircraft::ExitAircraft(bool bEject)
 		Occupant = OccupantActor;
 		return false;
 	}
-	UE_LOG(LogAVFlight, Log, TEXT("%s: pilot %s at %.1f m/s"), *GetName(), bEject ? TEXT("ejected") : TEXT("stepped out"), Inherited.Size() / M);
+	UE_LOG(LogAVFlight, Log, TEXT("%s: pilot %s at %.1f m/s"), *GetName(), bEject ? TEXT("ejected") : TEXT("stepped out"), Inherited.Size() / UUPerMetre);
 	return true;
 }
 
@@ -781,7 +781,7 @@ void AAVAircraft::UpdateCockpitFocus()
 		return;
 	}
 	const FVector Start = PilotCamera->GetComponentLocation();
-	const FVector End = Start + PilotCamera->GetForwardVector() * (1.6f * M);
+	const FVector End = Start + PilotCamera->GetForwardVector() * (1.6f * UUPerMetre);
 	FCollisionQueryParams Params(SCENE_QUERY_STAT(AVCockpitFocus), false);
 	float Best = TNumericLimits<float>::Max();
 	for (UAVCockpitControlComponent* C : CockpitControls)
@@ -941,8 +941,8 @@ void AAVAircraft::UpdateVisuals(float DeltaSeconds)
 		const double Ext = St.GearExtension;
 		const double Travel = (CS.Length - CS.WheelRadius - St.Contacts[I].Compression) * Ext;
 		const AV::DVec3 Wheel = CS.Attach + CS.Dir * Travel;
-		const FVector WheelUU(Wheel.X * M, Wheel.Y * M, Wheel.Z * M);
-		const FVector AttachUU(CS.Attach.X * M, CS.Attach.Y * M, CS.Attach.Z * M);
+		const FVector WheelUU(Wheel.X * UUPerMetre, Wheel.Y * UUPerMetre, Wheel.Z * UUPerMetre);
+		const FVector AttachUU(CS.Attach.X * UUPerMetre, CS.Attach.Y * UUPerMetre, CS.Attach.Z * UUPerMetre);
 		GearWheels[Leg]->SetRelativeLocation(WheelUU);
 		GearWheels[Leg]->SetRelativeRotation(FRotator(0.0f, static_cast<float>(St.Contacts[I].SteerAngle * AV::Flight::RadToDeg), 90.0f));
 		GearStruts[Leg]->SetRelativeLocation((WheelUU + AttachUU) * 0.5f);
@@ -955,7 +955,7 @@ void AAVAircraft::UpdateVisuals(float DeltaSeconds)
 
 	// Attitude bar: the horizon as the pilot sees it, counter-rotated against bank, lowered by pitch.
 	const FRotator Att = CockpitState.HorizonAttitude;
-	HorizonBar->SetRelativeLocation(FVector(1.17f * M, 0.0f, 0.5f * M - FMath::Clamp(static_cast<float>(Att.Pitch) * 0.25f, -6.0f, 6.0f)));
+	HorizonBar->SetRelativeLocation(FVector(1.17f * UUPerMetre, 0.0f, 0.5f * UUPerMetre - FMath::Clamp(static_cast<float>(Att.Pitch) * 0.25f, -6.0f, 6.0f)));
 	HorizonBar->SetRelativeRotation(FRotator(0.0f, 0.0f, -static_cast<float>(Att.Roll)));
 }
 

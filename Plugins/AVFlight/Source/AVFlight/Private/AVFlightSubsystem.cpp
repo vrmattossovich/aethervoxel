@@ -151,7 +151,7 @@ bool UAVFlightSubsystem::FindSpot(const APawn& Pawn, FVector& OutLocation, FQuat
 			// Wings and tail need clear air: box the airframe at its resting pose.
 			const FVector Centre = Hit.ImpactPoint + Up * (RestingHeightUU + 60.0);
 			const FQuat Rot = FRotationMatrix::MakeFromXZ(Fwd, Up).ToQuat();
-			if (World->OverlapBlockingTestByObjectType(Centre + Up * 60.0, Rot, Objects, FCollisionShape::MakeBox(FVector(480.0, 560.0, 90.0)), Params))
+			if (World->OverlapAnyTestByObjectType(Centre + Up * 60.0, Rot, Objects, FCollisionShape::MakeBox(FVector(480.0, 560.0, 90.0)), Params))
 			{
 				continue;
 			}
