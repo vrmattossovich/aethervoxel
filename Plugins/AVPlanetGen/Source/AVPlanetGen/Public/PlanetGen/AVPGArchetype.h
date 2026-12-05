@@ -1,0 +1,350 @@
+// Copyright AetherVoxel. All rights reserved.
+//
+// AVPGArchetype.h — what makes each planet its own world, as plain data.
+//
+// A planet = archetype + seed + overrides. The archetype holds everything that is a design choice:
+// terrain recipe, climate model, biome palette (each biome with its own materials, relief and
+// vegetation set), strata, caves, landmark layers, gas-world variant, atmosphere, and the world's
+// gameplay "possibilities" (resources, hazards, activities, flight and radio conditions).
+// Generation code (AVPGGenerator.h) only interprets this data: it never names a biome, a
+// vegetation type or a material.
+//
+// This is the engine-independent mirror of UAVPlanetArchetype (the Data Asset designers edit).
+// The Data Asset converts to this struct once when a planet is built, so worker threads never
+// touch UObjects.
+
+#pragma once
+
+#include "AVPGNoise.h"
+
+#include <cstdint>
+#include <string>
+#include <vector>
+
+namespace AV::PlanetGen
+{
+	enum class WorldKind : uint8_t
+	{
+		/** Solid body: terrain heightfield + caves + landmarks, optional ocean. */
+		Rocky,
+		/** No surface: a crushing-pressure core far below, floating islands in the cloud deck. */
+		GasGiant,
+	};
+
+	struct Rgb8
+	{
+		uint8_t R = 0, G = 0, B = 0;
+	};
+
+	/** The large-scale shape of a rocky world. Heights are metres relative to the mean radius (= sea level). */
+	struct TerrainShape
+	{
+		/** Low-frequency domain warp applied to continents and mountains (bends coastlines and ranges). */
+		NoiseLayer Warp{NoiseKind::Fbm, 120000.0, 2, 2.0, 0.5, 0.0, 11};
+		double WarpAmplitude = 0.0; // m
+
+		/** Continentalness c in ~[-1, 1] (+ bias). c > 0 is land. */
+		NoiseLayer Continents{NoiseKind::Fbm, 180000.0, 5, 2.0, 0.5, 0.0, 21};
+		/** Shifts c: positive = more land. Tune per world for ocean coverage. */
+		double SeaLevelBias = 0.0;
+		double LandHeight = 800.0;  // m at c = 1
+		double OceanDepth = 2500.0; // m at c = -1
+		/** Whether c < 0 is flooded (sea level = mean radius). Dry worlds keep lowlands as basins. */
+		bool bHasOcean = true;
+
+		/** Ridged mountain ranges, masked to continental interiors by c. */
+		NoiseLayer Mountains{NoiseKind::Ridged, 40000.0, 6, 2.0, 0.5, 0.0, 31};
+		double MountainHeight = 0.0;
+		double MountainMaskStart = 0.05;
+		double MountainMaskEnd = 0.35;
+
+		/** Rolling relief everywhere. */
+		NoiseLayer Hills{NoiseKind::Fbm, 6000.0, 6, 2.0, 0.5, 0.0, 41};
+		double HillHeight = 0.0;
+
+		/** Fine relief down to metre scale (band-limited per LOD). */
+		NoiseLayer Detail{NoiseKind::Fbm, 400.0, 8, 2.0, 0.5, 0.0, 51};
+		double DetailHeight = 0.0;
+	};
+
+	/** Temperature and moisture fields that pick biomes. */
+	struct ClimateModel
+	{
+		double EquatorTempC = 28.0;
+		double PoleTempC = -25.0;
+		/** 0: temperature falls linearly with sin(latitude); 1: with sin^2 (wider warm belt). */
+		double LatitudeCurve = 0.6;
+		/** Degrees C per km of altitude above sea level. */
+		double LapseRatePerKm = 6.5;
+		NoiseLayer TemperatureNoise{NoiseKind::Fbm, 300000.0, 3, 2.0, 0.5, 0.0, 61};
+		double TemperatureNoiseC = 4.0;
+
+		/** Moisture in [0, 1]. */
+		double MoistureBase = 0.5;
+		NoiseLayer MoistureNoise{NoiseKind::Fbm, 150000.0, 4, 2.0, 0.5, 0.0, 71};
+		double MoistureNoiseAmount = 0.35;
+		/** Moisture removed deep inland (c * InlandScale saturates to 1). */
+		double ContinentalDrying = 0.2;
+		double InlandScale = 3.0;
+	};
+
+	enum class VegetationKind : uint8_t
+	{
+		Tree,
+		Shrub,
+		Grass,
+		Flower,
+		Fungus,
+		Cactus,
+		Rock,
+		Crystal,
+		Coral,
+		Kelp,
+	};
+
+	/** One scatterable thing in a biome. The renderer maps (biome, index) to a mesh. */
+	struct VegetationEntry
+	{
+		std::string Name;
+		VegetationKind Kind = VegetationKind::Tree;
+		/** Instances per 100 m^2 on ideal ground. */
+		double DensityPer100m2 = 1.0;
+		/** Rise over run; 1.0 = 45 degrees. */
+		double MaxSlope = 0.6;
+		double MinAltitude = -1.0e9;
+		double MaxAltitude = 1.0e9;
+		double MinScale = 0.8;
+		double MaxScale = 1.2;
+		bool bAlignToNormal = false;
+	};
+
+	struct BiomeDef
+	{
+		std::string Name;
+		Rgb8 PreviewColor;
+
+		/** Climate niche: score = ((T-Tc)/Tr)^2 + ((M-Mc)/Mr)^2 + altitude penalty; lowest wins. */
+		double TempCenterC = 15.0;
+		double TempRangeC = 10.0;
+		double MoistureCenter = 0.5;
+		double MoistureRange = 0.25;
+		/** Altitude band relative to sea level (soft edges, see BiomeAltitudeSoftness). */
+		double MinAltitude = -1.0e9;
+		double MaxAltitude = 1.0e9;
+
+		uint8_t SurfaceMaterial = 1;
+		uint8_t SubsurfaceMaterial = 3;
+		uint8_t CliffMaterial = 2;
+		double TopsoilDepth = 0.75; // m of SurfaceMaterial
+		double SoilDepth = 4.0;     // m down to the strata
+		/** Slopes above this (rise/run) show CliffMaterial. */
+		double CliffSlope = 1.0;
+
+		/** Biome-local relief (dunes, karst, hummocks), blended across biome borders. */
+		NoiseLayer Relief{NoiseKind::Billow, 120.0, 3, 2.0, 0.45, 0.0, 81};
+		double ReliefHeight = 0.0;
+
+		std::vector<VegetationEntry> Vegetation;
+	};
+
+	struct Stratum
+	{
+		uint8_t Material = 2;
+		double Thickness = 50.0; // m
+	};
+
+	/** Rock layers below the soil, warped so they fold and outcrop on cliffs. */
+	struct StrataDef
+	{
+		std::vector<Stratum> Layers;
+		uint8_t BedrockMaterial = 2;
+		NoiseLayer Warp{NoiseKind::Fbm, 900.0, 3, 2.0, 0.5, 0.0, 91};
+		double WarpAmplitude = 25.0; // m
+	};
+
+	/** "Spaghetti" tunnels: where two independent noise fields are both near zero, inside cave regions. */
+	struct CaveDef
+	{
+		bool bEnabled = false;
+		NoiseLayer Tunnels{NoiseKind::Fbm, 220.0, 3, 2.0, 0.45, 0.0, 101};
+		/** Tunnel radius in noise units (~0.05..0.12). */
+		double Radius = 0.08;
+		/** Depth band below the surface. Negative MinDepth lets tunnels break the surface as entrances. */
+		double MinDepth = 6.0;
+		double MaxDepth = 600.0;
+		/** Cave systems cluster where this mask exceeds RegionThreshold. */
+		NoiseLayer RegionMask{NoiseKind::Fbm, 6000.0, 2, 2.0, 0.5, 0.0, 111};
+		double RegionThreshold = 0.1;
+		/** Coarser LODs skip caves (a 4 m tunnel does not exist at 8 m voxels). */
+		int32_t MaxLod = 3;
+	};
+
+	enum class LandmarkKind : uint8_t
+	{
+		Crater, // bowl + raised rim (height stamp)
+		Mesa,   // flat-topped plateau with steep sides (height stamp)
+		Spire,  // free-standing rock pillar (3D SDF, can overhang)
+	};
+
+	/**
+	 * One layer of procedurally placed landmarks. At most one per CellSize^3 lattice cell, placed
+	 * so its influence never leaves the cell: a sample needs exactly one cell lookup per layer.
+	 */
+	struct LandmarkLayer
+	{
+		std::string Name;
+		LandmarkKind Kind = LandmarkKind::Crater;
+		double CellSize = 8000.0;    // m
+		double Probability = 0.5;    // per cell crossing the surface
+		double RadiusMin = 200.0;    // m
+		double RadiusMax = 1000.0;   // m (influence must stay <= CellSize / 4)
+		double HeightMin = 50.0;     // m (Mesa, Spire). Crater depth = radius * DepthRatio
+		double HeightMax = 150.0;
+		double DepthRatio = 0.2;     // Crater
+		double RimRatio = 0.25;      // Crater rim height as a fraction of depth
+		uint8_t Material = 0;        // 0 = use the biome's materials
+
+		double InfluenceRadius() const
+		{
+			switch (Kind)
+			{
+			case LandmarkKind::Crater: return RadiusMax * 1.6;
+			case LandmarkKind::Mesa: return RadiusMax * 1.15;
+			case LandmarkKind::Spire: return RadiusMax * 1.6 + HeightMax * 0.2;
+			}
+			return RadiusMax;
+		}
+	};
+
+	/** Surfaceless giant: islands float in the cloud deck above a crushing core. */
+	struct GasWorldDef
+	{
+		/** Solid core radius as a fraction of the cloud-deck radius. Reaching it is fatal by design. */
+		double CoreRadiusFraction = 0.35;
+		uint8_t CoreMaterial = 7;
+
+		double IslandCellSize = 9000.0;
+		double IslandProbability = 0.35;
+		double IslandRadiusMin = 400.0;
+		double IslandRadiusMax = 1600.0;
+		/** Altitude band above the cloud deck. */
+		double IslandAltitudeMin = 2000.0;
+		double IslandAltitudeMax = 12000.0;
+		/** Underside depth as a fraction of the radius (islands are flat on top, tapered below). */
+		double IslandDepthRatio = 0.8;
+		double IslandTopThickness = 0.15; // fraction of radius above the centre
+		NoiseLayer IslandNoise{NoiseKind::Fbm, 300.0, 4, 2.0, 0.5, 0.0, 121};
+		double IslandNoiseAmount = 60.0; // m
+		uint8_t IslandRockMaterial = 25;
+
+		/** Preview / AVRender: zonal cloud bands from equator to pole. */
+		std::vector<Rgb8> BandColors;
+	};
+
+	struct AtmosphereDef
+	{
+		double SeaLevelDensity = 1.225; // kg/m^3, 0 = airless
+		double ScaleHeight = 8500.0;    // m
+		double SeaLevelPressure = 101325.0;
+		double SeaLevelTemperatureK = 288.15;
+		bool bBreathable = true;
+		std::string Composition = "N2/O2";
+		double CloudCoverage = 0.5;
+		Rgb8 SkyTint{120, 170, 235};
+	};
+
+	struct ResourceDef
+	{
+		std::string Name;
+		/** Biome name it forms in ("" = any). */
+		std::string HostBiome;
+		double MinDepth = 0.0;
+		double MaxDepth = 50.0;
+		/** Relative richness 0..1 (the resource system turns this into deposits). */
+		double Abundance = 0.5;
+	};
+
+	/** What a world lets you do and what it does to you. Read by gameplay, flight, audio and UI. */
+	struct WorldPossibilities
+	{
+		std::vector<ResourceDef> Resources;
+		std::vector<std::string> Hazards;
+		std::vector<std::string> Activities;
+		double MeanWindSpeed = 5.0; // m/s at the surface
+		double Turbulence = 0.2;    // 0..1
+		double RadioReception = 1.0;    // 0..1 signal quality of broadcast channels
+		double RadioInterference = 0.0; // 0..1 static
+	};
+
+	struct PlanetArchetype
+	{
+		std::string Name;
+		std::string Description;
+		WorldKind Kind = WorldKind::Rocky;
+		double DefaultRadius = 500000.0; // m
+		double SurfaceGravity = 9.81;    // m/s^2
+
+		TerrainShape Terrain;
+		ClimateModel Climate;
+		std::vector<BiomeDef> Biomes;
+		/** Climate-space distance over which two biomes blend. */
+		double BiomeBlendWidth = 0.35;
+		/** Metres outside a biome's altitude band that cost one unit of score. */
+		double BiomeAltitudeSoftness = 60.0;
+		StrataDef Strata;
+		CaveDef Caves;
+		std::vector<LandmarkLayer> Landmarks;
+		GasWorldDef Gas;
+		AtmosphereDef Atmosphere;
+		WorldPossibilities World;
+
+		/** Human-readable problems that would break determinism bounds or the density contract. */
+		std::vector<std::string> Validate() const
+		{
+			std::vector<std::string> Errors;
+			if (DefaultRadius <= 0.0)
+			{
+				Errors.push_back("DefaultRadius must be > 0");
+			}
+			if (Kind == WorldKind::Rocky && Biomes.empty())
+			{
+				Errors.push_back("A rocky world needs at least one biome");
+			}
+			for (const LandmarkLayer& L : Landmarks)
+			{
+				if (L.InfluenceRadius() * 4.0 > L.CellSize)
+				{
+					Errors.push_back("Landmark layer '" + L.Name + "': influence radius exceeds CellSize / 4");
+				}
+				if (L.RadiusMin > L.RadiusMax || L.HeightMin > L.HeightMax)
+				{
+					Errors.push_back("Landmark layer '" + L.Name + "': min > max");
+				}
+			}
+			if (Kind == WorldKind::GasGiant)
+			{
+				const double Infl = (Gas.IslandRadiusMax + Gas.IslandNoiseAmount) * 1.2;
+				if (Infl * 2.0 > Gas.IslandCellSize * 0.5)
+				{
+					Errors.push_back("Gas world: islands too large for IslandCellSize");
+				}
+			}
+			for (const BiomeDef& B : Biomes)
+			{
+				if (B.TempRangeC <= 0.0 || B.MoistureRange <= 0.0)
+				{
+					Errors.push_back("Biome '" + B.Name + "': ranges must be > 0");
+				}
+			}
+			return Errors;
+		}
+	};
+
+	/** A concrete planet: archetype + seed + overrides. */
+	struct PlanetDesc
+	{
+		PlanetArchetype Archetype;
+		uint64_t Seed = 0;
+		double RadiusOverride = 0.0; // 0 = Archetype.DefaultRadius
+	};
+} // namespace AV::PlanetGen

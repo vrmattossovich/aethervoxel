@@ -1,0 +1,334 @@
+// Copyright AetherVoxel. All rights reserved.
+//
+// UAVPlanetArchetype — the Data Asset designers edit to make a world. One asset per kind of world;
+// a planet is archetype + seed + overrides (see UAVPlanetGenSettings).
+//
+// Every field mirrors AV::PlanetGen::PlanetArchetype (PlanetGen/AVPGArchetype.h) 1:1 so the
+// generator never touches UObjects on worker threads: ToPure() runs once when a planet is built.
+// "Load Preset" fills the asset from one of the built-in worlds as a starting point.
+
+#pragma once
+
+#include "CoreMinimal.h"
+#include "Engine/DataAsset.h"
+#include "PlanetGen/AVPGArchetype.h"
+#include "AVPlanetArchetype.generated.h"
+
+class UStaticMesh;
+
+UENUM(BlueprintType)
+enum class EAVPlanetPreset : uint8
+{
+	TemperateHome,
+	AirlessMoon,
+	DuneWorld,
+	CloudGiant,
+};
+
+UENUM(BlueprintType)
+enum class EAVWorldKind : uint8
+{
+	Rocky,
+	GasGiant,
+};
+
+UENUM(BlueprintType)
+enum class EAVNoiseKind : uint8
+{
+	Fbm,
+	Ridged,
+	Billow,
+};
+
+UENUM(BlueprintType)
+enum class EAVVegetationKind : uint8
+{
+	Tree, Shrub, Grass, Flower, Fungus, Cactus, Rock, Crystal, Coral, Kelp,
+};
+
+UENUM(BlueprintType)
+enum class EAVLandmarkKind : uint8
+{
+	Crater,
+	Mesa,
+	Spire,
+};
+
+USTRUCT(BlueprintType)
+struct AVPLANETGEN_API FAVNoiseLayer
+{
+	GENERATED_BODY()
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Noise") EAVNoiseKind Kind = EAVNoiseKind::Fbm;
+	/** Metres, first octave. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Noise", meta = (ClampMin = "0.01", Units = "m")) double Wavelength = 1000.0;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Noise", meta = (ClampMin = "1", ClampMax = "16")) int32 Octaves = 4;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Noise", meta = (ClampMin = "1.1")) double Lacunarity = 2.0;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Noise", meta = (ClampMin = "0", ClampMax = "1")) double Gain = 0.5;
+	/** Derivative damping: smooth slopes, detail in valleys. 0 = off. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Noise", meta = (ClampMin = "0")) double Erosion = 0.0;
+	/** Decorrelates layers that share parameters. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Noise") int32 Salt = 0;
+};
+
+USTRUCT(BlueprintType)
+struct AVPLANETGEN_API FAVTerrainShape
+{
+	GENERATED_BODY()
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Warp") FAVNoiseLayer Warp;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Warp", meta = (Units = "m")) double WarpAmplitude = 0.0;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Continents") FAVNoiseLayer Continents;
+	/** Positive = more land. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Continents", meta = (ClampMin = "-1", ClampMax = "1")) double SeaLevelBias = 0.0;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Continents", meta = (Units = "m")) double LandHeight = 800.0;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Continents", meta = (Units = "m")) double OceanDepth = 2500.0;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Continents") bool bHasOcean = true;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Mountains") FAVNoiseLayer Mountains;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Mountains", meta = (Units = "m")) double MountainHeight = 0.0;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Mountains") double MountainMaskStart = 0.05;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Mountains") double MountainMaskEnd = 0.35;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Hills") FAVNoiseLayer Hills;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Hills", meta = (Units = "m")) double HillHeight = 0.0;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Detail") FAVNoiseLayer Detail;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Detail", meta = (Units = "m")) double DetailHeight = 0.0;
+};
+
+USTRUCT(BlueprintType)
+struct AVPLANETGEN_API FAVClimateModel
+{
+	GENERATED_BODY()
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Temperature") double EquatorTempC = 28.0;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Temperature") double PoleTempC = -25.0;
+	/** 0: linear in sin(latitude); 1: sin^2 (wider warm belt). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Temperature", meta = (ClampMin = "0", ClampMax = "1")) double LatitudeCurve = 0.6;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Temperature") double LapseRatePerKm = 6.5;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Temperature") FAVNoiseLayer TemperatureNoise;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Temperature") double TemperatureNoiseC = 4.0;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Moisture", meta = (ClampMin = "0", ClampMax = "1")) double MoistureBase = 0.5;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Moisture") FAVNoiseLayer MoistureNoise;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Moisture") double MoistureNoiseAmount = 0.35;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Moisture") double ContinentalDrying = 0.2;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Moisture") double InlandScale = 3.0;
+};
+
+USTRUCT(BlueprintType)
+struct AVPLANETGEN_API FAVVegetationEntry
+{
+	GENERATED_BODY()
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Vegetation") FName Name;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Vegetation") EAVVegetationKind Kind = EAVVegetationKind::Tree;
+	/** Rendered by AVRender's foliage spawner. Not read by generation. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Vegetation") TSoftObjectPtr<UStaticMesh> Mesh;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Vegetation", meta = (ClampMin = "0")) double DensityPer100m2 = 1.0;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Vegetation", meta = (ClampMin = "0", ClampMax = "89", Units = "deg")) double MaxSlopeDegrees = 31.0;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Vegetation", meta = (Units = "m")) double MinAltitude = -1.0e9;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Vegetation", meta = (Units = "m")) double MaxAltitude = 1.0e9;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Vegetation") double MinScale = 0.8;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Vegetation") double MaxScale = 1.2;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Vegetation") bool bAlignToNormal = false;
+};
+
+USTRUCT(BlueprintType)
+struct AVPLANETGEN_API FAVBiomeDef
+{
+	GENERATED_BODY()
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Biome") FName Name;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Biome") FColor PreviewColor = FColor(120, 160, 90);
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Niche") double TempCenterC = 15.0;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Niche", meta = (ClampMin = "0.01")) double TempRangeC = 10.0;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Niche") double MoistureCenter = 0.5;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Niche", meta = (ClampMin = "0.01")) double MoistureRange = 0.25;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Niche", meta = (Units = "m")) double MinAltitude = -1.0e9;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Niche", meta = (Units = "m")) double MaxAltitude = 1.0e9;
+
+	/** Terrain material ids (see PlanetGen/AVPGMaterials.h). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Materials") uint8 SurfaceMaterial = 1;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Materials") uint8 SubsurfaceMaterial = 3;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Materials") uint8 CliffMaterial = 2;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Materials", meta = (Units = "m")) double TopsoilDepth = 0.75;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Materials", meta = (Units = "m")) double SoilDepth = 4.0;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Materials", meta = (ClampMin = "0", ClampMax = "89", Units = "deg")) double CliffSlopeDegrees = 45.0;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Relief") FAVNoiseLayer Relief;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Relief", meta = (Units = "m")) double ReliefHeight = 0.0;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Vegetation") TArray<FAVVegetationEntry> Vegetation;
+};
+
+USTRUCT(BlueprintType)
+struct AVPLANETGEN_API FAVStratum
+{
+	GENERATED_BODY()
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Strata") uint8 Material = 2;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Strata", meta = (Units = "m")) double Thickness = 50.0;
+};
+
+USTRUCT(BlueprintType)
+struct AVPLANETGEN_API FAVStrataDef
+{
+	GENERATED_BODY()
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Strata") TArray<FAVStratum> Layers;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Strata") uint8 BedrockMaterial = 2;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Strata") FAVNoiseLayer Warp;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Strata", meta = (Units = "m")) double WarpAmplitude = 25.0;
+};
+
+USTRUCT(BlueprintType)
+struct AVPLANETGEN_API FAVCaveDef
+{
+	GENERATED_BODY()
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Caves") bool bEnabled = false;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Caves") FAVNoiseLayer Tunnels;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Caves", meta = (ClampMin = "0")) double Radius = 0.08;
+	/** Negative lets tunnels break the surface as entrances. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Caves", meta = (Units = "m")) double MinDepth = 6.0;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Caves", meta = (Units = "m")) double MaxDepth = 600.0;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Caves") FAVNoiseLayer RegionMask;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Caves") double RegionThreshold = 0.1;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Caves", meta = (ClampMin = "0")) int32 MaxLod = 3;
+};
+
+USTRUCT(BlueprintType)
+struct AVPLANETGEN_API FAVLandmarkLayer
+{
+	GENERATED_BODY()
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Landmark") FName Name;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Landmark") EAVLandmarkKind Kind = EAVLandmarkKind::Crater;
+	/** Influence radius must stay <= CellSize / 4 (validated). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Landmark", meta = (Units = "m")) double CellSize = 8000.0;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Landmark", meta = (ClampMin = "0", ClampMax = "1")) double Probability = 0.5;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Landmark", meta = (Units = "m")) double RadiusMin = 200.0;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Landmark", meta = (Units = "m")) double RadiusMax = 1000.0;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Landmark", meta = (Units = "m")) double HeightMin = 50.0;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Landmark", meta = (Units = "m")) double HeightMax = 150.0;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Landmark") double DepthRatio = 0.2;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Landmark") double RimRatio = 0.25;
+	/** 0 = use the biome's materials. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Landmark") uint8 Material = 0;
+};
+
+USTRUCT(BlueprintType)
+struct AVPLANETGEN_API FAVGasWorldDef
+{
+	GENERATED_BODY()
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Core", meta = (ClampMin = "0.01", ClampMax = "0.95")) double CoreRadiusFraction = 0.35;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Core") uint8 CoreMaterial = 7;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Islands", meta = (Units = "m")) double IslandCellSize = 9000.0;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Islands", meta = (ClampMin = "0", ClampMax = "1")) double IslandProbability = 0.35;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Islands", meta = (Units = "m")) double IslandRadiusMin = 400.0;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Islands", meta = (Units = "m")) double IslandRadiusMax = 1600.0;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Islands", meta = (Units = "m")) double IslandAltitudeMin = 2000.0;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Islands", meta = (Units = "m")) double IslandAltitudeMax = 12000.0;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Islands") double IslandDepthRatio = 0.8;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Islands") double IslandTopThickness = 0.15;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Islands") FAVNoiseLayer IslandNoise;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Islands", meta = (Units = "m")) double IslandNoiseAmount = 60.0;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Islands") uint8 IslandRockMaterial = 25;
+	/** Zonal cloud bands, equator to pole (preview and AVRender). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Clouds") TArray<FColor> BandColors;
+};
+
+USTRUCT(BlueprintType)
+struct AVPLANETGEN_API FAVAtmosphereDef
+{
+	GENERATED_BODY()
+
+	/** kg/m^3; 0 = airless. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Atmosphere") double SeaLevelDensity = 1.225;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Atmosphere", meta = (Units = "m")) double ScaleHeight = 8500.0;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Atmosphere") double SeaLevelPressure = 101325.0;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Atmosphere") double SeaLevelTemperatureK = 288.15;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Atmosphere") bool bBreathable = true;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Atmosphere") FString Composition = TEXT("N2/O2");
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Atmosphere", meta = (ClampMin = "0", ClampMax = "1")) double CloudCoverage = 0.5;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Atmosphere") FColor SkyTint = FColor(120, 170, 235);
+};
+
+USTRUCT(BlueprintType)
+struct AVPLANETGEN_API FAVResourceDef
+{
+	GENERATED_BODY()
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Resource") FName Name;
+	/** Biome name; None = any. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Resource") FName HostBiome;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Resource", meta = (Units = "m")) double MinDepth = 0.0;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Resource", meta = (Units = "m")) double MaxDepth = 50.0;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Resource", meta = (ClampMin = "0", ClampMax = "1")) double Abundance = 0.5;
+};
+
+/** What a world lets you do and what it does to you. Read by gameplay, flight, audio and UI. */
+USTRUCT(BlueprintType)
+struct AVPLANETGEN_API FAVWorldPossibilities
+{
+	GENERATED_BODY()
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Possibilities") TArray<FAVResourceDef> Resources;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Possibilities") TArray<FName> Hazards;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Possibilities") TArray<FName> Activities;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Flight") double MeanWindSpeed = 5.0;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Flight", meta = (ClampMin = "0", ClampMax = "1")) double Turbulence = 0.2;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Radio", meta = (ClampMin = "0", ClampMax = "1")) double RadioReception = 1.0;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Radio", meta = (ClampMin = "0", ClampMax = "1")) double RadioInterference = 0.0;
+};
+
+UCLASS(BlueprintType)
+class AVPLANETGEN_API UAVPlanetArchetype : public UPrimaryDataAsset
+{
+	GENERATED_BODY()
+
+public:
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "World") FText DisplayName;
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "World", meta = (MultiLine = true)) FText Description;
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "World") EAVWorldKind Kind = EAVWorldKind::Rocky;
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "World", meta = (Units = "m", ClampMin = "1000")) double DefaultRadius = 500000.0;
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "World") double SurfaceGravity = 9.81;
+
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Terrain", meta = (EditCondition = "Kind == EAVWorldKind::Rocky")) FAVTerrainShape Terrain;
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Climate") FAVClimateModel Climate;
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Biomes") TArray<FAVBiomeDef> Biomes;
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Biomes") double BiomeBlendWidth = 0.35;
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Biomes", meta = (Units = "m")) double BiomeAltitudeSoftness = 60.0;
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Underground", meta = (EditCondition = "Kind == EAVWorldKind::Rocky")) FAVStrataDef Strata;
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Underground", meta = (EditCondition = "Kind == EAVWorldKind::Rocky")) FAVCaveDef Caves;
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Landmarks", meta = (EditCondition = "Kind == EAVWorldKind::Rocky")) TArray<FAVLandmarkLayer> Landmarks;
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Gas World", meta = (EditCondition = "Kind == EAVWorldKind::GasGiant")) FAVGasWorldDef Gas;
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Atmosphere") FAVAtmosphereDef Atmosphere;
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Possibilities") FAVWorldPossibilities World;
+
+	/** Convert to the engine-independent form the generator runs on. */
+	void ToPure(AV::PlanetGen::PlanetArchetype& Out) const;
+
+	/** Overwrite this asset from the engine-independent form (used by Load Preset). */
+	void FromPure(const AV::PlanetGen::PlanetArchetype& In);
+
+#if WITH_EDITORONLY_DATA
+	UPROPERTY(EditAnywhere, Category = "Preset", meta = (DisplayPriority = "0"))
+	EAVPlanetPreset PresetToLoad = EAVPlanetPreset::TemperateHome;
+#endif
+
+#if WITH_EDITOR
+	/** Replace every field with the chosen built-in world (undoable). */
+	UFUNCTION(CallInEditor, Category = "Preset")
+	void LoadPreset();
+
+	virtual EDataValidationResult IsDataValid(class FDataValidationContext& Context) const override;
+#endif
+
+	static AV::PlanetGen::PlanetArchetype MakePresetPure(EAVPlanetPreset Preset);
+};
