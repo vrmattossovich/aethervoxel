@@ -642,13 +642,26 @@ namespace AV::Voxel
 				N = L->World(Face, PA, PB, PC).Normalized();
 			}
 
-			// Material: the most solid corner (ties: first in canonical order).
-			int32_t Best = 0;
-			for (int32_t T = 1; T < 8; ++T)
+			// Material: the solid corner nearest the surface (ties: first in canonical order).
+			// The deepest corner would sit up to a voxel below ground, under the topsoil, so far
+			// LODs (8 m voxels) showed strata instead of grass. Falls back to the most solid one.
+			int32_t Best = -1;
+			for (int32_t T = 0; T < 8; ++T)
 			{
-				if (D[T] < D[Best])
+				if (D[T] < 0.0 && (Best < 0 || D[T] > D[Best]))
 				{
 					Best = T;
+				}
+			}
+			if (Best < 0)
+			{
+				Best = 0;
+				for (int32_t T = 1; T < 8; ++T)
+				{
+					if (D[T] < D[Best])
+					{
+						Best = T;
+					}
 				}
 			}
 

@@ -62,8 +62,9 @@ static TAutoConsoleVariable<int32> CVarSampleCacheMB(TEXT("AV.Voxel.SampleCacheM
 static TAutoConsoleVariable<int32> CVarGpuBudgetMB(TEXT("AV.Voxel.GpuBudgetMB"), 1536, TEXT("GPU mesh budget (MB); above it the pixel error is raised."));
 static TAutoConsoleVariable<bool> CVarFlipWinding(TEXT("AV.Voxel.FlipWinding"), true, TEXT("Reverse triangle order for Unreal's front-face convention."));
 static TAutoConsoleVariable<bool> CVarFreeze(TEXT("AV.Voxel.Freeze"), false, TEXT("Freeze LOD selection (inspect the current leaf set)."));
-static TAutoConsoleVariable<FString> CVarMaterial(TEXT("AV.Voxel.Material"), TEXT("/Engine/EngineMaterials/WorldGridMaterial.WorldGridMaterial"),
-	TEXT("Terrain material. Vertex colour carries material id (R), secondary id (G) and blend (B) for AVRender."));
+static TAutoConsoleVariable<FString> CVarMaterial(TEXT("AV.Voxel.Material"), TEXT("/Game/AVRender/Materials/M_AVTerrain.M_AVTerrain"),
+	TEXT("Terrain material (falls back to WorldGridMaterial when missing). Per-chunk material palette: custom primitive data 0-7 = terrain material ids, ")
+	TEXT("8-10 = chunk origin frame-local metres mod AV::Voxel::TextureWrapMetres, 11 = LOD. Vertex weights of palette slots 0-3 in vertex colour RGBA, 4-5 in UV0, 6-7 in UV1."));
 
 // --- Worker-side types --------------------------------------------------------------------------
 
@@ -166,6 +167,14 @@ struct FAVVoxelBodyContext
 	}
 };
 
+namespace AVVoxelPrivate
+{
+	/** Terrain materials one chunk can show at once (custom primitive data 0-7). */
+	constexpr int32 PaletteSize = 8;
+	/** Texture coordinates wrap at this period (m): every terrain texture tile size divides it. */
+	constexpr double TextureWrapMetres = 1024.0;
+}
+
 /** A finished chunk mesh in Unreal layout, relative to the chunk centre. */
 struct FAVVoxelMeshResult
 {
@@ -177,15 +186,20 @@ struct FAVVoxelMeshResult
 	double InfluenceRadius = 0.0; // bounding radius incl. the mesher's 2-cell read margin
 	TArray<FVector> Vertices; // cm, relative to Origin
 	TArray<FVector> Normals;
-	TArray<FColor> Colors;
+	TArray<FColor> Colors;    // palette weights 0-3
+	TArray<FVector2D> UV0;    // palette weights 4-5
+	TArray<FVector2D> UV1;    // palette weights 6-7
 	TArray<int32> Triangles;
+	uint8 Palette[AVVoxelPrivate::PaletteSize] = {};
+	int32 PaletteCount = 0;
 	double MeshMs = 0.0;
 	int32 SeamPolygons = 0;
 	int32 MissingCells = 0;
 
 	int64 Bytes() const
 	{
-		return Vertices.GetAllocatedSize() + Normals.GetAllocatedSize() + Colors.GetAllocatedSize() + Triangles.GetAllocatedSize() + int64(sizeof(*this));
+		return Vertices.GetAllocatedSize() + Normals.GetAllocatedSize() + Colors.GetAllocatedSize() + UV0.GetAllocatedSize() + UV1.GetAllocatedSize()
+			+ Triangles.GetAllocatedSize() + int64(sizeof(*this));
 	}
 };
 
@@ -213,6 +227,96 @@ namespace AVVoxelPrivate
 		double R;
 		L.Bounds(K, OutCentre, R);
 		return R + 3.0 * L.VoxelSize(K.Lod);
+	}
+
+	/**
+	 * Per-vertex material ids -> a per-chunk palette (up to 8 ids, by total weight) and per-vertex
+	 * slot weights. Weights interpolate correctly across triangles, unlike ids (interpolating id 3
+	 * and id 9 would show id 6 in between). A vertex whose id missed the palette (rare: more than
+	 * 8 materials in one chunk) gives its weight to the chunk's dominant material.
+	 */
+	void BuildMaterialWeights(const std::vector<uint8_t>& Materials, int32 NumVerts, FAVVoxelMeshResult& R)
+	{
+		float Total[256] = {};
+		for (int32 I = 0; I < NumVerts; ++I)
+		{
+			const uint8 M = Materials[size_t(3 * I)], S = Materials[size_t(3 * I + 1)];
+			const float B = Materials[size_t(3 * I + 2)] / 255.0f;
+			Total[M] += (M != 0) ? 1.0f - B : 0.0f;
+			Total[S] += (S != 0) ? B : 0.0f;
+		}
+		int32 Slot[256];
+		for (int32& V : Slot) V = INDEX_NONE;
+		R.PaletteCount = 0;
+		for (int32 K = 0; K < PaletteSize; ++K)
+		{
+			int32 BestId = 0;
+			for (int32 Id = 1; Id < 256; ++Id)
+			{
+				if (Slot[Id] == INDEX_NONE && Total[Id] > Total[BestId])
+				{
+					BestId = Id;
+				}
+			}
+			if (BestId == 0 || Total[BestId] <= 0.0f)
+			{
+				break;
+			}
+			Slot[BestId] = K;
+			R.Palette[K] = uint8(BestId);
+			++R.PaletteCount;
+		}
+		if (R.PaletteCount == 0)
+		{
+			R.Palette[0] = 2; // nothing but air ids: show rock rather than nothing
+			R.PaletteCount = 1;
+		}
+
+		R.Colors.SetNumUninitialized(NumVerts);
+		R.UV0.SetNumUninitialized(NumVerts);
+		R.UV1.SetNumUninitialized(NumVerts);
+		for (int32 I = 0; I < NumVerts; ++I)
+		{
+			float W[PaletteSize] = {};
+			const uint8 M = Materials[size_t(3 * I)], S = Materials[size_t(3 * I + 1)];
+			const float B = (S != 0) ? Materials[size_t(3 * I + 2)] / 255.0f : 0.0f;
+			auto Add = [&](uint8 Id, float Weight)
+			{
+				const int32 K = (Id != 0 && Slot[Id] != INDEX_NONE) ? Slot[Id] : 0;
+				W[K] += Weight;
+			};
+			Add(M, 1.0f - B);
+			if (B > 0.0f)
+			{
+				Add(S, B);
+			}
+			auto Q = [](float V) { return uint8(FMath::Clamp(FMath::RoundToInt(V * 255.0f), 0, 255)); };
+			R.Colors[I] = FColor(Q(W[0]), Q(W[1]), Q(W[2]), Q(W[3]));
+			R.UV0[I] = FVector2D(W[4], W[5]);
+			R.UV1[I] = FVector2D(W[6], W[7]);
+		}
+	}
+
+	/** What other plugins need to know about a displayed chunk (corners, radial span). */
+	FAVTerrainChunkInfo MakeChunkInfo(const AV::Voxel::CubeSphereLattice& L, uint64 Key)
+	{
+		const AV::Voxel::ChunkKey K = AV::Voxel::ChunkKey::Unpack(Key);
+		const double A0 = double(K.MinA()), B0 = double(K.MinB()), S = double(K.SizeLod0());
+		const double C0 = double(K.MinC());
+		FAVTerrainChunkInfo I;
+		I.Key = Key;
+		I.Lod = K.Lod;
+		// Counter-clockwise seen from outside (face axes satisfy U x V = N).
+		const double A[4] = {A0, A0 + S, A0 + S, A0};
+		const double B[4] = {B0, B0, B0 + S, B0 + S};
+		for (int32 C = 0; C < 4; ++C)
+		{
+			const AV::DVec3 D = L.Direction(K.Face, A[C], B[C]);
+			I.Corners[C] = FVector3d(D.X, D.Y, D.Z);
+		}
+		I.MinRadius = L.Radius(C0);
+		I.MaxRadius = L.Radius(C0 + S);
+		return I;
 	}
 
 	void RunMeshJob(TSharedPtr<FAVVoxelBodyContext> Ctx, uint64 Key, AV::Voxel::LodRing Ring, uint64 RingHash, std::vector<AV::Voxel::EditOp> Ops,
@@ -255,14 +359,13 @@ namespace AVVoxelPrivate
 		const int32 NumVerts = int32(Mesh.Positions.size());
 		R->Vertices.SetNumUninitialized(NumVerts);
 		R->Normals.SetNumUninitialized(NumVerts);
-		R->Colors.SetNumUninitialized(NumVerts);
 		for (int32 I = 0; I < NumVerts; ++I)
 		{
 			const AV::DVec3 Local = Mesh.Positions[size_t(I)] - Mesh.Origin;
 			R->Vertices[I] = AV::ToUU(Local);
 			R->Normals[I] = FVector(Mesh.Normals[size_t(3 * I)], Mesh.Normals[size_t(3 * I + 1)], Mesh.Normals[size_t(3 * I + 2)]);
-			R->Colors[I] = FColor(Mesh.Materials[size_t(3 * I)], Mesh.Materials[size_t(3 * I + 1)], Mesh.Materials[size_t(3 * I + 2)], 255);
 		}
+		BuildMaterialWeights(Mesh.Materials, NumVerts, *R);
 		const int32 NumIdx = int32(Mesh.Indices.size());
 		R->Triangles.SetNumUninitialized(NumIdx);
 		for (int32 I = 0; I + 2 < NumIdx; I += 3)
@@ -494,10 +597,21 @@ void UAVVoxelWorldSubsystem::ResetBody()
 	{
 		ReleaseComponent(It.Value.Component);
 	}
+	const bool bHadChunks = !Displayed.IsEmpty();
 	Displayed.Empty();
 	Staged.Empty();
 	UploadQueue.Empty();
 	Phase = ECommitPhase::Idle;
+	if (bHadChunks)
+	{
+		if (UAVEventBus* Bus = UAVEventBus::Get(this))
+		{
+			FAVTerrainChunksChangedEvent E;
+			E.BodyId = ActiveBody;
+			E.bReset = true;
+			Bus->Publish(E);
+		}
+	}
 	MeshCache.Empty();
 	MeshCacheBytes = 0;
 	JobsInFlight.Empty();
@@ -849,10 +963,16 @@ void UAVVoxelWorldSubsystem::Commit(double Deadline)
 	{
 		InTarget.Add(Leaf.Key);
 	}
+	FAVTerrainChunksChangedEvent Changed;
+	Changed.BodyId = ActiveBody;
 	for (auto It = Displayed.CreateIterator(); It; ++It)
 	{
 		if (!InTarget.Contains(It.Key()) || Staged.Contains(It.Key()))
 		{
+			if (It.Value().Component)
+			{
+				Changed.Removed.Add(It.Key());
+			}
 			ReleaseComponent(It.Value().Component);
 			It.RemoveCurrent();
 		}
@@ -862,8 +982,20 @@ void UAVVoxelWorldSubsystem::Commit(double Deadline)
 		if (It.Value.Component)
 		{
 			It.Value.Component->SetVisibility(true);
+			It.Value.Component->SetCollisionEnabled(ECollisionEnabled::QueryAndPhysics);
+			if (Context.IsValid())
+			{
+				Changed.Added.Add(AVVoxelPrivate::MakeChunkInfo(Context->Lattice, It.Key));
+			}
 		}
 		Displayed.Add(It.Key, It.Value);
+	}
+	if (!Changed.Added.IsEmpty() || !Changed.Removed.IsEmpty())
+	{
+		if (UAVEventBus* Bus = UAVEventBus::Get(this))
+		{
+			Bus->Publish(Changed);
+		}
 	}
 	Staged.Empty();
 	*Committed = *TargetTree;
@@ -922,15 +1054,35 @@ void UAVVoxelWorldSubsystem::UploadChunk(UProceduralMeshComponent* Component, co
 	const bool bCollision = Mesh.Lod <= CVarCollisionMaxLod.GetValueOnGameThread();
 	static const TArray<FVector2D> NoUVs;
 	static const TArray<FProcMeshTangent> NoTangents;
-	Component->CreateMeshSection(0, Mesh.Vertices, Mesh.Triangles, Mesh.Normals, NoUVs, Mesh.Colors, NoTangents, bCollision);
+	// The terrain material builds its own tangent frame (triplanar), so no tangents are sent.
+	Component->CreateMeshSection(0, Mesh.Vertices, Mesh.Triangles, Mesh.Normals, Mesh.UV0, Mesh.UV1, NoUVs, NoUVs, Mesh.Colors, NoTangents, bCollision);
 	Component->SetMaterial(0, GetTerrainMaterial());
+
+	// Palette and texture-space origin for AVRender's terrain material (see AV.Voxel.Material).
+	for (int32 K = 0; K < AVVoxelPrivate::PaletteSize; ++K)
+	{
+		Component->SetCustomPrimitiveDataFloat(K, K < Mesh.PaletteCount ? float(Mesh.Palette[K]) : float(Mesh.Palette[0]));
+	}
+	auto Wrap = [](double V) { const double P = AVVoxelPrivate::TextureWrapMetres; const double M = FMath::Fmod(V, P); return float(M < 0.0 ? M + P : M); };
+	Component->SetCustomPrimitiveDataFloat(8, Wrap(Mesh.Origin.X));
+	Component->SetCustomPrimitiveDataFloat(9, Wrap(Mesh.Origin.Y));
+	Component->SetCustomPrimitiveDataFloat(10, Wrap(Mesh.Origin.Z));
+	Component->SetCustomPrimitiveDataFloat(11, float(Mesh.Lod));
+	// Staged (hidden) chunks must not collide until they are swapped in with the whole leaf set.
+	Component->SetCollisionEnabled(ECollisionEnabled::NoCollision);
 }
 
 UMaterialInterface* UAVVoxelWorldSubsystem::GetTerrainMaterial()
 {
 	if (!TerrainMaterial)
 	{
-		TerrainMaterial = LoadObject<UMaterialInterface>(nullptr, *CVarMaterial.GetValueOnGameThread());
+		const FString Path = CVarMaterial.GetValueOnGameThread();
+		TerrainMaterial = LoadObject<UMaterialInterface>(nullptr, *Path, nullptr, LOAD_NoWarn | LOAD_Quiet);
+		if (!TerrainMaterial)
+		{
+			UE_LOG(LogAetherVoxel, Warning, TEXT("AV.Voxel.Material '%s' not found (run Tools/Editor/av_setup_environment.py); using WorldGridMaterial."), *Path);
+			TerrainMaterial = LoadObject<UMaterialInterface>(nullptr, TEXT("/Engine/EngineMaterials/WorldGridMaterial.WorldGridMaterial"));
+		}
 	}
 	return TerrainMaterial;
 }
