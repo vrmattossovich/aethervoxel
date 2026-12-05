@@ -133,8 +133,8 @@ namespace AV::PlanetGen
 		case VegetationKind::Kelp: return 2;
 		case VegetationKind::Rock:
 		case VegetationKind::Crystal:
-		case VegetationKind::Cactus: return 3;
-		case VegetationKind::Tree: return 4;
+		case VegetationKind::Cactus: return 4;
+		case VegetationKind::Tree: return 6; // forests stay visible from a few km up
 		}
 		return 2;
 	}

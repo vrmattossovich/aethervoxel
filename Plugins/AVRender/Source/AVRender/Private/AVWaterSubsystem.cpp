@@ -231,6 +231,9 @@ UProceduralMeshComponent* UAVWaterSubsystem::NewWaterComponent(const TCHAR* Name
 	C->SetupAttachment(WaterActor->GetRootComponent());
 	C->SetCollisionEnabled(ECollisionEnabled::NoCollision); // swimming reads IAVPlanetSurface, not collision
 	C->SetCastShadow(false);
+	// Water rebuilds often and Single Layer Water needs no ray-traced geometry; keeping it out of
+	// the ray tracing scene avoids rebuilding BLASes every time the ocean grid follows the camera.
+	C->SetVisibleInRayTracing(false);
 	C->RegisterComponent();
 	return C;
 }

@@ -360,11 +360,24 @@ namespace AV::PlanetGen
 			const int64_t I1 = Clamp(static_cast<int64_t>(std::floor((UMax + 1.0) * Half)));
 			const int64_t J0 = Clamp(static_cast<int64_t>(std::floor((VMin + 1.0) * Half)));
 			const int64_t J1 = Clamp(static_cast<int64_t>(std::floor((VMax + 1.0) * Half)));
-			for (int64_t J = J0; J <= J1; ++J)
+			// The sample caches never evict (they stop caching when full), so a coarse chunk walked
+			// row by row would overflow them and pay full price for every sample (a 1 km chunk took
+			// 4 s). Walk 16x16-cell tiles and start each tile with fresh caches (an O(1) reset).
+			constexpr int64_t Tile = 16;
+			for (int64_t TJ = J0; TJ <= J1; TJ += Tile)
 			{
-				for (int64_t I = I0; I <= I1; ++I)
+				for (int64_t TI = I0; TI <= I1; TI += Tile)
 				{
-					ScatterCell(G, Catalog, Pass, Face, I, J, Lod, Out, Lease.Get(), Edges);
+					Lease.Get()->Reset();
+					const int64_t JEnd = TJ + Tile - 1 < J1 ? TJ + Tile - 1 : J1;
+					const int64_t IEnd = TI + Tile - 1 < I1 ? TI + Tile - 1 : I1;
+					for (int64_t J = TJ; J <= JEnd; ++J)
+					{
+						for (int64_t I = TI; I <= IEnd; ++I)
+						{
+							ScatterCell(G, Catalog, Pass, Face, I, J, Lod, Out, Lease.Get(), Edges);
+						}
+					}
 				}
 			}
 		}

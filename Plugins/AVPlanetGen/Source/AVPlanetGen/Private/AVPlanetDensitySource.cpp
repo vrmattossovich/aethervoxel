@@ -163,6 +163,27 @@ bool UAVPlanetDensitySource::GetSeaLevelRadius(double& OutRadius) const
 	return true;
 }
 
+bool UAVPlanetDensitySource::GetAtmosphere(FAVAtmosphereInfo& Out) const
+{
+	if (!Generator.IsValid())
+	{
+		return false;
+	}
+	const AV::PlanetGen::AtmosphereDef& A = Generator->Archetype().Atmosphere;
+	if (A.SeaLevelDensity <= 0.0)
+	{
+		return false;
+	}
+	Out.SeaLevelDensity = A.SeaLevelDensity;
+	Out.ScaleHeight = A.ScaleHeight;
+	Out.CloudCoverage = A.CloudCoverage;
+	// Archetype sky colours are authored as "what the sky looks like"; express them relative to
+	// the Earth-like default (120, 170, 235) so white means unmodified Rayleigh scattering.
+	auto Ratio = [](uint8 V, double Ref) { return float(FMath::Clamp(double(V) / Ref, 0.05, 2.0)); };
+	Out.SkyTint = FLinearColor(Ratio(A.SkyTint.R, 120.0), Ratio(A.SkyTint.G, 170.0), Ratio(A.SkyTint.B, 235.0));
+	return true;
+}
+
 FAVSurfacePoint UAVPlanetDensitySource::QuerySurface(const FVector3d& UnitDirection, int32 Lod) const
 {
 	FAVSurfacePoint P;

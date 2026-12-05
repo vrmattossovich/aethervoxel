@@ -67,6 +67,7 @@ public:
 	// IAVPlanetSurface (GetBodyId and GetMeanRadius are shared with IAVDensitySource)
 	virtual bool HasSolidSurface() const override;
 	virtual bool GetSeaLevelRadius(double& OutRadius) const override;
+	virtual bool GetAtmosphere(FAVAtmosphereInfo& Out) const override;
 	virtual FAVSurfacePoint QuerySurface(const FVector3d& UnitDirection, int32 Lod) const override;
 	virtual void GetLakes(const FVector3d& FrameLocalPosition, double SearchRadius, TArray<FAVWaterBody>& Out) const override;
 	virtual TConstArrayView<FAVVegetationType> GetVegetationTypes() const override { return VegetationTypes; }

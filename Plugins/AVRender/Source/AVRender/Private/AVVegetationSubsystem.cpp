@@ -52,13 +52,13 @@ namespace
 	const FKindDefaults& KindDefaults(EAVVegetationKind K)
 	{
 		static const FKindDefaults Table[] = {
-			/* Tree    */ {TEXT("/Engine/BasicShapes/Cone.Cone"), {3.5f, 3.5f, 11.0f}, 3000.0f, true, FLinearColor(0.05f, 0.22f, 0.06f)},
+			/* Tree    */ {TEXT("/Engine/BasicShapes/Cone.Cone"), {3.5f, 3.5f, 11.0f}, 5000.0f, true, FLinearColor(0.05f, 0.22f, 0.06f)},
 			/* Shrub   */ {TEXT("/Engine/BasicShapes/Sphere.Sphere"), {1.6f, 1.6f, 1.2f}, 300.0f, false, FLinearColor(0.10f, 0.28f, 0.08f)},
 			/* Grass   */ {TEXT("/Engine/BasicShapes/Cone.Cone"), {0.25f, 0.25f, 0.6f}, 90.0f, false, FLinearColor(0.20f, 0.42f, 0.10f)},
 			/* Flower  */ {TEXT("/Engine/BasicShapes/Sphere.Sphere"), {0.25f, 0.25f, 0.35f}, 90.0f, false, FLinearColor(0.75f, 0.55f, 0.15f)},
 			/* Fungus  */ {TEXT("/Engine/BasicShapes/Sphere.Sphere"), {0.5f, 0.5f, 0.35f}, 150.0f, false, FLinearColor(0.55f, 0.35f, 0.25f)},
 			/* Cactus  */ {TEXT("/Engine/BasicShapes/Cylinder.Cylinder"), {0.6f, 0.6f, 3.2f}, 800.0f, true, FLinearColor(0.18f, 0.38f, 0.16f)},
-			/* Rock    */ {TEXT("/Engine/BasicShapes/Sphere.Sphere"), {1.8f, 1.5f, 1.0f}, 800.0f, true, FLinearColor(0.32f, 0.30f, 0.28f)},
+			/* Rock    */ {TEXT("/Engine/BasicShapes/Sphere.Sphere"), {1.8f, 1.5f, 1.0f}, 1200.0f, true, FLinearColor(0.32f, 0.30f, 0.28f)},
 			/* Crystal */ {TEXT("/Engine/BasicShapes/Cone.Cone"), {0.6f, 0.6f, 2.0f}, 800.0f, true, FLinearColor(0.40f, 0.60f, 0.85f)},
 			/* Coral   */ {TEXT("/Engine/BasicShapes/Sphere.Sphere"), {1.0f, 1.0f, 0.8f}, 200.0f, false, FLinearColor(0.85f, 0.35f, 0.30f)},
 			/* Kelp    */ {TEXT("/Engine/BasicShapes/Cylinder.Cylinder"), {0.25f, 0.25f, 4.0f}, 200.0f, false, FLinearColor(0.12f, 0.25f, 0.08f)},
@@ -294,7 +294,18 @@ void UAVVegetationSubsystem::ResetBody()
 		ReleaseChunk(Key);
 	}
 	Chunks.Reset();
+	for (TPair<uint64, FCluster>& C : Clusters)
+	{
+		for (TPair<int32, TObjectPtr<UHierarchicalInstancedStaticMeshComponent>>& P : C.Value.Components)
+		{
+			ReleaseComponent(P.Value);
+		}
+	}
+	Clusters.Reset();
+	DirtyClusters.Reset();
 	Deferred.Reset();
+	SlotMeshes.Reset();
+	LoadedMeshes.Reset();
 	Visuals.Reset();
 	NumSlots = 0;
 	MaxScatterLod = -1;
@@ -350,6 +361,9 @@ void UAVVegetationSubsystem::ResolveVisuals()
 		FTypeVisual& V = Visuals[T];
 		V.CullDistance = Def.Cull;
 		V.bCollision = Def.bCollision;
+		// Ground cover casts no shadow by default: thousands of tiny casters cost VSM pages for
+		// contact detail that screen-space shadows already give.
+		V.bCastShadow = Type.Kind != EAVVegetationKind::Grass && Type.Kind != EAVVegetationKind::Flower && Type.Kind != EAVVegetationKind::Fungus;
 
 		if (UStaticMesh* Own = Type.Mesh.LoadSynchronous())
 		{
@@ -390,6 +404,11 @@ void UAVVegetationSubsystem::ResolveVisuals()
 		}
 		V.FirstSlot = NumSlots;
 		NumSlots += V.Meshes.Num();
+		for (UStaticMesh* M : V.Meshes)
+		{
+			SlotMeshes.Emplace(M, T);
+			LoadedMeshes.Add(M);
+		}
 		if (!V.Meshes.IsEmpty())
 		{
 			MaxScatterLod = FMath::Max(MaxScatterLod, Type.MaxLod);
@@ -409,7 +428,7 @@ void UAVVegetationSubsystem::Tick(float DeltaTime)
 	}
 	if (!CVarVegEnable.GetValueOnGameThread())
 	{
-		if (!Chunks.IsEmpty() || !Deferred.IsEmpty())
+		if (!Chunks.IsEmpty() || !Deferred.IsEmpty() || !Clusters.IsEmpty())
 		{
 			ResetBody();            // drop everything once
 			bResetRequested = true; // re-enabling restreams from Wanted
@@ -510,20 +529,43 @@ void UAVVegetationSubsystem::AdoptResults()
 		}
 	}
 	ReadyToBuild.RemoveAt(0, Built, EAllowShrinking::No);
+	RebuildDirtyClusters(Budget);
 	if (Built > 0)
 	{
 		LastAdoptMs = (FPlatformTime::Seconds() - T0) * 1000.0;
 	}
 }
 
+uint64 UAVVegetationSubsystem::ClusterKeyFor(const FAVTerrainChunkInfo& C)
+{
+	// Cube-face cell of the chunk centre, 4 chunk widths wide, per LOD.
+	FVector3d D = C.Corners[0] + C.Corners[1] + C.Corners[2] + C.Corners[3];
+	D.Normalize();
+	const FVector3d A = D.GetAbs();
+	int32 Face;
+	double U, V;
+	if (A.X >= A.Y && A.X >= A.Z) { Face = D.X > 0 ? 0 : 1; U = D.Y / A.X; V = D.Z / A.X; }
+	else if (A.Y >= A.Z)          { Face = D.Y > 0 ? 2 : 3; U = D.X / A.Y; V = D.Z / A.Y; }
+	else                          { Face = D.Z > 0 ? 4 : 5; U = D.X / A.Z; V = D.Y / A.Z; }
+	const double ChunkAngle = FMath::Max((C.Corners[1] - C.Corners[0]).Length(), 1e-7);
+	const double Cell = 4.0 * ChunkAngle;
+	const uint64 I = uint64(FMath::Clamp(FMath::FloorToInt64((U + 1.0) / Cell), int64(0), int64(0xFFFFFF)));
+	const uint64 J = uint64(FMath::Clamp(FMath::FloorToInt64((V + 1.0) / Cell), int64(0), int64(0xFFFFFF)));
+	return (uint64(C.Lod & 0xFF) << 56) | (uint64(Face) << 48) | (I << 24) | J;
+}
+
 void UAVVegetationSubsystem::BuildChunk(const FAVVegetationJobResult& R)
 {
+	const FAVTerrainChunkInfo* Info = Wanted.Find(R.Key);
+	if (!Info)
+	{
+		return;
+	}
 	FChunkVegetation& Chunk = Chunks.Add(R.Key);
 	Chunk.Lod = R.Lod;
+	Chunk.Cluster = ClusterKeyFor(*Info);
+	const bool bCollisionLod = R.Lod <= CVarVegCollisionLod.GetValueOnGameThread();
 
-	// Bucket instances by (type, variant) slot.
-	TArray<TArray<FTransform>> Slots;
-	Slots.SetNum(NumSlots);
 	for (const FAVScatterInstance& I : R.Instances)
 	{
 		if (!Visuals.IsValidIndex(I.Type))
@@ -543,35 +585,20 @@ void UAVVegetationSubsystem::BuildChunk(const FAVVegetationJobResult& R)
 		const FVector Scale = FVector(V.PlaceholderSize.X, V.PlaceholderSize.Y, V.PlaceholderSize.Z) * S;
 		// Sink so trunks and rocks never float on slopes; lift placeholders off their centre pivot.
 		const double Lift = (double(V.PivotLift) - double(V.SinkDepth)) * S;
-		const FVector3d Local = (I.Position - R.Anchor) + FVector3d(Up) * Lift;
-		Slots[V.FirstSlot + Variant].Emplace(Tilt * Yaw, FVector(Local * AV::MetresToUU), Scale);
-	}
-
-	const UAVFrameSubsystem* Frames = UAVFrameSubsystem::Get(this);
-	const FVector AnchorUU = Frames ? Frames->FrameLocalToEngine(AV::DVec3{R.Anchor.X, R.Anchor.Y, R.Anchor.Z}) : FVector(R.Anchor * AV::MetresToUU);
-	for (int32 T = 0; T < Visuals.Num(); ++T)
-	{
-		const FTypeVisual& V = Visuals[T];
-		for (int32 M = 0; M < V.Meshes.Num(); ++M)
-		{
-			TArray<FTransform>& Transforms = Slots[V.FirstSlot + M];
-			if (Transforms.IsEmpty())
-			{
-				continue;
-			}
-			UHierarchicalInstancedStaticMeshComponent* C = AcquireComponent(V, V.Meshes[M], R.Lod);
-			if (!C)
-			{
-				continue;
-			}
-			C->SetWorldLocation(AnchorUU);
-			C->AddInstances(Transforms, /*bShouldReturnIndices*/ false, /*bWorldSpace*/ false, /*bUpdateNavigation*/ false);
-			C->SetVisibility(true);
-			Chunk.Components.Add(C);
-			Chunk.Instances += Transforms.Num();
-		}
+		const FVector3d PosCm = (I.Position + FVector3d(Up) * Lift) * AV::MetresToUU;
+		const int32 Key = (V.FirstSlot + Variant) * 2 + ((V.bCollision && bCollisionLod) ? 1 : 0);
+		Chunk.Transforms.FindOrAdd(Key).Emplace(Tilt * Yaw, PosCm, Scale);
+		++Chunk.Instances;
 	}
 	TotalInstances += Chunk.Instances;
+
+	FCluster& Cluster = Clusters.FindOrAdd(Chunk.Cluster);
+	if (Cluster.Chunks.IsEmpty())
+	{
+		Cluster.AnchorM = R.Anchor;
+	}
+	Cluster.Chunks.Add(R.Key);
+	DirtyClusters.Add(Chunk.Cluster);
 
 	for (FDeferredRemoval& D : Deferred)
 	{
@@ -579,7 +606,117 @@ void UAVVegetationSubsystem::BuildChunk(const FAVVegetationJobResult& R)
 	}
 }
 
-UHierarchicalInstancedStaticMeshComponent* UAVVegetationSubsystem::AcquireComponent(const FTypeVisual& V, UStaticMesh* Mesh, int32 Lod)
+void UAVVegetationSubsystem::RebuildDirtyClusters(int32 InstanceBudget)
+{
+	int32 Spent = 0;
+	for (auto It = DirtyClusters.CreateIterator(); It; ++It)
+	{
+		const uint64 Key = *It;
+		FCluster* Cluster = Clusters.Find(Key);
+		if (Cluster)
+		{
+			int32 Cost = 0;
+			for (uint64 C : Cluster->Chunks)
+			{
+				if (const FChunkVegetation* V = Chunks.Find(C))
+				{
+					Cost += V->Instances;
+				}
+			}
+			if (Spent > 0 && Spent + Cost > InstanceBudget)
+			{
+				continue;
+			}
+			Spent += Cost;
+			RebuildCluster(Key, *Cluster);
+			if (Cluster->Chunks.IsEmpty())
+			{
+				Clusters.Remove(Key);
+			}
+		}
+		It.RemoveCurrent();
+	}
+}
+
+void UAVVegetationSubsystem::RebuildCluster(uint64 ClusterKey, FCluster& Cluster)
+{
+	// Gather every chunk's transforms by component key, relative to the cluster anchor.
+	const FVector3d AnchorCm = Cluster.AnchorM * AV::MetresToUU;
+	TMap<int32, TArray<FTransform>> ByKey;
+	int32 Instances = 0;
+	for (uint64 C : Cluster.Chunks)
+	{
+		const FChunkVegetation* V = Chunks.Find(C);
+		if (!V)
+		{
+			continue;
+		}
+		for (const TPair<int32, TArray<FTransform>>& P : V->Transforms)
+		{
+			TArray<FTransform>& Out = ByKey.FindOrAdd(P.Key);
+			Out.Reserve(Out.Num() + P.Value.Num());
+			for (const FTransform& T : P.Value)
+			{
+				FTransform L = T;
+				L.SetTranslation(T.GetTranslation() - AnchorCm);
+				Out.Add(L);
+			}
+			Instances += P.Value.Num();
+		}
+	}
+
+	// Components whose key vanished go back to the pool.
+	for (auto It = Cluster.Components.CreateIterator(); It; ++It)
+	{
+		if (!ByKey.Contains(It.Key()))
+		{
+			ReleaseComponent(It.Value());
+			It.RemoveCurrent();
+		}
+	}
+
+	const UAVFrameSubsystem* Frames = UAVFrameSubsystem::Get(this);
+	const FVector AnchorUU = Frames ? Frames->FrameLocalToEngine(AV::DVec3{Cluster.AnchorM.X, Cluster.AnchorM.Y, Cluster.AnchorM.Z}) : FVector(AnchorCm);
+	for (TPair<int32, TArray<FTransform>>& P : ByKey)
+	{
+		const int32 Slot = P.Key / 2;
+		if (!SlotMeshes.IsValidIndex(Slot) || !Visuals.IsValidIndex(SlotMeshes[Slot].Value))
+		{
+			continue;
+		}
+		TObjectPtr<UHierarchicalInstancedStaticMeshComponent>* Existing = Cluster.Components.Find(P.Key);
+		UHierarchicalInstancedStaticMeshComponent* C = Existing ? Existing->Get() : nullptr;
+		if (C)
+		{
+			C->ClearInstances();
+		}
+		else
+		{
+			C = AcquireComponent(Visuals[SlotMeshes[Slot].Value], SlotMeshes[Slot].Key, (P.Key & 1) != 0);
+			if (!C)
+			{
+				continue;
+			}
+			Cluster.Components.Add(P.Key, C);
+		}
+		C->SetWorldLocation(AnchorUU);
+		C->AddInstances(P.Value, /*bShouldReturnIndices*/ false, /*bWorldSpace*/ false, /*bUpdateNavigation*/ false);
+		C->SetVisibility(true);
+	}
+	Cluster.Instances = Instances;
+}
+
+int32 UAVVegetationSubsystem::GetComponentCount() const
+{
+	int32 N = 0;
+	for (const TPair<uint64, FCluster>& C : Clusters)
+	{
+		N += C.Value.Components.Num();
+	}
+	return N;
+}
+
+UHierarchicalInstancedStaticMeshComponent* UAVVegetationSubsystem::AcquireComponent(const FTypeVisual& V, UStaticMesh* Mesh, bool bCollide)
 {
 	UHierarchicalInstancedStaticMeshComponent* C = nullptr;
 	if (!Pool.IsEmpty())
@@ -609,7 +746,7 @@ UHierarchicalInstancedStaticMeshComponent* UAVVegetationSubsystem::AcquireCompon
 	const float Cull = V.CullDistance * CVarVegDensity.GetValueOnGameThread() * float(AV::MetresToUU);
 	C->SetCullDistances(int32(Cull * 0.8f), int32(Cull));
 	C->SetCastShadow(V.bCastShadow);
-	const bool bCollide = V.bCollision && Lod <= CVarVegCollisionLod.GetValueOnGameThread();
+	C->SetVisibleInRayTracing(V.bCastShadow); // trees and rocks feed Lumen; ground cover stays out of the BVH
 	C->SetCollisionEnabled(bCollide ? ECollisionEnabled::QueryAndPhysics : ECollisionEnabled::NoCollision);
 	if (bCollide)
 	{
@@ -637,11 +774,12 @@ void UAVVegetationSubsystem::ReleaseChunk(uint64 Key)
 	{
 		return;
 	}
-	for (UHierarchicalInstancedStaticMeshComponent* C : Chunk.Components)
-	{
-		ReleaseComponent(C);
-	}
 	TotalInstances -= Chunk.Instances;
+	if (FCluster* Cluster = Clusters.Find(Chunk.Cluster))
+	{
+		Cluster->Chunks.Remove(Key);
+		DirtyClusters.Add(Chunk.Cluster);
+	}
 }
 
 void UAVVegetationSubsystem::ProcessDeferredRemovals(bool bForceAll)
@@ -670,7 +808,7 @@ void UAVVegetationSubsystem::CollectOverlay(TArray<FString>& Lines) const
 	{
 		return;
 	}
-	Lines.Add(FString::Printf(TEXT("veg       %d instances in %d chunks  jobs %d  queued %d  held %d  last job %.2f ms  adopt %.2f ms  pool %d"),
-		TotalInstances, Chunks.Num(), Jobs.IsValid() ? Jobs->InFlight.load() : 0, PendingLaunch.Num() + ReadyToBuild.Num(),
-		Deferred.Num(), LastJobMs, LastAdoptMs, Pool.Num()));
+	Lines.Add(FString::Printf(TEXT("veg       %d instances in %d chunks / %d clusters / %d components  jobs %d  queued %d  dirty %d  held %d  last job %.2f ms  adopt %.2f ms  pool %d"),
+		TotalInstances, Chunks.Num(), Clusters.Num(), GetComponentCount(), Jobs.IsValid() ? Jobs->InFlight.load() : 0,
+		PendingLaunch.Num() + ReadyToBuild.Num(), DirtyClusters.Num(), Deferred.Num(), LastJobMs, LastAdoptMs, Pool.Num()));
 }

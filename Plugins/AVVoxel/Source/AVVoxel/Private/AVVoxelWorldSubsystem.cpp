@@ -62,6 +62,8 @@ static TAutoConsoleVariable<int32> CVarSampleCacheMB(TEXT("AV.Voxel.SampleCacheM
 static TAutoConsoleVariable<int32> CVarGpuBudgetMB(TEXT("AV.Voxel.GpuBudgetMB"), 1536, TEXT("GPU mesh budget (MB); above it the pixel error is raised."));
 static TAutoConsoleVariable<bool> CVarFlipWinding(TEXT("AV.Voxel.FlipWinding"), true, TEXT("Reverse triangle order for Unreal's front-face convention."));
 static TAutoConsoleVariable<bool> CVarFreeze(TEXT("AV.Voxel.Freeze"), false, TEXT("Freeze LOD selection (inspect the current leaf set)."));
+static TAutoConsoleVariable<bool> CVarRayTracing(TEXT("AV.Voxel.RayTracing"), true,
+	TEXT("Displayed terrain chunks are visible to hardware ray tracing (Lumen HWRT). Staged and pooled chunks never are."));
 static TAutoConsoleVariable<FString> CVarMaterial(TEXT("AV.Voxel.Material"), TEXT("/Game/AVRender/Materials/M_AVTerrain.M_AVTerrain"),
 	TEXT("Terrain material (falls back to WorldGridMaterial when missing). Per-chunk material palette: custom primitive data 0-7 = terrain material ids, ")
 	TEXT("8-10 = chunk origin frame-local metres mod AV::Voxel::TextureWrapMetres, 11 = LOD. Vertex weights of palette slots 0-3 in vertex colour RGBA, 4-5 in UV0, 6-7 in UV1."));
@@ -982,6 +984,7 @@ void UAVVoxelWorldSubsystem::Commit(double Deadline)
 		if (It.Value.Component)
 		{
 			It.Value.Component->SetVisibility(true);
+			It.Value.Component->SetVisibleInRayTracing(CVarRayTracing.GetValueOnGameThread());
 			It.Value.Component->SetCollisionEnabled(ECollisionEnabled::QueryAndPhysics);
 			if (Context.IsValid())
 			{
@@ -1030,9 +1033,12 @@ UProceduralMeshComponent* UAVVoxelWorldSubsystem::AcquireComponent()
 		C->SetMobility(EComponentMobility::Movable);
 		C->SetupAttachment(BodyActor->GetRootComponent());
 		C->SetCastShadow(true);
+		C->SetVisibleInRayTracing(false);
 		C->RegisterComponent();
 	}
 	C->SetVisibility(false);
+	// Staged chunks stay out of the ray tracing scene until the whole leaf set swaps in.
+	C->SetVisibleInRayTracing(false);
 	return C;
 }
 
@@ -1043,6 +1049,7 @@ void UAVVoxelWorldSubsystem::ReleaseComponent(UProceduralMeshComponent* Componen
 		return;
 	}
 	Component->SetVisibility(false);
+	Component->SetVisibleInRayTracing(false);
 	Component->ClearAllMeshSections();
 	Pool.Add(Component);
 }

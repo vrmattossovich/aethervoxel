@@ -71,6 +71,7 @@ public:
 
 	int32 GetInstanceCount() const { return TotalInstances; }
 	int32 GetChunkCount() const { return Chunks.Num(); }
+	int32 GetComponentCount() const;
 
 protected:
 	virtual bool DoesSupportWorldType(const EWorldType::Type WorldType) const override;
@@ -91,12 +92,27 @@ private:
 		int32 FirstSlot = 0;                                       // index of Meshes[0] in the slot table
 	};
 
-	/** Vegetation of one displayed chunk. */
+	/** Vegetation of one displayed chunk: its transforms, kept so its cluster can be rebuilt. */
 	struct FChunkVegetation
 	{
 		int32 Lod = 0;
+		uint64 Cluster = 0;
 		int32 Instances = 0;
-		TArray<TObjectPtr<UHierarchicalInstancedStaticMeshComponent>> Components;
+		/** By component key (slot * 2 + collides); translations in frame-local centimetres. */
+		TMap<int32, TArray<FTransform>> Transforms;
+	};
+
+	/**
+	 * Up to 4x4 neighbouring chunks of one LOD share one instanced component per mesh. One
+	 * component per chunk cost ~3,200 draws at the spawn; clustering cuts that ~10x while a
+	 * rebuild still touches at most 16 small chunks.
+	 */
+	struct FCluster
+	{
+		TSet<uint64> Chunks;
+		TMap<int32, TObjectPtr<UHierarchicalInstancedStaticMeshComponent>> Components;
+		FVector3d AnchorM = FVector3d::ZeroVector; // frame-local metres
+		int32 Instances = 0;
 	};
 
 	/** Chunks removed by one event, kept until that event's added chunks have vegetation. */
@@ -115,7 +131,10 @@ private:
 	void ProcessDeferredRemovals(bool bForceAll);
 	void ReleaseChunk(uint64 Key);
 	void BuildChunk(const FAVVegetationJobResult& R);
-	UHierarchicalInstancedStaticMeshComponent* AcquireComponent(const FTypeVisual& Visual, UStaticMesh* Mesh, int32 Lod);
+	void RebuildDirtyClusters(int32 InstanceBudget);
+	void RebuildCluster(uint64 ClusterKey, FCluster& Cluster);
+	static uint64 ClusterKeyFor(const FAVTerrainChunkInfo& Chunk);
+	UHierarchicalInstancedStaticMeshComponent* AcquireComponent(const FTypeVisual& Visual, UStaticMesh* Mesh, bool bCollide);
 	void ReleaseComponent(UHierarchicalInstancedStaticMeshComponent* C);
 	void CancelJobs();
 	void CollectOverlay(TArray<FString>& Lines) const;
@@ -127,12 +146,16 @@ private:
 	UPROPERTY() TObjectPtr<AActor> VegetationActor;
 	UPROPERTY() TArray<TObjectPtr<UHierarchicalInstancedStaticMeshComponent>> Pool;
 	UPROPERTY() TArray<TObjectPtr<UMaterialInterface>> PlaceholderMaterials;
+	UPROPERTY() TArray<TObjectPtr<UStaticMesh>> LoadedMeshes; // keeps every bound mesh alive while the body is active
 
 	TArray<FTypeVisual> Visuals;      // by FAVScatterInstance::Type
 	int32 NumSlots = 0;               // sum of Meshes over all types
 	int32 MaxScatterLod = -1;         // coarsest LOD any type scatters at
 
 	TMap<uint64, FChunkVegetation> Chunks;
+	TMap<uint64, FCluster> Clusters;
+	TSet<uint64> DirtyClusters;
+	TArray<TPair<UStaticMesh*, int32>> SlotMeshes; // slot -> (mesh, type)
 	TMap<uint64, FAVTerrainChunkInfo> Wanted;   // displayed chunks that should have vegetation
 	TArray<uint64> PendingLaunch;               // wanted, not yet launched (finest LOD first)
 	TSet<uint64> Launched;                      // job in flight

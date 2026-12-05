@@ -114,6 +114,21 @@ struct AVCORE_API FAVSurfacePoint
 	UPROPERTY(BlueprintReadOnly, Category = "AetherVoxel|Surface") EAVWaterKind WaterKind = EAVWaterKind::Ocean;
 };
 
+/** What the sky of a body is like (archetype data; renderers map it onto their sky model). */
+USTRUCT(BlueprintType)
+struct AVCORE_API FAVAtmosphereInfo
+{
+	GENERATED_BODY()
+
+	/** kg/m^3 at sea level; 0 = airless (black sky, no aerial perspective). */
+	UPROPERTY(BlueprintReadOnly, Category = "AetherVoxel|Atmosphere") double SeaLevelDensity = 1.225;
+	/** Density e-folding height, metres (Earth ~8,500). */
+	UPROPERTY(BlueprintReadOnly, Category = "AetherVoxel|Atmosphere") double ScaleHeight = 8500.0;
+	/** Overall sky colour bias (linear); white = Earth-like Rayleigh blue. */
+	UPROPERTY(BlueprintReadOnly, Category = "AetherVoxel|Atmosphere") FLinearColor SkyTint = FLinearColor::White;
+	UPROPERTY(BlueprintReadOnly, Category = "AetherVoxel|Atmosphere") double CloudCoverage = 0.5;
+};
+
 UINTERFACE(MinimalAPI, meta = (CannotImplementInterfaceInBlueprint))
 class UAVPlanetSurface : public UInterface
 {
@@ -134,6 +149,9 @@ public:
 
 	/** Ocean surface radius in metres from the body centre; false when the body has no ocean. */
 	virtual bool GetSeaLevelRadius(double& OutRadius) const = 0;
+
+	/** The body's atmosphere; false when it has none worth drawing (airless or surfaceless edge cases). */
+	virtual bool GetAtmosphere(FAVAtmosphereInfo& Out) const = 0;
 
 	/** Ground, climate and water under a unit direction, as the voxel mesh at Lod sees it. */
 	virtual FAVSurfacePoint QuerySurface(const FVector3d& UnitDirection, int32 Lod) const = 0;

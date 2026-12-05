@@ -59,9 +59,14 @@ never includes AVPlanetGen or AVVoxel. It reads the surface contract and the chu
   it. Only the height is taken from the LOD being drawn. Each instance belongs to exactly one
   chunk quad (edge-plane containment), so chunks never duplicate instances.
 * **Streaming**: for every added chunk with LOD ≤ the coarsest type's MaxLod (grass 1, shrubs 2,
-  rocks and cacti 3, trees 4), a worker scatters the chunk and keeps the instances inside the
+  rocks and cacti 4, trees 6), a worker scatters the chunk and keeps the instances inside the
   chunk's radial span. The game thread adopts at most `AV.Vegetation.InstancesPerFrame` instances
-  per frame. They go into pooled HISM components, one per (chunk, mesh variant).
+  per frame.
+* **Clusters**: up to 4×4 neighbouring chunks of one LOD share one pooled HISM per mesh variant,
+  and a cluster is rebuilt when one of its chunks changes. The first build had one component per
+  chunk, which made 3,200 draws at the spawn; clusters cut component count by about 10×.
+* **Coarse-chunk speed**: the sample caches never evict, so scatter walks 16×16-cell tiles with
+  fresh caches. A 1 km chunk went from 4.2 s to 97 ms.
 * **No popping**: a refined chunk keeps its vegetation until its children have theirs, or until
   `AV.Vegetation.HoldSeconds` passes.
 * **Mesh lookup**: the archetype entry's own mesh first, then `DA_AVVegetationLibrary` by type
@@ -70,6 +75,23 @@ never includes AVPlanetGen or AVVoxel. It reads the surface contract and the chu
 * **Collision**: only trees, rocks, cacti and crystals collide, and only on chunks at LOD ≤ 1.
 * **Overlay** (`AV.Debug.Overlay`): the `veg` and `water` lines show instances, chunks, jobs and
   timings.
+
+### Sky on a round planet (AVRender `UAVAtmosphereSubsystem`)
+
+Unreal's sky set-up assumes a flat world with +Z up. Away from the pole, ExponentialHeightFog
+turned the view into a blue wall, and the sun sat below the atmosphere's horizon, which made the
+sky light and the ocean near-black. The subsystem fixes this as follows:
+* It switches SkyAtmosphere to *planet centre at component*, keeps the component at the body
+  centre, and sets the bottom radius to sea level. Scattering is scaled from the archetype
+  atmosphere (`IAVPlanetSurface::GetAtmosphere`): density, scale height and sky tint. Airless
+  bodies hide the atmosphere.
+* It hides the height fog on bodies; aerial perspective replaces it.
+* It flags the sun and sky light (real-time capture).
+
+### Ray tracing
+
+Hardware ray tracing sees displayed terrain chunks only (`AV.Voxel.RayTracing`). Staged and
+pooled chunks, water and ground cover stay out of the ray tracing scene.
 
 ### Biomes added
 
@@ -118,8 +140,6 @@ needs DX12 with SM6 and an editor restart. GPUs without ray tracing fall back to
   pure function, so it gets its own work item (a cached flow graph per body, sampled like lakes).
 * **Wind and foliage interaction** (pivot painter / Nanite WPO), and **planet-scale distant
   vegetation**: forests seen from orbit should be a terrain-material tint first.
-* **Merging HISMs per coarse cluster** to cut component count (only if profiling on Kanpeki shows
-  primitive overhead).
 * **Planetgen SIMD** (about 4 ms per 33³ column block on TemperateHome; noise and caves dominate).
   Profiling shows the game-thread upload, not the workers, is the current frame-time limit.
 
@@ -135,4 +155,7 @@ needs DX12 with SM6 and an editor restart. GPUs without ray tracing fall back to
 | `AV.Vegetation.CullScale` | 1.0 | scales every cull distance |
 | `AV.Vegetation.CollisionMaxLod` | 1 | coarsest chunk LOD with vegetation collision |
 | `AV.Vegetation.HoldSeconds` | 1.5 | longest no-pop handover |
+| `AV.Atmosphere.Enable` | 1 | planet-centred SkyAtmosphere, hide flat height fog |
+| `AV.Atmosphere.KeepHeightFog` | 0 | keep ExponentialHeightFog on bodies |
+| `AV.Voxel.RayTracing` | 1 | displayed terrain visible to hardware ray tracing |
 | `AV.Player.SpawnAtRecommended` | 1 | spawn at the body's recommended site, not the pole |
