@@ -67,8 +67,8 @@ void UAVPlanetDensitySource::BuildDescription()
 	namespace PG = AV::PlanetGen;
 	const PG::PlanetArchetype& A = Generator->Archetype();
 	auto Name = [](const std::string& S) { return FName(UTF8_TO_TCHAR(S.c_str())); };
-	FAVPlanetDescription& D = Description;
-	D = FAVPlanetDescription();
+	FAVPlanetDescriptionInfo& D = Description;
+	D = FAVPlanetDescriptionInfo();
 	D.BodyId = BodyId;
 	D.DisplayName = UTF8_TO_TCHAR(A.Name.c_str());
 	D.Description = UTF8_TO_TCHAR(A.Description.c_str());

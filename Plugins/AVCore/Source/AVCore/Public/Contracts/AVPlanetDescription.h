@@ -89,7 +89,7 @@ struct AVCORE_API FAVResourceInfo
 
 /** Everything a body is, in one immutable block. */
 USTRUCT(BlueprintType)
-struct AVCORE_API FAVPlanetDescription
+struct AVCORE_API FAVPlanetDescriptionInfo
 {
 	GENERATED_BODY()
 
@@ -120,7 +120,7 @@ struct AVCORE_API FAVPlanetDescription
 namespace AV
 {
 	/** The analytic environment a frame source should use for a described body. */
-	inline BodyEnvironmentModel MakeEnvironmentModel(const FAVPlanetDescription& D)
+	inline BodyEnvironmentModel MakeEnvironmentModel(const FAVPlanetDescriptionInfo& D)
 	{
 		BodyEnvironmentModel E;
 		E.Radius = D.MeanRadius;
@@ -151,5 +151,5 @@ class AVCORE_API IAVPlanetDescription
 
 public:
 	/** The body's description. Immutable: callers may cache the reference for the body's lifetime. */
-	virtual const FAVPlanetDescription& GetPlanetDescription() const = 0;
+	virtual const FAVPlanetDescriptionInfo& GetPlanetDescription() const = 0;
 };

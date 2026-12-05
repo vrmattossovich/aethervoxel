@@ -77,7 +77,7 @@ public:
 	virtual bool FindSpawnDirection(FVector3d& OutUnitDirection) const override;
 
 	// IAVPlanetDescription
-	virtual const FAVPlanetDescription& GetPlanetDescription() const override { return Description; }
+	virtual const FAVPlanetDescriptionInfo& GetPlanetDescription() const override { return Description; }
 
 private:
 	void BuildDescription();
@@ -86,7 +86,7 @@ private:
 	TSharedPtr<const AV::PlanetGen::PlanetGenerator> Generator;
 	TUniquePtr<AV::PlanetGen::VegetationCatalog> Catalog;
 	UPROPERTY() TArray<FAVVegetationType> VegetationTypes;
-	UPROPERTY() FAVPlanetDescription Description;
+	UPROPERTY() FAVPlanetDescriptionInfo Description;
 	FVector3d SpawnDirection = FVector3d::UnitZ();
 	bool bHasSpawn = false;
 };

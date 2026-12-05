@@ -139,7 +139,7 @@ column structure; AVVoxel does not use it.
 
 ### `IAVPlanetDescription` (AVCore, `Contracts/AVPlanetDescription.h`)
 
-Body-wide facts as one immutable `FAVPlanetDescription`, registered per body by AVPlanetGen next to
+Body-wide facts as one immutable `FAVPlanetDescriptionInfo`, registered per body by AVPlanetGen next to
 `IAVDensitySource` and `IAVPlanetSurface`:
 
 * identity: body id, display name, description, seed, radius, surface gravity, solid / ocean flags

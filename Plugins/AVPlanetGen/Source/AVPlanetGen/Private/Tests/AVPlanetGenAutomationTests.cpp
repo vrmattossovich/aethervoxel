@@ -113,7 +113,7 @@ bool FAVPlanetGenDescriptionTest::RunTest(const FString& Parameters)
 		Source->Initialize(Body, MakeShared<const PlanetGenerator>(Desc));
 		return Source;
 	};
-	const FAVPlanetDescription& Home = Make(Presets::Id::TemperateHome, TEXT("HomePlanet"))->GetPlanetDescription();
+	const FAVPlanetDescriptionInfo& Home = Make(Presets::Id::TemperateHome, TEXT("HomePlanet"))->GetPlanetDescription();
 	TestEqual(TEXT("Description: body id"), Home.BodyId, FName(TEXT("HomePlanet")));
 	TestTrue(TEXT("Description: home air is breathable"), Home.Atmosphere.bBreathable);
 	TestTrue(TEXT("Description: home speed of sound is Earth-like (320..360 m/s)"), Home.Atmosphere.SpeedOfSound > 320.0 && Home.Atmosphere.SpeedOfSound < 360.0);
@@ -121,10 +121,10 @@ bool FAVPlanetGenDescriptionTest::RunTest(const FString& Parameters)
 	const AV::BodyEnvironmentModel Env = AV::MakeEnvironmentModel(Home);
 	TestEqual(TEXT("Description: environment model radius"), Env.Radius, Home.MeanRadius);
 
-	const FAVPlanetDescription& Moon = Make(Presets::Id::AirlessMoon, TEXT("Moon"))->GetPlanetDescription();
+	const FAVPlanetDescriptionInfo& Moon = Make(Presets::Id::AirlessMoon, TEXT("Moon"))->GetPlanetDescription();
 	TestTrue(TEXT("Description: airless moon carries no sound, no wind"), Moon.Atmosphere.SpeedOfSound == 0.0 && Moon.Wind.MeanSurfaceSpeed == 0.0 && !Moon.Atmosphere.bBreathable);
 
-	const FAVPlanetDescription& Giant = Make(Presets::Id::CloudGiant, TEXT("Giant"))->GetPlanetDescription();
+	const FAVPlanetDescriptionInfo& Giant = Make(Presets::Id::CloudGiant, TEXT("Giant"))->GetPlanetDescription();
 	TestFalse(TEXT("Description: gas giant has no solid surface"), Giant.bSolidSurface);
 	return true;
 }
