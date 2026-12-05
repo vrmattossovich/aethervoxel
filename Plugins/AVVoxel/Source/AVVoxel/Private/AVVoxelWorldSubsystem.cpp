@@ -535,7 +535,7 @@ void UAVVoxelWorldSubsystem::GatherFoci(std::vector<AV::Voxel::StreamingFocus>& 
 	Registry->GetAll<IAVStreamingFocus>(Foci);
 	for (const IAVStreamingFocus* F : Foci)
 	{
-		const FAVStreamingFocus S = F->GetStreamingFocus();
+		const FAVStreamingFocusInfo S = F->GetStreamingFocus();
 		AV::Voxel::StreamingFocus V;
 		V.Position = Frames->EngineToFrameLocal(S.EnginePosition);
 		V.Velocity = AV::ToMetres(S.Velocity); // rebasing is a translation: engine axes == frame axes

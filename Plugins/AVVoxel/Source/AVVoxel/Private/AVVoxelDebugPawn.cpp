@@ -32,9 +32,9 @@ void AAVVoxelDebugPawn::EndPlay(const EEndPlayReason::Type Reason)
 	Super::EndPlay(Reason);
 }
 
-FAVStreamingFocus AAVVoxelDebugPawn::GetStreamingFocus() const
+FAVStreamingFocusInfo AAVVoxelDebugPawn::GetStreamingFocus() const
 {
-	FAVStreamingFocus F;
+	FAVStreamingFocusInfo F;
 	F.EnginePosition = GetActorLocation();
 	F.Velocity = GetVelocity();
 	F.LookAheadSeconds = 2.0f; // fast free flight: stream ahead like an aircraft

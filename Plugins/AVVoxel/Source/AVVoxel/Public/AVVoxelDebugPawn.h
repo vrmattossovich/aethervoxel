@@ -22,7 +22,7 @@ class AVVOXEL_API AAVVoxelDebugPawn : public ADefaultPawn, public IAVStreamingFo
 public:
 	AAVVoxelDebugPawn();
 
-	virtual FAVStreamingFocus GetStreamingFocus() const override;
+	virtual FAVStreamingFocusInfo GetStreamingFocus() const override;
 	virtual void Tick(float DeltaSeconds) override;
 
 	/** Metres per second at 1 m altitude; speed = altitude * this, clamped to [MinSpeed, MaxSpeed]. */
