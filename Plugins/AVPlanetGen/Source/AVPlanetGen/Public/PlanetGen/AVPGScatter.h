@@ -3,21 +3,29 @@
 // AVPGScatter.h — deterministic vegetation / clutter placement from a planet's biome data.
 //
 // The planet surface is tiled by cube-sphere cells (same gnomonic faces as the heightfield
-// lattice). Each cell owns K jittered candidates, a pure function of (seed, face, i, j, k), so any
-// cell can be generated alone, in any order, on any thread, and neighbours never duplicate.
-// A candidate takes the biome under it (or the neighbouring biome, with the blend weight), picks
-// one of that biome's vegetation entries by density, and survives with probability
-//   biome density * cell area / (100 m^2 * K),
-// which keeps the expected density exact even though gnomonic cells vary in area. Slope, altitude
-// and underwater limits come from the entry. Instances sit on InterpolatedSurface(), i.e. on the
-// same ground the voxel mesher builds.
+// lattice). Each cell owns K jittered candidates, a pure function of (seed, pass, face, i, j, k),
+// so any cell can be generated alone, in any order, on any thread, and neighbours never duplicate.
 //
-// The renderer (AVRender) maps (Biome, Entry) to a mesh through the archetype asset.
+// Two passes with their own cell grids keep dense ground cover exact without starving trees:
+//   small: grass and flowers, 4 m cells     large: everything else, 12 m cells
+// A candidate takes the biome under it (or the neighbouring biome, with the blend weight), picks
+// one of that biome's entries in the pass by density, and survives with probability
+//   pass density of the biome * cell area / (100 m^2 * K),
+// which keeps the expected density exact even though gnomonic cells vary in area. Around lakes a
+// shore band first offers the lake's shore vegetation (reeds, willows) the same way.
+//
+// Survival never depends on the LOD: a coarser chunk only filters by each entry's MaxLod, and
+// places the survivors on InterpolatedSurface(dir, lod), the same ground the voxel mesher builds
+// at that LOD. So a tree keeps its spot as chunks refine and never floats over a coarse mesh.
+//
+// Vegetation types are flattened into one catalogue (biome entries in order, then lake shore
+// entries); a type id is the index the renderer maps to a mesh.
 
 #pragma once
 
 #include "AVPGGenerator.h"
 
+#include <string>
 #include <vector>
 
 namespace AV::PlanetGen
@@ -28,43 +36,142 @@ namespace AV::PlanetGen
 		DVec3 Up;       // unit; surface normal or radial up
 		double Scale = 1.0;
 		double Yaw01 = 0.0; // rotation about Up as a fraction of a turn
-		int32_t Biome = -1;
-		int32_t Entry = -1;
+		int32_t Biome = -1; // -1 for lake-shore entries
+		int32_t Entry = -1; // index in the biome's (or the shore's) vegetation list
+		int32_t Type = -1;  // index into VegetationCatalog::Types
 	};
 
-	/** Cells per cube-face edge for a target cell size (metres at the face centre). */
-	inline int64_t ScatterResolution(const PlanetGenerator& G, double CellSize)
+	/** Every scatterable type of a world, flattened. Biome entries first, then lake shore entries. */
+	struct VegetationCatalog
 	{
-		return CubeSphere::Resolution(G.GetRadius(), CellSize);
-	}
-
-	/** Highest total vegetation density of any biome, per 100 m^2. */
-	inline double MaxBiomeDensity(const PlanetArchetype& A)
-	{
-		double Max = 0.0;
-		for (const BiomeDef& B : A.Biomes)
+		struct Type
 		{
-			double Sum = 0.0;
-			for (const VegetationEntry& V : B.Vegetation)
+			const VegetationEntry* Entry = nullptr;
+			int32_t Biome = -1;      // -1 = lake shore
+			int32_t EntryIndex = -1;
+			std::string BiomeName;
+		};
+
+		std::vector<Type> Types;
+		std::vector<int32_t> BiomeOffset; // first type id of each biome
+		int32_t ShoreOffset = 0;
+
+		explicit VegetationCatalog(const PlanetArchetype& A)
+		{
+			for (size_t B = 0; B < A.Biomes.size(); ++B)
 			{
-				Sum += V.DensityPer100m2;
+				BiomeOffset.push_back(static_cast<int32_t>(Types.size()));
+				for (size_t E = 0; E < A.Biomes[B].Vegetation.size(); ++E)
+				{
+					Types.push_back({&A.Biomes[B].Vegetation[E], static_cast<int32_t>(B), static_cast<int32_t>(E), A.Biomes[B].Name});
+				}
 			}
-			Max = Sum > Max ? Sum : Max;
+			ShoreOffset = static_cast<int32_t>(Types.size());
+			if (A.Lakes.bEnabled)
+			{
+				for (size_t E = 0; E < A.Lakes.ShoreVegetation.size(); ++E)
+				{
+					Types.push_back({&A.Lakes.ShoreVegetation[E], -1, static_cast<int32_t>(E), "Lake shore"});
+				}
+			}
 		}
-		return Max;
+	};
+
+	/** One scatter pass: which kinds, on which cell grid. */
+	struct ScatterPass
+	{
+		bool bSmall = false;
+		double CellSize = 12.0;
+		int64_t N = 0;            // cells per face edge
+		double MaxDensity = 0.0;  // highest pass density of any biome plus the shore set, per 100 m^2
+		double ShoreTotal = 0.0;  // pass density of the lake shore set
+		int32_t MaxLod = -1;      // coarsest LOD any entry of the pass reaches
+	};
+
+	/** LOD of the surface that decides biome, slope and water for a candidate (4 m voxels). */
+	constexpr int32_t ScatterDecisionLod = 3;
+
+	constexpr double SmallScatterCell = 4.0;
+	constexpr double LargeScatterCell = 12.0;
+
+	inline bool InPass(const VegetationEntry& V, bool bSmall) { return IsSmallVegetation(V.Kind) == bSmall; }
+
+	inline double PassDensity(const std::vector<VegetationEntry>& List, bool bSmall)
+	{
+		double Sum = 0.0;
+		for (const VegetationEntry& V : List)
+		{
+			Sum += InPass(V, bSmall) ? V.DensityPer100m2 : 0.0;
+		}
+		return Sum;
 	}
 
-	/** Append the instances of cell (Face, I, J) of an N x N face grid. Rocky worlds only. */
-	inline void ScatterCell(const PlanetGenerator& G, int32_t Face, int64_t I, int64_t J, int64_t N, int32_t Lod,
-		std::vector<ScatterInstance>& Out, SampleContext* Ctx = nullptr)
+	inline ScatterPass MakeScatterPass(const PlanetGenerator& G, bool bSmall)
 	{
 		const PlanetArchetype& A = G.Archetype();
-		if (A.Kind != WorldKind::Rocky || I < 0 || J < 0 || I >= N || J >= N)
+		ScatterPass P;
+		P.bSmall = bSmall;
+		P.CellSize = bSmall ? SmallScatterCell : LargeScatterCell;
+		P.N = CubeSphere::Resolution(G.GetRadius(), P.CellSize);
+		auto Visit = [&P, bSmall](const std::vector<VegetationEntry>& List)
 		{
-			return;
+			for (const VegetationEntry& V : List)
+			{
+				if (InPass(V, bSmall) && V.DensityPer100m2 > 0.0)
+				{
+					const int32_t L = EffectiveMaxLod(V);
+					P.MaxLod = L > P.MaxLod ? L : P.MaxLod;
+				}
+			}
+		};
+		for (const BiomeDef& B : A.Biomes)
+		{
+			const double D = PassDensity(B.Vegetation, bSmall);
+			P.MaxDensity = D > P.MaxDensity ? D : P.MaxDensity;
+			Visit(B.Vegetation);
 		}
-		const double MaxDensity = MaxBiomeDensity(A);
-		if (MaxDensity <= 0.0)
+		if (A.Lakes.bEnabled)
+		{
+			P.ShoreTotal = PassDensity(A.Lakes.ShoreVegetation, bSmall);
+			Visit(A.Lakes.ShoreVegetation);
+		}
+		P.MaxDensity += P.ShoreTotal;
+		return P;
+	}
+
+	/** Pick an entry of the pass from List proportionally to density (U in [0, 1)). -1 if none. */
+	inline int32_t PickEntry(const std::vector<VegetationEntry>& List, bool bSmall, double Total, double U)
+	{
+		double Pick = U * Total;
+		int32_t Last = -1;
+		for (size_t E = 0; E < List.size(); ++E)
+		{
+			if (!InPass(List[E], bSmall) || List[E].DensityPer100m2 <= 0.0)
+			{
+				continue;
+			}
+			Last = static_cast<int32_t>(E);
+			Pick -= List[E].DensityPer100m2;
+			if (Pick < 0.0)
+			{
+				return Last;
+			}
+		}
+		return Last;
+	}
+
+	/**
+	 * Append the surviving instances of cell (Face, I, J) of one pass. Rocky worlds only.
+	 * QuadEdges (optional): four plane normals; a candidate is kept only if Dot(normal, dir) >= 0
+	 * for all four (the inside of a counter-clockwise spherical quad).
+	 */
+	inline void ScatterCell(const PlanetGenerator& G, const VegetationCatalog& Catalog, const ScatterPass& Pass,
+		int32_t Face, int64_t I, int64_t J, int32_t Lod, std::vector<ScatterInstance>& Out,
+		SampleContext* Ctx = nullptr, const DVec3* QuadEdges = nullptr)
+	{
+		const PlanetArchetype& A = G.Archetype();
+		const int64_t N = Pass.N;
+		if (A.Kind != WorldKind::Rocky || Pass.MaxDensity <= 0.0 || Lod > Pass.MaxLod || I < 0 || J < 0 || I >= N || J >= N)
 		{
 			return;
 		}
@@ -79,68 +186,238 @@ namespace AV::PlanetGen
 		// Area of the spherical quad (two triangles, chord approximation; error ~ (cell/R)^2).
 		const double Area = 0.5 * R * R * (Cross(P10 - P00, P01 - P00).Length() + Cross(P10 - P11, P01 - P11).Length());
 
-		double Expected = MaxDensity * Area / 100.0;
+		const double Expected = Pass.MaxDensity * Area / 100.0;
 		int32_t K = static_cast<int32_t>(Expected) + 1;
 		K = K > 64 ? 64 : K;
+		const double SurvivalScale = Area / (100.0 * K);
 
-		const uint64_t CellSeed = SubSeed(G.GetSeed(), 0x5CA77E2ull);
+		const uint64_t CellSeed = SubSeed(G.GetSeed(), Pass.bSmall ? 0x5CA77E3ull : 0x5CA77E2ull);
 		const int64_t Row = static_cast<int64_t>(Face) * (N + 1) + I;
+		const LakeDef& Lakes = A.Lakes;
 		for (int32_t C = 0; C < K; ++C)
 		{
 			const uint64_t H = CornerHash(CellSeed, Row, J, C);
 			const double JU = HashToUnit(Mix64(H ^ 0x1)), JV = HashToUnit(Mix64(H ^ 0x2));
 			const DVec3 Dir = CubeSphere::ToCube(Face, Lerp(U0, U1, JU), Lerp(V0, V1, JV)).Normalized();
-			const SurfaceInfo S = G.InterpolatedSurface(Dir, Lod, Ctx);
+			if (QuadEdges && (Dot(QuadEdges[0], Dir) < 0.0 || Dot(QuadEdges[1], Dir) < 0.0 || Dot(QuadEdges[2], Dir) < 0.0 || Dot(QuadEdges[3], Dir) < 0.0))
+			{
+				continue;
+			}
+			// Decide on a fixed-LOD surface so every LOD keeps the same instances.
+			const SurfaceInfo S = G.InterpolatedSurface(Dir, ScatterDecisionLod, Ctx);
 			if (S.Biome < 0)
 			{
 				continue;
 			}
-			const bool bUseSecond = S.Biome2 >= 0 && HashToUnit(Mix64(H ^ 0x3)) < S.Blend2;
-			const int32_t BiomeIndex = bUseSecond ? S.Biome2 : S.Biome;
-			const BiomeDef& B = A.Biomes[static_cast<size_t>(BiomeIndex)];
-			double Total = 0.0;
-			for (const VegetationEntry& V : B.Vegetation)
+
+			const VegetationEntry* V = nullptr;
+			int32_t BiomeIndex = -1, EntryIndex = -1, TypeId = -1;
+			bool bShore = false;
+
+			// Lake shore band first: reeds in the shallows, willows on the bank.
+			if (Pass.ShoreTotal > 0.0 && S.LakeT > 1.0 - Lakes.ShoreVegetationInner && S.LakeT < 1.0 + Lakes.ShoreVegetationOuter)
 			{
-				Total += V.DensityPer100m2;
-			}
-			if (Total <= 0.0)
-			{
-				continue;
-			}
-			if (HashToUnit(Mix64(H ^ 0x4)) >= Total * Area / (100.0 * K))
-			{
-				continue;
-			}
-			// Pick an entry proportionally to density.
-			double Pick = HashToUnit(Mix64(H ^ 0x5)) * Total;
-			int32_t EntryIndex = static_cast<int32_t>(B.Vegetation.size()) - 1;
-			for (size_t E = 0; E < B.Vegetation.size(); ++E)
-			{
-				Pick -= B.Vegetation[E].DensityPer100m2;
-				if (Pick < 0.0)
+				if (HashToUnit(Mix64(H ^ 0x8)) < Pass.ShoreTotal * SurvivalScale)
 				{
-					EntryIndex = static_cast<int32_t>(E);
-					break;
+					EntryIndex = PickEntry(Lakes.ShoreVegetation, Pass.bSmall, Pass.ShoreTotal, HashToUnit(Mix64(H ^ 0x9)));
+					if (EntryIndex >= 0)
+					{
+						V = &Lakes.ShoreVegetation[static_cast<size_t>(EntryIndex)];
+						TypeId = Catalog.ShoreOffset + EntryIndex;
+						bShore = true;
+					}
 				}
 			}
-			const VegetationEntry& V = B.Vegetation[static_cast<size_t>(EntryIndex)];
-			if (S.Slope > V.MaxSlope || S.Height < V.MinAltitude || S.Height > V.MaxAltitude)
+
+			if (!V)
+			{
+				const bool bUseSecond = S.Biome2 >= 0 && HashToUnit(Mix64(H ^ 0x3)) < S.Blend2;
+				BiomeIndex = bUseSecond ? S.Biome2 : S.Biome;
+				const BiomeDef& B = A.Biomes[static_cast<size_t>(BiomeIndex)];
+				const double Total = PassDensity(B.Vegetation, Pass.bSmall);
+				if (Total <= 0.0 || HashToUnit(Mix64(H ^ 0x4)) >= Total * SurvivalScale)
+				{
+					continue;
+				}
+				EntryIndex = PickEntry(B.Vegetation, Pass.bSmall, Total, HashToUnit(Mix64(H ^ 0x5)));
+				if (EntryIndex < 0)
+				{
+					continue;
+				}
+				V = &B.Vegetation[static_cast<size_t>(EntryIndex)];
+				TypeId = Catalog.BiomeOffset[static_cast<size_t>(BiomeIndex)] + EntryIndex;
+			}
+
+			// LOD filter after selection, so survival is identical at every LOD.
+			if (EffectiveMaxLod(*V) < Lod)
 			{
 				continue;
 			}
-			if (S.bUnderwater && V.MaxAltitude > 0.0)
+			if (S.Slope > V->MaxSlope || S.Height < V->MinAltitude || S.Height > V->MaxAltitude)
 			{
-				continue; // land plant below sea level
+				continue;
+			}
+			if (S.bUnderwater)
+			{
+				const double WaterDepth = S.WaterLevel - S.Height;
+				const bool bAquatic = V->Kind == VegetationKind::Kelp || V->Kind == VegetationKind::Coral;
+				const bool bWades = bShore && WaterDepth < 0.6; // reeds stand in the shallows
+				if (!bAquatic && !bWades)
+				{
+					continue; // land plant under water
+				}
+				if (bAquatic && S.bLakeFrozen)
+				{
+					continue;
+				}
+			}
+			else if (V->Kind == VegetationKind::Kelp || V->Kind == VegetationKind::Coral)
+			{
+				continue; // sea plant on dry land
 			}
 
+			// Place on the ground the chunk's mesh is built from.
+			const SurfaceInfo Ground = Lod == ScatterDecisionLod ? S : G.InterpolatedSurface(Dir, Lod, Ctx);
 			ScatterInstance Inst;
-			Inst.Position = Dir * (R + S.Height);
-			Inst.Up = V.bAlignToNormal ? (Dir - S.Gradient).Normalized() : Dir;
-			Inst.Scale = Lerp(V.MinScale, V.MaxScale, HashToUnit(Mix64(H ^ 0x6)));
+			Inst.Position = Dir * (R + Ground.Height);
+			Inst.Up = V->bAlignToNormal ? (Dir - Ground.Gradient).Normalized() : Dir;
+			Inst.Scale = Lerp(V->MinScale, V->MaxScale, HashToUnit(Mix64(H ^ 0x6)));
 			Inst.Yaw01 = HashToUnit(Mix64(H ^ 0x7));
 			Inst.Biome = BiomeIndex;
 			Inst.Entry = EntryIndex;
+			Inst.Type = TypeId;
 			Out.push_back(Inst);
 		}
+	}
+
+	/** Face coordinate of a direction on a given cube face (false if it points away from it). */
+	inline bool OnFace(int32_t Face, const DVec3& D, double& OutU, double& OutV)
+	{
+		const double S = (Face & 1) ? -1.0 : 1.0;
+		switch (Face >> 1)
+		{
+		case 0:
+			if (D.X * S <= 0.0) return false;
+			OutU = D.Y / (D.X * S);
+			OutV = D.Z / (D.X * S);
+			return true;
+		case 1:
+			if (D.Y * S <= 0.0) return false;
+			OutU = D.Z / (D.Y * S);
+			OutV = D.X / (D.Y * S);
+			return true;
+		default:
+			if (D.Z * S <= 0.0) return false;
+			OutU = D.X / (D.Z * S);
+			OutV = D.Y / (D.Z * S);
+			return true;
+		}
+	}
+
+	/**
+	 * Vegetation inside the spherical quad spanned by four unit directions (counter-clockwise seen
+	 * from outside, inside one cube face, e.g. one voxel chunk), on the ground at Lod.
+	 */
+	inline void ScatterQuad(const PlanetGenerator& G, const VegetationCatalog& Catalog, const DVec3 (&Corners)[4], int32_t Lod,
+		std::vector<ScatterInstance>& Out)
+	{
+		if (G.Archetype().Kind != WorldKind::Rocky)
+		{
+			return;
+		}
+		DVec3 Edges[4];
+		for (int32_t K = 0; K < 4; ++K)
+		{
+			Edges[K] = Cross(Corners[K], Corners[(K + 1) & 3]);
+		}
+		const DVec3 Mid = (Corners[0] + Corners[1] + Corners[2] + Corners[3]).Normalized();
+		const int32_t Face = CubeSphere::FromDirection(Mid).Face;
+		double UMin = 1e30, UMax = -1e30, VMin = 1e30, VMax = -1e30;
+		for (const DVec3& C : Corners)
+		{
+			double U = 0.0, V = 0.0;
+			if (!OnFace(Face, C, U, V))
+			{
+				return; // a quad spanning more than a face: not a chunk
+			}
+			UMin = U < UMin ? U : UMin;
+			UMax = U > UMax ? U : UMax;
+			VMin = V < VMin ? V : VMin;
+			VMax = V > VMax ? V : VMax;
+		}
+
+		const ThreadContextLease Lease;
+		for (const bool bSmall : {false, true})
+		{
+			const ScatterPass Pass = MakeScatterPass(G, bSmall);
+			if (Pass.MaxDensity <= 0.0 || Lod > Pass.MaxLod)
+			{
+				continue;
+			}
+			const double Half = 0.5 * static_cast<double>(Pass.N);
+			auto Clamp = [&Pass](int64_t X) { return X < 0 ? int64_t(0) : (X >= Pass.N ? Pass.N - 1 : X); };
+			const int64_t I0 = Clamp(static_cast<int64_t>(std::floor((UMin + 1.0) * Half)));
+			const int64_t I1 = Clamp(static_cast<int64_t>(std::floor((UMax + 1.0) * Half)));
+			const int64_t J0 = Clamp(static_cast<int64_t>(std::floor((VMin + 1.0) * Half)));
+			const int64_t J1 = Clamp(static_cast<int64_t>(std::floor((VMax + 1.0) * Half)));
+			for (int64_t J = J0; J <= J1; ++J)
+			{
+				for (int64_t I = I0; I <= I1; ++I)
+				{
+					ScatterCell(G, Catalog, Pass, Face, I, J, Lod, Out, Lease.Get(), Edges);
+				}
+			}
+		}
+	}
+
+	/**
+	 * A good place to start on foot: dry land, gentle slope, mild climate, among vegetation, with
+	 * a bonus near lakes and coasts. Scans a fixed Fibonacci set, so it is deterministic per world.
+	 * Returns false for worlds without ground.
+	 */
+	inline bool FindSpawnDirection(const PlanetGenerator& G, DVec3& OutDir, int32_t Candidates = 6000)
+	{
+		const PlanetArchetype& A = G.Archetype();
+		if (A.Kind != WorldKind::Rocky || A.Biomes.empty())
+		{
+			return false;
+		}
+		constexpr double GoldenAngle = 2.399963229728653; // pi (3 - sqrt 5)
+		double Best = -1e300;
+		bool bFound = false;
+		for (int32_t I = 0; I < Candidates; ++I)
+		{
+			const double Z = 1.0 - (2.0 * I + 1.0) / Candidates;
+			const double Rr = std::sqrt(1.0 - Z * Z);
+			const double Phi = GoldenAngle * I;
+			const DVec3 D{Rr * std::cos(Phi), Rr * std::sin(Phi), Z};
+			const SurfaceInfo S = G.QuerySurface(D, 4);
+			if (S.bUnderwater || S.Height < 2.0 || S.Biome < 0 || S.Slope > 0.25)
+			{
+				continue;
+			}
+			double Life = 0.0;
+			for (const VegetationEntry& V : A.Biomes[static_cast<size_t>(S.Biome)].Vegetation)
+			{
+				Life += V.Kind == VegetationKind::Tree ? 4.0 * V.DensityPer100m2 : 0.02 * V.DensityPer100m2;
+			}
+			const double Mild = (S.TemperatureC - 17.0) / 8.0;
+			double Score = (Life > 12.0 ? 12.0 : Life) - Mild * Mild * 4.0 - S.Slope * 20.0 - S.Height * 0.002;
+			if (S.LakeT < 2.5)
+			{
+				Score += 6.0; // near a lake
+			}
+			else if (S.Continentalness < 0.05)
+			{
+				Score += 2.0; // near a coast
+			}
+			if (Score > Best)
+			{
+				Best = Score;
+				OutDir = D;
+				bFound = true;
+			}
+		}
+		return bFound;
 	}
 } // namespace AV::PlanetGen

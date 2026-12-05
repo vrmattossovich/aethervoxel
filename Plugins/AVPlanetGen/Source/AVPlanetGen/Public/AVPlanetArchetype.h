@@ -12,6 +12,7 @@
 #include "CoreMinimal.h"
 #include "Engine/DataAsset.h"
 #include "PlanetGen/AVPGArchetype.h"
+#include "Contracts/AVPlanetSurface.h" // EAVVegetationKind (shared with AVRender)
 #include "AVPlanetArchetype.generated.h"
 
 class UStaticMesh;
@@ -38,12 +39,6 @@ enum class EAVNoiseKind : uint8
 	Fbm,
 	Ridged,
 	Billow,
-};
-
-UENUM(BlueprintType)
-enum class EAVVegetationKind : uint8
-{
-	Tree, Shrub, Grass, Flower, Fungus, Cactus, Rock, Crystal, Coral, Kelp,
 };
 
 UENUM(BlueprintType)
@@ -134,6 +129,8 @@ struct AVPLANETGEN_API FAVVegetationEntry
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Vegetation") double MinScale = 0.8;
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Vegetation") double MaxScale = 1.2;
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Vegetation") bool bAlignToNormal = false;
+	/** Coarsest voxel LOD whose chunks still carry this entry; -1 = default for the kind (grass 1, trees 4). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Vegetation", meta = (ClampMin = "-1", ClampMax = "12")) int32 MaxLod = -1;
 };
 
 USTRUCT(BlueprintType)
@@ -219,6 +216,34 @@ struct AVPLANETGEN_API FAVLandmarkLayer
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Landmark") double RimRatio = 0.25;
 	/** 0 = use the biome's materials. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Landmark") uint8 Material = 0;
+};
+
+/** Lakes: still water in natural hollows on land (see AV::PlanetGen::LakeDef). */
+USTRUCT(BlueprintType)
+struct AVPLANETGEN_API FAVLakeDef
+{
+	GENERATED_BODY()
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Lakes") bool bEnabled = false;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Lakes", meta = (Units = "m")) double CellSize = 6000.0;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Lakes", meta = (ClampMin = "0", ClampMax = "1")) double Probability = 0.4;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Lakes", meta = (Units = "m")) double RadiusMin = 120.0;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Lakes", meta = (Units = "m")) double RadiusMax = 650.0;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Lakes") double DepthRatio = 0.06;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Lakes", meta = (Units = "m")) double MaxDepth = 35.0;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Lakes") double BankWidth = 0.6;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Lakes", meta = (Units = "m")) double BankHeight = 1.5;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Placement", meta = (Units = "m")) double MinAltitude = 4.0;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Placement", meta = (Units = "m")) double MaxAltitude = 3000.0;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Placement", meta = (ClampMin = "0", ClampMax = "89", Units = "deg")) double MaxSlopeDegrees = 6.8;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Placement", meta = (ClampMin = "0", ClampMax = "1")) double MinMoisture = 0.3;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Placement") double FreezeBelowC = -6.0;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Materials") uint8 BedMaterial = 16;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Materials") uint8 ShoreMaterial = 4;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Materials") double ShoreBand = 0.12;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Shore") TArray<FAVVegetationEntry> ShoreVegetation;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Shore") double ShoreVegetationInner = 0.04;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Shore") double ShoreVegetationOuter = 0.25;
 };
 
 USTRUCT(BlueprintType)
@@ -307,6 +332,7 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Underground", meta = (EditCondition = "Kind == EAVWorldKind::Rocky")) FAVStrataDef Strata;
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Underground", meta = (EditCondition = "Kind == EAVWorldKind::Rocky")) FAVCaveDef Caves;
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Landmarks", meta = (EditCondition = "Kind == EAVWorldKind::Rocky")) TArray<FAVLandmarkLayer> Landmarks;
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Water", meta = (EditCondition = "Kind == EAVWorldKind::Rocky")) FAVLakeDef Lakes;
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Gas World", meta = (EditCondition = "Kind == EAVWorldKind::GasGiant")) FAVGasWorldDef Gas;
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Atmosphere") FAVAtmosphereDef Atmosphere;
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Possibilities") FAVWorldPossibilities World;

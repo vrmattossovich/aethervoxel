@@ -20,6 +20,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <algorithm>
 #include <set>
 #include <string>
 #include <vector>
@@ -37,9 +38,9 @@ namespace AV::PlanetGen::Tests
 
 	/** Pinned output hashes (see GoldenHash). Identical on g++ 13 and clang (-O0 and -O2). */
 	inline constexpr GoldenEntry Golden[] = {
-		{Presets::Id::TemperateHome, Presets::HomePlanetSeed, 0x364ef58957e79159ull},
-		{Presets::Id::AirlessMoon, Presets::MoonSeed, 0x97821f66eae35b4aull},
-		{Presets::Id::DuneWorld, Presets::HomePlanetSeed, 0xb54e6a45e7a6f645ull},
+		{Presets::Id::TemperateHome, Presets::HomePlanetSeed, 0x0d4cf8822ebc53a5ull},
+		{Presets::Id::AirlessMoon, Presets::MoonSeed, 0xf219e610870e51c5ull},
+		{Presets::Id::DuneWorld, Presets::HomePlanetSeed, 0x9fc51f2bd4ed1d0dull},
 		{Presets::Id::CloudGiant, Presets::HomePlanetSeed, 0x8b0cfb35ef4138a4ull},
 	};
 	inline constexpr uint64_t GoldenNoiseHash = 0xf6be9fb3e65c078cull;
@@ -441,12 +442,14 @@ namespace AV::PlanetGen::Tests
 		const PlanetArchetype& A = G.Archetype();
 		const double Ocean = C[static_cast<size_t>(BiomeIndex(A, "Ocean"))];
 		R.True("Home: oceans cover 45-75% of the planet", Ocean > 0.45 && Ocean < 0.75);
-		const char* Required[] = {"Temperate Forest", "Rainforest", "Desert", "Glacier", "Savanna", "Tundra"};
+		const char* Required[] = {"Temperate Forest", "Rainforest", "Desert", "Glacier", "Savanna", "Tundra", "Boreal Forest", "Temperate Grassland", "Mediterranean Scrub"};
 		for (const char* Name : Required)
 		{
 			const int I = BiomeIndex(A, Name);
 			R.True((std::string("Home: biome present (>1%): ") + Name).c_str(), I >= 0 && C[static_cast<size_t>(I)] > 0.01);
 		}
+		const int Wet = BiomeIndex(A, "Wetland");
+		R.True("Home: rare wetlands present (>0.3%)", Wet >= 0 && C[static_cast<size_t>(Wet)] > 0.003);
 		R.Near("Home: environment surface gravity", std::fabs(G.MakeEnvironmentModel().SurfaceGravity - 9.81), 1e-12);
 	}
 
@@ -547,65 +550,220 @@ namespace AV::PlanetGen::Tests
 
 	// --- Scatter ------------------------------------------------------------------------------
 
+	/** A chunk-like quad of four corner directions around D (counter-clockwise from outside). */
+	inline void QuadAround(const DVec3& D, double HalfMetres, double Radius, DVec3 (&Out)[4])
+	{
+		const DVec3 Axis = (D.Z < 0.9 && D.Z > -0.9) ? DVec3{0, 0, 1} : DVec3{1, 0, 0};
+		const DVec3 T1 = Cross(Axis, D).Normalized();
+		const DVec3 T2 = Cross(D, T1);
+		const double A = HalfMetres / Radius;
+		Out[0] = (D + T1 * -A + T2 * -A).Normalized();
+		Out[1] = (D + T1 * A + T2 * -A).Normalized();
+		Out[2] = (D + T1 * A + T2 * A).Normalized();
+		Out[3] = (D + T1 * -A + T2 * A).Normalized();
+	}
+
 	inline void ScatterDeterministicAndOnGround(Reporter& R)
 	{
 		const PlanetGenerator G = MakePlanet(Presets::Id::TemperateHome, Presets::HomePlanetSeed);
-		const int64_t N = ScatterResolution(G, 16.0);
+		const VegetationCatalog Cat(G.Archetype());
 		std::vector<ScatterInstance> A, B;
-		int Cells = 0;
-		for (int I = 0; I < 200; ++I)
+		for (int I = 0; I < 60; ++I)
 		{
-			const DVec3 D = Fibonacci(I * 13 + 1, 2600);
-			const CubeSphere::FaceCoord F = CubeSphere::FromDirection(D);
-			const int64_t CI = static_cast<int64_t>((F.U + 1.0) * 0.5 * static_cast<double>(N));
-			const int64_t CJ = static_cast<int64_t>((F.V + 1.0) * 0.5 * static_cast<double>(N));
-			ScatterCell(G, F.Face, CI, CJ, N, 0, A);
-			ScatterCell(G, F.Face, CI, CJ, N, 0, B);
-			++Cells;
+			const DVec3 D = Fibonacci(I * 37 + 5, 2600);
+			DVec3 Q[4];
+			QuadAround(D, 16.0, G.GetRadius(), Q);
+			ScatterQuad(G, Cat, Q, 0, A);
+			ScatterQuad(G, Cat, Q, 0, B);
 		}
 		bool bSame = A.size() == B.size();
+		bool bTypesOk = true;
 		double WorstOff = 0.0;
 		for (size_t I = 0; bSame && I < A.size(); ++I)
 		{
-			bSame &= A[I].Position.X == B[I].Position.X && A[I].Entry == B[I].Entry && A[I].Scale == B[I].Scale;
+			bSame &= A[I].Position.X == B[I].Position.X && A[I].Type == B[I].Type && A[I].Scale == B[I].Scale;
+			bTypesOk &= A[I].Type >= 0 && A[I].Type < static_cast<int32_t>(Cat.Types.size());
 			const DVec3 Dir = A[I].Position.Normalized();
 			const double Off = std::fabs(A[I].Position.Length() - (G.GetRadius() + G.InterpolatedSurface(Dir, 0).Height));
 			WorstOff = Off > WorstOff ? Off : WorstOff;
 		}
-		R.True("Scatter: same cell gives the same instances", bSame);
-		R.True("Scatter: land cells produce vegetation", !A.empty());
+		R.True("Scatter: same quad gives the same instances", bSame);
+		R.True("Scatter: land quads produce vegetation", !A.empty());
+		R.True("Scatter: type ids index the catalogue", bTypesOk);
 		R.Near("Scatter: instances sit on the voxel ground (m)", WorstOff, 1e-3);
-		(void)Cells;
 
-		// Expected density: a temperate-forest cell holds ~ total density * area / 100 before slope rejection.
+		// Density: flat, pure temperate-forest quads hold ~ total density * area / 100.
 		const int Forest = BiomeIndex(G.Archetype(), "Temperate Forest");
 		double Want = 0.0;
 		for (const VegetationEntry& V : G.Archetype().Biomes[static_cast<size_t>(Forest)].Vegetation)
 		{
 			Want += V.DensityPer100m2;
 		}
-		int ForestCells = 0;
-		size_t ForestInstances = 0;
-		for (int I = 0; I < 4000 && ForestCells < 60; ++I)
+		int Quads = 0;
+		size_t Instances = 0;
+		for (int I = 0; I < 20000 && Quads < 40; ++I)
 		{
-			const DVec3 D = Fibonacci(I, 4000);
+			const DVec3 D = Fibonacci(I, 20000);
 			const SurfaceInfo S = G.QuerySurface(D, 0);
-			if (S.Biome != Forest || S.Blend2 > 0.05 || S.Slope > 0.3)
+			if (S.Biome != Forest || S.Blend2 > 0.02 || S.Slope > 0.2 || S.LakeT < 2.0)
 			{
 				continue;
 			}
-			const CubeSphere::FaceCoord F = CubeSphere::FromDirection(D);
+			DVec3 Q[4];
+			QuadAround(D, 16.0, G.GetRadius(), Q);
 			std::vector<ScatterInstance> Out;
-			const int64_t CI = static_cast<int64_t>((F.U + 1.0) * 0.5 * static_cast<double>(N));
-			const int64_t CJ = static_cast<int64_t>((F.V + 1.0) * 0.5 * static_cast<double>(N));
-			ScatterCell(G, F.Face, CI, CJ, N, 0, Out);
-			ForestInstances += Out.size();
-			++ForestCells;
+			ScatterQuad(G, Cat, Q, 0, Out);
+			Instances += Out.size();
+			++Quads;
 		}
-		const double CellArea = 16.0 * 16.0; // approximately, at the face centre; corners are smaller
-		const double Got = ForestCells > 0 ? static_cast<double>(ForestInstances) / ForestCells : 0.0;
-		const double Expected = Want * CellArea / 100.0;
-		R.True("Scatter: forest density within 0.35x..1.3x of the archetype value", Got > 0.35 * Expected && Got < 1.3 * Expected);
+		const double Got = Quads > 0 ? static_cast<double>(Instances) / Quads : 0.0;
+		const double Expected = Want * 32.0 * 32.0 / 100.0;
+		R.True("Scatter: forest density within 0.6x..1.15x of the archetype value", Quads > 10 && Got > 0.6 * Expected && Got < 1.15 * Expected);
+	}
+
+	inline void ScatterTilesWithoutDuplicates(Reporter& R)
+	{
+		const PlanetGenerator G = MakePlanet(Presets::Id::TemperateHome, Presets::HomePlanetSeed);
+		const VegetationCatalog Cat(G.Archetype());
+		// Find a vegetated spot, then compare one 64 m quad with its four 32 m children.
+		DVec3 D{};
+		for (int I = 0; I < 20000; ++I)
+		{
+			D = Fibonacci(I, 20000);
+			const SurfaceInfo S = G.QuerySurface(D, 0);
+			if (!S.bUnderwater && S.Biome == BiomeIndex(G.Archetype(), "Temperate Forest"))
+			{
+				break;
+			}
+		}
+		DVec3 Big[4];
+		QuadAround(D, 32.0, G.GetRadius(), Big);
+		std::vector<ScatterInstance> Whole, Parts;
+		ScatterQuad(G, Cat, Big, 0, Whole);
+		const DVec3 Mid = (Big[0] + Big[1] + Big[2] + Big[3]).Normalized();
+		DVec3 E[4];
+		for (int K = 0; K < 4; ++K)
+		{
+			E[K] = (Big[K] + Big[(K + 1) & 3]).Normalized();
+		}
+		const DVec3 Kids[4][4] = {{Big[0], E[0], Mid, E[3]}, {E[0], Big[1], E[1], Mid}, {Mid, E[1], Big[2], E[2]}, {E[3], Mid, E[2], Big[3]}};
+		for (const auto& Kid : Kids)
+		{
+			ScatterQuad(G, Cat, Kid, 0, Parts);
+		}
+		auto Key = [](const ScatterInstance& S) { return S.Position.X * 1e-3 + S.Position.Y * 7.0 + S.Position.Z * 13.0 + S.Type; };
+		std::vector<double> KW, KP;
+		for (const ScatterInstance& S : Whole) KW.push_back(Key(S));
+		for (const ScatterInstance& S : Parts) KP.push_back(Key(S));
+		std::sort(KW.begin(), KW.end());
+		std::sort(KP.begin(), KP.end());
+		R.True("Scatter: four child quads give exactly the parent's instances", !KW.empty() && KW == KP);
+	}
+
+	inline void ScatterStableAcrossLods(Reporter& R)
+	{
+		const PlanetGenerator G = MakePlanet(Presets::Id::TemperateHome, Presets::HomePlanetSeed);
+		const VegetationCatalog Cat(G.Archetype());
+		size_t Trees0 = 0, Matched = 0, Small2 = 0;
+		double WorstOff = 0.0;
+		for (int I = 0; I < 60; ++I)
+		{
+			const DVec3 D = Fibonacci(I * 71 + 3, 4400);
+			DVec3 Q[4];
+			QuadAround(D, 64.0, G.GetRadius(), Q);
+			std::vector<ScatterInstance> L0, L2;
+			ScatterQuad(G, Cat, Q, 0, L0);
+			ScatterQuad(G, Cat, Q, 2, L2);
+			for (const ScatterInstance& S : L2)
+			{
+				Small2 += IsSmallVegetation(Cat.Types[static_cast<size_t>(S.Type)].Entry->Kind) ? 1 : 0;
+				const DVec3 Dir = S.Position.Normalized();
+				const double Off = std::fabs(S.Position.Length() - (G.GetRadius() + G.InterpolatedSurface(Dir, 2).Height));
+				WorstOff = Off > WorstOff ? Off : WorstOff;
+			}
+			for (const ScatterInstance& S : L0)
+			{
+				if (Cat.Types[static_cast<size_t>(S.Type)].Entry->Kind != VegetationKind::Tree)
+				{
+					continue;
+				}
+				++Trees0;
+				const DVec3 Dir = S.Position.Normalized();
+				for (const ScatterInstance& T : L2)
+				{
+					if (T.Type == S.Type && (T.Position.Normalized() - Dir).Length() < 1e-12)
+					{
+						++Matched;
+						break;
+					}
+				}
+			}
+		}
+		R.True("Scatter: every LOD 0 tree keeps its spot at LOD 2", Trees0 > 20 && Matched == Trees0);
+		R.True("Scatter: grass is not scattered at LOD 2", Small2 == 0);
+		R.Near("Scatter: LOD 2 instances sit on the LOD 2 ground (m)", WorstOff, 1e-3);
+	}
+
+	inline void LakesHoldWater(Reporter& R)
+	{
+		const PlanetGenerator G = MakePlanet(Presets::Id::TemperateHome, Presets::HomePlanetSeed);
+		std::vector<LakeSite> Lakes;
+		// Sample a band of the planet for lakes (a few big searches).
+		for (int I = 0; I < 40 && Lakes.size() < 12; ++I)
+		{
+			G.LakesNear(Fibonacci(I * 97 + 1500, 4000) * G.GetRadius(), 15000.0, Lakes);
+		}
+		R.True("Lakes: the home planet has lakes", Lakes.size() >= 3);
+		int Checked = 0;
+		bool bLevelHolds = true, bShoreAtLevel = true, bWet = true, bBedMaterial = true;
+		double WorstShore = 0.0;
+		for (const LakeSite& L : Lakes)
+		{
+			const DVec3 C = L.Centre.Normalized();
+			const SurfaceInfo Centre = G.InterpolatedSurface(C, 0);
+			bWet &= Centre.bUnderwater && Centre.WaterLevel == L.Level && Centre.Height < L.Level - 0.5 * L.Depth;
+			const DVec3 Axis = (C.Z < 0.9 && C.Z > -0.9) ? DVec3{0, 0, 1} : DVec3{1, 0, 0};
+			const DVec3 T1 = Cross(Axis, C).Normalized();
+			const DVec3 T2 = Cross(C, T1);
+			for (int K = 0; K < 16; ++K)
+			{
+				const double A = K * 0.39269908169872414;
+				const DVec3 Dir = T1 * std::cos(A) + T2 * std::sin(A);
+				// Inside: ground below the water. At the shore: ground at the level.
+				const SurfaceInfo In = G.QuerySurface((L.Centre + Dir * (0.7 * L.Radius)).Normalized(), 0);
+				bLevelHolds &= In.Height < L.Level && In.bUnderwater;
+				const SurfaceInfo Shore = G.QuerySurface((L.Centre + Dir * L.Radius).Normalized(), 0);
+				const double Off = std::fabs(Shore.Height - L.Level);
+				WorstShore = Off > WorstShore ? Off : WorstShore;
+				const DVec3 BedDir = (L.Centre + Dir * (0.5 * L.Radius)).Normalized();
+				const VoxelSample Bed = G.Sample(BedDir * (G.GetRadius() + G.InterpolatedSurface(BedDir, 0).Height - 0.2), 0);
+				bBedMaterial &= Bed.Material == G.Archetype().Lakes.BedMaterial;
+			}
+			++Checked;
+		}
+		bShoreAtLevel = WorstShore < 0.25;
+		R.True("Lakes: centres are under water with the lake's level", Checked > 0 && bWet);
+		R.True("Lakes: ground inside the shore is below the water", bLevelHolds);
+		R.True("Lakes: the shoreline sits at the water level (< 0.25 m)", bShoreAtLevel);
+		R.True("Lakes: beds are lake-bed material", bBedMaterial);
+
+		const PlanetGenerator Moon = MakePlanet(Presets::Id::AirlessMoon, Presets::MoonSeed);
+		std::vector<LakeSite> None;
+		Moon.LakesNear(DVec3{0, 0, 1} * Moon.GetRadius(), 60000.0, None);
+		R.True("Lakes: the airless moon has none", None.empty());
+	}
+
+	inline void SpawnIsHospitable(Reporter& R)
+	{
+		const PlanetGenerator G = MakePlanet(Presets::Id::TemperateHome, Presets::HomePlanetSeed);
+		DVec3 D;
+		const bool bFound = FindSpawnDirection(G, D);
+		const SurfaceInfo S = G.InterpolatedSurface(D, 0);
+		R.True("Spawn: found on the home planet", bFound);
+		R.True("Spawn: dry, gentle and mild", !S.bUnderwater && S.Slope < 0.35 && S.TemperatureC > 5.0 && S.TemperatureC < 30.0);
+		const PlanetGenerator Gas = MakePlanet(Presets::Id::CloudGiant, Presets::HomePlanetSeed);
+		DVec3 Unused;
+		R.True("Spawn: none on a gas giant", !FindSpawnDirection(Gas, Unused));
 	}
 
 	// --- Preview ------------------------------------------------------------------------------
@@ -644,6 +802,10 @@ namespace AV::PlanetGen::Tests
 		CavesExist(R);
 		GasGiantIslands(R);
 		ScatterDeterministicAndOnGround(R);
+		ScatterTilesWithoutDuplicates(R);
+		ScatterStableAcrossLods(R);
+		LakesHoldWater(R);
+		SpawnIsHospitable(R);
 		PreviewRenders(R);
 	}
 } // namespace AV::PlanetGen::Tests

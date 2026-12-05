@@ -1,10 +1,13 @@
 // Copyright AetherVoxel. All rights reserved.
 
 #include "AVPlanetDensitySource.h"
+#include "AVPlanetArchetype.h"
 #include "Debug/AVStats.h"
+#include "Engine/StaticMesh.h"
 
 DECLARE_CYCLE_STAT(TEXT("PlanetGen SampleBlock"), STAT_AV_PlanetGenSampleBlock, STATGROUP_AetherVoxel);
 DECLARE_DWORD_ACCUMULATOR_STAT(TEXT("PlanetGen samples"), STAT_AV_PlanetGenSamples, STATGROUP_AetherVoxel);
+DECLARE_CYCLE_STAT(TEXT("PlanetGen Scatter"), STAT_AV_PlanetGenScatter, STATGROUP_AetherVoxel);
 
 namespace
 {
@@ -19,10 +22,42 @@ namespace
 	}
 }
 
-void UAVPlanetDensitySource::Initialize(FName InBodyId, TSharedRef<const AV::PlanetGen::PlanetGenerator> InGenerator)
+void UAVPlanetDensitySource::Initialize(FName InBodyId, TSharedRef<const AV::PlanetGen::PlanetGenerator> InGenerator, const UAVPlanetArchetype* Asset)
 {
+	namespace PG = AV::PlanetGen;
 	BodyId = InBodyId;
 	Generator = InGenerator;
+
+	// Flatten the vegetation catalogue once; type ids are indices into it.
+	const PG::PlanetArchetype& A = Generator->Archetype();
+	Catalog = MakeUnique<PG::VegetationCatalog>(A);
+	VegetationTypes.Reset(int32(Catalog->Types.size()));
+	for (const PG::VegetationCatalog::Type& T : Catalog->Types)
+	{
+		FAVVegetationType& U = VegetationTypes.AddDefaulted_GetRef();
+		U.Name = FName(UTF8_TO_TCHAR(T.Entry->Name.c_str()));
+		U.Biome = FName(UTF8_TO_TCHAR(T.BiomeName.c_str()));
+		U.Kind = static_cast<EAVVegetationKind>(T.Entry->Kind);
+		U.MaxLod = PG::EffectiveMaxLod(*T.Entry);
+		U.MinScale = float(T.Entry->MinScale);
+		U.MaxScale = float(T.Entry->MaxScale);
+		U.bAquatic = T.Entry->Kind == PG::VegetationKind::Kelp || T.Entry->Kind == PG::VegetationKind::Coral;
+		if (Asset)
+		{
+			// The asset mirrors the archetype 1:1, so (biome, entry) indexes it directly.
+			const TArray<FAVVegetationEntry>* List = T.Biome >= 0
+				? (Asset->Biomes.IsValidIndex(T.Biome) ? &Asset->Biomes[T.Biome].Vegetation : nullptr)
+				: &Asset->Lakes.ShoreVegetation;
+			if (List && List->IsValidIndex(T.EntryIndex))
+			{
+				U.Mesh = (*List)[T.EntryIndex].Mesh;
+			}
+		}
+	}
+
+	AV::DVec3 D;
+	bHasSpawn = PG::FindSpawnDirection(*Generator, D);
+	SpawnDirection = FVector3d(D.X, D.Y, D.Z);
 }
 
 uint64 UAVPlanetDensitySource::GetPlanetSeed() const
@@ -109,4 +144,100 @@ FAVPlanetSurfaceInfo UAVPlanetDensitySource::QuerySurfaceAt(const AV::DVec3& Fra
 		Info.Biome = FName(UTF8_TO_TCHAR(Generator->Archetype().Biomes[S.Biome].Name.c_str()));
 	}
 	return Info;
+}
+
+// --- IAVPlanetSurface ---------------------------------------------------------------------------
+
+bool UAVPlanetDensitySource::HasSolidSurface() const
+{
+	return Generator.IsValid() && Generator->Archetype().Kind == AV::PlanetGen::WorldKind::Rocky;
+}
+
+bool UAVPlanetDensitySource::GetSeaLevelRadius(double& OutRadius) const
+{
+	if (!HasSolidSurface() || !Generator->Archetype().Terrain.bHasOcean)
+	{
+		return false;
+	}
+	OutRadius = Generator->GetRadius();
+	return true;
+}
+
+FAVSurfacePoint UAVPlanetDensitySource::QuerySurface(const FVector3d& UnitDirection, int32 Lod) const
+{
+	FAVSurfacePoint P;
+	if (!HasSolidSurface() || UnitDirection.SizeSquared() < 1e-12)
+	{
+		return P;
+	}
+	const FVector3d U = UnitDirection.GetSafeNormal();
+	const AV::PlanetGen::SurfaceInfo S = Generator->InterpolatedSurface({U.X, U.Y, U.Z}, FMath::Max(Lod, 0));
+	P.Height = S.Height;
+	P.SlopeDegrees = FMath::RadiansToDegrees(FMath::Atan(S.Slope));
+	P.TemperatureC = S.TemperatureC;
+	P.Moisture = S.Moisture;
+	P.bUnderwater = S.bUnderwater;
+	P.WaterSurfaceHeight = S.WaterLevel > AV::PlanetGen::NoWater * 0.5 ? S.WaterLevel : 0.0;
+	P.WaterKind = (S.LakeT < 1.0 && S.WaterLevel > 0.0) ? EAVWaterKind::Lake : EAVWaterKind::Ocean;
+	if (S.Biome >= 0)
+	{
+		P.Biome = FName(UTF8_TO_TCHAR(Generator->Archetype().Biomes[S.Biome].Name.c_str()));
+	}
+	return P;
+}
+
+void UAVPlanetDensitySource::GetLakes(const FVector3d& FrameLocalPosition, double SearchRadius, TArray<FAVWaterBody>& Out) const
+{
+	if (!HasSolidSurface())
+	{
+		return;
+	}
+	std::vector<AV::PlanetGen::LakeSite> Sites;
+	Generator->LakesNear({FrameLocalPosition.X, FrameLocalPosition.Y, FrameLocalPosition.Z}, SearchRadius, Sites);
+	const double R = Generator->GetRadius();
+	for (const AV::PlanetGen::LakeSite& L : Sites)
+	{
+		FAVWaterBody& W = Out.AddDefaulted_GetRef();
+		W.Kind = EAVWaterKind::Lake;
+		W.Id = L.Id;
+		W.CentreDirection = FVector3d(L.Centre.X, L.Centre.Y, L.Centre.Z) / R;
+		W.SurfaceRadius = R + L.Level;
+		W.ShoreRadius = L.Radius;
+		W.MaxDepth = L.Depth;
+		W.bFrozen = L.bFrozen;
+	}
+}
+
+void UAVPlanetDensitySource::ScatterVegetation(const FVector3d (&Corners)[4], int32 Lod, TArray<FAVScatterInstance>& Out) const
+{
+	if (!HasSolidSurface() || !Catalog.IsValid())
+	{
+		return;
+	}
+	AV_SCOPE_CYCLE(STAT_AV_PlanetGenScatter, PlanetGen_Scatter);
+	const AV::DVec3 C[4] = {
+		{Corners[0].X, Corners[0].Y, Corners[0].Z}, {Corners[1].X, Corners[1].Y, Corners[1].Z},
+		{Corners[2].X, Corners[2].Y, Corners[2].Z}, {Corners[3].X, Corners[3].Y, Corners[3].Z}};
+	std::vector<AV::PlanetGen::ScatterInstance> Pure;
+	AV::PlanetGen::ScatterQuad(*Generator, *Catalog, C, FMath::Max(Lod, 0), Pure);
+	Out.Reserve(Out.Num() + int32(Pure.size()));
+	for (const AV::PlanetGen::ScatterInstance& I : Pure)
+	{
+		FAVScatterInstance& U = Out.AddDefaulted_GetRef();
+		U.Position = FVector3d(I.Position.X, I.Position.Y, I.Position.Z);
+		U.Up = FVector3f(float(I.Up.X), float(I.Up.Y), float(I.Up.Z));
+		U.Scale = float(I.Scale);
+		U.Yaw01 = float(I.Yaw01);
+		U.Type = I.Type;
+	}
+}
+
+bool UAVPlanetDensitySource::FindSpawnDirection(FVector3d& OutUnitDirection) const
+{
+	if (!bHasSpawn)
+	{
+		return false;
+	}
+	OutUnitDirection = SpawnDirection;
+	return true;
 }

@@ -13,7 +13,9 @@
 #include "CoreMinimal.h"
 #include "UObject/Object.h"
 #include "Contracts/AVDensitySource.h"
+#include "Contracts/AVPlanetSurface.h"
 #include "PlanetGen/AVPGGenerator.h"
+#include "PlanetGen/AVPGScatter.h"
 #include "AVPlanetDensitySource.generated.h"
 
 /** What the ground is like at a point (debug overlay, gameplay probes, UI). */
@@ -31,13 +33,21 @@ struct AVPLANETGEN_API FAVPlanetSurfaceInfo
 	UPROPERTY(BlueprintReadOnly, Category = "AetherVoxel|Planet") bool bUnderwater = false;
 };
 
+class UAVPlanetArchetype;
+
+/**
+ * One planet as the rest of the game sees it: the voxel density (IAVDensitySource, hot path for
+ * AVVoxel) and the descriptive surface (IAVPlanetSurface: water, vegetation, spawn) for AVRender
+ * and gameplay. Both read the same immutable generator, so they always agree.
+ */
 UCLASS(BlueprintType)
-class AVPLANETGEN_API UAVPlanetDensitySource final : public UObject, public IAVDensitySource
+class AVPLANETGEN_API UAVPlanetDensitySource final : public UObject, public IAVDensitySource, public IAVPlanetSurface
 {
 	GENERATED_BODY()
 
 public:
-	void Initialize(FName InBodyId, TSharedRef<const AV::PlanetGen::PlanetGenerator> InGenerator);
+	/** Archetype asset (optional) supplies per-entry vegetation meshes. */
+	void Initialize(FName InBodyId, TSharedRef<const AV::PlanetGen::PlanetGenerator> InGenerator, const UAVPlanetArchetype* Asset = nullptr);
 
 	const AV::PlanetGen::PlanetGenerator& GetGenerator() const { return *Generator; }
 	TSharedPtr<const AV::PlanetGen::PlanetGenerator> GetGeneratorShared() const { return Generator; }
@@ -54,7 +64,20 @@ public:
 	/** Ground under a frame-local position (metres, body frame), as the LOD 0 mesh sees it. */
 	FAVPlanetSurfaceInfo QuerySurfaceAt(const AV::DVec3& FrameLocal) const;
 
+	// IAVPlanetSurface (GetBodyId and GetMeanRadius are shared with IAVDensitySource)
+	virtual bool HasSolidSurface() const override;
+	virtual bool GetSeaLevelRadius(double& OutRadius) const override;
+	virtual FAVSurfacePoint QuerySurface(const FVector3d& UnitDirection, int32 Lod) const override;
+	virtual void GetLakes(const FVector3d& FrameLocalPosition, double SearchRadius, TArray<FAVWaterBody>& Out) const override;
+	virtual TConstArrayView<FAVVegetationType> GetVegetationTypes() const override { return VegetationTypes; }
+	virtual void ScatterVegetation(const FVector3d (&Corners)[4], int32 Lod, TArray<FAVScatterInstance>& Out) const override;
+	virtual bool FindSpawnDirection(FVector3d& OutUnitDirection) const override;
+
 private:
 	FName BodyId;
 	TSharedPtr<const AV::PlanetGen::PlanetGenerator> Generator;
+	TUniquePtr<AV::PlanetGen::VegetationCatalog> Catalog;
+	UPROPERTY() TArray<FAVVegetationType> VegetationTypes;
+	FVector3d SpawnDirection = FVector3d::UnitZ();
+	bool bHasSpawn = false;
 };

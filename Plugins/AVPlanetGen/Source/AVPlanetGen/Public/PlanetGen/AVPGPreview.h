@@ -130,9 +130,16 @@ namespace AV::PlanetGen
 				double R = Lerp(B1.PreviewColor.R, B2.PreviewColor.R, S.Blend2);
 				double Gc = Lerp(B1.PreviewColor.G, B2.PreviewColor.G, S.Blend2);
 				double Bc = Lerp(B1.PreviewColor.B, B2.PreviewColor.B, S.Blend2);
-				if (S.bUnderwater)
+				if (S.bUnderwater && S.LakeT < 1.0)
 				{
-					const double Depth = Saturate(-S.Height / 3000.0);
+					// Lakes: lighter, greener fresh water; ice when frozen.
+					R = S.bLakeFrozen ? 200 : 40;
+					Gc = S.bLakeFrozen ? 225 : 120;
+					Bc = S.bLakeFrozen ? 240 : 150;
+				}
+				else if (S.bUnderwater)
+				{
+					const double Depth = Saturate((S.WaterLevel - S.Height) / 3000.0);
 					R = Lerp(60, 8, Depth);
 					Gc = Lerp(130, 30, Depth);
 					Bc = Lerp(190, 80, Depth);
