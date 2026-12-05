@@ -345,7 +345,7 @@ void UAVWaterSubsystem::UpdateLakes(const AV::DVec3& Cam)
 			AV::Render::BuildSphereCap(P, Mesh);
 			FAVCapUpload Up;
 			ToUpload(Mesh, Up);
-			UProceduralMeshComponent* C = LakePool.IsEmpty() ? NewWaterComponent(TEXT("Lake")) : LakePool.Pop(EAllowShrinking::No);
+			UProceduralMeshComponent* C = LakePool.IsEmpty() ? NewWaterComponent(TEXT("Lake")) : LakePool.Pop(EAllowShrinking::No).Get();
 			if (C)
 			{
 				UploadCap(C, Up, W.bFrozen ? IceMaterial : WaterMaterial);
