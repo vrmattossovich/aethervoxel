@@ -1,0 +1,138 @@
+# WS3 — Environment: terrain materials, water, vegetation
+
+Status: first pass (branch `claude/project-thread-hno19p`). It builds on PRs #1–#3. The Unreal code
+has not been compiled yet; the pure layers are tested in CI.
+
+## Architecture
+
+```
+AVPlanetGen ──implements──► IAVPlanetSurface (AVCore contract) ◄──reads── AVRender, AVPlayer
+     │  (climate, biomes, lakes, scatter: pure functions of seed + archetype)
+     ▼
+IAVDensitySource ──► AVVoxel ──publishes──► FAVTerrainChunksChangedEvent ──► AVRender vegetation
+                         │
+                         └─ per-chunk material palette (CPD 0-7) + vertex weights ──► M_AVTerrain
+```
+
+The plugin rule is unchanged: every feature plugin depends only on AVCore and the engine. AVRender
+never includes AVPlanetGen or AVVoxel. It reads the surface contract and the chunk event.
+
+### Terrain materials (AVVoxel → M_AVTerrain)
+
+* Each vertex carries the material ids of the voxel corners nearest the surface. Interpolating ids
+  would blend id 3 and id 9 into id 6, so AVVoxel turns them into **weights**: each chunk gets a
+  palette of up to 8 material ids (custom primitive data 0–7). Each vertex then stores 8 weights:
+  vertex colour RGBA, UV0.xy and UV1.xy.
+* **Texture space** is `(pixel − object position) + chunk origin mod 1024 m` (CPD 8–10). Every
+  tiling period and noise period divides 1024 m, so textures are seamless across chunks and keep
+  float precision anywhere on a 500 km planet. CPD 11 is the chunk LOD, which fades micro detail
+  on coarse chunks.
+* `M_AVTerrain` is a single Custom HLSL node that does three things. It height-blends the
+  palette, using procedural layers (colour, roughness and bumpiness per id) driven by periodic 3D
+  noise. It adds a world-space detail normal. Optionally, it samples triplanar BaseColor, Normal
+  and ORM from Texture2DArrays for the three heaviest layers (27 samples, whiteout normal blend).
+  The layer table is `Tools/Editor/av_terrain_layers.json`.
+
+### Water (AVRender `UAVWaterSubsystem`)
+
+* **Ocean**: one sphere cap at sea level, centred under the camera. It is a polar grid whose
+  rings grow geometrically from about 1 m under the eye out to past the horizon. Every vertex lies
+  exactly on the sphere. The grid is rebuilt when the camera slides or the altitude changes by
+  30%. Terrain above sea level hides the cap by depth, so coastlines come from the voxel mesh.
+* **Lakes**: AVPlanetGen places lakes per archetype (`LakeDef`). There are candidate cells, and a
+  site is accepted from altitude, slope and moisture. The water level is the lowest of 7
+  macro-terrain samples minus 0.5 m, so the bank always holds the water. The bed is carved as a
+  paraboloid with a smoothstep bank. Shore material and shore vegetation bands are included, and
+  a lake freezes below the archetype's temperature. AVRender queries `GetLakes` on a worker and
+  draws one cap per lake.
+* **Materials**: `M_AVWater` uses Single Layer Water. It has six exactly periodic directional
+  waves with deep-water dispersion and fades them out with distance. `M_AVIce` is used for
+  frozen lakes.
+* **Swimming and buoyancy**: these read `IAVPlanetSurface::QuerySurface` (bUnderwater,
+  WaterSurfaceHeight), not collision.
+
+### Vegetation (AVPlanetGen scatter → AVRender `UAVVegetationSubsystem`)
+
+* **Placement** is pure and deterministic. There are two passes: 4 m cells for grass and flowers
+  and 12 m cells for trees, shrubs and rocks. Each cell picks a biome entry by density. **Decisions
+  are taken on a fixed LOD‑3 surface**, so a tree is in the same place whichever chunk LOD shows
+  it. Only the height is taken from the LOD being drawn. Each instance belongs to exactly one
+  chunk quad (edge-plane containment), so chunks never duplicate instances.
+* **Streaming**: for every added chunk with LOD ≤ the coarsest type's MaxLod (grass 1, shrubs 2,
+  rocks and cacti 3, trees 4), a worker scatters the chunk and keeps the instances inside the
+  chunk's radial span. The game thread adopts at most `AV.Vegetation.InstancesPerFrame` instances
+  per frame. They go into pooled HISM components, one per (chunk, mesh variant).
+* **No popping**: a refined chunk keeps its vegetation until its children have theirs, or until
+  `AV.Vegetation.HoldSeconds` passes.
+* **Mesh lookup**: the archetype entry's own mesh first, then `DA_AVVegetationLibrary` by type
+  name, then by kind. If none of those exists, a tinted engine shape is used, so worlds are
+  readable before any art is imported.
+* **Collision**: only trees, rocks, cacti and crystals collide, and only on chunks at LOD ≤ 1.
+* **Overlay** (`AV.Debug.Overlay`): the `veg` and `water` lines show instances, chunks, jobs and
+  timings.
+
+### Biomes added
+
+TemperateHome gains Boreal Forest, Temperate Grassland, Wetland and Mediterranean Scrub on top of
+its rainforest, temperate forest, savanna, desert, tundra and alpine biomes. It has lakes with
+reeds, cattails and willows on the shore. DuneWorld gets oasis lakes with date palms. Every biome,
+plant and lake rule stays as archetype data, never as code.
+
+## Asset plan (photoreal vegetation and ground)
+
+**Source: Quixel Megascans on Fab.** Epic announced on 2026‑11‑05 that the whole Megascans
+library (23,000+ assets, including Megaplants) is free to download, with every listing free by
+2026‑11‑12. Assets come under the Fab/Epic Standard License. Check the license text on the Fab
+listings before shipping; we do not restate legal terms here.
+
+1. In the editor, open Fab. Import these:
+   * **Megaplants** (Nanite foliage): broadleaf trees (oak, beech), conifers (pine, spruce, fir),
+     birch, willow, palms, ferns, grasses, reeds and cattails, shrubs, wildflowers.
+   * **3D scans**: boulders (mossy, granite, sandstone, basalt).
+   * **Surfaces**: one per terrain layer. The search hints are in `av_terrain_layers.json`
+     (`fab_search`).
+
+   Download every surface at the **same resolution (2K)** so that they fit in texture arrays.
+2. Run `Tools/Editor/av_setup_environment.py`. It builds the terrain, water, ice and placeholder
+   materials, with procedural layers until textures are bound.
+3. Optionally, scan the imports for candidate surfaces with `av_setup_environment.py --suggest`.
+   Fill each layer's `"textures": {"BaseColor": ..., "Normal": ..., "ORM": ...,
+   "orm_b_is_height": true}` in `av_terrain_layers.json`, then run with `--arrays`.
+4. Run `Tools/Editor/av_bind_vegetation.py`. It matches mesh names to the 53 archetype vegetation
+   names by keyword (`av_vegetation_keywords.json`) and writes `DA_AVVegetationLibrary`. It keeps
+   any binding you edited by hand.
+
+Fantasy types (Balloon Tree, Glowcap, Spore Puff, Crystal Cluster, Floating Grass) have no scanned
+equivalent. They fall back to their kind's binding until custom meshes exist.
+
+## Rendering config
+
+`Config/DefaultEngine.ini` turns on hardware ray tracing for Lumen. Procedural mesh sections have
+no mesh distance field, so software Lumen would only see the terrain in screen space. Ray tracing
+needs DX12 with SM6 and an editor restart. GPUs without ray tracing fall back to software Lumen.
+
+## Deferred, with reasons
+
+* **Rivers** need a drainage solve: flow accumulation over a global height field, then carved
+  channels that agree across chunks and LODs. That is a planet-scale precompute, not a per-sample
+  pure function, so it gets its own work item (a cached flow graph per body, sampled like lakes).
+* **Wind and foliage interaction** (pivot painter / Nanite WPO), and **planet-scale distant
+  vegetation**: forests seen from orbit should be a terrain-material tint first.
+* **Merging HISMs per coarse cluster** to cut component count (only if profiling on Kanpeki shows
+  primitive overhead).
+* **Planetgen SIMD** (about 4 ms per 33³ column block on TemperateHome; noise and caves dominate).
+  Profiling shows the game-thread upload, not the workers, is the current frame-time limit.
+
+## Console variables
+
+| CVar | Default | Meaning |
+|---|---|---|
+| `AV.Water.Enable` / `AV.Water.Lakes` | 1 / 1 | ocean and lakes |
+| `AV.Water.LakeSearchKm` | 12 | lake search radius on the ground (grows with altitude) |
+| `AV.Vegetation.Enable` | 1 | vegetation streaming |
+| `AV.Vegetation.MaxJobs` | 8 | scatter jobs in flight |
+| `AV.Vegetation.InstancesPerFrame` | 40000 | adoption budget |
+| `AV.Vegetation.CullScale` | 1.0 | scales every cull distance |
+| `AV.Vegetation.CollisionMaxLod` | 1 | coarsest chunk LOD with vegetation collision |
+| `AV.Vegetation.HoldSeconds` | 1.5 | longest no-pop handover |
+| `AV.Player.SpawnAtRecommended` | 1 | spawn at the body's recommended site, not the pole |

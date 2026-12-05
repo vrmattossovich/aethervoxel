@@ -1,0 +1,489 @@
+{
+ "_comment": "Archetype vegetation names (AVPGPresets.h) -> asset-name keywords for av_bind_vegetation.py. Keywords match StaticMesh asset names case-insensitively; earlier keywords rank higher. 'kinds' are the fallbacks for any type without a match.",
+ "types": [
+  {
+   "name": "Acacia",
+   "kind": "Tree",
+   "keywords": [
+    "acacia",
+    "umbrella_thorn"
+   ]
+  },
+  {
+   "name": "Alpine Cushion",
+   "kind": "Shrub",
+   "keywords": [
+    "cushion",
+    "alpine",
+    "saxifrage"
+   ]
+  },
+  {
+   "name": "Balloon Tree",
+   "kind": "Tree",
+   "keywords": [
+    "balloon",
+    "bulb_tree"
+   ]
+  },
+  {
+   "name": "Basalt Boulder",
+   "kind": "Rock",
+   "keywords": [
+    "basalt",
+    "lava_rock"
+   ]
+  },
+  {
+   "name": "Beach Palm",
+   "kind": "Tree",
+   "keywords": [
+    "coconut",
+    "palm"
+   ]
+  },
+  {
+   "name": "Birch",
+   "kind": "Tree",
+   "keywords": [
+    "birch"
+   ]
+  },
+  {
+   "name": "Blueberry Shrub",
+   "kind": "Shrub",
+   "keywords": [
+    "blueberry",
+    "bilberry"
+   ]
+  },
+  {
+   "name": "Broadleaf Tree",
+   "kind": "Tree",
+   "keywords": [
+    "oak",
+    "beech",
+    "maple",
+    "linden",
+    "european_hornbeam",
+    "broadleaf"
+   ]
+  },
+  {
+   "name": "Bunch Grass",
+   "kind": "Grass",
+   "keywords": [
+    "bunch_grass",
+    "grass_clump"
+   ]
+  },
+  {
+   "name": "Canopy Giant",
+   "kind": "Tree",
+   "keywords": [
+    "kapok",
+    "ceiba",
+    "rainforest_tree",
+    "tropical_tree"
+   ]
+  },
+  {
+   "name": "Cattails",
+   "kind": "Flower",
+   "keywords": [
+    "cattail",
+    "typha",
+    "bulrush"
+   ]
+  },
+  {
+   "name": "Conifer",
+   "kind": "Tree",
+   "keywords": [
+    "pine",
+    "fir",
+    "conifer"
+   ]
+  },
+  {
+   "name": "Coral",
+   "kind": "Coral",
+   "keywords": [
+    "coral"
+   ]
+  },
+  {
+   "name": "Crystal Cluster",
+   "kind": "Crystal",
+   "keywords": [
+    "crystal",
+    "quartz"
+   ]
+  },
+  {
+   "name": "Date Palm",
+   "kind": "Tree",
+   "keywords": [
+    "date_palm",
+    "phoenix",
+    "palm"
+   ]
+  },
+  {
+   "name": "Desert Boulder",
+   "kind": "Rock",
+   "keywords": [
+    "desert_rock",
+    "desert_boulder",
+    "sandstone_rock"
+   ]
+  },
+  {
+   "name": "Dry Grass",
+   "kind": "Grass",
+   "keywords": [
+    "dry_grass",
+    "dead_grass"
+   ]
+  },
+  {
+   "name": "Dry Shrub",
+   "kind": "Shrub",
+   "keywords": [
+    "dry_bush",
+    "dead_bush",
+    "tumbleweed"
+   ]
+  },
+  {
+   "name": "Dune Grass",
+   "kind": "Grass",
+   "keywords": [
+    "marram",
+    "dune_grass",
+    "beach_grass"
+   ]
+  },
+  {
+   "name": "Dwarf Birch",
+   "kind": "Shrub",
+   "keywords": [
+    "dwarf_birch",
+    "betula_nana"
+   ]
+  },
+  {
+   "name": "Ejecta Boulder",
+   "kind": "Rock",
+   "keywords": [
+    "lunar_rock",
+    "moon_rock",
+    "boulder"
+   ]
+  },
+  {
+   "name": "Fern",
+   "kind": "Shrub",
+   "keywords": [
+    "fern",
+    "bracken"
+   ]
+  },
+  {
+   "name": "Floating Grass",
+   "kind": "Grass",
+   "keywords": [
+    "floating",
+    "grass"
+   ]
+  },
+  {
+   "name": "Forest Grass",
+   "kind": "Grass",
+   "keywords": [
+    "forest_grass",
+    "grass"
+   ]
+  },
+  {
+   "name": "Giant Fern",
+   "kind": "Shrub",
+   "keywords": [
+    "tree_fern",
+    "giant_fern",
+    "cyathea"
+   ]
+  },
+  {
+   "name": "Giant Fungus",
+   "kind": "Fungus",
+   "keywords": [
+    "giant_mushroom",
+    "fungus"
+   ]
+  },
+  {
+   "name": "Glowcap",
+   "kind": "Fungus",
+   "keywords": [
+    "mushroom",
+    "glow"
+   ]
+  },
+  {
+   "name": "Hedge Shrub",
+   "kind": "Shrub",
+   "keywords": [
+    "hedge",
+    "privet",
+    "boxwood",
+    "shrub"
+   ]
+  },
+  {
+   "name": "Jungle Undergrowth",
+   "kind": "Grass",
+   "keywords": [
+    "tropical_plant",
+    "monstera",
+    "alocasia",
+    "jungle"
+   ]
+  },
+  {
+   "name": "Kelp",
+   "kind": "Kelp",
+   "keywords": [
+    "kelp",
+    "seaweed"
+   ]
+  },
+  {
+   "name": "Lichen Boulder",
+   "kind": "Rock",
+   "keywords": [
+    "lichen",
+    "tundra_rock"
+   ]
+  },
+  {
+   "name": "Limestone Boulder",
+   "kind": "Rock",
+   "keywords": [
+    "limestone"
+   ]
+  },
+  {
+   "name": "Lone Oak",
+   "kind": "Tree",
+   "keywords": [
+    "oak"
+   ]
+  },
+  {
+   "name": "Maquis Shrub",
+   "kind": "Shrub",
+   "keywords": [
+    "juniper",
+    "rosemary",
+    "lavender",
+    "maquis"
+   ]
+  },
+  {
+   "name": "Marsh Shrub",
+   "kind": "Shrub",
+   "keywords": [
+    "alder",
+    "marsh",
+    "sedge"
+   ]
+  },
+  {
+   "name": "Meadow Grass",
+   "kind": "Grass",
+   "keywords": [
+    "meadow",
+    "grass"
+   ]
+  },
+  {
+   "name": "Moss Carpet",
+   "kind": "Grass",
+   "keywords": [
+    "moss"
+   ]
+  },
+  {
+   "name": "Mossy Boulder",
+   "kind": "Rock",
+   "keywords": [
+    "mossy_rock",
+    "mossy_boulder",
+    "forest_rock"
+   ]
+  },
+  {
+   "name": "Olive Tree",
+   "kind": "Tree",
+   "keywords": [
+    "olive"
+   ]
+  },
+  {
+   "name": "Orchid Vine",
+   "kind": "Flower",
+   "keywords": [
+    "orchid",
+    "vine",
+    "bromeliad"
+   ]
+  },
+  {
+   "name": "Palm",
+   "kind": "Tree",
+   "keywords": [
+    "palm"
+   ]
+  },
+  {
+   "name": "Reeds",
+   "kind": "Grass",
+   "keywords": [
+    "reed",
+    "phragmites"
+   ]
+  },
+  {
+   "name": "Saguaro",
+   "kind": "Cactus",
+   "keywords": [
+    "saguaro",
+    "cactus"
+   ]
+  },
+  {
+   "name": "Saltbush",
+   "kind": "Shrub",
+   "keywords": [
+    "saltbush",
+    "atriplex",
+    "sagebrush"
+   ]
+  },
+  {
+   "name": "Spore Puff",
+   "kind": "Fungus",
+   "keywords": [
+    "puffball",
+    "spore"
+   ]
+  },
+  {
+   "name": "Spruce",
+   "kind": "Tree",
+   "keywords": [
+    "spruce",
+    "picea"
+   ]
+  },
+  {
+   "name": "Swamp Cypress",
+   "kind": "Tree",
+   "keywords": [
+    "cypress",
+    "taxodium",
+    "swamp_tree"
+   ]
+  },
+  {
+   "name": "Tall Grass",
+   "kind": "Grass",
+   "keywords": [
+    "tall_grass",
+    "pampas"
+   ]
+  },
+  {
+   "name": "Thorn Bush",
+   "kind": "Shrub",
+   "keywords": [
+    "thorn",
+    "bramble",
+    "blackthorn"
+   ]
+  },
+  {
+   "name": "Tussock Grass",
+   "kind": "Grass",
+   "keywords": [
+    "tussock"
+   ]
+  },
+  {
+   "name": "Wildflowers",
+   "kind": "Flower",
+   "keywords": [
+    "flower",
+    "wildflower",
+    "daisy",
+    "poppy",
+    "lupin"
+   ]
+  },
+  {
+   "name": "Willow",
+   "kind": "Tree",
+   "keywords": [
+    "willow",
+    "salix"
+   ]
+  },
+  {
+   "name": "Wind-carved Boulder",
+   "kind": "Rock",
+   "keywords": [
+    "eroded_rock",
+    "desert_rock",
+    "wind"
+   ]
+  }
+ ],
+ "kinds": {
+  "Tree": [
+   "tree"
+  ],
+  "Shrub": [
+   "shrub",
+   "bush"
+  ],
+  "Grass": [
+   "grass"
+  ],
+  "Flower": [
+   "flower"
+  ],
+  "Fungus": [
+   "mushroom",
+   "fungus"
+  ],
+  "Cactus": [
+   "cactus"
+  ],
+  "Rock": [
+   "rock",
+   "boulder",
+   "stone"
+  ],
+  "Crystal": [
+   "crystal"
+  ],
+  "Coral": [
+   "coral"
+  ],
+  "Kelp": [
+   "kelp",
+   "seaweed"
+  ]
+ }
+}

@@ -1,0 +1,343 @@
+{
+ "_comment": "Terrain material layers by AV terrain material id (Plugins/AVCore/.../Pure/AVTerrainMaterials.h). Ids never change. tiling_m must divide 1024 (the texture-space wrap). color_srgb/roughness/bumpiness drive the procedural fallback; 'textures' (BaseColor, Normal, ORM asset paths, filled by hand or av_setup_environment.py --scan) switch a layer to real scanned textures via the texture arrays.",
+ "layers": [
+  {
+   "id": 0,
+   "name": "None",
+   "color_srgb": [
+    0,
+    0,
+    0
+   ],
+   "roughness": 0.9,
+   "bumpiness": 0.0,
+   "tiling_m": 4,
+   "fab_search": ""
+  },
+  {
+   "id": 1,
+   "name": "Grass",
+   "color_srgb": [
+    92,
+    140,
+    58
+   ],
+   "roughness": 0.85,
+   "bumpiness": 0.35,
+   "tiling_m": 4,
+   "fab_search": "grass ground / lawn"
+  },
+  {
+   "id": 2,
+   "name": "Rock",
+   "color_srgb": [
+    112,
+    108,
+    102
+   ],
+   "roughness": 0.75,
+   "bumpiness": 0.9,
+   "tiling_m": 8,
+   "fab_search": "rock cliff / rough rock face"
+  },
+  {
+   "id": 3,
+   "name": "Dirt",
+   "color_srgb": [
+    110,
+    82,
+    56
+   ],
+   "roughness": 0.9,
+   "bumpiness": 0.45,
+   "tiling_m": 4,
+   "fab_search": "forest dirt / soil ground"
+  },
+  {
+   "id": 4,
+   "name": "Sand",
+   "color_srgb": [
+    218,
+    200,
+    150
+   ],
+   "roughness": 0.85,
+   "bumpiness": 0.25,
+   "tiling_m": 4,
+   "fab_search": "beach sand"
+  },
+  {
+   "id": 5,
+   "name": "Snow",
+   "color_srgb": [
+    240,
+    244,
+    250
+   ],
+   "roughness": 0.55,
+   "bumpiness": 0.25,
+   "tiling_m": 8,
+   "fab_search": "fresh snow"
+  },
+  {
+   "id": 6,
+   "name": "Ice",
+   "color_srgb": [
+    180,
+    214,
+    236
+   ],
+   "roughness": 0.12,
+   "bumpiness": 0.15,
+   "tiling_m": 16,
+   "fab_search": "glacier ice"
+  },
+  {
+   "id": 7,
+   "name": "Basalt",
+   "color_srgb": [
+    58,
+    58,
+    62
+   ],
+   "roughness": 0.7,
+   "bumpiness": 0.8,
+   "tiling_m": 8,
+   "fab_search": "basalt rock / lava rock"
+  },
+  {
+   "id": 8,
+   "name": "Regolith",
+   "color_srgb": [
+    150,
+    148,
+    142
+   ],
+   "roughness": 0.95,
+   "bumpiness": 0.35,
+   "tiling_m": 4,
+   "fab_search": "moon regolith / grey dust ground"
+  },
+  {
+   "id": 9,
+   "name": "Gravel",
+   "color_srgb": [
+    128,
+    122,
+    112
+   ],
+   "roughness": 0.85,
+   "bumpiness": 0.7,
+   "tiling_m": 2,
+   "fab_search": "gravel"
+  },
+  {
+   "id": 10,
+   "name": "Mud",
+   "color_srgb": [
+    84,
+    66,
+    44
+   ],
+   "roughness": 0.45,
+   "bumpiness": 0.4,
+   "tiling_m": 4,
+   "fab_search": "wet mud"
+  },
+  {
+   "id": 11,
+   "name": "ForestFloor",
+   "color_srgb": [
+    54,
+    92,
+    40
+   ],
+   "roughness": 0.9,
+   "bumpiness": 0.5,
+   "tiling_m": 4,
+   "fab_search": "forest floor leaves needles"
+  },
+  {
+   "id": 12,
+   "name": "Sandstone",
+   "color_srgb": [
+    196,
+    150,
+    100
+   ],
+   "roughness": 0.8,
+   "bumpiness": 0.7,
+   "tiling_m": 8,
+   "fab_search": "sandstone rock"
+  },
+  {
+   "id": 13,
+   "name": "Limestone",
+   "color_srgb": [
+    200,
+    196,
+    180
+   ],
+   "roughness": 0.75,
+   "bumpiness": 0.7,
+   "tiling_m": 8,
+   "fab_search": "limestone rock"
+  },
+  {
+   "id": 14,
+   "name": "Clay",
+   "color_srgb": [
+    170,
+    104,
+    74
+   ],
+   "roughness": 0.8,
+   "bumpiness": 0.35,
+   "tiling_m": 4,
+   "fab_search": "dry cracked clay"
+  },
+  {
+   "id": 15,
+   "name": "Ash",
+   "color_srgb": [
+    70,
+    68,
+    70
+   ],
+   "roughness": 0.95,
+   "bumpiness": 0.3,
+   "tiling_m": 4,
+   "fab_search": "volcanic ash ground"
+  },
+  {
+   "id": 16,
+   "name": "Silt",
+   "color_srgb": [
+    120,
+    116,
+    96
+   ],
+   "roughness": 0.6,
+   "bumpiness": 0.25,
+   "tiling_m": 4,
+   "fab_search": "river silt / lake bed"
+  },
+  {
+   "id": 17,
+   "name": "DarkRegolith",
+   "color_srgb": [
+    84,
+    84,
+    86
+   ],
+   "roughness": 0.95,
+   "bumpiness": 0.35,
+   "tiling_m": 4,
+   "fab_search": "dark volcanic sand"
+  },
+  {
+   "id": 18,
+   "name": "Crystal",
+   "color_srgb": [
+    150,
+    110,
+    220
+   ],
+   "roughness": 0.2,
+   "bumpiness": 0.6,
+   "tiling_m": 8,
+   "fab_search": "crystal / quartz"
+  },
+  {
+   "id": 19,
+   "name": "Salt",
+   "color_srgb": [
+    236,
+    232,
+    224
+   ],
+   "roughness": 0.7,
+   "bumpiness": 0.3,
+   "tiling_m": 8,
+   "fab_search": "salt flat"
+  },
+  {
+   "id": 20,
+   "name": "RedSand",
+   "color_srgb": [
+    200,
+    110,
+    62
+   ],
+   "roughness": 0.85,
+   "bumpiness": 0.25,
+   "tiling_m": 4,
+   "fab_search": "red desert sand"
+  },
+  {
+   "id": 21,
+   "name": "Moss",
+   "color_srgb": [
+    40,
+    110,
+    50
+   ],
+   "roughness": 0.9,
+   "bumpiness": 0.4,
+   "tiling_m": 4,
+   "fab_search": "moss ground"
+  },
+  {
+   "id": 22,
+   "name": "Granite",
+   "color_srgb": [
+    150,
+    140,
+    136
+   ],
+   "roughness": 0.7,
+   "bumpiness": 0.8,
+   "tiling_m": 8,
+   "fab_search": "granite rock"
+  },
+  {
+   "id": 23,
+   "name": "Permafrost",
+   "color_srgb": [
+    132,
+    140,
+    146
+   ],
+   "roughness": 0.8,
+   "bumpiness": 0.5,
+   "tiling_m": 4,
+   "fab_search": "frozen ground / tundra"
+  },
+  {
+   "id": 24,
+   "name": "SkyLoam",
+   "color_srgb": [
+    96,
+    160,
+    110
+   ],
+   "roughness": 0.85,
+   "bumpiness": 0.4,
+   "tiling_m": 4,
+   "fab_search": "mossy soil"
+  },
+  {
+   "id": 25,
+   "name": "Pumice",
+   "color_srgb": [
+    186,
+    180,
+    170
+   ],
+   "roughness": 0.9,
+   "bumpiness": 0.6,
+   "tiling_m": 4,
+   "fab_search": "pumice rock"
+  }
+ ]
+}
