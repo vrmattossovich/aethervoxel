@@ -61,9 +61,14 @@ def warn(msg):
 # --------------------------------------------------------------------------------------------
 
 def fresh_material(name):
-    """Load and empty an existing material, or create a new one."""
+    """Create the material from scratch, replacing any existing one.
+
+    Clearing an existing material with delete_all_material_expressions keeps its Single Layer
+    Water output node, so a re-run added a second one and M_AVWater failed to compile (the ocean
+    fell back to the grey default material). Deleting and recreating the asset avoids that."""
     path = MAT_DIR + "/" + name
-    if EAL.does_asset_exist(path):
+    if EAL.does_asset_exist(path) and not EAL.delete_asset(path):
+        warn("could not delete %s to rebuild it; clearing it in place instead" % path)
         mat = EAL.load_asset(path)
         MEL.delete_all_material_expressions(mat)
         return mat
@@ -493,6 +498,7 @@ def build_ice():
 def build_vegetation_placeholder():
     mat = fresh_material("M_AVVegetationPlaceholder")
     mat.set_editor_property("used_with_instanced_static_meshes", True)
+    mat.set_editor_property("used_with_nanite", True)
     col = node(mat, unreal.MaterialExpressionVectorParameter, -500, 0, parameter_name="Color",
                default_value=unreal.LinearColor(0.1, 0.3, 0.1, 1.0))
     rough = node(mat, unreal.MaterialExpressionConstant, -500, 200, r=0.85)
