@@ -274,8 +274,9 @@ namespace
 		Check(bSame, "weather: deterministic");
 		Check(bRange, "weather: every channel in [0, 1]");
 		const double Mean = CoverSum / N;
-		Check(Mean > 0.35 && Mean < 0.8, "weather: mean cover near the archetype's (" + std::to_string(Mean) + ")");
-		Check(RainArea / N > 0.03 && RainArea / N < 0.5, "weather: it rains somewhere, not everywhere (" + std::to_string(RainArea / N) + ")");
+		Check(Mean > 0.3 && Mean < 0.65, "weather: mean cover near the archetype's (" + std::to_string(Mean) + ")");
+		std::printf("  mean cover %.3f, rain area %.3f, storm area %.3f\n", Mean, RainArea / N, StormArea / N);
+		Check(RainArea / N > 0.02 && RainArea / N < 0.2, "weather: it rains somewhere, mostly not (" + std::to_string(RainArea / N) + ")");
 		Check(StormArea / N > 0.002 && StormArea / N < 0.2, "weather: storms are rare cells (" + std::to_string(StormArea / N) + ")");
 
 		W::WorldParams Seeded = P;

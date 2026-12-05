@@ -103,6 +103,11 @@ private:
 	float SunElevationDeg = 0.0f;
 	float LocalHours = 12.0f;
 	float NightPhase = 0.0f;
+	float NightElevationDeg = -90.0f;
+	float SunLightFactor = 1.0f;
+	FVector LastCam = FVector::ZeroVector;
+	bool bHaveLastCam = false;
+	float MotionBlurHoldSeconds = 0.0f;
 	FName NightBody;
 	float CloudQuality = 0.0f;
 	double CloudBottomKm = 0.0;

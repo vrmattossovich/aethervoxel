@@ -219,8 +219,16 @@ float Anvil = saturate((Conv - 0.75) * 4.0) * smoothstep(Top - 0.25, Top - 0.06,
 Profile = saturate(Profile + Anvil * 0.6);
 
 float3 Q = Pp + Wind.xyz;
+// Far field: a 12.8 km tile repeated across a planet reads as a grid of dots from orbit
+// (Kanpeki, 487 km). Past ~30 km the shape blends toward a 51.2 km octave, detail erosion fades
+// out, and the coverage edge softens, so distant cloud fields are broad soft shapes.
+float Dist = length(WP - Cam) * 0.01;
+float Far = saturate((Dist - 30000.0) / 150000.0);
 float Shape = Fn.Pv(ShapeTex, ShapeTexSampler, Q / 12800.0, 128.0, 16.0, 8.0).r;
-float Base = saturate((Shape * Profile - (1.0 - Cover)) / max(Cover, 0.05));
+float ShapeFar = Fn.Pv(ShapeTex, ShapeTexSampler, Q / 51200.0 + 0.37, 128.0, 16.0, 8.0).r;
+Shape = lerp(Shape, ShapeFar * 0.7 + Shape * 0.3, Far);
+float Soft = lerp(1.0, 1.6, Far);
+float Base = saturate((Shape * Profile - (1.0 - Cover)) / max(Cover * Soft, 0.05));
 Extinction = 0;
 Emissive = 0;
 if (Base <= 0.0)
@@ -229,7 +237,7 @@ if (Base <= 0.0)
 }
 float3 Dn = Fn.Pv(DetailTex, DetailTexSampler, Q / 1600.0 + float3(0.0, 0.0, H * 0.37), 32.0, 8.0, 4.0).rgb;
 float Fbm = Dn.r * 0.625 + Dn.g * 0.25 + Dn.b * 0.125;
-float Ero = lerp(Fbm, 1.0 - Fbm, saturate(H * 4.0)) * 0.35; // wispy bases, billowy tops
+float Ero = lerp(Fbm, 1.0 - Fbm, saturate(H * 4.0)) * 0.35 * (1.0 - Far); // wispy bases, billowy tops
 float D = saturate((Base - Ero) / (1.0 - Ero));
 D *= lerp(0.8, 1.6, Conv) * (1.0 + Rain); // rain clouds are denser, so darker underneath
 Extinction = D * Layer.w;
@@ -245,6 +253,7 @@ def build_clouds(mpc, shape, detail, default_weather):
     try_set(mat, "used_with_volumetric_cloud", True)
 
     wp = node(mat, unreal.MaterialExpressionWorldPosition, -1500, -300)
+    cam = node(mat, unreal.MaterialExpressionCameraPositionWS, -1500, -450)
     centre = av_mpc.collection_param(MEL, mat, mpc, "PlanetCentre", -1500, -150)
     layer = av_mpc.collection_param(MEL, mat, mpc, "CloudLayer", -1500, 0)
     wind = av_mpc.collection_param(MEL, mat, mpc, "CloudWind", -1500, 150)
@@ -258,9 +267,9 @@ def build_clouds(mpc, shape, detail, default_weather):
                sampler_type=unreal.MaterialSamplerType.SAMPLERTYPE_LINEAR_COLOR)
 
     c = custom(mat, -900, 200, "AV clouds on a sphere (weather atlas + Perlin-Worley)", CLOUD_HLSL,
-               ["WP", "Centre", "Layer", "Wind", "Tint", "Flash", "WeatherTex", "ShapeTex", "DetailTex"], F3,
+               ["WP", "Cam", "Centre", "Layer", "Wind", "Tint", "Flash", "WeatherTex", "ShapeTex", "DetailTex"], F3,
                [("Extinction", F3), ("Emissive", F3)])
-    for n, src in (("WP", wp), ("Centre", centre), ("Layer", layer), ("Wind", wind), ("Tint", tint), ("Flash", flash),
+    for n, src in (("WP", wp), ("Cam", cam), ("Centre", centre), ("Layer", layer), ("Wind", wind), ("Tint", tint), ("Flash", flash),
                    ("WeatherTex", weather), ("ShapeTex", shp), ("DetailTex", det)):
         link(src, "", c, n)
     to_prop(c, "", unreal.MaterialProperty.MP_BASE_COLOR)
@@ -288,6 +297,12 @@ struct AVStarFns
 };
 AVStarFns Fn;
 
+// Only where nothing opaque is in front of the dome. Depth testing alone let stars fill tree
+// silhouettes at night on Kanpeki; the scene-depth test also hides them behind the planet from orbit.
+if (SceneD < PixelD * 0.5)
+{
+    return 0;
+}
 float3 V = normalize(WP - Cam);
 float3 S = normalize(V.x * FX.xyz + V.y * FY.xyz + V.z * FZ.xyz); // System axes: fixed in space
 float3 Up = normalize(Cam - Centre.xyz);
@@ -328,9 +343,12 @@ def build_stars(mpc):
     try_set(mat, "use_translucency_vertex_fog", False)  # "Apply Fogging": the sky is already there
     try_set(mat, "apply_cloud_fogging", False)
     try_set(mat, "used_with_static_mesh", True)
+    try_set(mat, "enable_responsive_aa", True)  # no temporal smear as the sky turns (warp) or jumps
     wp = node(mat, unreal.MaterialExpressionWorldPosition, -1300, -200)
     cam = node(mat, unreal.MaterialExpressionCameraPositionWS, -1300, -50)
-    ins = {"WP": wp, "Cam": cam}
+    sd = node(mat, unreal.MaterialExpressionSceneDepth, -1300, -350)
+    pd = node(mat, unreal.MaterialExpressionPixelDepth, -1300, -450)
+    ins = {"WP": wp, "Cam": cam, "SceneD": sd, "PixelD": pd}
     y = 100
     for n, p in (("Centre", "PlanetCentre"), ("FX", "FrameToSystemX"), ("FY", "FrameToSystemY"),
                  ("FZ", "FrameToSystemZ"), ("Star", "StarParams")):

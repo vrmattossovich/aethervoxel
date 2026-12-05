@@ -294,8 +294,11 @@ namespace AV::Render::Weather
 		// Hadley cells: rising, cloudy ITCZ at the equator; dry sinking air near +-25 deg.
 		const double Itcz = 0.18 * std::exp(-(LatDeg * LatDeg) / (2.0 * 7.0 * 7.0));
 		const double Sub = -0.14 * std::exp(-((std::fabs(LatDeg) - 25.0) * (std::fabs(LatDeg) - 25.0)) / (2.0 * 8.0 * 8.0));
-		const double Base = P.Coverage * (0.45 + 1.1 * Moist) + Itcz + Sub;
-		double Cover = Base + (Syn - 0.5) * 1.6;
+		// Fair weather is the common case: the archetype's coverage is the mean over moist land,
+		// and only the upper tail of the synoptic field reaches overcast (Kanpeki: the first
+		// tuning rained at the spawn by default).
+		const double Base = P.Coverage * (0.3 + 0.9 * Moist) + Itcz + Sub;
+		double Cover = Base + (Syn - 0.5) * 1.5;
 
 		// Convective storms: warm, moist air, seeded by a finer field.
 		const double Warm = SmoothStep(5.0, 24.0, C.TemperatureC);
@@ -307,7 +310,7 @@ namespace AV::Render::Weather
 		Out.Convection = Saturate(0.15 + 0.25 * Warm * Moist + 0.85 * Storm - 0.25 * SmoothStep(0.85, 1.0, Out.Coverage) * (1.0 - Storm));
 
 		// Precipitation from thick cover and storms, scaled by the archetype (0 = never).
-		const double Rain = SmoothStep(0.72, 0.95, Out.Coverage) * (0.35 + 0.65 * Moist) * 0.6 + Storm * 0.9;
+		const double Rain = SmoothStep(0.82, 1.0, Out.Coverage) * (0.35 + 0.65 * Moist) * 0.6 + Storm * 0.9;
 		Out.Precipitation = Saturate(Rain * P.Precipitation);
 		Out.bSnow = C.TemperatureC < 1.0;
 

@@ -48,7 +48,7 @@ static TAutoConsoleVariable<float> CVarCloudCover(TEXT("AV.Clouds.CoverOffset"),
 	TEXT("Added to the weather atlas cloud cover in the material (-1..1, debugging and tuning)."));
 static TAutoConsoleVariable<bool> CVarStars(TEXT("AV.Sky.Stars"), true, TEXT("Star field at night (and always on airless bodies)."));
 static TAutoConsoleVariable<float> CVarStarBrightness(TEXT("AV.Sky.StarBrightness"), 1.0f, TEXT("Star field brightness scale."));
-static TAutoConsoleVariable<float> CVarNightLight(TEXT("AV.Sky.NightLight"), 0.03f,
+static TAutoConsoleVariable<float> CVarNightLight(TEXT("AV.Sky.NightLight"), 0.08f,
 	TEXT("Full-moon light as a fraction of the sun's authored intensity (artistic: real moonlight is ~2e-6)."));
 static TAutoConsoleVariable<bool> CVarNightShadows(TEXT("AV.Sky.NightShadows"), true,
 	TEXT("The night light casts shadows while the sun is down (only one directional light ever casts)."));
@@ -56,7 +56,7 @@ static TAutoConsoleVariable<bool> CVarPerPixelTransmittance(TEXT("AV.Sky.PerPixe
 	TEXT("Per-pixel atmosphere transmittance on the sun (correct sunset colours across a curved planet)."));
 static TAutoConsoleVariable<bool> CVarExposure(TEXT("AV.Sky.Exposure"), true,
 	TEXT("Unbound post-process: wide auto-exposure range, darker nights, overcast grading."));
-static TAutoConsoleVariable<float> CVarNightExposureBias(TEXT("AV.Sky.NightExposureBias"), -1.5f,
+static TAutoConsoleVariable<float> CVarNightExposureBias(TEXT("AV.Sky.NightExposureBias"), -0.75f,
 	TEXT("Exposure compensation at full night (stops): keeps nights dark after auto exposure adapts."));
 
 namespace
@@ -366,6 +366,14 @@ void UAVSkySubsystem::Tick(float DeltaTime)
 	const double BottomR = Surface ? (Surface->GetSeaLevelRadius(SeaR) ? SeaR : Surface->GetMeanRadius()) : 0.0;
 	const double Alt = Frames->EngineToFrameLocal(Cam).Length() - BottomR;
 
+	if (bHaveLastCam && FVector::DistSquared(Cam, LastCam) > FMath::Square(FMath::Max(20000.0, 3000.0 * DeltaTime * 100.0)))
+	{
+		MotionBlurHoldSeconds = 0.5f; // moved > 200 m in a frame (or > 3 km/s): a cut, not motion
+	}
+	MotionBlurHoldSeconds = FMath::Max(0.0f, MotionBlurHoldSeconds - DeltaTime);
+	LastCam = Cam;
+	bHaveLastCam = true;
+
 	double Daylight = 1.0;
 	UpdateSunAndNight(Cam, Daylight);
 	UpdateClouds(Cam, Alt, BottomR);
@@ -386,8 +394,15 @@ void UAVSkySubsystem::UpdateSunAndNight(const FVector& CamEngine, double& OutDay
 	SunElevationDeg = float(FMath::RadiansToDegrees(Elev));
 	LocalHours = float(AV::Solar::LocalSolarHours(P, SunDir));
 	const bool bAir = Weather && Weather->HasAtmosphere();
-	// Airless: the disc drops behind a sharp horizon; with air, the light fades through twilight.
-	OutDaylight = bAir ? AV::Solar::DaylightFactor(Elev) : AV::Solar::DaylightFactor(Elev, 0.3, 0.3);
+	// Two factors. Daylight (exposure, stars, night light) fades from +4 to -10 degrees. The sun
+	// light itself stays on until -14 degrees on worlds with air: the atmosphere keeps scattering
+	// it into the twilight sky (the Kanpeki build went straight from sunset to black), while
+	// per-pixel transmittance and terrain shadows keep it off the ground once it has set.
+	// Airless: the disc drops behind a sharp horizon.
+	const bool bPerPixel = CVarPerPixelTransmittance.GetValueOnGameThread();
+	OutDaylight = bAir ? AV::Solar::DaylightFactor(Elev, 4.0, 10.0) : AV::Solar::DaylightFactor(Elev, 0.3, 0.3);
+	const double SunFactor = !bAir ? OutDaylight : (bPerPixel ? AV::Solar::DaylightFactor(Elev, 0.5, 14.0) : AV::Solar::DaylightFactor(Elev, 3.0, 4.0));
+	SunLightFactor = float(SunFactor);
 
 	if (UDirectionalLightComponent* L = Sun.Get())
 	{
@@ -396,12 +411,12 @@ void UAVSkySubsystem::UpdateSunAndNight(const FVector& CamEngine, double& OutDay
 			SunBaseIntensity = L->Intensity;
 		}
 		L->SetWorldRotation((-ToF(SunDir)).Rotation());
-		const float I = SunBaseIntensity * float(OutDaylight);
+		const float I = SunBaseIntensity * float(SunFactor);
 		if (!FMath::IsNearlyEqual(L->Intensity, I, FMath::Max(0.001f, 0.005f * SunBaseIntensity)))
 		{
 			L->SetIntensity(I);
 		}
-		const bool bVisible = OutDaylight > 0.001;
+		const bool bVisible = SunFactor > 0.001;
 		if (L->IsVisible() != bVisible)
 		{
 			L->SetVisibility(bVisible);
@@ -442,6 +457,7 @@ void UAVSkySubsystem::UpdateSunAndNight(const FVector& CamEngine, double& OutDay
 		}
 	}
 	NightPhase = float(BestPhase);
+	NightElevationDeg = NightBody.IsNone() ? -90.0f : float(FMath::RadiansToDegrees(AV::Solar::Elevation(P, BestDir)));
 	const double MoonUp = NightBody.IsNone() ? 0.0 : AV::Solar::DaylightFactor(AV::Solar::Elevation(P, BestDir), 2.0, 2.0);
 	const float NI = SunBaseIntensity * CVarNightLight.GetValueOnGameThread() * float(BestPhase * MoonUp * (1.0 - OutDaylight));
 	const bool bNightVisible = NI > 1e-4f;
@@ -458,7 +474,7 @@ void UAVSkySubsystem::UpdateSunAndNight(const FVector& CamEngine, double& OutDay
 		N->SetVisibility(bNightVisible);
 	}
 	// One shadow-casting directional light at a time: the night light casts only when the sun is off.
-	const bool bNightShadows = CVarNightShadows.GetValueOnGameThread() && OutDaylight <= 0.001;
+	const bool bNightShadows = CVarNightShadows.GetValueOnGameThread() && SunFactor <= 0.001;
 	if (N->CastShadows != bNightShadows)
 	{
 		N->SetCastShadows(bNightShadows);
@@ -582,7 +598,7 @@ void UAVSkySubsystem::UpdatePostProcess(double Daylight)
 	const float Overcast = FMath::Clamp((Cover - 0.6f) / 0.4f, 0.0f, 1.0f) * float(Daylight);
 	FPostProcessSettings& S = PostVolume->Settings;
 	S.bOverride_AutoExposureMinBrightness = true;
-	S.AutoExposureMinBrightness = -4.0f; // EV100: dark nights can adapt
+	S.AutoExposureMinBrightness = -10.0f; // EV100: moonlit nights can adapt (-4 left them black)
 	S.bOverride_AutoExposureMaxBrightness = true;
 	S.AutoExposureMaxBrightness = 18.0f;
 	S.bOverride_AutoExposureSpeedUp = true;
@@ -595,6 +611,12 @@ void UAVSkySubsystem::UpdatePostProcess(double Daylight)
 	S.ColorSaturation = FVector4(1.0, 1.0, 1.0, 1.0 - 0.18 * Overcast - 0.07 * Wet);
 	S.bOverride_WhiteTemp = true;
 	S.WhiteTemp = 6500.0f + 600.0f * Overcast;
+	// Motion blur off for a moment after camera jumps (teleports, rebases, respawns) and while the
+	// clock is warped: the sky moves without velocity there and streaked radially.
+	const UAVUniversalClockSubsystem* Clock = UAVUniversalClockSubsystem::Get(this);
+	const bool bNoBlur = MotionBlurHoldSeconds > 0.0f || (Clock && Clock->GetWarp() > 20.0);
+	S.bOverride_MotionBlurAmount = bNoBlur;
+	S.MotionBlurAmount = 0.0f;
 }
 
 void UAVSkySubsystem::UpdateParameters(const FVector& CamEngine, double BottomRadiusM)
@@ -627,7 +649,7 @@ void UAVSkySubsystem::UpdateParameters(const FVector& CamEngine, double BottomRa
 	I->SetVectorParameterValue(TEXT("FrameToSystemX"), FLinearColor(float(CX.X), float(CX.Y), float(CX.Z), 0.0f));
 	I->SetVectorParameterValue(TEXT("FrameToSystemY"), FLinearColor(float(CY.X), float(CY.Y), float(CY.Z), 0.0f));
 	I->SetVectorParameterValue(TEXT("FrameToSystemZ"), FLinearColor(float(CZ.X), float(CZ.Y), float(CZ.Z), 0.0f));
-	const double Daylight = bAir ? AV::Solar::DaylightFactor(AV::Solar::Elevation(P, SunDir)) : 1.0;
+	const double Daylight = bAir ? AV::Solar::DaylightFactor(AV::Solar::Elevation(P, SunDir), 4.0, 10.0) : 1.0;
 	I->SetVectorParameterValue(TEXT("SunDirection"), FLinearColor(float(SunDir.X), float(SunDir.Y), float(SunDir.Z), float(Daylight)));
 	const float StarVis = CVarStars.GetValueOnGameThread() ? float(bAir ? FMath::Square(1.0 - Daylight) : 1.0) : 0.0f;
 	const float Airmass = bAir ? float(FMath::Clamp(Info.SeaLevelDensity / 1.225, 0.0, 4.0)) : 0.0f;
@@ -725,7 +747,7 @@ void UAVSkySubsystem::CollectOverlay(TArray<FString>& Lines) const
 {
 	const int32 HH = int32(LocalHours) % 24;
 	const int32 MM = int32((LocalHours - FMath::FloorToFloat(LocalHours)) * 60.0f);
-	Lines.Add(FString::Printf(TEXT("sky       %02d:%02d local  sun %+.1f deg  night light %s %.0f%%  clouds q%d %.1f-%.1f km%s"),
-		HH, MM, SunElevationDeg, NightBody.IsNone() ? TEXT("none") : *NightBody.ToString(), NightPhase * 100.0f, int32(CloudQuality),
+	Lines.Add(FString::Printf(TEXT("sky       %02d:%02d local  sun %+.1f deg (light %.2f)  night light %s %.0f%% at %+.0f deg  clouds q%d %.1f-%.1f km%s"),
+		HH, MM, SunElevationDeg, SunLightFactor, NightBody.IsNone() ? TEXT("none") : *NightBody.ToString(), NightPhase * 100.0f, NightElevationDeg, int32(CloudQuality),
 		CloudBottomKm, CloudBottomKm + CloudHeightKm, BenchPhase >= 0 ? TEXT("  [benchmark running]") : TEXT("")));
 }

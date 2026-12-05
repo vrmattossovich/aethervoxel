@@ -33,8 +33,10 @@ and multiplayer agree for free. `AV::Solar` also gives elevation, local solar ti
 about the spin axis +Z), the solar day `2π / (ω_spin − n_orbit)` and the phase of other bodies.
 
 * **Sun**: the atmosphere sun light (index 0) points along `−starDir`. Its intensity is the
-  level's authored value times a twilight factor (+3° to −4°; sharp on airless bodies). At night it
-  is hidden, so its virtual shadow maps cost nothing. Cloud shadows, shadows on clouds and
+  level's authored value, kept on until the sun is 14° below the horizon so the atmosphere keeps
+  scattering a twilight glow; per-pixel transmittance and terrain shadows keep it off the ground
+  once it has set. Exposure, stars and the night light use a separate daylight factor (+4° to −10°).
+  Airless bodies cut sharply. Below −14° the light is hidden, so its virtual shadow maps cost nothing. Cloud shadows, shadows on clouds and
   per-pixel atmosphere transmittance are on: across a curved planet one transmittance per view is
   wrong near the terminator.
 * **Night light**: the brightest body in `NightLightBodies` (phase / distance²: the moon on the
@@ -46,8 +48,9 @@ about the spin axis +Z), the solar day `2π / (ω_spin − n_orbit)` and the pha
 * **Sky light**: moved to the camera. Its real-time capture is taken at the actor, and at the
   origin of a planet-centred sky it missed the clouds in reflections (Epic forum report on
   planet-centred SkyAtmosphere and clouds; the suggested fix is moving the sky light).
-* **Exposure**: an unbound post-process volume (priority −10) widens auto exposure to EV100 −4..18,
-  biases nights by `AV.Sky.NightExposureBias` and desaturates a little under heavy overcast.
+* **Exposure**: an unbound post-process volume (priority −10) widens auto exposure to EV100 −10..18,
+  biases nights by `AV.Sky.NightExposureBias`, desaturates a little under heavy overcast, and turns
+  motion blur off for half a second after camera jumps and while the clock warp is above 20.
 
 ### Clouds on a sphere
 
@@ -69,6 +72,8 @@ by world XY, which only works on a flat world. `M_AVClouds` works in planet-rela
   The wind drift is wrapped to 51.2 km so float precision never degrades.
 * **Layer data** per archetype: base, thickness, tint. TemperateHome 1.4–9.9 km, DuneWorld
   4.5–7.5 km (dusty tint), CloudGiant 0–20 km (tan ammonia decks).
+* **Far field**: past ~30 km the shape blends toward a 51.2 km octave, detail erosion fades and the
+  coverage edge softens, so the 12.8 km tile never reads as a grid of dots from orbit.
 * **Tracing**: the start distance grows with altitude to the horizon distance
   `√(h² + 2Rh)` plus 200 km (350–4,000 km), so the clouds are seen across the disc from orbit.
 
@@ -127,10 +132,10 @@ log and on screen. Run it at the spawn, at 2 km and from orbit.
 | `AV.Sky.SetTime <h>` | | advance the clock to that local solar time at the camera |
 | `AV.Sky.Warp <x>` | | clock warp (600 = a 12 h day in 72 s) |
 | `AV.Sky.Stars` / `AV.Sky.StarBrightness` | 1 / 1 | star field |
-| `AV.Sky.NightLight` | 0.03 | full-moon light as a fraction of the sun |
+| `AV.Sky.NightLight` | 0.08 | full-moon light as a fraction of the sun |
 | `AV.Sky.NightShadows` | 1 | night light casts while the sun is down |
 | `AV.Sky.PerPixelTransmittance` | 1 | per-pixel atmosphere transmittance on the sun |
-| `AV.Sky.Exposure` / `AV.Sky.NightExposureBias` | 1 / −1.5 | post-process volume |
+| `AV.Sky.Exposure` / `AV.Sky.NightExposureBias` | 1 / −0.75 | post-process volume |
 | `AV.Clouds.Enable` / `AV.Clouds.Quality` | 1 / 2 | volumetric clouds |
 | `AV.Clouds.Extinction` | 0.05 | extinction per metre at full density |
 | `AV.Clouds.CoverOffset` | 0 | added to atlas cover in the material (tuning) |
@@ -156,7 +161,8 @@ Overlay (`AV.Debug.Overlay`): `sky` (local time, sun elevation, night light, clo
 * Lumen hardware ray-traced reflections and the path tracer do not show volumetric clouds with a
   planet-centred SkyAtmosphere (an engine limitation in the Epic forum report). Moving the sky
   light covers the reflection capture; mirror-like water may still miss clouds.
-* The stars are drawn over clouds in proportion to the clear sky at the camera, not per pixel.
+* The stars are drawn over clouds in proportion to the clear sky at the camera, not per pixel. They
+  are masked by scene depth, so trees, terrain and the planet seen from orbit hide them.
 * Rain shafts under distant storms come from cloud density only; there are no precipitation
   volumes yet.
 * `IAVEnvironmentQuery::Wind` is still the stub's zero: AVFlight should also read `IAVWeatherQuery`
