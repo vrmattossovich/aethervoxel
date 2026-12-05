@@ -92,7 +92,54 @@ namespace AV::Voxel
 		DVec3 Velocity;       // frame-local m/s
 		double LookAhead = 0.5; // seconds
 		double Priority = 1.0;
+
+		// Frustum priority (optional). Nodes whose bounding sphere lies entirely outside the
+		// view cone (half angle ViewHalfAngle around ViewDir, from Position) count with
+		// error * OffscreenScale: they refine later and less. OffscreenScale >= 1 or a zero
+		// ViewDir turns it off.
+		DVec3 ViewDir;                // unit, frame-local
+		double ViewHalfAngle = 0.0;   // radians: half the frustum diagonal plus a margin
+		double OffscreenScale = 1.0;
+
+		bool HasView() const { return OffscreenScale < 1.0 && ViewHalfAngle > 0.0 && ViewDir.LengthSquared() > 0.5; }
+
+		/** True if a sphere (frame-local centre, radius) touches the view cone. */
+		bool InView(const DVec3& Centre, double Radius) const
+		{
+			const DVec3 D = Centre - Position;
+			const double Dist = D.Length();
+			if (Dist <= Radius)
+			{
+				return true;
+			}
+			const double CosA = std::clamp(AV::Dot(D, ViewDir) / Dist, -1.0, 1.0);
+			return std::acos(CosA) - std::asin((std::min)(Radius / Dist, 1.0)) <= ViewHalfAngle;
+		}
 	};
+
+	/**
+	 * Screen-space error of a bounding sphere with a given voxel size, max over foci: the
+	 * selection metric shared by the voxel octree and the heightfield shell's quadtree.
+	 */
+	inline double FocusError(const DVec3& Centre, double Radius, double Voxel, const std::vector<StreamingFocus>& Foci, double ViewScale)
+	{
+		double Best = 0.0;
+		for (const StreamingFocus& F : Foci)
+		{
+			const DVec3 End = F.Position + F.Velocity * F.LookAhead;
+			const DVec3 AB = End - F.Position;
+			const double L2 = AB.LengthSquared();
+			const double T = L2 > 0.0 ? std::clamp(AV::Dot(Centre - F.Position, AB) / L2, 0.0, 1.0) : 0.0;
+			const double D = (std::max)((F.Position + AB * T - Centre).Length() - Radius, 1e-3);
+			double W = F.Priority;
+			if (F.HasView() && !F.InView(Centre, Radius))
+			{
+				W *= F.OffscreenScale;
+			}
+			Best = (std::max)(Best, W * Voxel * ViewScale / D);
+		}
+		return Best;
+	}
 
 	struct SelectionSettings
 	{
@@ -309,14 +356,7 @@ namespace AV::Voxel
 			double R0, R1;
 			Lattice->RadialRange(K, R0, R1);
 			const double Voxel = Lattice->VoxelSize(K.Lod) * (std::max)(R1, 1.0) / Lattice->MeanRadius;
-			double Best = 0.0;
-			for (const StreamingFocus& F : Foci)
-			{
-				const DVec3 End = F.Position + F.Velocity * F.LookAhead;
-				const double D = (std::max)(SegmentDistance(F.Position, End, C) - R, 1e-3);
-				Best = (std::max)(Best, F.Priority * Voxel * ViewScale / D);
-			}
-			return Best;
+			return FocusError(C, R, Voxel, Foci, ViewScale);
 		}
 
 		/**
