@@ -1,0 +1,247 @@
+// Copyright AetherVoxel. All rights reserved.
+
+#include "AVFlightSubsystem.h"
+#include "AVAircraft.h"
+#include "AVFlightModule.h"
+#include "AVFlightMovementComponent.h"
+#include "Contracts/AVEnvironmentQuery.h"
+#include "Services/AVServiceRegistry.h"
+#include "Engine/Engine.h"
+#include "Engine/World.h"
+#include "EngineUtils.h"
+#include "GameFramework/Pawn.h"
+#include "GameFramework/PlayerController.h"
+#include "HAL/IConsoleManager.h"
+
+static TAutoConsoleVariable<int32> CVarFlightAutoSpawn(
+	TEXT("AV.Flight.AutoSpawn"), 1,
+	TEXT("1 = spawn an aircraft next to the player once the terrain under them has collision."));
+
+static TAutoConsoleVariable<FString> CVarFlightAircraftClass(
+	TEXT("AV.Flight.AircraftClass"), TEXT("/Game/AVFlight/BP_AVAircraft.BP_AVAircraft_C"),
+	TEXT("Aircraft class to spawn. Falls back to the native AAVAircraft if it does not load."));
+
+static FAutoConsoleCommandWithWorld GAVFlightSpawnCmd(
+	TEXT("AV.Flight.Spawn"),
+	TEXT("Spawn (or move) the aircraft next to the player."),
+	FConsoleCommandWithWorldDelegate::CreateLambda([](UWorld* World)
+	{
+		if (UAVFlightSubsystem* Flight = UAVFlightSubsystem::Get(World))
+		{
+			if (!Flight->SpawnNearPlayer())
+			{
+				UE_LOG(LogAVFlight, Warning, TEXT("AV.Flight.Spawn: no flat, clear ground with collision near the player yet."));
+			}
+		}
+	}));
+
+static FAutoConsoleCommandWithWorld GAVFlightRepairCmd(
+	TEXT("AV.Flight.Repair"),
+	TEXT("Clear a crash, refuel and stand the nearest aircraft upright."),
+	FConsoleCommandWithWorldDelegate::CreateLambda([](UWorld* World)
+	{
+		if (UAVFlightSubsystem* Flight = UAVFlightSubsystem::Get(World))
+		{
+			if (AAVAircraft* Aircraft = Flight->FindNearestAircraft())
+			{
+				Aircraft->Repair();
+			}
+		}
+	}));
+
+UAVFlightSubsystem* UAVFlightSubsystem::Get(const UObject* WorldContext)
+{
+	const UWorld* World = GEngine ? GEngine->GetWorldFromContextObject(WorldContext, EGetWorldErrorMode::ReturnNull) : nullptr;
+	return World ? World->GetSubsystem<UAVFlightSubsystem>() : nullptr;
+}
+
+bool UAVFlightSubsystem::DoesSupportWorldType(const EWorldType::Type WorldType) const
+{
+	return WorldType == EWorldType::Game || WorldType == EWorldType::PIE;
+}
+
+TStatId UAVFlightSubsystem::GetStatId() const
+{
+	RETURN_QUICK_DECLARE_CYCLE_STAT(UAVFlightSubsystem, STATGROUP_Tickables);
+}
+
+UClass* UAVFlightSubsystem::ResolveAircraftClass() const
+{
+	const FString Path = CVarFlightAircraftClass.GetValueOnGameThread();
+	if (!Path.IsEmpty())
+	{
+		if (UClass* Cls = LoadClass<AAVAircraft>(nullptr, *Path, nullptr, LOAD_Quiet | LOAD_NoWarn))
+		{
+			return Cls;
+		}
+	}
+	return AAVAircraft::StaticClass();
+}
+
+AAVAircraft* UAVFlightSubsystem::FindNearestAircraft() const
+{
+	const APlayerController* PC = GetWorld()->GetFirstPlayerController();
+	const FVector From = PC && PC->GetPawn() ? PC->GetPawn()->GetActorLocation() : FVector::ZeroVector;
+	AAVAircraft* Best = nullptr;
+	double BestD = TNumericLimits<double>::Max();
+	for (TActorIterator<AAVAircraft> It(GetWorld()); It; ++It)
+	{
+		const double D = FVector::DistSquared(From, It->GetActorLocation());
+		if (D < BestD)
+		{
+			BestD = D;
+			Best = *It;
+		}
+	}
+	return Best;
+}
+
+bool UAVFlightSubsystem::FindSpot(const APawn& Pawn, FVector& OutLocation, FQuat& OutRotation) const
+{
+	UWorld* World = GetWorld();
+	FVector Up = Pawn.GetActorUpVector();
+	if (const UAVServiceRegistry* Registry = UAVServiceRegistry::Get(World))
+	{
+		if (const IAVEnvironmentQuery* Env = Registry->Get<IAVEnvironmentQuery>())
+		{
+			const FVector G = Env->QueryEnvironment(Pawn.GetActorLocation()).Gravity;
+			if (!G.IsNearlyZero())
+			{
+				Up = -G.GetSafeNormal();
+			}
+		}
+	}
+	FVector Fwd = FVector::VectorPlaneProject(Pawn.GetActorForwardVector(), Up).GetSafeNormal();
+	if (Fwd.IsNearlyZero())
+	{
+		Fwd = FVector::VectorPlaneProject(FVector::ForwardVector, Up).GetSafeNormal();
+	}
+	const FVector Right = FVector::CrossProduct(Up, Fwd);
+
+	FCollisionObjectQueryParams Objects;
+	Objects.AddObjectTypesToQuery(ECC_WorldStatic);
+	Objects.AddObjectTypesToQuery(ECC_WorldDynamic);
+	FCollisionQueryParams Params(SCENE_QUERY_STAT(AVFlightSpawn), false, &Pawn);
+	if (Spawned.IsValid())
+	{
+		Params.AddIgnoredActor(Spawned.Get());
+	}
+
+	const double RestingHeightUU = AV::Flight::RestingHeight(AV::Flight::MakeLightSportSpec(), 9.81) * 100.0;
+	double BestScore = -1.0;
+	// Rings at 22 m and 35 m, starting to the player's right, so the aircraft is in view but clear.
+	for (const double Radius : {2200.0, 3500.0})
+	{
+		for (int32 I = 0; I < 12; ++I)
+		{
+			const double A = I * (UE_DOUBLE_PI * 2.0 / 12.0);
+			const FVector Offset = Right * (FMath::Cos(A) * Radius) + Fwd * (FMath::Sin(A) * Radius);
+			const FVector Top = Pawn.GetActorLocation() + Offset + Up * 3000.0;
+			const FVector Bottom = Top - Up * 8000.0;
+			FHitResult Hit;
+			if (!World->LineTraceSingleByObjectType(Hit, Top, Bottom, Objects, Params))
+			{
+				continue;
+			}
+			const double Flatness = FVector::DotProduct(Hit.ImpactNormal, Up);
+			if (Flatness < 0.97) // ~14 degrees
+			{
+				continue;
+			}
+			// Wings and tail need clear air: box the airframe at its resting pose.
+			const FVector Centre = Hit.ImpactPoint + Up * (RestingHeightUU + 60.0);
+			const FQuat Rot = FRotationMatrix::MakeFromXZ(Fwd, Up).ToQuat();
+			if (World->OverlapBlockingTestByObjectType(Centre + Up * 60.0, Rot, Objects, FCollisionShape::MakeBox(FVector(480.0, 560.0, 90.0)), Params))
+			{
+				continue;
+			}
+			const double Score = Flatness - Radius * 1e-6;
+			if (Score > BestScore)
+			{
+				BestScore = Score;
+				OutLocation = Centre;
+				OutRotation = Rot;
+			}
+		}
+		if (BestScore > 0.0)
+		{
+			return true;
+		}
+	}
+	return false;
+}
+
+bool UAVFlightSubsystem::SpawnNearPlayer()
+{
+	UWorld* World = GetWorld();
+	const APlayerController* PC = World ? World->GetFirstPlayerController() : nullptr;
+	const APawn* Pawn = PC ? PC->GetPawn() : nullptr;
+	if (!Pawn || Pawn->IsA<AAVAircraft>())
+	{
+		return false;
+	}
+	FVector Location;
+	FQuat Rotation;
+	if (!FindSpot(*Pawn, Location, Rotation))
+	{
+		return false;
+	}
+
+	if (AAVAircraft* Existing = Spawned.Get())
+	{
+		if (!Existing->IsOccupied())
+		{
+			Existing->Repair();
+			Existing->SetActorLocationAndRotation(Location, Rotation, false, nullptr, ETeleportType::TeleportPhysics);
+			Existing->GetFlightMovement()->Velocity = FVector::ZeroVector;
+			Existing->GetFlightMovement()->ResetFromActor(false);
+			return true;
+		}
+	}
+
+	FActorSpawnParameters SpawnParams;
+	SpawnParams.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+	AAVAircraft* Aircraft = World->SpawnActor<AAVAircraft>(ResolveAircraftClass(), Location, Rotation.Rotator(), SpawnParams);
+	if (!Aircraft)
+	{
+		return false;
+	}
+	Spawned = Aircraft;
+	UE_LOG(LogAVFlight, Log, TEXT("Spawned %s %.0f m from the player"), *Aircraft->GetName(), FVector::Dist(Location, Pawn->GetActorLocation()) / 100.0);
+	return true;
+}
+
+void UAVFlightSubsystem::Tick(float DeltaTime)
+{
+	if (bAutoSpawnDone || CVarFlightAutoSpawn.GetValueOnGameThread() == 0)
+	{
+		return;
+	}
+	const APlayerController* PC = GetWorld()->GetFirstPlayerController();
+	const APawn* Pawn = PC ? PC->GetPawn() : nullptr;
+	if (!Pawn || Pawn->IsA<AAVAircraft>())
+	{
+		StillSeconds = 0.0f;
+		return;
+	}
+	// The player is placed and the terrain has collision once it stops falling.
+	StillSeconds = Pawn->GetVelocity().Size() < 50.0 ? StillSeconds + DeltaTime : 0.0f;
+	RetrySeconds -= DeltaTime;
+	if (StillSeconds < 2.0f || RetrySeconds > 0.0f)
+	{
+		return;
+	}
+	if (TActorIterator<AAVAircraft>(GetWorld()))
+	{
+		bAutoSpawnDone = true; // a level-placed aircraft already exists
+		return;
+	}
+	if (SpawnNearPlayer())
+	{
+		bAutoSpawnDone = true;
+	}
+	else
+	{
+		RetrySeconds = 1.0f;
+	}
+}

@@ -20,6 +20,7 @@ Specification: [Foundation Architecture (Phases 1–3)](https://claude.ai/artifa
 | `Docs/M0.md` | M0 gate and editor bring-up steps |
 | `Docs/THREADS.md` | Parallel workstream split and what each one starts from |
 | `Docs/WS1.md` | Voxel engine: lattice, seams, streaming, edits, budgets |
+| `Plugins/AVFlight/README.md` | Flight: aircraft, cockpit bus, landing gear, boarding; pure tests in `Plugins/AVFlight/Tests/FlightMathTests` |
 
 ## Rules every workstream follows
 

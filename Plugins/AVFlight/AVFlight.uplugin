@@ -20,6 +20,10 @@
 		{
 			"Name": "AVCore",
 			"Enabled": true
+		},
+		{
+			"Name": "EnhancedInput",
+			"Enabled": true
 		}
 	]
 }
