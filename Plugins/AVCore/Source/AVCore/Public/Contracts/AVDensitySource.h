@@ -15,6 +15,9 @@
 #include "AVCoreTypes.h"
 #include "AVDensitySource.generated.h"
 
+/** Feature macro: IAVDensitySource::SampleColumns exists (lets AVVoxel build before and after it lands). */
+#define AV_DENSITY_SAMPLE_COLUMNS 1
+
 UINTERFACE(MinimalAPI, meta = (CannotImplementInterfaceInBlueprint))
 class UAVDensitySource : public UInterface
 {
@@ -53,6 +56,31 @@ public:
 				{
 					Out[Index++] = Sample(OriginX + X * Spacing, OriginY + Y * Spacing, OriginZ + Z * Spacing, Lod);
 				}
+			}
+		}
+	}
+
+	/**
+	 * Fill radial columns: Out[R * NumDirs + D] = f(UnitDirections[D], Radii[R], Lod).
+	 * Matches how AVVoxel lays out cube-sphere chunks (directions x radii), so a generator can
+	 * evaluate the ground once per column.
+	 *
+	 * Contract: f is a pure function of (direction, radius, lod). A one-element call returns the
+	 * same bits as that (direction, radius) inside any larger call, so neighbouring chunks agree on
+	 * seams. It need not be bit-equal to Sample(direction * radius), only close (sub-millimetre);
+	 * callers that need seam agreement route every read through this function. Directions are
+	 * used as given (not renormalised). The default implementation evaluates Sample(dir * r).
+	 */
+	virtual void SampleColumns(TArrayView<const FVector3d> UnitDirections, TArrayView<const double> Radii, int32 Lod, TArrayView<FAVVoxelSample> Out) const
+	{
+		const int32 NumDirs = UnitDirections.Num();
+		check(Out.Num() >= NumDirs * Radii.Num());
+		for (int32 R = 0; R < Radii.Num(); ++R)
+		{
+			for (int32 D = 0; D < NumDirs; ++D)
+			{
+				const FVector3d P = UnitDirections[D] * Radii[R];
+				Out[R * NumDirs + D] = Sample(P.X, P.Y, P.Z, Lod);
 			}
 		}
 	}

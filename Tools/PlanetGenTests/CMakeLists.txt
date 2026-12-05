@@ -1,0 +1,27 @@
+cmake_minimum_required(VERSION 3.16)
+project(AVPlanetGenTests CXX)
+
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+
+set(AV_INCLUDES
+	${CMAKE_CURRENT_SOURCE_DIR}/../../Plugins/AVCore/Source/AVCore/Public
+	${CMAKE_CURRENT_SOURCE_DIR}/../../Plugins/AVPlanetGen/Source/AVPlanetGen/Public)
+
+add_executable(av_planetgen_tests main.cpp)
+add_executable(av_planetgen_preview preview.cpp)
+
+foreach(T av_planetgen_tests av_planetgen_preview)
+	target_include_directories(${T} PRIVATE ${AV_INCLUDES})
+	# Determinism: no FMA contraction, no fast-math. Golden hashes depend on it.
+	if(MSVC)
+		target_compile_options(${T} PRIVATE /W4 /WX /fp:precise)
+		# The preview tool writes files with fopen; the CRT's *_s variants are not portable.
+		target_compile_definitions(${T} PRIVATE _CRT_SECURE_NO_WARNINGS)
+	else()
+		target_compile_options(${T} PRIVATE -Wall -Wextra -Wpedantic -Wshadow -Wconversion -Werror -ffp-contract=off)
+	endif()
+endforeach()
+
+enable_testing()
+add_test(NAME av_planetgen_tests COMMAND av_planetgen_tests)

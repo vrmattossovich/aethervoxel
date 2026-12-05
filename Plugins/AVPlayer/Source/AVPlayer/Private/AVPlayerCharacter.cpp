@@ -1,0 +1,800 @@
+// Copyright AetherVoxel. All rights reserved.
+
+#include "AVPlayerCharacter.h"
+#include "AVPlayerModule.h"
+#include "AVPlayerStats.h"
+#include "AVPlayerTuning.h"
+#include "AVGravityMovementComponent.h"
+#include "AVPlayerCameraRig.h"
+#include "AVInteractionComponent.h"
+#include "AVSuitComponent.h"
+#include "AVLadderComponent.h"
+#include "AVCoreConversions.h"
+#include "Debug/AVDebugSubsystem.h"
+#include "Events/AVCoreEvents.h"
+#include "Frames/AVFrameAnchorComponent.h"
+#include "Frames/AVFrameSubsystem.h"
+#include "Contracts/AVDensitySource.h"
+#include "Services/AVServiceRegistry.h"
+
+#include "Camera/CameraComponent.h"
+#include "Components/CapsuleComponent.h"
+#include "Engine/LocalPlayer.h"
+#include "Engine/World.h"
+#include "EnhancedInputComponent.h"
+#include "EnhancedInputSubsystems.h"
+#include "GameFramework/PlayerController.h"
+#include "InputActionValue.h"
+
+static_assert(static_cast<uint8>(EAVPlayerMoveState::Grounded) == static_cast<uint8>(AV::Player::MoveState::Grounded)
+	&& static_cast<uint8>(EAVPlayerMoveState::Airborne) == static_cast<uint8>(AV::Player::MoveState::Airborne)
+	&& static_cast<uint8>(EAVPlayerMoveState::Swimming) == static_cast<uint8>(AV::Player::MoveState::Swimming)
+	&& static_cast<uint8>(EAVPlayerMoveState::ZeroG) == static_cast<uint8>(AV::Player::MoveState::ZeroG)
+	&& static_cast<uint8>(EAVPlayerMoveState::Seated) == static_cast<uint8>(AV::Player::MoveState::Seated)
+	&& static_cast<uint8>(EAVPlayerMoveState::Ladder) == static_cast<uint8>(AV::Player::MoveState::Ladder),
+	"EAVPlayerMoveState must mirror AV::Player::MoveState");
+
+namespace
+{
+	/** Passenger seats allow looking around this far from the seat's forward. */
+	constexpr double SeatHeadYawLimitRad = 2.1; // ~120 degrees
+}
+
+AAVPlayerCharacter::AAVPlayerCharacter(const FObjectInitializer& ObjectInitializer)
+	: Super(ObjectInitializer.SetDefaultSubobjectClass<UAVGravityMovementComponent>(ACharacter::CharacterMovementComponentName))
+{
+	PrimaryActorTick.bCanEverTick = true;
+	PrimaryActorTick.TickGroup = TG_PrePhysics;
+
+	// Facing is owned by the gravity basis, never by world-space controller rotation.
+	bUseControllerRotationPitch = false;
+	bUseControllerRotationYaw = false;
+	bUseControllerRotationRoll = false;
+
+	GetCapsuleComponent()->InitCapsuleSize(34.0f, 90.0f);
+	BaseEyeHeight = 68.0f;
+
+	GravityMovement = Cast<UAVGravityMovementComponent>(GetCharacterMovement());
+
+	FrameAnchor = CreateDefaultSubobject<UAVFrameAnchorComponent>(TEXT("FrameAnchor"));
+	FrameAnchor->bIsFocus = true;
+
+	CameraRig = CreateDefaultSubobject<UAVPlayerCameraRig>(TEXT("CameraRig"));
+	CameraRig->SetupAttachment(GetCapsuleComponent());
+	CameraRig->SetRelativeLocation(FVector(0.0, 0.0, BaseEyeHeight));
+
+	Camera = CreateDefaultSubobject<UCameraComponent>(TEXT("Camera"));
+	Camera->SetupAttachment(CameraRig);
+	Camera->bUsePawnControlRotation = false;
+	CameraRig->SetCamera(Camera);
+
+	Interaction = CreateDefaultSubobject<UAVInteractionComponent>(TEXT("Interaction"));
+	Suit = CreateDefaultSubobject<UAVSuitComponent>(TEXT("Suit"));
+}
+
+const UAVPlayerTuning& AAVPlayerCharacter::GetTuning() const
+{
+	return Tuning ? *Tuning : *GetDefault<UAVPlayerTuning>();
+}
+
+void AAVPlayerCharacter::ApplyTuning()
+{
+	const UAVPlayerTuning& T = GetTuning();
+	if (GravityMovement)
+	{
+		GravityMovement->ApplyTuning(T);
+	}
+	JumpMaxHoldTime = T.JumpMaxHoldTime;
+	JumpAssist.CoyoteTime = T.CoyoteTime;
+	JumpAssist.BufferTime = T.JumpBufferTime;
+	Interaction->Range = T.InteractionRange;
+	Interaction->Radius = T.InteractionRadius;
+	Camera->SetFieldOfView(T.BaseFieldOfView);
+	CameraRig->SetRelativeLocation(FVector(0.0, 0.0, T.EyeHeight));
+	BaseEyeHeight = T.EyeHeight;
+}
+
+// --- Lifecycle -------------------------------------------------------------------------------
+
+void AAVPlayerCharacter::BeginPlay()
+{
+	Super::BeginPlay();
+	ApplyTuning();
+	CameraRig->SetCamera(Camera);
+
+	if (GravityMovement)
+	{
+		GravityMovement->RefreshGravity();
+		// Hold still until the terrain under us has collision (see UpdateAwaitGround).
+		GravityMovement->SetMovementMode(MOVE_None);
+	}
+	ResyncBodyFrame();
+
+	if (UAVEventBus* Bus = UAVEventBus::Get(this))
+	{
+		TWeakObjectPtr<AAVPlayerCharacter> WeakThis(this);
+		HandoffHandle = Bus->Subscribe<FAVFrameHandoffEvent>([WeakThis](const FAVFrameHandoffEvent&)
+		{
+			// The anchor has already re-expressed our position, velocity and rotation in the new
+			// frame; re-seed the basis from that rotation so heading carries over exactly.
+			if (AAVPlayerCharacter* Self = WeakThis.Get())
+			{
+				if (Self->GravityMovement)
+				{
+					Self->GravityMovement->RefreshGravity();
+				}
+				Self->ResyncBodyFrame();
+			}
+		});
+	}
+
+	if (UAVDebugSubsystem* Debug = GetWorld()->GetSubsystem<UAVDebugSubsystem>())
+	{
+		OverlayHandle = Debug->OnCollectOverlayLines.AddUObject(this, &AAVPlayerCharacter::CollectOverlay);
+	}
+
+	if (Controller && Controller->IsPlayerController())
+	{
+		RegisterServices();
+	}
+}
+
+void AAVPlayerCharacter::EndPlay(const EEndPlayReason::Type Reason)
+{
+	UnregisterServices();
+	if (UAVEventBus* Bus = UAVEventBus::Get(this))
+	{
+		Bus->Unsubscribe(HandoffHandle);
+	}
+	if (UAVDebugSubsystem* Debug = GetWorld() ? GetWorld()->GetSubsystem<UAVDebugSubsystem>() : nullptr)
+	{
+		Debug->OnCollectOverlayLines.Remove(OverlayHandle);
+	}
+	Super::EndPlay(Reason);
+}
+
+void AAVPlayerCharacter::PossessedBy(AController* NewController)
+{
+	Super::PossessedBy(NewController);
+	if (NewController && NewController->IsPlayerController())
+	{
+		FrameAnchor->bIsFocus = true;
+		Interaction->bTraceEnabled = true;
+		if (HasActorBegunPlay())
+		{
+			RegisterServices();
+		}
+	}
+}
+
+void AAVPlayerCharacter::UnPossessed()
+{
+	UnregisterServices();
+	Interaction->bTraceEnabled = false;
+	Interaction->ResetState();
+	Super::UnPossessed();
+}
+
+void AAVPlayerCharacter::RegisterServices()
+{
+	if (bServicesRegistered)
+	{
+		return;
+	}
+	if (UAVServiceRegistry* Registry = UAVServiceRegistry::Get(this))
+	{
+		Registry->Register<IAVStreamingFocus>(this, StreamingFocusKey);
+		Registry->Register<IAVListenerContextProvider>(this);
+		Registry->Register<IAVSuitTelemetry>(this);
+		bServicesRegistered = true;
+	}
+}
+
+void AAVPlayerCharacter::UnregisterServices()
+{
+	if (!bServicesRegistered)
+	{
+		return;
+	}
+	if (UAVServiceRegistry* Registry = UAVServiceRegistry::Get(this))
+	{
+		Registry->Unregister<IAVStreamingFocus>(this, StreamingFocusKey);
+		Registry->Unregister<IAVListenerContextProvider>(this);
+		Registry->Unregister<IAVSuitTelemetry>(this);
+	}
+	bServicesRegistered = false;
+}
+
+// --- Input -----------------------------------------------------------------------------------
+
+void AAVPlayerCharacter::PawnClientRestart()
+{
+	Super::PawnClientRestart();
+	const APlayerController* PC = Cast<APlayerController>(Controller);
+	if (PC && DefaultMappingContext)
+	{
+		if (UEnhancedInputLocalPlayerSubsystem* Input = ULocalPlayer::GetSubsystem<UEnhancedInputLocalPlayerSubsystem>(PC->GetLocalPlayer()))
+		{
+			Input->AddMappingContext(DefaultMappingContext, 0);
+		}
+	}
+}
+
+void AAVPlayerCharacter::SetupPlayerInputComponent(UInputComponent* PlayerInputComponent)
+{
+	Super::SetupPlayerInputComponent(PlayerInputComponent);
+	UEnhancedInputComponent* Input = Cast<UEnhancedInputComponent>(PlayerInputComponent);
+	if (!Input)
+	{
+		UE_LOG(LogAVPlayer, Warning, TEXT("%s: no EnhancedInputComponent; drive the BlueprintCallable input functions instead."), *GetName());
+		return;
+	}
+	if (MoveAction)
+	{
+		Input->BindAction(MoveAction, ETriggerEvent::Triggered, this, &AAVPlayerCharacter::OnMoveAction);
+		Input->BindAction(MoveAction, ETriggerEvent::Completed, this, &AAVPlayerCharacter::OnMoveAction);
+	}
+	if (LookAction)
+	{
+		Input->BindAction(LookAction, ETriggerEvent::Triggered, this, &AAVPlayerCharacter::OnLookAction);
+	}
+	if (VerticalThrustAction)
+	{
+		Input->BindAction(VerticalThrustAction, ETriggerEvent::Triggered, this, &AAVPlayerCharacter::OnVerticalThrustAction);
+		Input->BindAction(VerticalThrustAction, ETriggerEvent::Completed, this, &AAVPlayerCharacter::OnVerticalThrustAction);
+	}
+	if (JumpAction)
+	{
+		Input->BindAction(JumpAction, ETriggerEvent::Started, this, &AAVPlayerCharacter::OnJumpStarted);
+		Input->BindAction(JumpAction, ETriggerEvent::Completed, this, &AAVPlayerCharacter::OnJumpCompleted);
+	}
+	if (SprintAction)
+	{
+		Input->BindAction(SprintAction, ETriggerEvent::Started, this, &AAVPlayerCharacter::OnSprintStarted);
+		Input->BindAction(SprintAction, ETriggerEvent::Completed, this, &AAVPlayerCharacter::OnSprintCompleted);
+	}
+	if (InteractAction)
+	{
+		Input->BindAction(InteractAction, ETriggerEvent::Started, this, &AAVPlayerCharacter::OnInteractStarted);
+		Input->BindAction(InteractAction, ETriggerEvent::Completed, this, &AAVPlayerCharacter::OnInteractCompleted);
+	}
+}
+
+void AAVPlayerCharacter::OnMoveAction(const FInputActionValue& Value)
+{
+	// Completed delivers the released (zero) value, so the same handler stops movement.
+	SetMoveInput(Value.Get<FVector2D>());
+}
+
+void AAVPlayerCharacter::OnLookAction(const FInputActionValue& Value)
+{
+	AddLookInput(Value.Get<FVector2D>());
+}
+
+void AAVPlayerCharacter::OnVerticalThrustAction(const FInputActionValue& Value)
+{
+	SetVerticalThrustInput(Value.Get<float>());
+}
+
+void AAVPlayerCharacter::PressJump()
+{
+	if (bSeated)
+	{
+		return;
+	}
+	if (MoveState == EAVPlayerMoveState::Ladder)
+	{
+		StopClimbing(/*bJumpOff*/ true);
+		return;
+	}
+	JumpAssist.PressJump();
+}
+
+void AAVPlayerCharacter::ReleaseJump()
+{
+	StopJumping();
+}
+
+void AAVPlayerCharacter::SetSprint(bool bInSprint)
+{
+	bWantsSprint = bInSprint;
+}
+
+void AAVPlayerCharacter::PressInteract()
+{
+	Interaction->PressInteract();
+}
+
+void AAVPlayerCharacter::ReleaseInteract()
+{
+	Interaction->ReleaseInteract();
+}
+
+// --- Tick ------------------------------------------------------------------------------------
+
+void AAVPlayerCharacter::Tick(float DeltaSeconds)
+{
+	Super::Tick(DeltaSeconds);
+	AV_SCOPE_CYCLE(STAT_AV_PlayerTick, AetherVoxel_PlayerTick);
+
+	if (!GravityMovement)
+	{
+		return;
+	}
+	const UAVPlayerTuning& T = GetTuning();
+
+	UpdateBodyFrame(DeltaSeconds);
+	if (bAwaitingGround)
+	{
+		UpdateAwaitGround(DeltaSeconds);
+	}
+	if (bSeated)
+	{
+		UpdateSeatBlend(DeltaSeconds);
+	}
+	else
+	{
+		ApplyMovementInput();
+		UpdateMoveState();
+		UpdateJump(DeltaSeconds);
+	}
+
+	const float Exertion = GravityMovement->IsSprinting() ? T.SprintO2Multiplier : 1.0f;
+	Suit->UpdateSuit(GravityMovement->GetEnvironment(), GravityMovement->GetGravityMagnitudeMs2(), DeltaSeconds, Exertion, T.MakeSuitParams());
+}
+
+void AAVPlayerCharacter::UpdateBodyFrame(float DeltaSeconds)
+{
+	const UAVPlayerTuning& T = GetTuning();
+	const FVector2D Look = PendingLook * T.LookSensitivity;
+	PendingLook = FVector2D::ZeroVector;
+	const double DeltaYaw = FMath::DegreesToRadians(Look.X);
+	PitchRad = FMath::Clamp(PitchRad + FMath::DegreesToRadians(Look.Y),
+		FMath::DegreesToRadians(static_cast<double>(T.MinPitch)), FMath::DegreesToRadians(static_cast<double>(T.MaxPitch)));
+
+	if (bSeated)
+	{
+		SeatHeadYawRad = FMath::Clamp(SeatHeadYawRad + DeltaYaw, -SeatHeadYawLimitRad, SeatHeadYawLimitRad);
+	}
+	else
+	{
+		// Parallel transport keeps heading continuous over the whole sphere (see AVPlayerMath.h).
+		// In true zero gravity the last basis is kept, so the view does not wander.
+		const FVector G = GravityMovement->GetEffectiveGravity();
+		if (!G.IsNearlyZero(1e-3))
+		{
+			Basis.Transport(AV::ToDVec(-G.GetSafeNormal()));
+		}
+		Basis.AddYaw(DeltaYaw);
+		GravityMovement->SetDesiredBodyRotation(AV::ToFQuat(Basis.Orientation));
+	}
+
+	// World-space control rotation for aim, AI and anything reading GetBaseAimRotation(). The
+	// view itself does not use it (pitch/roll clamps on world rotators break upside down).
+	if (Controller)
+	{
+		Controller->SetControlRotation(GetViewQuat().Rotator());
+	}
+}
+
+FQuat AAVPlayerCharacter::GetViewQuat() const
+{
+	if (bSeated)
+	{
+		return GetActorQuat() * FQuat(FVector::UpVector, SeatHeadYawRad) * FQuat(FVector::RightVector, -PitchRad);
+	}
+	return AV::ToFQuat(Basis.ViewOrientation(PitchRad));
+}
+
+void AAVPlayerCharacter::ResyncBodyFrame()
+{
+	const FVector G = GravityMovement ? GravityMovement->GetEffectiveGravity() : FVector::ZeroVector;
+	const FVector Up = G.IsNearlyZero(1e-3) ? GetActorUpVector() : -G.GetSafeNormal();
+	Basis = AV::Player::GravityBasis::FromOrientation(AV::ToDQuat(GetActorQuat()), AV::ToDVec(Up));
+	if (GravityMovement)
+	{
+		GravityMovement->SetDesiredBodyRotation(AV::ToFQuat(Basis.Orientation));
+	}
+	CameraRig->Snap();
+}
+
+void AAVPlayerCharacter::ApplyMovementInput()
+{
+	GravityMovement->SetSprinting(bWantsSprint && MoveInput.Y > 0.1);
+
+	switch (MoveState)
+	{
+	case EAVPlayerMoveState::Ladder:
+		GravityMovement->SetLadderInput(static_cast<float>(MoveInput.Y));
+		break;
+
+	case EAVPlayerMoveState::ZeroG:
+	case EAVPlayerMoveState::Swimming:
+	{
+		// Thrust/swim where you look, plus explicit up/down along the body's up.
+		const FQuat View = GetViewQuat();
+		AddMovementInput(View.GetForwardVector(), static_cast<float>(MoveInput.Y));
+		AddMovementInput(View.GetRightVector(), static_cast<float>(MoveInput.X));
+		AddMovementInput(AV::ToFVector(Basis.Up()), VerticalThrustInput);
+		break;
+	}
+
+	default:
+		// Walk in the tangent plane; CMC also constrains input to the gravity plane.
+		AddMovementInput(AV::ToFVector(Basis.Forward()), static_cast<float>(MoveInput.Y));
+		AddMovementInput(AV::ToFVector(Basis.Right()), static_cast<float>(MoveInput.X));
+		break;
+	}
+}
+
+void AAVPlayerCharacter::UpdateMoveState()
+{
+	const UAVPlayerTuning& T = GetTuning();
+	if (MoveState == EAVPlayerMoveState::Ladder && !ActiveLadder.IsValid())
+	{
+		GravityMovement->EndLadder(false);
+	}
+
+	AV::Player::MoveStateInputs In;
+	In.bSeated = bSeated;
+	In.bOnLadder = GravityMovement->IsOnLadder();
+	In.bInWater = GravityMovement->IsSwimming();
+	In.bGrounded = GravityMovement->IsMovingOnGround();
+	In.GravityMagnitude = GravityMovement->GetGravityMagnitudeMs2();
+	const AV::Player::ZeroGThresholds Z{T.ZeroGEnterThreshold, FMath::Max(T.ZeroGExitThreshold, T.ZeroGEnterThreshold)};
+	SetMoveState(ToUnreal(AV::Player::SelectMoveState(ToPure(MoveState), In, Z)));
+}
+
+void AAVPlayerCharacter::SetMoveState(EAVPlayerMoveState NewState)
+{
+	if (NewState == MoveState)
+	{
+		return;
+	}
+	const EAVPlayerMoveState Previous = MoveState;
+	MoveState = NewState;
+
+	if (NewState == EAVPlayerMoveState::ZeroG)
+	{
+		GravityMovement->SetMovementMode(MOVE_Flying); // suit thrusters, low braking = drift
+	}
+	else if (Previous == EAVPlayerMoveState::ZeroG && GravityMovement->MovementMode == MOVE_Flying)
+	{
+		GravityMovement->SetMovementMode(MOVE_Falling);
+	}
+	if (Previous == EAVPlayerMoveState::Ladder)
+	{
+		ActiveLadder.Reset();
+	}
+	OnMoveStateChanged.Broadcast(Previous, NewState);
+}
+
+void AAVPlayerCharacter::UpdateJump(float DeltaSeconds)
+{
+	bJumpGranted = false;
+	const bool bGrounded = MoveState == EAVPlayerMoveState::Grounded;
+	JumpAssist.Tick(DeltaSeconds, bGrounded);
+	if ((bGrounded || MoveState == EAVPlayerMoveState::Airborne) && JumpAssist.ShouldJump(bGrounded))
+	{
+		JumpAssist.ConsumeJump();
+		bJumpGranted = true; // lets CanJumpInternal accept a coyote jump this frame
+		Jump();
+	}
+}
+
+bool AAVPlayerCharacter::CanJumpInternal_Implementation() const
+{
+	if (Super::CanJumpInternal_Implementation())
+	{
+		return true;
+	}
+	// Coyote time: CMC sees a falling character, JumpAssist already decided it is allowed.
+	return bJumpGranted && !bIsCrouched && GravityMovement && GravityMovement->IsFalling();
+}
+
+void AAVPlayerCharacter::OnJumped_Implementation()
+{
+	Super::OnJumped_Implementation();
+	bJumpGranted = false;
+}
+
+void AAVPlayerCharacter::Landed(const FHitResult& Hit)
+{
+	Super::Landed(Hit);
+	// Velocity is still the pre-impact falling velocity here.
+	const FVector Up = AV::ToFVector(Basis.Up());
+	const float ImpactSpeed = static_cast<float>(FMath::Max(0.0, -(GetVelocity() | Up)));
+	CameraRig->AddLandingImpulse(ImpactSpeed);
+}
+
+// --- Ladder ----------------------------------------------------------------------------------
+
+void AAVPlayerCharacter::StartClimbing(UAVLadderComponent* Ladder)
+{
+	if (!Ladder || bSeated || !GravityMovement)
+	{
+		return;
+	}
+	FVector Bottom, Top, Outward;
+	Ladder->GetClimbRail(GetCapsuleComponent()->GetScaledCapsuleRadius(), GetCapsuleComponent()->GetScaledCapsuleHalfHeight(), Bottom, Top, Outward);
+	ActiveLadder = Ladder;
+	GravityMovement->BeginLadder(Bottom, Top, Outward);
+	SetMoveState(EAVPlayerMoveState::Ladder);
+}
+
+void AAVPlayerCharacter::StopClimbing(bool bJumpOff)
+{
+	if (GravityMovement)
+	{
+		GravityMovement->EndLadder(bJumpOff);
+	}
+	ActiveLadder.Reset();
+}
+
+// --- Seats -----------------------------------------------------------------------------------
+
+bool AAVPlayerCharacter::CanEnterSeat(const FAVSeatRequest& Request) const
+{
+	return !bSeated && Request.AttachTo != nullptr && GravityMovement != nullptr;
+}
+
+bool AAVPlayerCharacter::EnterSeat(const FAVSeatRequest& Request)
+{
+	if (!CanEnterSeat(Request))
+	{
+		return false;
+	}
+	if (MoveState == EAVPlayerMoveState::Ladder)
+	{
+		StopClimbing(false);
+	}
+
+	bSeated = true;
+	SeatRequest = Request;
+	SeatBlendElapsed = 0.0f;
+	bSeatBlendDone = false;
+	SeatHeadYawRad = 0.0;
+	MoveInput = FVector2D::ZeroVector;
+	bWantsSprint = false;
+
+	GravityMovement->StopMovementImmediately();
+	GravityMovement->DisableMovement();
+	SetActorEnableCollision(false);
+	AttachToComponent(Request.AttachTo, FAttachmentTransformRules::KeepWorldTransform);
+	SeatBlendStart = GetRootComponent()->GetRelativeTransform();
+	SetMoveState(EAVPlayerMoveState::Seated);
+
+	if (Request.PossessPawn && Controller)
+	{
+		// The vehicle becomes focus, listener and streaming source; we step aside until exit.
+		SeatedController = Controller;
+		FrameAnchor->bIsFocus = false;
+		Controller->Possess(Request.PossessPawn);
+	}
+	return true;
+}
+
+void AAVPlayerCharacter::UpdateSeatBlend(float DeltaSeconds)
+{
+	if (bSeatBlendDone)
+	{
+		return;
+	}
+	SeatBlendElapsed += DeltaSeconds;
+	const float Duration = SeatRequest.BlendSeconds;
+	const float Alpha = Duration > 0.0f ? FMath::Clamp(SeatBlendElapsed / Duration, 0.0f, 1.0f) : 1.0f;
+	FTransform Relative;
+	Relative.Blend(SeatBlendStart, FTransform::Identity, FMath::SmoothStep(0.0f, 1.0f, Alpha));
+	GetRootComponent()->SetRelativeTransform(Relative);
+	bSeatBlendDone = Alpha >= 1.0f;
+}
+
+bool AAVPlayerCharacter::ExitSeat(const FTransform& ExitTransform, const FVector& InheritedVelocity)
+{
+	if (!bSeated)
+	{
+		return false;
+	}
+	DetachFromActor(FDetachmentTransformRules::KeepWorldTransform);
+	SetActorEnableCollision(true);
+
+	FVector Location = ExitTransform.GetLocation();
+	GetWorld()->FindTeleportSpot(this, Location, ExitTransform.Rotator());
+	SetActorLocationAndRotation(Location, ExitTransform.GetRotation(), false, nullptr, ETeleportType::TeleportPhysics);
+
+	bSeated = false;
+	SeatRequest = FAVSeatRequest();
+	PitchRad = 0.0;
+	SeatHeadYawRad = 0.0;
+
+	GravityMovement->RefreshGravity();
+	GravityMovement->SetMovementMode(MOVE_Falling);
+	GravityMovement->Velocity = InheritedVelocity;
+	ResyncBodyFrame();
+	Interaction->ResetState();
+	SetMoveState(EAVPlayerMoveState::Airborne);
+
+	if (AController* Previous = SeatedController.Get())
+	{
+		SeatedController.Reset();
+		Previous->Possess(this); // PossessedBy restores focus and services
+	}
+	return true;
+}
+
+// --- Contracts -------------------------------------------------------------------------------
+
+FAVStreamingFocusInfo AAVPlayerCharacter::GetStreamingFocus() const
+{
+	FAVStreamingFocusInfo Focus;
+	Focus.EnginePosition = GetActorLocation();
+	Focus.Velocity = GetVelocity();
+	Focus.LookAheadSeconds = 0.5f;
+	Focus.Priority = 1.0f;
+	Focus.bNeedsCollision = true;
+	return Focus;
+}
+
+FAVListenerContext AAVPlayerCharacter::GetListenerContext() const
+{
+	FAVListenerContext Context;
+	Context.Velocity = GetVelocity();
+	Context.ExternalAirDensity = GravityMovement ? static_cast<float>(GravityMovement->GetEnvironment().AirDensity) : 1.225f;
+	if (bSeated)
+	{
+		Context.Space = SeatRequest.AcousticSpace;
+		Context.CabinSeal01 = SeatRequest.CabinSeal01;
+	}
+	else if (bAcousticOverride)
+	{
+		Context.Space = AcousticOverrideSpace;
+		Context.CabinSeal01 = AcousticOverrideSeal;
+	}
+	else if (Suit->GetReadout().bHelmetSealed)
+	{
+		// Vacuum or thin air: the world reaches you through the helmet only.
+		Context.Space = EAVAcousticSpace::Helmet;
+		Context.CabinSeal01 = 1.0f;
+	}
+	else
+	{
+		Context.Space = EAVAcousticSpace::OpenAir;
+		Context.CabinSeal01 = 0.0f;
+	}
+	return Context;
+}
+
+FAVSuitReadout AAVPlayerCharacter::GetSuitReadout() const
+{
+	return Suit->GetReadout();
+}
+
+void AAVPlayerCharacter::SetAcousticOverride(bool bActive, EAVAcousticSpace Space, float CabinSeal01)
+{
+	bAcousticOverride = bActive;
+	AcousticOverrideSpace = Space;
+	AcousticOverrideSeal = FMath::Clamp(CabinSeal01, 0.0f, 1.0f);
+}
+
+// --- Debug -----------------------------------------------------------------------------------
+
+bool AAVPlayerCharacter::TryPlaceOnTerrainSurface()
+{
+	const UAVFrameSubsystem* Frames = UAVFrameSubsystem::Get(this);
+	const UAVServiceRegistry* Registry = UAVServiceRegistry::Get(this);
+	if (!Frames || !Registry)
+	{
+		return false;
+	}
+	const IAVDensitySource* Density = Cast<IAVDensitySource>(Registry->GetRaw(UAVDensitySource::StaticClass(), Frames->GetActiveFrameId()));
+	if (!Density)
+	{
+		return false; // no terrain body (yet, or deep space)
+	}
+
+	const AV::DVec3 P = Frames->EngineToFrameLocal(GetActorLocation());
+	const double Len = P.Length();
+	const AV::DVec3 Dir = Len > 1.0 ? P / Len : AV::DVec3{0.0, 0.0, 1.0};
+	double MinR = 0.0, MaxR = 0.0;
+	Density->GetRadiusBounds(MinR, MaxR);
+	if (Len > MaxR + 1.0)
+	{
+		return true; // spawned above everything: just fall
+	}
+
+	// March down from the top of the terrain to the first solid sample (the outermost surface,
+	// so caves and overhangs never trap us), then bisect to ~1 cm.
+	constexpr double Step = 4.0;
+	auto IsSolid = [&](double R) { return Density->Sample(Dir.X * R, Dir.Y * R, Dir.Z * R, 0).Distance < 0.0f; };
+	double Air = MaxR + Step, Solid = Air;
+	for (double R = MaxR; R >= MinR - Step; R -= Step)
+	{
+		if (IsSolid(R))
+		{
+			Solid = R;
+			break;
+		}
+		Air = R;
+	}
+	if (Solid >= Air)
+	{
+		return true; // no solid found along this ray
+	}
+	for (int32 I = 0; I < 12; ++I)
+	{
+		const double Mid = 0.5 * (Air + Solid);
+		(IsSolid(Mid) ? Solid : Air) = Mid;
+	}
+
+	const double HalfHeightM = GetCapsuleComponent()->GetScaledCapsuleHalfHeight() * 0.01;
+	const double TargetR = Air + HalfHeightM + 0.5;
+	if (Len < TargetR)
+	{
+		SetActorLocation(Frames->FrameLocalToEngine(Dir * TargetR), false, nullptr, ETeleportType::TeleportPhysics);
+		UE_LOG(LogAVPlayer, Log, TEXT("Spawn lifted %.1f m onto the terrain surface (r = %.1f m)."), TargetR - Len, Air);
+	}
+	return true;
+}
+
+void AAVPlayerCharacter::UpdateAwaitGround(float DeltaSeconds)
+{
+	if (!bPlacedOnSurface)
+	{
+		bPlacedOnSurface = TryPlaceOnTerrainSurface();
+	}
+	AwaitGroundElapsed += DeltaSeconds;
+
+	// Release once collision exists under our feet. With no terrain body (deep space, ship frame)
+	// release after 5 s; with terrain, keep waiting while it streams (safety cap 180 s).
+	const float Timeout = bPlacedOnSurface ? 180.0f : 5.0f;
+	const FVector Down = -AV::ToFVector(Basis.Up());
+	const FVector Start = GetActorLocation();
+	const FVector End = Start + Down * (GetCapsuleComponent()->GetScaledCapsuleHalfHeight() + 300.0);
+	FCollisionQueryParams Params(SCENE_QUERY_STAT(AVAwaitGround), false, this);
+	FHitResult Hit;
+	const bool bGround = bPlacedOnSurface && GetWorld()->LineTraceSingleByChannel(Hit, Start, End, ECC_Pawn, Params);
+	if (bGround || AwaitGroundElapsed > Timeout)
+	{
+		bAwaitingGround = false;
+		if (GravityMovement && GravityMovement->MovementMode == MOVE_None && !bSeated)
+		{
+			GravityMovement->SetMovementMode(MOVE_Falling);
+		}
+		if (!bGround)
+		{
+			UE_LOG(LogAVPlayer, Warning, TEXT("No ground collision under the player after %.0f s; releasing anyway."), AwaitGroundElapsed);
+		}
+	}
+}
+
+void AAVPlayerCharacter::CollectOverlay(TArray<FString>& Lines) const
+{
+	if (bAwaitingGround)
+	{
+		Lines.Add(FString::Printf(TEXT("Player  waiting for terrain collision  %.1f s"), AwaitGroundElapsed));
+	}
+	if (!Controller || !Controller->IsLocalPlayerController())
+	{
+		return;
+	}
+	const FVector Up = AV::ToFVector(Basis.Up());
+	const FVector V = GetVelocity();
+	const double Horizontal = (V - Up * (V | Up)).Size() * 0.01;
+	const double Vertical = (V | Up) * 0.01;
+	Lines.Add(FString::Printf(TEXT("Player  %s  h %.1f m/s  v %+.1f m/s  g %.2f m/s2  pitch %+.0f%s"),
+		*StaticEnum<EAVPlayerMoveState>()->GetNameStringByValue(static_cast<int64>(MoveState)),
+		Horizontal, Vertical, GravityMovement ? GravityMovement->GetGravityMagnitudeMs2() : 0.0f,
+		GetViewPitchDegrees(), GravityMovement && GravityMovement->IsSprinting() ? TEXT("  sprint") : TEXT("")));
+
+	const FAVSuitReadout& S = Suit->GetReadout();
+	Lines.Add(FString::Printf(TEXT("Suit    %.2f g  %.1f kPa  %.1f C  O2 %.0f%% (%.0f s)  %s%s%s"),
+		S.GravityG, S.PressureKPa, S.TemperatureC, S.O2Fraction * 100.0f, S.O2SecondsRemaining,
+		S.bHelmetSealed ? TEXT("helmet sealed") : TEXT("helmet open"),
+		S.bO2Warning ? TEXT("  O2 LOW") : TEXT(""), S.bTemperatureWarning ? TEXT("  TEMP") : TEXT("")));
+
+	if (const UObject* Focused = Interaction->GetFocused())
+	{
+		Lines.Add(FString::Printf(TEXT("Use     %s  [%s]%s"), *Interaction->GetPrompt().ToString(), *Focused->GetName(),
+			Interaction->GetHoldProgress() > 0.0f ? *FString::Printf(TEXT("  hold %.0f%%"), Interaction->GetHoldProgress() * 100.0f) : TEXT("")));
+	}
+}
