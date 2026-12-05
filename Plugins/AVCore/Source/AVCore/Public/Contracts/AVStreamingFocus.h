@@ -22,5 +22,5 @@ class AVCORE_API IAVStreamingFocus
 	GENERATED_BODY()
 
 public:
-	virtual FAVStreamingFocus GetStreamingFocus() const = 0;
+	virtual FAVStreamingFocusInfo GetStreamingFocus() const = 0;
 };
