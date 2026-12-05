@@ -744,14 +744,16 @@ void AAVPlayerCharacter::UpdateAwaitGround(float DeltaSeconds)
 	}
 	AwaitGroundElapsed += DeltaSeconds;
 
-	// Release once collision exists under our feet, or after a timeout (no terrain, deep space).
+	// Release once collision exists under our feet. With no terrain body (deep space, ship frame)
+	// release after 5 s; with terrain, keep waiting while it streams (safety cap 180 s).
+	const float Timeout = bPlacedOnSurface ? 180.0f : 5.0f;
 	const FVector Down = -AV::ToFVector(Basis.Up());
 	const FVector Start = GetActorLocation();
 	const FVector End = Start + Down * (GetCapsuleComponent()->GetScaledCapsuleHalfHeight() + 300.0);
 	FCollisionQueryParams Params(SCENE_QUERY_STAT(AVAwaitGround), false, this);
 	FHitResult Hit;
 	const bool bGround = bPlacedOnSurface && GetWorld()->LineTraceSingleByChannel(Hit, Start, End, ECC_Pawn, Params);
-	if (bGround || AwaitGroundElapsed > 20.0f)
+	if (bGround || AwaitGroundElapsed > Timeout)
 	{
 		bAwaitingGround = false;
 		if (GravityMovement && GravityMovement->MovementMode == MOVE_None && !bSeated)
