@@ -10,6 +10,7 @@
 #include "Debug/AVStats.h"
 #include "Engine/World.h"
 #include "Engine/Engine.h"
+#include "HAL/PlatformTime.h"
 #include "HAL/IConsoleManager.h"
 
 DECLARE_CYCLE_STAT(TEXT("Frames update"), STAT_AV_FramesUpdate, STATGROUP_AetherVoxel);
@@ -27,18 +28,34 @@ static TAutoConsoleVariable<float> CVarSoiHysteresis(
 	TEXT("AV.Frames.SoiHysteresis"), 0.01f,
 	TEXT("Fractional SOI margin: enter at (1-h)*SOI, leave at (1+h)*SOI. Prevents handoff flapping."));
 
+static TAutoConsoleVariable<float> CVarHandoffCooldown(
+	TEXT("AV.Frames.HandoffCooldown"), 1.0f,
+	TEXT("Seconds after any handoff before the automatic SOI selection may hand off again (time hysteresis on top of AV.Frames.SoiHysteresis)."));
+
 static FAutoConsoleCommandWithWorldAndArgs GAVFramesGotoCmd(
 	TEXT("AV.Frames.Handoff"),
-	TEXT("AV.Frames.Handoff <FrameId> — force a frame handoff (debug)."),
+	TEXT("AV.Frames.Handoff <FrameId> — hand off to a frame whose SOI the focus is inside (debug). ")
+	TEXT("Refused otherwise: the SOI selection would hand straight back. To travel, use AV.Player.GotoBody <BodyId>."),
 	FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& Args, UWorld* World)
 	{
-		if (UAVFrameSubsystem* Frames = World ? World->GetSubsystem<UAVFrameSubsystem>() : nullptr)
+		UAVFrameSubsystem* Frames = World ? World->GetSubsystem<UAVFrameSubsystem>() : nullptr;
+		if (!Frames || Args.Num() == 0)
 		{
-			if (Args.Num() > 0)
-			{
-				Frames->RequestHandoff(FName(*Args[0]));
-			}
+			return;
 		}
+		const FName To(*Args[0]);
+		if (!Frames->HasFrame(To))
+		{
+			UE_LOG(LogAetherVoxel, Warning, TEXT("AV.Frames.Handoff: unknown frame %s."), *To.ToString());
+			return;
+		}
+		if (To != AV::SystemFrameId && !Frames->IsFocusInsideSoi(To))
+		{
+			UE_LOG(LogAetherVoxel, Warning, TEXT("AV.Frames.Handoff: the focus is outside %s's sphere of influence, so the handoff would be undone at once. Use AV.Player.GotoBody %s to travel there."),
+				*To.ToString(), *To.ToString());
+			return;
+		}
+		Frames->RequestHandoff(To);
 	}));
 
 void UAVFrameSubsystem::Initialize(FSubsystemCollectionBase& Collection)
@@ -188,7 +205,8 @@ void UAVFrameSubsystem::EvaluateFrames(double UniversalTime)
 void UAVFrameSubsystem::UpdateNow()
 {
 	const FName Wanted = SelectFrameForFocus();
-	if (Wanted != ActiveFrameId)
+	const bool bCooling = FPlatformTime::Seconds() - LastHandoffRealTime < double(CVarHandoffCooldown.GetValueOnGameThread());
+	if (Wanted != ActiveFrameId && !bCooling)
 	{
 		RequestHandoff(Wanted);
 	}
@@ -227,12 +245,48 @@ FName UAVFrameSubsystem::SelectFrameForFocus() const
 	return Best;
 }
 
+bool UAVFrameSubsystem::IsFocusInsideSoi(FName FrameId) const
+{
+	const FFrameEntry* Entry = Frames.Find(FrameId);
+	const UAVFrameAnchorComponent* Focus = GetFocus();
+	if (!Entry || !Focus || !Focus->GetOwner())
+	{
+		return false;
+	}
+	const double Soi = Entry->Source->GetSphereOfInfluence();
+	if (Soi <= 0.0)
+	{
+		return FrameId == AV::SystemFrameId;
+	}
+	const double H = FMath::Max(0.0, static_cast<double>(CVarSoiHysteresis.GetValueOnGameThread()));
+	const AV::DVec3 SystemPos = EngineToSystem(Focus->GetOwner()->GetActorLocation(), FVector::ZeroVector).Position;
+	return (SystemPos - Entry->State.Origin).Length() < Soi * (FrameId == ActiveFrameId ? 1.0 + H : 1.0 - H);
+}
+
 bool UAVFrameSubsystem::RequestHandoff(FName ToFrame)
+{
+	if (ToFrame == ActiveFrameId)
+	{
+		return false;
+	}
+	return HandoffInternal(ToFrame, nullptr);
+}
+
+bool UAVFrameSubsystem::TeleportFocus(FName ToFrame, const AV::DVec3& FrameLocalPosition)
+{
+	if (!GetFocus())
+	{
+		return false;
+	}
+	return HandoffInternal(ToFrame, &FrameLocalPosition);
+}
+
+bool UAVFrameSubsystem::HandoffInternal(FName ToFrame, const AV::DVec3* FocusPositionOverride)
 {
 	AV_SCOPE_CYCLE(STAT_AV_FrameHandoff, FrameHandoff);
 
 	const FFrameEntry* To = Frames.Find(ToFrame);
-	if (!To || ToFrame == ActiveFrameId)
+	if (!To)
 	{
 		return false;
 	}
@@ -243,10 +297,11 @@ bool UAVFrameSubsystem::RequestHandoff(FName ToFrame)
 
 	// Place the new engine origin on the focus so it starts near (0,0,0) in the new frame.
 	AV::DVec3 NewRebase;
-	if (const UAVFrameAnchorComponent* Focus = GetFocus())
+	const UAVFrameAnchorComponent* FocusAnchor = GetFocus();
+	if (FocusAnchor)
 	{
-		const AV::DVec3 FocusLocalA = EngineToFrameLocal(Focus->GetOwner()->GetActorLocation());
-		const AV::DVec3 FocusLocalB = AV::TransferState({FocusLocalA, {}}, From, Target).Position;
+		const AV::DVec3 FocusLocalA = EngineToFrameLocal(FocusAnchor->GetOwner()->GetActorLocation());
+		const AV::DVec3 FocusLocalB = FocusPositionOverride ? *FocusPositionOverride : AV::TransferState({FocusLocalA, {}}, From, Target).Position;
 		NewRebase = AV::ComputeRebaseShift(FocusLocalB, 0.0, CVarRebaseSnap.GetValueOnGameThread());
 	}
 
@@ -269,7 +324,11 @@ bool UAVFrameSubsystem::RequestHandoff(FName ToFrame)
 			continue;
 		}
 		const AV::KinematicState LocalA{EngineToFrameLocal(Owner->GetActorLocation()), AV::ToMetres(Anchor->GetEngineVelocity())};
-		const AV::KinematicState LocalB = AV::TransferState(LocalA, From, Target);
+		AV::KinematicState LocalB = AV::TransferState(LocalA, From, Target);
+		if (FocusPositionOverride && Anchor == FocusAnchor)
+		{
+			LocalB = AV::KinematicState{*FocusPositionOverride, AV::DVec3{0.0, 0.0, 0.0}}; // teleported, at rest in the target frame
+		}
 
 		// Angular velocity: to parent axes, add frame spin, remove target spin, to target axes.
 		const AV::DVec3 OmegaParent = From.DirectionToParent(AV::ToDVec(Anchor->GetEngineAngularVelocityRad())) + From.AngularVelocity;
@@ -280,6 +339,7 @@ bool UAVFrameSubsystem::RequestHandoff(FName ToFrame)
 	}
 
 	const FName FromId = ActiveFrameId;
+	LastHandoffRealTime = FPlatformTime::Seconds();
 	ActiveFrameId = ToFrame;
 	ActiveState = Target;
 	Rebase.RebaseOrigin = NewRebase;
