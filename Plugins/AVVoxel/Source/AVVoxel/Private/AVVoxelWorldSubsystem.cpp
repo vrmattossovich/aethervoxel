@@ -2,6 +2,9 @@
 
 #include "AVVoxelWorldSubsystem.h"
 
+#include "AVTerrainLayer.h"
+#include "AVTerrainMeshComponent.h"
+#include "Pure/AVHeightShell.h"
 #include "Pure/AVSurfaceNets.h"
 #include "Pure/AVVoxelField.h"
 #include "AVCoreConversions.h"
@@ -32,7 +35,6 @@
 #include "Misc/Paths.h"
 #include "Misc/ScopeExit.h"
 #include "Misc/ScopeLock.h"
-#include "ProceduralMeshComponent.h"
 #include "Tasks/Task.h"
 
 #include <atomic>
@@ -43,6 +45,8 @@ DECLARE_CYCLE_STAT(TEXT("Voxel game thread"), STAT_AV_VoxelGameThread, STATGROUP
 DECLARE_CYCLE_STAT(TEXT("Voxel upload"), STAT_AV_VoxelUpload, STATGROUP_AetherVoxel);
 DECLARE_CYCLE_STAT(TEXT("Voxel mesh job (worker)"), STAT_AV_VoxelMeshJob, STATGROUP_AetherVoxel);
 DECLARE_CYCLE_STAT(TEXT("Voxel selection (worker)"), STAT_AV_VoxelSelect, STATGROUP_AetherVoxel);
+DECLARE_CYCLE_STAT(TEXT("Shell patch job (worker)"), STAT_AV_ShellJob, STATGROUP_AetherVoxel);
+DECLARE_DWORD_COUNTER_STAT(TEXT("Terrain batches (draws per pass)"), STAT_AV_TerrainBatches, STATGROUP_AetherVoxel);
 DECLARE_DWORD_COUNTER_STAT(TEXT("Voxel visible chunks"), STAT_AV_VoxelVisible, STATGROUP_AetherVoxel);
 DECLARE_DWORD_COUNTER_STAT(TEXT("Voxel jobs in flight"), STAT_AV_VoxelJobs, STATGROUP_AetherVoxel);
 DECLARE_DWORD_COUNTER_STAT(TEXT("Voxel pending meshes"), STAT_AV_VoxelPending, STATGROUP_AetherVoxel);
@@ -56,7 +60,7 @@ static TAutoConsoleVariable<int32> CVarMaxNewChunks(TEXT("AV.Voxel.MaxNewChunks"
 static TAutoConsoleVariable<int32> CVarMaxJobs(TEXT("AV.Voxel.MaxJobs"), 0, TEXT("Mesh jobs in flight; 0 = 2 x worker threads."));
 static TAutoConsoleVariable<float> CVarSelectInterval(TEXT("AV.Voxel.SelectInterval"), 0.1f, TEXT("Seconds between LOD selections."));
 static TAutoConsoleVariable<float> CVarGameThreadBudget(TEXT("AV.Voxel.GameThreadBudgetMs"), 1.0f, TEXT("Time-sliced upload budget per frame (ms); selection, swap and bookkeeping add ~0.3-0.5 ms on top, so 1.0 keeps the total near the 1.5 ms target."));
-static TAutoConsoleVariable<int32> CVarCollisionMaxLod(TEXT("AV.Voxel.CollisionMaxLod"), 1, TEXT("Chunks at this LOD or finer get collision (async cooked)."));
+static TAutoConsoleVariable<int32> CVarCollisionMaxLod(TEXT("AV.Voxel.CollisionMaxLod"), 1, TEXT("Chunks at this LOD or finer get collision (async cooked; the swap waits up to AV.Voxel.CollisionWaitMs for it)."));
 static TAutoConsoleVariable<int32> CVarMeshCacheMB(TEXT("AV.Voxel.MeshCacheMB"), 1024, TEXT("CPU mesh cache cap (MB)."));
 static TAutoConsoleVariable<int32> CVarSampleCacheMB(TEXT("AV.Voxel.SampleCacheMB"), 256, TEXT("Compressed sample grid cache cap (MB)."));
 static TAutoConsoleVariable<int32> CVarGpuBudgetMB(TEXT("AV.Voxel.GpuBudgetMB"), 1536, TEXT("GPU mesh budget (MB); above it the pixel error is raised."));
@@ -67,6 +71,30 @@ static TAutoConsoleVariable<bool> CVarRayTracing(TEXT("AV.Voxel.RayTracing"), tr
 static TAutoConsoleVariable<FString> CVarMaterial(TEXT("AV.Voxel.Material"), TEXT("/Game/AVRender/Materials/M_AVTerrain.M_AVTerrain"),
 	TEXT("Terrain material (falls back to WorldGridMaterial when missing). Per-chunk material palette: custom primitive data 0-7 = terrain material ids, ")
 	TEXT("8-10 = chunk origin frame-local metres mod AV::Voxel::TextureWrapMetres, 11 = LOD. Vertex weights of palette slots 0-3 in vertex colour RGBA, 4-5 in UV0, 6-7 in UV1."));
+
+static TAutoConsoleVariable<int32> CVarRenderer(TEXT("AV.Voxel.Renderer"), 1,
+	TEXT("Terrain renderer: 1 = merged batches through AVTerrainMeshComponent's scene proxy, 0 = clustered ProceduralMeshComponents (fallback). Applies on restream."));
+static TAutoConsoleVariable<int32> CVarClusterLevels(TEXT("AV.Voxel.ClusterLevels"), 2,
+	TEXT("Chunks merged into one draw: same-LOD chunks under one ancestor this many levels up (2 = up to 4x4x4). 0 = one draw per chunk. Applies on restream."));
+static TAutoConsoleVariable<bool> CVarStaticDrawPath(TEXT("AV.Voxel.StaticDrawPath"), false,
+	TEXT("Terrain proxy uses static relevance (cached mesh draw commands) instead of dynamic. Applies to batches uploaded afterwards."));
+static TAutoConsoleVariable<int32> CVarShadowMaxLod(TEXT("AV.Voxel.ShadowMaxLod"), -1, TEXT("Terrain batches coarser than this LOD cast no shadows; -1 = all cast."));
+static TAutoConsoleVariable<float> CVarCollisionWaitMs(TEXT("AV.Voxel.CollisionWaitMs"), 750.0f,
+	TEXT("Longest a swap waits for near-ground collision to finish cooking (ms)."));
+static TAutoConsoleVariable<float> CVarOffscreenDetail(TEXT("AV.Voxel.OffscreenDetail"), 0.5f,
+	TEXT("Frustum priority: screen-space error of chunks outside the camera's view cone is scaled by this (1 = no frustum priority)."));
+static TAutoConsoleVariable<float> CVarViewConeMargin(TEXT("AV.Voxel.ViewConeMarginDeg"), 20.0f, TEXT("Degrees added to the frustum's half diagonal for the view cone."));
+static TAutoConsoleVariable<int32> CVarBakeOps(TEXT("AV.Voxel.BakeOps"), 16,
+	TEXT("A chunk whose mesh job would replay this many edit ops (beyond its last bake) bakes them into a cached grid. 0 = never bake."));
+static TAutoConsoleVariable<int32> CVarBakeCacheMB(TEXT("AV.Voxel.BakeCacheMB"), 64, TEXT("Baked edit grid cache cap (MB)."));
+static TAutoConsoleVariable<bool> CVarShell(TEXT("AV.Voxel.Shell"), true, TEXT("Draw the heightfield shell instead of voxel terrain at high altitude."));
+static TAutoConsoleVariable<float> CVarShellAltitude(TEXT("AV.Voxel.ShellAltitude"), 0.08f,
+	TEXT("Altitude, as a fraction of the mean radius, above which the heightfield shell replaces voxel terrain (500 km planet: 40 km)."));
+static TAutoConsoleVariable<float> CVarShellMinAltitudeKm(TEXT("AV.Voxel.ShellMinAltitudeKm"), 8.0f, TEXT("Lower bound of the shell altitude (km)."));
+static TAutoConsoleVariable<int32> CVarShellMinLod(TEXT("AV.Voxel.ShellMinLod"), 6, TEXT("Finest shell patch LOD (6 = 32 m cells on a 0.5 m lattice)."));
+static TAutoConsoleVariable<int32> CVarShellMaxPatches(TEXT("AV.Voxel.ShellMaxPatches"), 1500, TEXT("Most shell patches one selection may choose."));
+static TAutoConsoleVariable<int32> CVarShellRadialSteps(TEXT("AV.Voxel.ShellRadialSteps"), 40, TEXT("Radial samples per shell column before the Newton refinement."));
+static TAutoConsoleVariable<int32> CVarShellCacheMB(TEXT("AV.Voxel.ShellCacheMB"), 384, TEXT("CPU shell patch cache cap (MB)."));
 
 // --- Worker-side types --------------------------------------------------------------------------
 
@@ -107,28 +135,55 @@ struct FAVVoxelDensityAdapter final : AV::Voxel::DensityFunction
 #endif
 };
 
-/** Everything a worker needs for one body. Immutable after creation except the grid cache. */
+/** Everything a worker needs for one body. Immutable after creation except the caches. */
 struct FAVVoxelBodyContext
 {
 	FName Body;
 	AV::Voxel::CubeSphereLattice Lattice;
 	FAVVoxelDensityAdapter Density;
+	double ShellMin = 0.0; // generator radius bounds, for the heightfield shell
+	double ShellMax = 0.0;
 	std::atomic<int32> InFlight{0};
 	std::atomic<bool> bCancelled{false};
 
+	// Compressed base sample grids (pre-edit), keyed by chunk.
 	struct FGrid
 	{
 		TArray<uint8> Bytes;
 		uint64 Stamp = 0;
+		uint64 Seq = 0; // bakes: highest edit Seq inside
 	};
 	FCriticalSection GridLock;
 	TMap<uint64, FGrid> Grids;
 	int64 GridBytes = 0;
 	uint64 GridStamp = 0;
 
+	// Baked edit grids (Pure/AVSurfaceNets.h, MeshRequest::BakedGrid). A cache: dropped whenever
+	// the op log changes other than by appending.
+	FCriticalSection BakeLock;
+	TMap<uint64, FGrid> Bakes;
+	int64 BakeBytes = 0;
+	uint64 BakeStamp = 0;
+	uint64 BakeEpoch = 0;
+
+	static void EvictOldestQuarter(TMap<uint64, FGrid>& Map, int64& Bytes)
+	{
+		TArray<TPair<uint64, uint64>> ByAge;
+		for (const auto& It : Map)
+		{
+			ByAge.Emplace(It.Value.Stamp, It.Key);
+		}
+		ByAge.Sort([](const TPair<uint64, uint64>& A, const TPair<uint64, uint64>& B) { return A.Key < B.Key; });
+		for (int32 I = 0; I < FMath::Max(1, ByAge.Num() / 4); ++I)
+		{
+			Bytes -= Map[ByAge[I].Value].Bytes.Num();
+			Map.Remove(ByAge[I].Value);
+		}
+	}
+
 	bool GetGrid(uint64 Key, std::vector<AV::Voxel::QSample>& Out)
 	{
-		std::vector<uint8_t> Bytes;
+		std::vector<uint8> Bytes;
 		{
 			FScopeLock Lock(&GridLock);
 			FGrid* G = Grids.Find(Key);
@@ -153,55 +208,63 @@ struct FAVVoxelBodyContext
 		G.Stamp = ++GridStamp;
 		if (GridBytes > CapBytes)
 		{
-			// Evict the oldest quarter in one pass.
-			TArray<TPair<uint64, uint64>> ByAge;
-			for (const auto& It : Grids)
-			{
-				ByAge.Emplace(It.Value.Stamp, It.Key);
-			}
-			ByAge.Sort([](const TPair<uint64, uint64>& A, const TPair<uint64, uint64>& B) { return A.Key < B.Key; });
-			for (int32 I = 0; I < ByAge.Num() / 4; ++I)
-			{
-				GridBytes -= Grids[ByAge[I].Value].Bytes.Num();
-				Grids.Remove(ByAge[I].Value);
-			}
+			EvictOldestQuarter(Grids, GridBytes);
 		}
 	}
-};
 
-namespace AVVoxelPrivate
-{
-	/** Terrain materials one chunk can show at once (custom primitive data 0-7). */
-	constexpr int32 PaletteSize = 8;
-	/** Texture coordinates wrap at this period (m): every terrain texture tile size divides it. */
-	constexpr double TextureWrapMetres = 1024.0;
-}
-
-/** A finished chunk mesh in Unreal layout, relative to the chunk centre. */
-struct FAVVoxelMeshResult
-{
-	TSharedPtr<FAVVoxelBodyContext> Context;
-	uint64 Key = 0;
-	uint64 RingHash = 0;
-	int32 Lod = 0;
-	AV::DVec3 Origin;      // frame-local metres
-	double InfluenceRadius = 0.0; // bounding radius incl. the mesher's 2-cell read margin
-	TArray<FVector> Vertices; // cm, relative to Origin
-	TArray<FVector> Normals;
-	TArray<FColor> Colors;    // palette weights 0-3
-	TArray<FVector2D> UV0;    // palette weights 4-5
-	TArray<FVector2D> UV1;    // palette weights 6-7
-	TArray<int32> Triangles;
-	uint8 Palette[AVVoxelPrivate::PaletteSize] = {};
-	int32 PaletteCount = 0;
-	double MeshMs = 0.0;
-	int32 SeamPolygons = 0;
-	int32 MissingCells = 0;
-
-	int64 Bytes() const
+	uint64 GetBakeEpoch()
 	{
-		return Vertices.GetAllocatedSize() + Normals.GetAllocatedSize() + Colors.GetAllocatedSize() + UV0.GetAllocatedSize() + UV1.GetAllocatedSize()
-			+ Triangles.GetAllocatedSize() + int64(sizeof(*this));
+		FScopeLock Lock(&BakeLock);
+		return BakeEpoch;
+	}
+
+	bool GetBake(uint64 Key, uint64 Epoch, std::vector<AV::Voxel::FieldValue>& Out, uint64& OutSeq)
+	{
+		std::vector<uint8_t> Bytes;
+		{
+			FScopeLock Lock(&BakeLock);
+			FGrid* G = Epoch == BakeEpoch ? Bakes.Find(Key) : nullptr;
+			if (!G)
+			{
+				return false;
+			}
+			G->Stamp = ++BakeStamp;
+			OutSeq = G->Seq;
+			Bytes.assign(G->Bytes.GetData(), G->Bytes.GetData() + G->Bytes.Num());
+		}
+		return AV::Voxel::BakedCodec::Decode(Bytes, size_t(AV::Voxel::SurfaceNetsMesher::GridCount), Out);
+	}
+
+	void PutBake(uint64 Key, uint64 Epoch, const std::vector<AV::Voxel::FieldValue>& Grid, uint64 Seq, int64 CapBytes)
+	{
+		std::vector<uint8_t> Encoded;
+		AV::Voxel::BakedCodec::Encode(Grid, Encoded);
+		FScopeLock Lock(&BakeLock);
+		if (Epoch != BakeEpoch)
+		{
+			return; // the op log was rewritten while this job ran
+		}
+		FGrid& G = Bakes.FindOrAdd(Key);
+		if (G.Seq > Seq)
+		{
+			return; // a newer bake landed first
+		}
+		BakeBytes += int64(Encoded.size()) - G.Bytes.Num();
+		G.Bytes = TArray<uint8>(Encoded.data(), int32(Encoded.size()));
+		G.Seq = Seq;
+		G.Stamp = ++BakeStamp;
+		if (BakeBytes > CapBytes)
+		{
+			EvictOldestQuarter(Bakes, BakeBytes);
+		}
+	}
+
+	void ClearBakes()
+	{
+		FScopeLock Lock(&BakeLock);
+		Bakes.Empty();
+		BakeBytes = 0;
+		++BakeEpoch;
 	}
 };
 
@@ -214,7 +277,15 @@ struct FAVVoxelSelectionResult
 	double Ms = 0.0;
 };
 
-using FAVVoxelResultQueue = TQueue<TSharedPtr<FAVVoxelMeshResult>, EQueueMode::Mpsc>;
+struct FAVShellSelectionResult
+{
+	TSharedPtr<FAVVoxelBodyContext> Context;
+	std::vector<uint64_t> Leaves; // highest error first
+	std::unordered_set<uint64_t> Interior;
+	double Ms = 0.0;
+};
+
+using FAVTerrainResultQueue = TQueue<TSharedPtr<FAVTerrainMesh>, EQueueMode::Mpsc>;
 
 namespace AVVoxelPrivate
 {
@@ -224,79 +295,17 @@ namespace AVVoxelPrivate
 		return Mesher;
 	}
 
+	AV::Voxel::HeightShellBuilder& ThreadShellBuilder()
+	{
+		thread_local AV::Voxel::HeightShellBuilder Builder;
+		return Builder;
+	}
+
 	double InfluenceRadius(const AV::Voxel::CubeSphereLattice& L, const AV::Voxel::ChunkKey& K, AV::DVec3& OutCentre)
 	{
 		double R;
 		L.Bounds(K, OutCentre, R);
 		return R + 3.0 * L.VoxelSize(K.Lod);
-	}
-
-	/**
-	 * Per-vertex material ids -> a per-chunk palette (up to 8 ids, by total weight) and per-vertex
-	 * slot weights. Weights interpolate correctly across triangles, unlike ids (interpolating id 3
-	 * and id 9 would show id 6 in between). A vertex whose id missed the palette (rare: more than
-	 * 8 materials in one chunk) gives its weight to the chunk's dominant material.
-	 */
-	void BuildMaterialWeights(const std::vector<uint8_t>& Materials, int32 NumVerts, FAVVoxelMeshResult& R)
-	{
-		float Total[256] = {};
-		for (int32 I = 0; I < NumVerts; ++I)
-		{
-			const uint8 M = Materials[size_t(3 * I)], S = Materials[size_t(3 * I + 1)];
-			const float B = Materials[size_t(3 * I + 2)] / 255.0f;
-			Total[M] += (M != 0) ? 1.0f - B : 0.0f;
-			Total[S] += (S != 0) ? B : 0.0f;
-		}
-		int32 Slot[256];
-		for (int32& V : Slot) V = INDEX_NONE;
-		R.PaletteCount = 0;
-		for (int32 K = 0; K < PaletteSize; ++K)
-		{
-			int32 BestId = 0;
-			for (int32 Id = 1; Id < 256; ++Id)
-			{
-				if (Slot[Id] == INDEX_NONE && Total[Id] > Total[BestId])
-				{
-					BestId = Id;
-				}
-			}
-			if (BestId == 0 || Total[BestId] <= 0.0f)
-			{
-				break;
-			}
-			Slot[BestId] = K;
-			R.Palette[K] = uint8(BestId);
-			++R.PaletteCount;
-		}
-		if (R.PaletteCount == 0)
-		{
-			R.Palette[0] = 2; // nothing but air ids: show rock rather than nothing
-			R.PaletteCount = 1;
-		}
-
-		R.Colors.SetNumUninitialized(NumVerts);
-		R.UV0.SetNumUninitialized(NumVerts);
-		R.UV1.SetNumUninitialized(NumVerts);
-		for (int32 I = 0; I < NumVerts; ++I)
-		{
-			float W[PaletteSize] = {};
-			const uint8 M = Materials[size_t(3 * I)], S = Materials[size_t(3 * I + 1)];
-			const float B = (S != 0) ? Materials[size_t(3 * I + 2)] / 255.0f : 0.0f;
-			auto Add = [&](uint8 Id, float Weight)
-			{
-				const int32 K = (Id != 0 && Slot[Id] != INDEX_NONE) ? Slot[Id] : 0;
-				W[K] += Weight;
-			};
-			Add(M, 1.0f - B);
-			if (B > 0.0f)
-			{
-				Add(S, B);
-			}
-			auto Q = [](float V) { return uint8(FMath::Clamp(FMath::RoundToInt(V * 255.0f), 0, 255)); };
-			R.Colors[I] = FColor(Q(W[0]), Q(W[1]), Q(W[2]), Q(W[3]));
-			R.UV0[I] = FVector2D(W[4], W[5]);
-			R.UV1[I] = FVector2D(W[6], W[7]);
-		}
 	}
 
 	/** What other plugins need to know about a displayed chunk (corners, radial span). */
@@ -321,8 +330,16 @@ namespace AVVoxelPrivate
 		return I;
 	}
 
+	struct FMeshJobParams
+	{
+		bool bFlipWinding = true;
+		int64 GridCapBytes = 0;
+		int32 BakeOps = 0;
+		int64 BakeCapBytes = 0;
+	};
+
 	void RunMeshJob(TSharedPtr<FAVVoxelBodyContext> Ctx, uint64 Key, AV::Voxel::LodRing Ring, uint64 RingHash, std::vector<AV::Voxel::EditOp> Ops,
-		bool bFlipWinding, int64 GridCapBytes, TSharedPtr<FAVVoxelResultQueue, ESPMode::ThreadSafe> Queue)
+		FMeshJobParams Params, TSharedPtr<FAVTerrainResultQueue, ESPMode::ThreadSafe> Queue)
 	{
 		ON_SCOPE_EXIT { Ctx->InFlight.fetch_sub(1); };
 		if (Ctx->bCancelled.load())
@@ -343,43 +360,70 @@ namespace AVVoxelPrivate
 		Req.CachedGrid = bCached ? &Cached : nullptr;
 		Req.OutGrid = bCached ? nullptr : &Fresh;
 
+		// Edit baking: reuse a bake, and make a new one once enough ops pile up beyond it.
+		std::vector<AV::Voxel::FieldValue> Baked, NewBake;
+		uint64 BakedSeq = 0, NewSeq = 0;
+		uint64 Epoch = 0;
+		if (Params.BakeOps > 0 && Ops.size() >= size_t(Params.BakeOps))
+		{
+			Epoch = Ctx->GetBakeEpoch();
+			size_t Newer = Ops.size();
+			if (Ctx->GetBake(Key, Epoch, Baked, BakedSeq))
+			{
+				Req.BakedGrid = &Baked;
+				Req.BakedSeq = BakedSeq;
+				Newer = size_t(std::count_if(Ops.begin(), Ops.end(), [BakedSeq](const AV::Voxel::EditOp& Op) { return Op.Seq > BakedSeq; }));
+			}
+			if (Newer >= size_t(Params.BakeOps))
+			{
+				Req.OutBakedGrid = &NewBake;
+				Req.OutBakedSeq = &NewSeq;
+			}
+		}
+
 		AV::Voxel::ChunkMesh Mesh;
 		ThreadMesher().Mesh(Req, Mesh);
 		if (!bCached)
 		{
-			Ctx->PutGrid(Key, Fresh, GridCapBytes);
+			Ctx->PutGrid(Key, Fresh, Params.GridCapBytes);
+		}
+		if (Req.OutBakedGrid)
+		{
+			Ctx->PutBake(Key, Epoch, NewBake, NewSeq, Params.BakeCapBytes);
 		}
 
-		TSharedPtr<FAVVoxelMeshResult> R = MakeShared<FAVVoxelMeshResult>();
+		TSharedPtr<FAVTerrainMesh> R = MakeShared<FAVTerrainMesh>();
 		R->Context = Ctx;
 		R->Key = Key;
 		R->RingHash = RingHash;
 		R->Lod = Req.Key.Lod;
 		AV::DVec3 Centre;
 		R->InfluenceRadius = InfluenceRadius(Ctx->Lattice, Req.Key, Centre);
-		R->Origin = Mesh.Origin;
-		const int32 NumVerts = int32(Mesh.Positions.size());
-		R->Vertices.SetNumUninitialized(NumVerts);
-		R->Normals.SetNumUninitialized(NumVerts);
-		for (int32 I = 0; I < NumVerts; ++I)
-		{
-			const AV::DVec3 Local = Mesh.Positions[size_t(I)] - Mesh.Origin;
-			R->Vertices[I] = AV::ToUU(Local);
-			R->Normals[I] = FVector(Mesh.Normals[size_t(3 * I)], Mesh.Normals[size_t(3 * I + 1)], Mesh.Normals[size_t(3 * I + 2)]);
-		}
-		BuildMaterialWeights(Mesh.Materials, NumVerts, *R);
-		const int32 NumIdx = int32(Mesh.Indices.size());
-		R->Triangles.SetNumUninitialized(NumIdx);
-		for (int32 I = 0; I + 2 < NumIdx; I += 3)
-		{
-			// The mesher winds counter-clockwise seen from outside (right-handed algebra);
-			// Unreal's front faces use the opposite algebraic order.
-			R->Triangles[I] = int32(Mesh.Indices[size_t(I)]);
-			R->Triangles[I + 1] = int32(Mesh.Indices[size_t(bFlipWinding ? I + 2 : I + 1)]);
-			R->Triangles[I + 2] = int32(Mesh.Indices[size_t(bFlipWinding ? I + 1 : I + 2)]);
-		}
+		AVTerrain::BuildMesh(Mesh.Positions, Mesh.Normals, Mesh.Materials, Mesh.Indices, Mesh.Origin, Params.bFlipWinding, *R);
 		R->SeamPolygons = Mesh.SeamPolygons;
 		R->MissingCells = Mesh.MissingCells;
+		R->MeshMs = (FPlatformTime::Seconds() - T0) * 1000.0;
+		Queue->Enqueue(R);
+	}
+
+	void RunShellJob(TSharedPtr<FAVVoxelBodyContext> Ctx, uint64 Key, AV::Voxel::ShellSettings Settings, bool bFlipWinding,
+		TSharedPtr<FAVTerrainResultQueue, ESPMode::ThreadSafe> Queue)
+	{
+		ON_SCOPE_EXIT { Ctx->InFlight.fetch_sub(1); };
+		if (Ctx->bCancelled.load())
+		{
+			return;
+		}
+		SCOPE_CYCLE_COUNTER(STAT_AV_ShellJob);
+		const double T0 = FPlatformTime::Seconds();
+		AV::Voxel::ShellPatchMesh Patch;
+		ThreadShellBuilder().Build(Ctx->Lattice, Ctx->Density, Settings, AV::Voxel::ChunkKey::Unpack(Key), Patch);
+		TSharedPtr<FAVTerrainMesh> R = MakeShared<FAVTerrainMesh>();
+		R->Context = Ctx;
+		R->Key = Key;
+		R->Lod = AV::Voxel::ChunkKey::Unpack(Key).Lod;
+		R->bShell = true;
+		AVTerrain::BuildMesh(Patch.Positions, Patch.Normals, Patch.Materials, Patch.Indices, Patch.Origin, bFlipWinding, *R);
 		R->MeshMs = (FPlatformTime::Seconds() - T0) * 1000.0;
 		Queue->Enqueue(R);
 	}
@@ -398,6 +442,20 @@ bool UAVVoxelWorldSubsystem::DoesSupportWorldType(const EWorldType::Type WorldTy
 	return WorldType == EWorldType::Game || WorldType == EWorldType::PIE;
 }
 
+void UAVVoxelWorldSubsystem::AddReferencedObjects(UObject* InThis, FReferenceCollector& Collector)
+{
+	UAVVoxelWorldSubsystem* This = CastChecked<UAVVoxelWorldSubsystem>(InThis);
+	if (This->VoxelLayer)
+	{
+		This->VoxelLayer->AddReferencedObjects(Collector);
+	}
+	if (This->ShellLayer)
+	{
+		This->ShellLayer->AddReferencedObjects(Collector);
+	}
+	Super::AddReferencedObjects(InThis, Collector);
+}
+
 void UAVVoxelWorldSubsystem::Initialize(FSubsystemCollectionBase& Collection)
 {
 	Super::Initialize(Collection);
@@ -405,7 +463,10 @@ void UAVVoxelWorldSubsystem::Initialize(FSubsystemCollectionBase& Collection)
 	Collection.InitializeDependency<UAVServiceRegistry>();
 	Collection.InitializeDependency<UAVEventBus>();
 	Collection.InitializeDependency<UAVDebugSubsystem>();
-	Results = MakeShared<FAVVoxelResultQueue, ESPMode::ThreadSafe>();
+	Results = MakeShared<FAVTerrainResultQueue, ESPMode::ThreadSafe>();
+	VoxelLayer = MakeShared<FAVTerrainLayer>(TEXT("voxel"));
+	ShellLayer = MakeShared<FAVTerrainLayer>(TEXT("shell"));
+	ShellLayer->SetVisible(false);
 }
 
 void UAVVoxelWorldSubsystem::OnWorldBeginPlay(UWorld& InWorld)
@@ -452,8 +513,14 @@ void UAVVoxelWorldSubsystem::Deinitialize()
 	{
 		SelectionFuture.Wait();
 	}
+	if (bShellSelectionInFlight)
+	{
+		ShellSelectionFuture.Wait();
+	}
 	RetiredContexts.Empty();
 	RetiredDensityObjects.Empty();
+	VoxelLayer.Reset();
+	ShellLayer.Reset();
 	Super::Deinitialize();
 }
 
@@ -467,9 +534,25 @@ int32 UAVVoxelWorldSubsystem::GetJobsInFlight() const
 	return Context.IsValid() ? Context->InFlight.load() : 0;
 }
 
+int32 UAVVoxelWorldSubsystem::GetVisibleChunkCount() const
+{
+	return VoxelLayer ? VoxelLayer->NumChunks() : 0;
+}
+
 const AV::Voxel::CubeSphereLattice* UAVVoxelWorldSubsystem::GetLattice() const
 {
 	return Context.IsValid() ? &Context->Lattice : nullptr;
+}
+
+int32 UAVVoxelWorldSubsystem::MaxJobs() const
+{
+	return CVarMaxJobs.GetValueOnGameThread() > 0 ? CVarMaxJobs.GetValueOnGameThread() : FMath::Max(2, FTaskGraphInterface::Get().GetNumWorkerThreads() * 2);
+}
+
+double UAVVoxelWorldSubsystem::ShellAltitude() const
+{
+	const double R = Context.IsValid() ? Context->Lattice.MeanRadius : 0.0;
+	return FMath::Max(double(CVarShellAltitude.GetValueOnGameThread()) * R, double(CVarShellMinAltitudeKm.GetValueOnGameThread()) * 1000.0);
 }
 
 void UAVVoxelWorldSubsystem::Tick(float DeltaTime)
@@ -507,20 +590,40 @@ void UAVVoxelWorldSubsystem::Tick(float DeltaTime)
 		return;
 	}
 
+	GatherFoci(Foci, ViewScale);
+	UpdateMode();
 	DrainResults(Deadline);
-	if (Phase == ECommitPhase::Idle)
+
+	if (bVoxelActive)
 	{
-		AdoptSelection();
+		if (VoxelLayer->IsIdle())
+		{
+			AdoptSelection();
+		}
+		MaybeStartSelection(Start);
+		ScheduleJobs();
+		MaybeBeginVoxelCommit();
 	}
-	MaybeStartSelection(Start);
-	ScheduleJobs();
-	Commit(Deadline);
+	if (bShellActive)
+	{
+		if (ShellLayer->IsIdle())
+		{
+			AdoptShellSelection();
+		}
+		MaybeStartShellSelection(Start);
+		ScheduleShellJobs();
+		MaybeBeginShellCommit();
+	}
+	TickLayers(Deadline);
 	EvictCaches();
 
-	SET_DWORD_STAT(STAT_AV_VoxelVisible, Displayed.Num());
+	SET_DWORD_STAT(STAT_AV_VoxelVisible, VoxelLayer->NumChunks());
 	SET_DWORD_STAT(STAT_AV_VoxelJobs, GetJobsInFlight());
 	SET_DWORD_STAT(STAT_AV_VoxelPending, PendingMeshes);
-	SmoothedGameThreadMs = FMath::Lerp(SmoothedGameThreadMs, (FPlatformTime::Seconds() - Start) * 1000.0, 0.05);
+	SET_DWORD_STAT(STAT_AV_TerrainBatches, (VoxelLayer->IsVisible() ? VoxelLayer->NumBatches() : 0) + (ShellLayer->IsVisible() ? ShellLayer->NumBatches() : 0));
+	const double Ms = (FPlatformTime::Seconds() - Start) * 1000.0;
+	SmoothedGameThreadMs = FMath::Lerp(SmoothedGameThreadMs, Ms, 0.05);
+	PeakGameThreadMs = FMath::Max(PeakGameThreadMs * 0.995, Ms);
 }
 
 // --- Body lifecycle -------------------------------------------------------------------------------
@@ -552,6 +655,7 @@ void UAVVoxelWorldSubsystem::FollowActiveFrame()
 	Context->Body = Body;
 	Context->Lattice = AV::Voxel::CubeSphereLattice(Density->GetMeanRadius());
 	Context->Density.Source = Density;
+	Density->GetRadiusBounds(Context->ShellMin, Context->ShellMax);
 	Committed = MakeUnique<AV::Voxel::VoxelOctree>(&Context->Lattice);
 	EditsFor(Body).SetLattice(&Context->Lattice);
 
@@ -568,9 +672,62 @@ void UAVVoxelWorldSubsystem::FollowActiveFrame()
 		BodyActor->SetActorLabel(TEXT("AV_VoxelTerrain"));
 #endif
 	}
+	ConfigureLayers();
 	const AV::Voxel::CubeSphereLattice& L = Context->Lattice;
-	UE_LOG(LogAetherVoxel, Log, TEXT("AVVoxel: streaming %s, r=%.1f km, voxel %.4f m, %d x %d roots/face at LOD %d"),
-		*Body.ToString(), L.MeanRadius / 1000.0, L.Unit, L.RootsPerFace, L.RootsPerFace, L.RootLod);
+	UE_LOG(LogAetherVoxel, Log, TEXT("AVVoxel: streaming %s, r=%.1f km, voxel %.4f m, %d x %d roots/face at LOD %d, %s renderer, cluster levels %d, shell above %.1f km"),
+		*Body.ToString(), L.MeanRadius / 1000.0, L.Unit, L.RootsPerFace, L.RootsPerFace, L.RootLod,
+		VoxelLayer->GetSettings().Renderer == EAVTerrainRenderer::Proxy ? TEXT("proxy") : TEXT("ProcMesh"), VoxelLayer->GetSettings().ClusterLevels,
+		ShellAltitude() / 1000.0);
+}
+
+void UAVVoxelWorldSubsystem::ConfigureLayers()
+{
+	FAVTerrainLayerSettings S;
+	S.ClusterLevels = FMath::Max(0, CVarClusterLevels.GetValueOnGameThread());
+	S.RootLod = Context->Lattice.RootLod;
+#if AV_VOXEL_WITH_PROXY
+	S.Renderer = CVarRenderer.GetValueOnGameThread() != 0 ? EAVTerrainRenderer::Proxy : EAVTerrainRenderer::ProcMesh;
+#else
+	S.Renderer = EAVTerrainRenderer::ProcMesh;
+#endif
+	S.bStaticDrawPath = CVarStaticDrawPath.GetValueOnGameThread();
+	S.CollisionMaxLod = CVarCollisionMaxLod.GetValueOnGameThread();
+	S.ShadowMaxLod = CVarShadowMaxLod.GetValueOnGameThread();
+	S.bRayTracing = CVarRayTracing.GetValueOnGameThread();
+	S.CollisionWaitSeconds = FMath::Max(0.0f, CVarCollisionWaitMs.GetValueOnGameThread()) * 0.001;
+	VoxelLayer->Configure(BodyActor, GetTerrainMaterial(), S);
+
+	// The shell is only drawn high above the ground: no collision.
+	S.CollisionMaxLod = -1;
+	ShellLayer->Configure(BodyActor, GetTerrainMaterial(), S);
+	ShellLayer->SetVisible(false);
+	VoxelLayer->SetVisible(true);
+}
+
+void UAVVoxelWorldSubsystem::PublishChunkEvent(const TArray<uint64>& Added, const TArray<uint64>& Removed, bool bReset)
+{
+	if (Added.IsEmpty() && Removed.IsEmpty() && !bReset)
+	{
+		return;
+	}
+	UAVEventBus* Bus = UAVEventBus::Get(this);
+	if (!Bus)
+	{
+		return;
+	}
+	FAVTerrainChunksChangedEvent E;
+	E.BodyId = ActiveBody;
+	E.bReset = bReset;
+	E.Removed = Removed;
+	if (Context.IsValid())
+	{
+		E.Added.Reserve(Added.Num());
+		for (const uint64 Key : Added)
+		{
+			E.Added.Add(AVVoxelPrivate::MakeChunkInfo(Context->Lattice, Key));
+		}
+	}
+	Bus->Publish(E);
 }
 
 void UAVVoxelWorldSubsystem::ResetBody()
@@ -589,45 +746,48 @@ void UAVVoxelWorldSubsystem::ResetBody()
 			(*Store)->SetLattice(nullptr);
 		}
 	}
-	Context.Reset();
-	DensityObject = nullptr;
-	for (auto& It : Displayed)
+	const bool bHadChunks = VoxelLayer && VoxelLayer->HasDisplayed();
+	if (VoxelLayer)
 	{
-		ReleaseComponent(It.Value.Component);
+		VoxelLayer->ReleaseAll();
 	}
-	for (auto& It : Staged)
+	if (ShellLayer)
 	{
-		ReleaseComponent(It.Value.Component);
+		ShellLayer->ReleaseAll();
+		ShellLayer->SetVisible(false);
 	}
-	const bool bHadChunks = !Displayed.IsEmpty();
-	Displayed.Empty();
-	Staged.Empty();
-	UploadQueue.Empty();
-	Phase = ECommitPhase::Idle;
+	if (VoxelLayer)
+	{
+		VoxelLayer->SetVisible(true);
+	}
 	if (bHadChunks)
 	{
-		if (UAVEventBus* Bus = UAVEventBus::Get(this))
-		{
-			FAVTerrainChunksChangedEvent E;
-			E.BodyId = ActiveBody;
-			E.bReset = true;
-			Bus->Publish(E);
-		}
+		PublishChunkEvent({}, {}, true);
 	}
+	Context.Reset();
+	DensityObject = nullptr;
 	MeshCache.Empty();
 	MeshCacheBytes = 0;
 	JobsInFlight.Empty();
 	StaleJobs.Empty();
 	Target.Empty();
 	TargetTree.Reset();
+	CommittingTree.Reset();
 	Committed.Reset();
 	bSelectSoon = true;
-	TSharedPtr<FAVVoxelMeshResult> Drop;
+	ShellCache.Empty();
+	ShellCacheBytes = 0;
+	ShellJobs.Empty();
+	ShellTarget.Empty();
+	ShellInterior.clear();
+	ShellPending = 0;
+	Mode = ETerrainMode::Voxel;
+	bVoxelActive = true;
+	bShellActive = false;
+	TSharedPtr<FAVTerrainMesh> Drop;
 	while (Results.IsValid() && Results->Dequeue(Drop))
 	{
 	}
-	VisibleTriangles = 0;
-	VisibleGpuBytes = 0;
 }
 
 void UAVVoxelWorldSubsystem::Restream()
@@ -635,7 +795,7 @@ void UAVVoxelWorldSubsystem::Restream()
 	bResetRequested = true;
 }
 
-// --- Selection ------------------------------------------------------------------------------------
+// --- Foci and mode ----------------------------------------------------------------------------------
 
 void UAVVoxelWorldSubsystem::GatherFoci(std::vector<AV::Voxel::StreamingFocus>& Out, double& OutViewScale)
 {
@@ -647,9 +807,9 @@ void UAVVoxelWorldSubsystem::GatherFoci(std::vector<AV::Voxel::StreamingFocus>& 
 	{
 		return;
 	}
-	TArray<IAVStreamingFocus*> Foci;
-	Registry->GetAll<IAVStreamingFocus>(Foci);
-	for (const IAVStreamingFocus* F : Foci)
+	TArray<IAVStreamingFocus*> Registered;
+	Registry->GetAll<IAVStreamingFocus>(Registered);
+	for (const IAVStreamingFocus* F : Registered)
 	{
 		const FAVStreamingFocusInfo S = F->GetStreamingFocus();
 		AV::Voxel::StreamingFocus V;
@@ -662,49 +822,128 @@ void UAVVoxelWorldSubsystem::GatherFoci(std::vector<AV::Voxel::StreamingFocus>& 
 
 	const APlayerController* PC = GetWorld()->GetFirstPlayerController();
 	const APlayerCameraManager* Camera = PC ? PC->PlayerCameraManager.Get() : nullptr;
-	if (Camera)
+	if (!Camera)
 	{
-		FVector2D ViewportSize(1920.0, 1080.0);
-		if (GEngine && GEngine->GameViewport)
+		return;
+	}
+	FVector2D ViewportSize(1920.0, 1080.0);
+	if (GEngine && GEngine->GameViewport)
+	{
+		GEngine->GameViewport->GetViewportSize(ViewportSize);
+	}
+	ViewportSize.X = FMath::Max(ViewportSize.X, 64.0);
+	ViewportSize.Y = FMath::Max(ViewportSize.Y, 64.0);
+	// Pixels per radian: width / (2 tan(hfov / 2)).
+	const double HalfFov = FMath::DegreesToRadians(FMath::Clamp(double(Camera->GetFOVAngle()), 5.0, 170.0)) * 0.5;
+	const double TanH = FMath::Tan(HalfFov);
+	OutViewScale = ViewportSize.X / (2.0 * TanH);
+	const FVector CamPos = Camera->GetCameraLocation();
+	if (Out.empty())
+	{
+		// No registered focus (e.g. a default pawn): stream around the camera.
+		const double Now = GetWorld()->GetTimeSeconds();
+		AV::Voxel::StreamingFocus V;
+		V.Position = Frames->EngineToFrameLocal(CamPos);
+		if (LastCameraTime >= 0.0 && Now > LastCameraTime)
 		{
-			GEngine->GameViewport->GetViewportSize(ViewportSize);
+			V.Velocity = AV::ToMetres((CamPos - LastCameraEngine) / (Now - LastCameraTime));
 		}
-		// Pixels per radian: width / (2 tan(hfov / 2)).
-		const double HalfFov = FMath::DegreesToRadians(FMath::Clamp(double(Camera->GetFOVAngle()), 5.0, 170.0)) * 0.5;
-		OutViewScale = FMath::Max(ViewportSize.X, 64.0) / (2.0 * FMath::Tan(HalfFov));
-		if (Out.empty())
+		V.LookAhead = 1.0;
+		LastCameraEngine = CamPos;
+		LastCameraTime = Now;
+		Out.push_back(V);
+	}
+
+	// Frustum priority: foci at the camera get its view cone (half the frustum diagonal plus a margin).
+	const double Offscreen = FMath::Clamp(double(CVarOffscreenDetail.GetValueOnGameThread()), 0.05, 1.0);
+	if (Offscreen < 1.0)
+	{
+		const double TanV = TanH * ViewportSize.Y / ViewportSize.X;
+		const double HalfDiag = FMath::Atan(FMath::Sqrt(TanH * TanH + TanV * TanV));
+		const double Half = FMath::Min(HalfDiag + FMath::DegreesToRadians(double(CVarViewConeMargin.GetValueOnGameThread())), UE_DOUBLE_PI * 0.95);
+		const FVector Dir = Camera->GetCameraRotation().Vector(); // engine axes == frame-local axes
+		const AV::DVec3 CamLocal = Frames->EngineToFrameLocal(CamPos);
+		for (AV::Voxel::StreamingFocus& V : Out)
 		{
-			// No registered focus (e.g. a default pawn): stream around the camera.
-			const FVector Pos = Camera->GetCameraLocation();
-			const double Now = GetWorld()->GetTimeSeconds();
-			AV::Voxel::StreamingFocus V;
-			V.Position = Frames->EngineToFrameLocal(Pos);
-			if (LastCameraTime >= 0.0 && Now > LastCameraTime)
+			if ((V.Position - CamLocal).Length() < 200.0)
 			{
-				V.Velocity = AV::ToMetres((Pos - LastCameraEngine) / (Now - LastCameraTime));
+				V.ViewDir = {Dir.X, Dir.Y, Dir.Z};
+				V.ViewHalfAngle = Half;
+				V.OffscreenScale = Offscreen;
+				V.Position = CamLocal; // the cone's apex is the eye
 			}
-			V.LookAhead = 1.0;
-			LastCameraEngine = Pos;
-			LastCameraTime = Now;
-			Out.push_back(V);
 		}
 	}
 }
 
+void UAVVoxelWorldSubsystem::UpdateMode()
+{
+	FocusAltitude = 1e30;
+	for (const AV::Voxel::StreamingFocus& F : Foci)
+	{
+		FocusAltitude = FMath::Min(FocusAltitude, F.Position.Length() - Context->Lattice.MeanRadius);
+	}
+	const bool bShellEnabled = CVarShell.GetValueOnGameThread() && !Foci.empty();
+	const double H = ShellAltitude();
+
+	if (!bShellEnabled)
+	{
+		if (Mode == ETerrainMode::Shell)
+		{
+			Mode = ETerrainMode::Voxel; // voxels restream; the shell hides at their first swap
+		}
+		bVoxelActive = true;
+		bShellActive = false;
+		if (ShellLayer->HasDisplayed() && VoxelLayer->HasDisplayed())
+		{
+			ShellLayer->ReleaseAll();
+			ShellLayer->SetVisible(false);
+		}
+		return;
+	}
+
+	if (Mode == ETerrainMode::Voxel && FocusAltitude > H * 1.15 && ShellLayer->HasDisplayed() && ShellLayer->IsIdle())
+	{
+		// Up: the shell is ready, show it and drop the voxel terrain in the same frame.
+		Mode = ETerrainMode::Shell;
+		++ModeSwitches;
+		ShellLayer->SetVisible(true);
+		DropVoxelDisplay();
+	}
+
+	bVoxelActive = Mode == ETerrainMode::Voxel || FocusAltitude < H;
+	bShellActive = Mode == ETerrainMode::Shell || FocusAltitude > H * 0.6;
+	if (!bShellActive && ShellLayer->HasDisplayed() && FocusAltitude < H * 0.4)
+	{
+		ShellLayer->ReleaseAll(); // far below: give the GPU memory back
+	}
+}
+
+void UAVVoxelWorldSubsystem::DropVoxelDisplay()
+{
+	TArray<uint64> Removed;
+	VoxelLayer->ReleaseAll(&Removed);
+	PublishChunkEvent({}, Removed, true);
+	if (Committed)
+	{
+		Committed->Reset();
+	}
+	Target.Empty();
+	TargetTree.Reset();
+	CommittingTree.Reset();
+	PendingMeshes = 0;
+	bSelectSoon = true;
+}
+
+// --- Voxel selection --------------------------------------------------------------------------------
+
 void UAVVoxelWorldSubsystem::MaybeStartSelection(double Now)
 {
-	if (bSelectionInFlight || CVarFreeze.GetValueOnGameThread())
+	if (bSelectionInFlight || CVarFreeze.GetValueOnGameThread() || Foci.empty())
 	{
 		return;
 	}
 	if (!bSelectSoon && Now - LastSelectionTime < CVarSelectInterval.GetValueOnGameThread())
-	{
-		return;
-	}
-	std::vector<AV::Voxel::StreamingFocus> Foci;
-	double ViewScale = 640.0;
-	GatherFoci(Foci, ViewScale);
-	if (Foci.empty())
 	{
 		return;
 	}
@@ -713,18 +952,19 @@ void UAVVoxelWorldSubsystem::MaybeStartSelection(double Now)
 
 	// GPU budget governor: coarsen when the visible meshes exceed the budget.
 	const int64 GpuBudget = int64(CVarGpuBudgetMB.GetValueOnGameThread()) << 20;
-	if (VisibleGpuBytes > GpuBudget)
+	const int64 GpuBytes = VoxelLayer->VisibleGpuBytes();
+	if (GpuBytes > GpuBudget)
 	{
 		PixelErrorScale = FMath::Min(PixelErrorScale * 1.1f, 8.0f);
 	}
-	else if (VisibleGpuBytes < GpuBudget * 8 / 10)
+	else if (GpuBytes < GpuBudget * 8 / 10)
 	{
 		PixelErrorScale = FMath::Max(PixelErrorScale / 1.05f, 1.0f);
 	}
 
-	const IAVDensitySource* Density = Context->Density.Source;
 	AV::Voxel::SelectionSettings Settings;
-	Density->GetRadiusBounds(Settings.ShellMin, Settings.ShellMax);
+	Settings.ShellMin = Context->ShellMin;
+	Settings.ShellMax = Context->ShellMax;
 	double EMin, EMax;
 	if (EditsFor(ActiveBody).GetRadialBounds(EMin, EMax))
 	{
@@ -746,19 +986,19 @@ void UAVVoxelWorldSubsystem::MaybeStartSelection(double Now)
 	}
 	TSharedPtr<FAVVoxelBodyContext> Ctx = Context;
 	bSelectionInFlight = true;
-	SelectionFuture = Async(EAsyncExecution::ThreadPool, [Ctx, Previous, Available, Foci, Settings]() -> TSharedPtr<FAVVoxelSelectionResult>
+	SelectionFuture = Async(EAsyncExecution::ThreadPool, [Ctx, Previous, Available, F = Foci, Settings]() -> TSharedPtr<FAVVoxelSelectionResult>
 	{
 		SCOPE_CYCLE_COUNTER(STAT_AV_VoxelSelect);
 		const double T0 = FPlatformTime::Seconds();
 		TSharedPtr<FAVVoxelSelectionResult> R = MakeShared<FAVVoxelSelectionResult>();
 		R->Context = Ctx;
 		R->Tree = MakeUnique<AV::Voxel::VoxelOctree>(&Ctx->Lattice);
-		R->Stats = R->Tree->Select(*Previous, Foci, Settings, [&Available](const AV::Voxel::ChunkKey& K) { return Available->count(K.Pack()) != 0; });
+		R->Stats = R->Tree->Select(*Previous, F, Settings, [&Available](const AV::Voxel::ChunkKey& K) { return Available->count(K.Pack()) != 0; });
 		std::vector<std::pair<double, uint64_t>> Order;
 		Order.reserve(R->Tree->NumLeaves());
 		for (uint64_t P : R->Tree->LeafSet())
 		{
-			Order.emplace_back(-R->Tree->Error(AV::Voxel::ChunkKey::Unpack(P), Foci, Settings.ViewScale), P);
+			Order.emplace_back(-R->Tree->Error(AV::Voxel::ChunkKey::Unpack(P), F, Settings.ViewScale), P);
 		}
 		std::sort(Order.begin(), Order.end());
 		R->Leaves.reserve(Order.size());
@@ -794,13 +1034,16 @@ void UAVVoxelWorldSubsystem::AdoptSelection()
 	}
 }
 
-// --- Meshing -------------------------------------------------------------------------------------
+// --- Voxel meshing ----------------------------------------------------------------------------------
 
 void UAVVoxelWorldSubsystem::ScheduleJobs()
 {
-	const int32 MaxJobs = CVarMaxJobs.GetValueOnGameThread() > 0 ? CVarMaxJobs.GetValueOnGameThread() : FMath::Max(2, FTaskGraphInterface::Get().GetNumWorkerThreads() * 2);
-	const bool bFlip = CVarFlipWinding.GetValueOnGameThread();
-	const int64 GridCap = int64(CVarSampleCacheMB.GetValueOnGameThread()) << 20;
+	const int32 JobLimit = MaxJobs();
+	AVVoxelPrivate::FMeshJobParams Params;
+	Params.bFlipWinding = CVarFlipWinding.GetValueOnGameThread();
+	Params.GridCapBytes = int64(CVarSampleCacheMB.GetValueOnGameThread()) << 20;
+	Params.BakeOps = FMath::Max(0, CVarBakeOps.GetValueOnGameThread());
+	Params.BakeCapBytes = int64(CVarBakeCacheMB.GetValueOnGameThread()) << 20;
 	AV::Voxel::EditStore& Edits = EditsFor(ActiveBody);
 	PendingMeshes = 0;
 	std::vector<AV::Voxel::EditOp> Ops;
@@ -819,7 +1062,7 @@ void UAVVoxelWorldSubsystem::ScheduleJobs()
 		{
 			continue;
 		}
-		if (Context->InFlight.load() >= MaxJobs)
+		if (Context->InFlight.load() >= JobLimit)
 		{
 			continue;
 		}
@@ -827,9 +1070,9 @@ void UAVVoxelWorldSubsystem::ScheduleJobs()
 		JobsInFlight.Add(Leaf.Key, Leaf.RingHash);
 		Context->InFlight.fetch_add(1);
 		UE::Tasks::Launch(UE_SOURCE_LOCATION,
-			[Ctx = Context, Key = Leaf.Key, Ring = Leaf.Ring, Hash = Leaf.RingHash, Ops, bFlip, GridCap, Queue = Results]() mutable
+			[Ctx = Context, Key = Leaf.Key, Ring = Leaf.Ring, Hash = Leaf.RingHash, Ops, Params, Queue = Results]() mutable
 			{
-				AVVoxelPrivate::RunMeshJob(MoveTemp(Ctx), Key, Ring, Hash, MoveTemp(Ops), bFlip, GridCap, MoveTemp(Queue));
+				AVVoxelPrivate::RunMeshJob(MoveTemp(Ctx), Key, Ring, Hash, MoveTemp(Ops), Params, MoveTemp(Queue));
 			},
 			UE::Tasks::ETaskPriority::BackgroundNormal);
 	}
@@ -837,13 +1080,25 @@ void UAVVoxelWorldSubsystem::ScheduleJobs()
 
 void UAVVoxelWorldSubsystem::DrainResults(double Deadline)
 {
-	TSharedPtr<FAVVoxelMeshResult> R;
+	TSharedPtr<FAVTerrainMesh> R;
 	int32 Drained = 0;
 	while ((Drained < 8 || FPlatformTime::Seconds() < Deadline) && Results->Dequeue(R))
 	{
 		++Drained;
 		if (R->Context != Context)
 		{
+			continue;
+		}
+		if (R->bShell)
+		{
+			ShellJobs.Remove(R->Key);
+			FCachedMesh& C = ShellCache.FindOrAdd(R->Key);
+			ShellCacheBytes -= C.Bytes;
+			C.Version = NextVersion++;
+			C.LastUsedFrame = FrameCounter;
+			C.Bytes = R->Bytes();
+			C.Mesh = R;
+			ShellCacheBytes += C.Bytes;
 			continue;
 		}
 		if (const uint64* Running = JobsInFlight.Find(R->Key); Running && *Running == R->RingHash)
@@ -870,219 +1125,193 @@ void UAVVoxelWorldSubsystem::DrainResults(double Deadline)
 	}
 }
 
-void UAVVoxelWorldSubsystem::EvictCaches()
+void UAVVoxelWorldSubsystem::MaybeBeginVoxelCommit()
 {
-	const int64 Cap = int64(CVarMeshCacheMB.GetValueOnGameThread()) << 20;
-	if (MeshCacheBytes <= Cap)
+	if (!VoxelLayer->IsIdle() || Target.IsEmpty() || PendingMeshes > 0 || !TargetTree)
 	{
 		return;
 	}
-	TArray<TPair<uint64, uint64>> ByAge;
-	for (const auto& It : MeshCache)
-	{
-		if (It.Value.LastUsedFrame != FrameCounter && !Displayed.Contains(It.Key) && !Staged.Contains(It.Key))
-		{
-			ByAge.Emplace(It.Value.LastUsedFrame, It.Key);
-		}
-	}
-	ByAge.Sort([](const TPair<uint64, uint64>& A, const TPair<uint64, uint64>& B) { return A.Key < B.Key; });
-	for (const TPair<uint64, uint64>& E : ByAge)
-	{
-		if (MeshCacheBytes <= Cap * 9 / 10)
-		{
-			break;
-		}
-		MeshCacheBytes -= MeshCache[E.Value].Bytes;
-		MeshCache.Remove(E.Value);
-	}
-}
-
-// --- Commit ----------------------------------------------------------------------------------------
-
-void UAVVoxelWorldSubsystem::Commit(double Deadline)
-{
-	AV_SCOPE_CYCLE(STAT_AV_VoxelUpload, VoxelUpload);
-	if (Phase == ECommitPhase::Idle)
-	{
-		if (Target.IsEmpty() || PendingMeshes > 0 || !TargetTree)
-		{
-			return;
-		}
-		// Anything to change? New or re-meshed chunks, or displayed chunks that left the set.
-		UploadQueue.Reset();
-		for (const FTargetLeaf& Leaf : Target)
-		{
-			const FDisplayedChunk* D = Displayed.Find(Leaf.Key);
-			if (!D || D->Version != MeshCache[Leaf.Key].Version)
-			{
-				UploadQueue.Add(Leaf.Key);
-			}
-		}
-		if (UploadQueue.IsEmpty() && Displayed.Num() == Target.Num())
-		{
-			return;
-		}
-		Algo::Reverse(UploadQueue); // pop from the back = nearest first
-		Phase = ECommitPhase::Uploading;
-	}
-
-	// Upload into hidden components, time-sliced (at least one per frame so it always advances).
-	int32 Uploaded = 0;
-	while (!UploadQueue.IsEmpty() && (Uploaded == 0 || FPlatformTime::Seconds() < Deadline))
-	{
-		const uint64 Key = UploadQueue.Pop(EAllowShrinking::No);
-		const FCachedMesh* C = MeshCache.Find(Key);
-		if (!C || !C->Mesh.IsValid())
-		{
-			// Invalidated by an edit while uploading: abandon this commit and start over.
-			for (auto& It : Staged)
-			{
-				ReleaseComponent(It.Value.Component);
-			}
-			Staged.Empty();
-			UploadQueue.Empty();
-			Phase = ECommitPhase::Idle;
-			return;
-		}
-		FDisplayedChunk& S = Staged.Add(Key);
-		S.Version = C->Version;
-		if (!C->Mesh->Triangles.IsEmpty())
-		{
-			S.Component = AcquireComponent();
-			UploadChunk(S.Component, *C->Mesh);
-		}
-		++Uploaded;
-	}
-	if (!UploadQueue.IsEmpty())
-	{
-		return;
-	}
-
-	// Swap the whole target in this frame.
-	TSet<uint64> InTarget;
-	InTarget.Reserve(Target.Num());
+	TArray<FAVTerrainCommitItem> Items;
+	Items.Reserve(Target.Num());
 	for (const FTargetLeaf& Leaf : Target)
 	{
-		InTarget.Add(Leaf.Key);
+		const FCachedMesh& C = MeshCache[Leaf.Key];
+		Items.Add(FAVTerrainCommitItem{Leaf.Key, C.Version, C.Mesh});
 	}
-	FAVTerrainChunksChangedEvent Changed;
-	Changed.BodyId = ActiveBody;
-	for (auto It = Displayed.CreateIterator(); It; ++It)
-	{
-		if (!InTarget.Contains(It.Key()) || Staged.Contains(It.Key()))
-		{
-			if (It.Value().Component)
-			{
-				Changed.Removed.Add(It.Key());
-			}
-			ReleaseComponent(It.Value().Component);
-			It.RemoveCurrent();
-		}
-	}
-	for (auto& It : Staged)
-	{
-		if (It.Value.Component)
-		{
-			// Only a visibility flag here: anything that dirties render state (ray tracing
-			// visibility) would rebuild the procedural mesh proxy, which copies every vertex on the
-			// game thread a second time. Collision only where a collision mesh was cooked.
-			It.Value.Component->SetVisibility(true);
-			if (AV::Voxel::ChunkKey::Unpack(It.Key).Lod <= CVarCollisionMaxLod.GetValueOnGameThread())
-			{
-				It.Value.Component->SetCollisionEnabled(ECollisionEnabled::QueryAndPhysics);
-			}
-			if (Context.IsValid())
-			{
-				Changed.Added.Add(AVVoxelPrivate::MakeChunkInfo(Context->Lattice, It.Key));
-			}
-		}
-		Displayed.Add(It.Key, It.Value);
-	}
-	if (!Changed.Added.IsEmpty() || !Changed.Removed.IsEmpty())
-	{
-		if (UAVEventBus* Bus = UAVEventBus::Get(this))
-		{
-			Bus->Publish(Changed);
-		}
-	}
-	Staged.Empty();
-	*Committed = *TargetTree;
-	Phase = ECommitPhase::Idle;
-	bSelectSoon = true;
-	++CommitsDone;
-
-	VisibleTriangles = 0;
-	VisibleGpuBytes = 0;
-	for (const auto& It : Displayed)
-	{
-		if (const FCachedMesh* C = MeshCache.Find(It.Key); C && C->Mesh.IsValid())
-		{
-			VisibleTriangles += C->Mesh->Triangles.Num() / 3;
-			// Static mesh vertex buffers: position 12 + tangent basis 8 + colour 4 + uv 8; 4-byte indices.
-			VisibleGpuBytes += int64(C->Mesh->Vertices.Num()) * 32 + int64(C->Mesh->Triangles.Num()) * 4;
-		}
-	}
-}
-
-UProceduralMeshComponent* UAVVoxelWorldSubsystem::AcquireComponent()
-{
-	UProceduralMeshComponent* C = nullptr;
-	while (!C && !Pool.IsEmpty())
-	{
-		C = Pool.Pop(EAllowShrinking::No);
-	}
-	if (!C)
-	{
-		C = NewObject<UProceduralMeshComponent>(BodyActor);
-		C->bUseAsyncCooking = true;
-		C->SetMobility(EComponentMobility::Movable);
-		C->SetupAttachment(BodyActor->GetRootComponent());
-		C->SetCastShadow(true);
-		C->SetVisibleInRayTracing(false);
-		C->RegisterComponent();
-	}
-	C->SetVisibility(false); // hidden primitives are not in the ray tracing scene either
-	return C;
-}
-
-void UAVVoxelWorldSubsystem::ReleaseComponent(UProceduralMeshComponent* Component)
-{
-	if (!Component)
+	if (!VoxelLayer->NeedsCommit(Items))
 	{
 		return;
 	}
-	Component->SetVisibility(false);
-	Component->SetVisibleInRayTracing(false);
-	Component->ClearAllMeshSections();
-	Pool.Add(Component);
+	CommittingTree = MakeUnique<AV::Voxel::VoxelOctree>(*TargetTree);
+	VoxelLayer->BeginCommit(MoveTemp(Items));
 }
 
-void UAVVoxelWorldSubsystem::UploadChunk(UProceduralMeshComponent* Component, const FAVVoxelMeshResult& Mesh)
-{
-	const UAVFrameSubsystem* Frames = UAVFrameSubsystem::Get(this);
-	Component->SetWorldLocation(Frames ? Frames->FrameLocalToEngine(Mesh.Origin) : AV::ToUU(Mesh.Origin));
-	const bool bCollision = Mesh.Lod <= CVarCollisionMaxLod.GetValueOnGameThread();
-	static const TArray<FVector2D> NoUVs;
-	static const TArray<FProcMeshTangent> NoTangents;
-	// Set in the same frame as the section, so one proxy build covers both (staged chunks are
-	// hidden, and hidden primitives are not in the ray tracing scene).
-	Component->SetVisibleInRayTracing(CVarRayTracing.GetValueOnGameThread());
-	// The terrain material builds its own tangent frame (triplanar), so no tangents are sent.
-	Component->CreateMeshSection(0, Mesh.Vertices, Mesh.Triangles, Mesh.Normals, Mesh.UV0, Mesh.UV1, NoUVs, NoUVs, Mesh.Colors, NoTangents, bCollision);
-	Component->SetMaterial(0, GetTerrainMaterial());
+// --- Heightfield shell ------------------------------------------------------------------------------
 
-	// Palette and texture-space origin for AVRender's terrain material (see AV.Voxel.Material).
-	for (int32 K = 0; K < AVVoxelPrivate::PaletteSize; ++K)
+void UAVVoxelWorldSubsystem::MaybeStartShellSelection(double Now)
+{
+	if (bShellSelectionInFlight || CVarFreeze.GetValueOnGameThread() || Foci.empty())
 	{
-		Component->SetCustomPrimitiveDataFloat(K, K < Mesh.PaletteCount ? float(Mesh.Palette[K]) : float(Mesh.Palette[0]));
+		return;
 	}
-	auto Wrap = [](double V) { const double P = AVVoxelPrivate::TextureWrapMetres; const double M = FMath::Fmod(V, P); return float(M < 0.0 ? M + P : M); };
-	Component->SetCustomPrimitiveDataFloat(8, Wrap(Mesh.Origin.X));
-	Component->SetCustomPrimitiveDataFloat(9, Wrap(Mesh.Origin.Y));
-	Component->SetCustomPrimitiveDataFloat(10, Wrap(Mesh.Origin.Z));
-	Component->SetCustomPrimitiveDataFloat(11, float(Mesh.Lod));
-	// Staged (hidden) chunks must not collide until they are swapped in with the whole leaf set.
-	Component->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+	if (Now - LastShellSelectionTime < CVarSelectInterval.GetValueOnGameThread() * 2.0)
+	{
+		return;
+	}
+	LastShellSelectionTime = Now;
+	AV::Voxel::ShellSelectSettings S;
+	S.PixelError = CVarPixelError.GetValueOnGameThread() * PixelErrorScale;
+	S.Hysteresis = CVarHysteresis.GetValueOnGameThread();
+	S.ViewScale = ViewScale;
+	S.MinLod = FMath::Clamp(CVarShellMinLod.GetValueOnGameThread(), 0, Context->Lattice.RootLod);
+	S.MaxPatches = FMath::Max(CVarShellMaxPatches.GetValueOnGameThread(), 6 * Context->Lattice.RootsPerFace * Context->Lattice.RootsPerFace);
+	S.ShellMin = Context->ShellMin;
+	S.ShellMax = Context->ShellMax;
+	TSharedPtr<FAVVoxelBodyContext> Ctx = Context;
+	bShellSelectionInFlight = true;
+	ShellSelectionFuture = Async(EAsyncExecution::ThreadPool, [Ctx, Prev = ShellInterior, F = Foci, S]() -> TSharedPtr<FAVShellSelectionResult>
+	{
+		const double T0 = FPlatformTime::Seconds();
+		TSharedPtr<FAVShellSelectionResult> R = MakeShared<FAVShellSelectionResult>();
+		R->Context = Ctx;
+		AV::Voxel::ShellQuadtree(&Ctx->Lattice).Select(Prev, F, S, R->Leaves, R->Interior);
+		R->Ms = (FPlatformTime::Seconds() - T0) * 1000.0;
+		return R;
+	});
+}
+
+void UAVVoxelWorldSubsystem::AdoptShellSelection()
+{
+	if (!bShellSelectionInFlight || !ShellSelectionFuture.IsReady())
+	{
+		return;
+	}
+	bShellSelectionInFlight = false;
+	TSharedPtr<FAVShellSelectionResult> R = ShellSelectionFuture.Get();
+	if (!R.IsValid() || R->Context != Context)
+	{
+		return;
+	}
+	ShellTarget.Reset(int32(R->Leaves.size()));
+	for (const uint64_t K : R->Leaves)
+	{
+		ShellTarget.Add(K);
+	}
+	ShellInterior = MoveTemp(R->Interior);
+}
+
+void UAVVoxelWorldSubsystem::ScheduleShellJobs()
+{
+	const int32 JobLimit = MaxJobs();
+	AV::Voxel::ShellSettings S;
+	S.ShellMin = Context->ShellMin;
+	S.ShellMax = Context->ShellMax;
+	S.RadialSteps = FMath::Clamp(CVarShellRadialSteps.GetValueOnGameThread(), 4, 256);
+	const bool bFlip = CVarFlipWinding.GetValueOnGameThread();
+	ShellPending = 0;
+	for (const uint64 Key : ShellTarget)
+	{
+		if (FCachedMesh* C = ShellCache.Find(Key))
+		{
+			C->LastUsedFrame = FrameCounter;
+			continue;
+		}
+		++ShellPending;
+		if (ShellJobs.Contains(Key) || Context->InFlight.load() >= JobLimit)
+		{
+			continue;
+		}
+		ShellJobs.Add(Key);
+		Context->InFlight.fetch_add(1);
+		UE::Tasks::Launch(UE_SOURCE_LOCATION,
+			[Ctx = Context, Key, S, bFlip, Queue = Results]() mutable { AVVoxelPrivate::RunShellJob(MoveTemp(Ctx), Key, S, bFlip, MoveTemp(Queue)); },
+			UE::Tasks::ETaskPriority::BackgroundLow);
+	}
+}
+
+void UAVVoxelWorldSubsystem::MaybeBeginShellCommit()
+{
+	if (!ShellLayer->IsIdle() || ShellTarget.IsEmpty() || ShellPending > 0)
+	{
+		return;
+	}
+	TArray<FAVTerrainCommitItem> Items;
+	Items.Reserve(ShellTarget.Num());
+	for (const uint64 Key : ShellTarget)
+	{
+		const FCachedMesh& C = ShellCache[Key];
+		Items.Add(FAVTerrainCommitItem{Key, C.Version, C.Mesh});
+	}
+	if (ShellLayer->NeedsCommit(Items))
+	{
+		ShellLayer->BeginCommit(MoveTemp(Items));
+	}
+}
+
+// --- Display ----------------------------------------------------------------------------------------
+
+void UAVVoxelWorldSubsystem::TickLayers(double Deadline)
+{
+	AV_SCOPE_CYCLE(STAT_AV_VoxelUpload, VoxelUpload);
+	const UAVFrameSubsystem* Frames = UAVFrameSubsystem::Get(this);
+	auto ToEngine = [Frames](const AV::DVec3& P) { return Frames ? Frames->FrameLocalToEngine(P) : AV::ToUU(P); };
+
+	FAVTerrainChunkDiff Diff;
+	if (VoxelLayer->Tick(Deadline, ToEngine, Diff))
+	{
+		if (CommittingTree)
+		{
+			*Committed = *CommittingTree;
+			CommittingTree.Reset();
+		}
+		bSelectSoon = true;
+		++CommitsDone;
+		PublishChunkEvent(Diff.Added, Diff.Removed, false);
+		if (Mode == ETerrainMode::Shell)
+		{
+			// Down: the voxel terrain is complete, hide the shell in the same frame.
+			Mode = ETerrainMode::Voxel;
+			++ModeSwitches;
+			ShellLayer->SetVisible(false);
+		}
+	}
+	if (ShellLayer->Tick(Deadline, ToEngine, Diff))
+	{
+		// Shell patches are not terrain chunks for other systems (no vegetation up there).
+	}
+}
+
+void UAVVoxelWorldSubsystem::EvictCaches()
+{
+	auto Evict = [this](TMap<uint64, FCachedMesh>& Cache, int64& Bytes, int64 Cap)
+	{
+		if (Bytes <= Cap)
+		{
+			return;
+		}
+		TArray<TPair<uint64, uint64>> ByAge;
+		for (const auto& It : Cache)
+		{
+			if (It.Value.LastUsedFrame != FrameCounter)
+			{
+				ByAge.Emplace(It.Value.LastUsedFrame, It.Key);
+			}
+		}
+		ByAge.Sort([](const TPair<uint64, uint64>& A, const TPair<uint64, uint64>& B) { return A.Key < B.Key; });
+		for (const TPair<uint64, uint64>& E : ByAge)
+		{
+			if (Bytes <= Cap * 9 / 10)
+			{
+				break;
+			}
+			Bytes -= Cache[E.Value].Bytes;
+			Cache.Remove(E.Value);
+		}
+	};
+	// Displayed meshes stay alive through the batches that share them; evicting the cache entry
+	// only means a re-mesh if the chunk is needed again after it leaves the target.
+	Evict(MeshCache, MeshCacheBytes, int64(CVarMeshCacheMB.GetValueOnGameThread()) << 20);
+	Evict(ShellCache, ShellCacheBytes, int64(CVarShellCacheMB.GetValueOnGameThread()) << 20);
 }
 
 UMaterialInterface* UAVVoxelWorldSubsystem::GetTerrainMaterial()
@@ -1132,7 +1361,12 @@ bool UAVVoxelWorldSubsystem::ApplyEditOp(const AV::Voxel::EditOp& Op)
 	{
 		return false;
 	}
-	const AV::Voxel::EditOp& Stored = EditsFor(ActiveBody).Add(Op);
+	AV::Voxel::EditStore& Store = EditsFor(ActiveBody);
+	const AV::Voxel::EditOp& Stored = Store.Add(Op);
+	if (Stored.Seq != Store.Ops().back().Seq)
+	{
+		Context->ClearBakes(); // inserted before newer ops (replication): bakes no longer prefix the log
+	}
 	InvalidateRegion(Stored.Centre, Stored.RegionRadius(Context->Lattice.Unit));
 	bSelectSoon = true;
 	return true;
@@ -1187,7 +1421,7 @@ void UAVVoxelWorldSubsystem::InvalidateRegion(const AV::DVec3& Centre, double Ra
 {
 	for (auto It = MeshCache.CreateIterator(); It; ++It)
 	{
-		const FAVVoxelMeshResult* M = It.Value().Mesh.Get();
+		const FAVTerrainMesh* M = It.Value().Mesh.Get();
 		if (M && (M->Origin - Centre).Length() <= M->InfluenceRadius + Radius)
 		{
 			MeshCacheBytes -= It.Value().Bytes;
@@ -1231,6 +1465,10 @@ bool UAVVoxelWorldSubsystem::LoadEdits()
 	{
 		return false;
 	}
+	if (Context.IsValid())
+	{
+		Context->ClearBakes();
+	}
 	MeshCache.Empty(); // every chunk may differ; sample grids (base terrain) stay valid
 	MeshCacheBytes = 0;
 	for (const auto& It : JobsInFlight)
@@ -1250,11 +1488,23 @@ void UAVVoxelWorldSubsystem::CollectOverlay(TArray<FString>& Lines) const
 		Lines.Add(TEXT("voxel: no terrain in this frame"));
 		return;
 	}
-	Lines.Add(FString::Printf(TEXT("voxel %s: %d visible chunks, %d target, %d pending, %d jobs, commits %d%s"),
-		*ActiveBody.ToString(), Displayed.Num(), Target.Num(), PendingMeshes, Context->InFlight.load(), CommitsDone,
-		Phase == ECommitPhase::Uploading ? TEXT(" (uploading)") : TEXT("")));
-	Lines.Add(FString::Printf(TEXT("voxel: %.2f M tris, GPU ~%.0f MB, mesh cache %.0f MB, grids %.0f MB, GT %.2f ms, px err x%.2f"),
-		VisibleTriangles / 1.0e6, VisibleGpuBytes / 1048576.0, MeshCacheBytes / 1048576.0, Context->GridBytes / 1048576.0, SmoothedGameThreadMs, PixelErrorScale));
+	const FAVTerrainLayer& V = *VoxelLayer;
+	const FAVTerrainLayer& S = *ShellLayer;
+	Lines.Add(FString::Printf(TEXT("terrain %s: %s at %.1f km (shell above %.1f km), %d switches, GT %.2f ms (peak %.2f), px err x%.2f"),
+		*ActiveBody.ToString(), Mode == ETerrainMode::Shell ? TEXT("SHELL") : TEXT("VOXEL"), FocusAltitude / 1000.0, ShellAltitude() / 1000.0, ModeSwitches,
+		SmoothedGameThreadMs, PeakGameThreadMs, PixelErrorScale));
+	Lines.Add(FString::Printf(TEXT("voxel: %d chunks in %d batches (%s), %d target, %d pending, %d jobs, commits %d (%d merged / %d kept clusters), %s, %d collision timeouts"),
+		V.NumChunks(), V.NumBatches(), V.GetSettings().Renderer == EAVTerrainRenderer::Proxy ? TEXT("proxy") : TEXT("ProcMesh"), Target.Num(), PendingMeshes,
+		Context->InFlight.load(), CommitsDone, V.LastMergedClusters(), V.LastKeptClusters(), V.PhaseName(), V.CollisionTimeouts()));
+	Lines.Add(FString::Printf(TEXT("voxel: %.2f M tris, GPU ~%.0f MB, mesh cache %.0f MB, grids %.0f MB, bakes %d (%.1f MB)"),
+		V.VisibleTriangles() / 1.0e6, V.VisibleGpuBytes() / 1048576.0, MeshCacheBytes / 1048576.0, Context->GridBytes / 1048576.0, Context->Bakes.Num(),
+		Context->BakeBytes / 1048576.0));
+	if (S.HasDisplayed() || !ShellTarget.IsEmpty())
+	{
+		Lines.Add(FString::Printf(TEXT("shell: %d patches in %d batches%s, %d target, %d pending, %.2f M tris, cache %.0f MB, %s"),
+			S.NumChunks(), S.NumBatches(), S.IsVisible() ? TEXT(" (visible)") : TEXT(""), ShellTarget.Num(), ShellPending, S.VisibleTriangles() / 1.0e6,
+			ShellCacheBytes / 1048576.0, S.PhaseName()));
+	}
 	TMap<int32, int32> PerLod;
 	if (Committed)
 	{
