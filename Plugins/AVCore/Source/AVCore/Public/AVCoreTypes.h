@@ -71,7 +71,7 @@ struct AVCORE_API FAVEnvironmentSample
 
 /** What the streaming director needs from anything that wants terrain around it. */
 USTRUCT(BlueprintType)
-struct AVCORE_API FAVStreamingFocus
+struct AVCORE_API FAVStreamingFocusInfo
 {
 	GENERATED_BODY()
 

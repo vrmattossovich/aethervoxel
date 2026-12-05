@@ -319,10 +319,28 @@ void UAVFrameSubsystem::MaybeRebase()
 
 void UAVFrameSubsystem::ShiftWorld(const AV::DVec3& ShiftM)
 {
+	UWorld* World = GetWorld();
 	const FVector ShiftUU = AV::ToUU(ShiftM);
-	// Moves every actor, physics body and level by -Shift. UWorld::OriginLocation is int32 cm
-	// and would overflow past ~21,000 km, so we track the true origin ourselves in doubles.
-	GetWorld()->ApplyWorldOffset(-ShiftUU, /*bWorldShift*/ true);
+
+	// UE 5.8 has no public UWorld::ApplyWorldOffset. SetNewWorldOrigin does the same work
+	// (render scene, physics, every visible level, navigation, actorless components) and moves
+	// everything by (OldOrigin - NewOrigin) = -Shift. Shifts are snapped to whole metres, so the
+	// integer-cm origin is exact. We still track the true origin ourselves in doubles, because
+	// UWorld::OriginLocation is int32 cm and saturates at about +/-21,000 km from the start.
+	const FIntVector ShiftCm(FMath::RoundToInt64(ShiftUU.X), FMath::RoundToInt64(ShiftUU.Y), FMath::RoundToInt64(ShiftUU.Z));
+	const FIntVector Old = World->OriginLocation;
+	const int64 NX = int64(Old.X) + ShiftCm.X, NY = int64(Old.Y) + ShiftCm.Y, NZ = int64(Old.Z) + ShiftCm.Z;
+	const int64 Lim = MAX_int32;
+	if (FMath::Abs(NX) > Lim || FMath::Abs(NY) > Lim || FMath::Abs(NZ) > Lim)
+	{
+		UE_LOG(LogAetherVoxel, Error, TEXT("Origin rebase skipped: engine origin would exceed int32 cm. Frame handoff should have re-centred before this."));
+		return;
+	}
+	if (!World->SetNewWorldOrigin(FIntVector(int32(NX), int32(NY), int32(NZ))))
+	{
+		// A streaming level is mid-add; MaybeRebase runs again next frame.
+		return;
+	}
 	AV::ApplyRebase(Rebase, ShiftM);
 
 	if (UAVEventBus* Bus = GetWorld()->GetSubsystem<UAVEventBus>())

@@ -13,7 +13,7 @@
 //
 // Terrain and other non-anchored actors belong to a specific body: they listen for
 // FAVFrameHandoffEvent and rebuild/unload themselves. Rebasing, in contrast, moves the whole
-// world (UWorld::ApplyWorldOffset), so nothing needs to listen for it except caches that hold
+// world (UWorld::SetNewWorldOrigin), so nothing needs to listen for it except caches that hold
 // engine-space positions.
 
 #pragma once
