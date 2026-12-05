@@ -1,0 +1,612 @@
+# Copyright AetherVoxel. All rights reserved.
+"""
+av_setup_environment.py - builds the environment materials AVVoxel and AVRender look for.
+
+Run inside the Unreal Editor (Python Editor Script Plugin enabled):
+    Tools > Execute Python Script...  ->  Tools/Editor/av_setup_environment.py
+or from the Output Log's Python console:
+    py "D:/AetherVoxel/Tools/Editor/av_setup_environment.py"
+Optional flags (Python console only): --arrays (build terrain texture arrays from the
+'textures' entries in av_terrain_layers.json first), --suggest (print candidate scanned texture
+sets per layer and stop).
+
+It creates or rebuilds, under /Game/AVRender/Materials:
+  M_AVTerrain                 triplanar terrain for the voxel mesh (AV.Voxel.Material default)
+  M_AVWater                   Single Layer Water for the ocean and lakes
+  M_AVIce                     frozen lakes
+  M_AVVegetationPlaceholder   tinted stand-in for vegetation types with no mesh bound yet
+
+How M_AVTerrain reads the voxel mesh (contract with AVVoxel's UploadChunk):
+  Custom primitive data 0-7   palette: the AV terrain material id of each of the chunk's 8 slots
+  Vertex colour RGBA, UV0 xy, UV1 xy   weight of slots 0-3, 4-5, 6-7 (sum to 1, linear)
+  Custom primitive data 8-10  chunk origin in frame-local metres, mod 1024 (texture space)
+  Custom primitive data 11    chunk LOD (coarse chunks drop micro detail)
+Texture space is (pixel - object position) in metres + origin mod 1024, so every tiling period
+must divide 1024 m: then textures and noise are seamless across chunks and never jitter far from
+the world origin.
+
+Each material id renders from av_terrain_layers.json: a procedural layer (colour, roughness,
+bumpiness, periodic 3D noise) until the layer lists scanned textures; with texture arrays built
+(--arrays) those layers switch to triplanar-sampled BaseColor/Normal/ORM, height-blended.
+"""
+
+import json
+import os
+import sys
+
+import unreal
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+MAT_DIR = "/Game/AVRender/Materials"
+TEX_DIR = "/Game/AVRender/Textures"
+ARRAY_NAMES = {"BaseColor": "TA_AVTerrain_BaseColor", "Normal": "TA_AVTerrain_Normal", "ORM": "TA_AVTerrain_ORM"}
+
+MEL = unreal.MaterialEditingLibrary
+EAL = unreal.EditorAssetLibrary
+TOOLS = unreal.AssetToolsHelpers.get_asset_tools()
+F1, F2, F3, F4 = (unreal.CustomMaterialOutputType.CMOT_FLOAT1, unreal.CustomMaterialOutputType.CMOT_FLOAT2,
+                  unreal.CustomMaterialOutputType.CMOT_FLOAT3, unreal.CustomMaterialOutputType.CMOT_FLOAT4)
+
+
+def log(msg):
+    unreal.log("[AetherVoxel] " + msg)
+
+
+def warn(msg):
+    unreal.log_warning("[AetherVoxel] " + msg)
+
+
+# --------------------------------------------------------------------------------------------
+# Helpers
+# --------------------------------------------------------------------------------------------
+
+def fresh_material(name):
+    """Create the material from scratch, replacing any existing one.
+
+    Clearing an existing material with delete_all_material_expressions keeps its Single Layer
+    Water output node, so a re-run added a second one and M_AVWater failed to compile (the ocean
+    fell back to the grey default material). Deleting and recreating the asset avoids that."""
+    path = MAT_DIR + "/" + name
+    if EAL.does_asset_exist(path) and not EAL.delete_asset(path):
+        warn("could not delete %s to rebuild it; clearing it in place instead" % path)
+        mat = EAL.load_asset(path)
+        MEL.delete_all_material_expressions(mat)
+        return mat
+    return TOOLS.create_asset(name, MAT_DIR, unreal.Material, unreal.MaterialFactoryNew())
+
+
+def node(mat, cls, x, y, **props):
+    e = MEL.create_material_expression(mat, cls, x, y)
+    for k, v in props.items():
+        e.set_editor_property(k, v)
+    return e
+
+
+def link(src, src_out, dst, dst_in):
+    if not MEL.connect_material_expressions(src, src_out, dst, dst_in):
+        warn("could not connect %s.%s -> %s.%s" % (src.get_name(), src_out, dst.get_name(), dst_in))
+
+
+def link_any(src, src_out, dst, names):
+    """Connect to the first input name the engine accepts (display names differ by version)."""
+    for n in names:
+        if MEL.connect_material_expressions(src, src_out, dst, n):
+            return
+    warn("could not connect %s -> %s (%s)" % (src.get_name(), dst.get_name(), "/".join(names)))
+
+
+def to_prop(src, src_out, prop):
+    if not MEL.connect_material_property(src, src_out, prop):
+        warn("could not connect %s.%s -> %s" % (src.get_name(), src_out, prop))
+
+
+def custom(mat, x, y, desc, code, inputs, out_type, extra_outputs=()):
+    c = node(mat, unreal.MaterialExpressionCustom, x, y)
+    c.set_editor_property("description", desc)
+    c.set_editor_property("code", code)
+    c.set_editor_property("output_type", out_type)
+    ins = []
+    for n in inputs:
+        ci = unreal.CustomInput()
+        ci.set_editor_property("input_name", n)
+        ins.append(ci)
+    c.set_editor_property("inputs", ins)
+    outs = []
+    for n, t in extra_outputs:
+        co = unreal.CustomOutput()
+        co.set_editor_property("output_name", n)
+        co.set_editor_property("output_type", t)
+        outs.append(co)
+    c.set_editor_property("additional_outputs", outs)
+    return c
+
+
+def cpd_scalar(mat, name, index, default, x, y):
+    return node(mat, unreal.MaterialExpressionScalarParameter, x, y, parameter_name=name,
+                default_value=default, use_custom_primitive_data=True, primitive_data_index=index)
+
+
+def append(mat, a, a_out, b, b_out, x, y):
+    n = node(mat, unreal.MaterialExpressionAppendVector, x, y)
+    link(a, a_out, n, "A")
+    link(b, b_out, n, "B")
+    return n
+
+
+def texture_space_inputs(mat, x, y):
+    """(pixel - object position) in cm, and the chunk origin mod 1024 m from CPD 8-10."""
+    wp = node(mat, unreal.MaterialExpressionWorldPosition, x, y)
+    op = node(mat, unreal.MaterialExpressionObjectPositionWS, x, y + 80)
+    local = node(mat, unreal.MaterialExpressionSubtract, x + 200, y + 40)
+    link(wp, "", local, "A")
+    link(op, "", local, "B")
+    ox = cpd_scalar(mat, "OriginX", 8, 0.0, x, y + 180)
+    oy = cpd_scalar(mat, "OriginY", 9, 0.0, x, y + 260)
+    oz = cpd_scalar(mat, "OriginZ", 10, 0.0, x, y + 340)
+    oxy = append(mat, ox, "", oy, "", x + 200, y + 220)
+    org = append(mat, oxy, "", oz, "", x + 340, y + 260)
+    return local, org
+
+
+def finish(mat):
+    MEL.layout_material_expressions(mat)
+    MEL.recompile_material(mat)
+    EAL.save_loaded_asset(mat)
+    log("saved " + mat.get_path_name())
+
+
+def hlsl_array(kind, name, values, fmt):
+    return "static const %s %s[%d] = {%s};\n" % (kind, name, len(values), ", ".join(fmt(v) for v in values))
+
+
+# Shared HLSL: periodic integer-hash value noise. Period P is in lattice cells; at frequency F
+# cells per metre the pattern repeats every 1024 m when P = 1024 * F.
+NOISE_HLSL = r"""
+struct AVNoise
+{
+    float Hash(float3 C, float P)
+    {
+        C = C - P * floor(C / P);
+        uint3 U = uint3(C);
+        uint H = U.x * 1597334677u ^ U.y * 3812015801u ^ U.z * 2798796415u;
+        H = (H ^ (H >> 16)) * 0x7feb352du;
+        H = (H ^ (H >> 15)) * 0x846ca68bu;
+        H ^= H >> 16;
+        return float(H & 0xffffffu) / 16777215.0;
+    }
+    float Value(float3 X, float P)
+    {
+        float3 I = floor(X);
+        float3 F = X - I;
+        float3 U = F * F * F * (F * (F * 6.0 - 15.0) + 10.0);
+        float A = lerp(Hash(I, P), Hash(I + float3(1, 0, 0), P), U.x);
+        float B = lerp(Hash(I + float3(0, 1, 0), P), Hash(I + float3(1, 1, 0), P), U.x);
+        float C = lerp(Hash(I + float3(0, 0, 1), P), Hash(I + float3(1, 0, 1), P), U.x);
+        float D = lerp(Hash(I + float3(0, 1, 1), P), Hash(I + float3(1, 1, 1), P), U.x);
+        return lerp(lerp(A, B, U.y), lerp(C, D, U.y), U.z);
+    }
+    // F must make 1024 * F a whole number.
+    float At(float3 Pm, float F) { return Value(Pm * F, 1024.0 * F); }
+};
+"""
+
+
+# --------------------------------------------------------------------------------------------
+# Terrain
+# --------------------------------------------------------------------------------------------
+
+def load_layers():
+    with open(os.path.join(HERE, "av_terrain_layers.json"), "r") as f:
+        return json.load(f)["layers"]
+
+
+def srgb_to_linear(c):
+    c = c / 255.0
+    return c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4
+
+
+def terrain_hlsl(layers, slices):
+    """slices[id] = texture-array slice of that material id, or -1 for procedural."""
+    n = len(layers)
+    tables = ""
+    tables += hlsl_array("float3", "Col", [[srgb_to_linear(c) for c in L["color_srgb"]] for L in layers],
+                         lambda v: "float3(%.4f, %.4f, %.4f)" % tuple(v))
+    tables += hlsl_array("float", "Rough", [L["roughness"] for L in layers], lambda v: "%.3f" % v)
+    tables += hlsl_array("float", "Bump", [L["bumpiness"] for L in layers], lambda v: "%.3f" % v)
+    tables += hlsl_array("float", "Tile", [float(L["tiling_m"]) for L in layers], lambda v: "%.1f" % v)
+    tables += hlsl_array("int", "Slice", slices, lambda v: "%d" % v)
+    tables += hlsl_array("float", "OrmBIsHeight", [1.0 if L.get("textures", {}).get("orm_b_is_height", True) else 0.0 for L in layers],
+                         lambda v: "%.1f" % v)
+    use_arrays = any(s >= 0 for s in slices)
+
+    code = NOISE_HLSL + "AVNoise Nz;\n" + tables + r"""
+const int NUM = %d;
+float3 Pm = LocalCm * 0.01 + Org;                 // texture-space metres (periodic in 1024)
+float3 Nv = normalize(N);
+float W[8] = {VC.r, VC.g, VC.b, VC.a, W45.x, W45.y, W67.x, W67.y};
+float Id[8] = {P0, P1, P2, P3, P4, P5, P6, P7};
+float Detail = 1.0 / (1.0 + max(Lod, 0.0));        // coarse chunks: less micro detail
+
+// Shared noise fields (one set for all layers; layers differ by how they use them).
+float Macro = Nz.At(Pm, 1.0 / 64.0) * 0.6 + Nz.At(Pm, 1.0 / 16.0) * 0.4;
+float Mid = Nz.At(Pm, 0.25);
+float Fine = Nz.At(Pm, 1.0) * 0.6 + Nz.At(Pm, 4.0) * 0.4;
+const float E = 0.05;
+float Fx = Nz.At(Pm + float3(E, 0, 0), 1.0) * 0.6 + Nz.At(Pm + float3(E, 0, 0), 4.0) * 0.4;
+float Fy = Nz.At(Pm + float3(0, E, 0), 1.0) * 0.6 + Nz.At(Pm + float3(0, E, 0), 4.0) * 0.4;
+float Fz = Nz.At(Pm + float3(0, 0, E), 1.0) * 0.6 + Nz.At(Pm + float3(0, 0, E), 4.0) * 0.4;
+float3 G = float3(Fx - Fine, Fy - Fine, Fz - Fine) / E;
+G -= dot(G, Nv) * Nv;
+
+// Height-blend: each slot's height = its weight + a layer-specific mix of the noise.
+float H[8];
+float Hmax = -1.0;
+[unroll] for (int k = 0; k < 8; ++k)
+{
+    int id = clamp(int(Id[k] + 0.5), 0, NUM - 1);
+    float v = lerp(Mid, Fine, frac(id * 0.618034));
+    H[k] = W[k] > 0.001 ? W[k] + (v - 0.5) * 0.5 * Bump[id] : -1.0;
+    Hmax = max(Hmax, H[k]);
+}
+float Wsum = 0.0;
+float3 Alb = 0;
+float Rgh = 0;
+float Bmp = 0;
+float Occ = 0;
+[unroll] for (int k2 = 0; k2 < 8; ++k2)
+{
+    float w = max(H[k2] - (Hmax - 0.2), 0.0);
+    int id = clamp(int(Id[k2] + 0.5), 0, NUM - 1);
+    float3 a = Col[id] * (0.78 + 0.44 * Macro) * (0.88 + 0.24 * lerp(Mid, Fine, Detail));
+    Alb += a * w;
+    Rgh += saturate(Rough[id] + (Fine - 0.5) * 0.15) * w;
+    Bmp += Bump[id] * w;
+    Occ += lerp(1.0, 0.75 + 0.25 * Fine, Bump[id]) * w;
+    Wsum += w;
+}
+Wsum = max(Wsum, 1e-4);
+Alb /= Wsum; Rgh /= Wsum; Bmp /= Wsum; Occ /= Wsum;
+float3 Nw = normalize(Nv - G * (0.12 * Bmp * Detail));
+""" % n
+
+    if use_arrays:
+        code += r"""
+// Scanned layers: triplanar BaseColor / Normal / ORM for the three heaviest slots (27 samples).
+float3 Bw = pow(abs(Nv), 4.0);
+Bw /= dot(Bw, 1.0);
+int Top[3] = {0, 0, 0};
+float TopW[3] = {-1.0, -1.0, -1.0};
+[unroll] for (int k3 = 0; k3 < 8; ++k3)
+{
+    float w = max(H[k3] - (Hmax - 0.2), 0.0);
+    if (w > TopW[0])      { TopW[2] = TopW[1]; Top[2] = Top[1]; TopW[1] = TopW[0]; Top[1] = Top[0]; TopW[0] = w; Top[0] = k3; }
+    else if (w > TopW[1]) { TopW[2] = TopW[1]; Top[2] = Top[1]; TopW[1] = w; Top[1] = k3; }
+    else if (w > TopW[2]) { TopW[2] = w; Top[2] = k3; }
+}
+float3 TAlb = 0; float TR = 0; float TO = 0; float3 TN = 0; float TW = 0; float PW = 0;
+[unroll] for (int t = 0; t < 3; ++t)
+{
+    int id = clamp(int(Id[Top[t]] + 0.5), 0, NUM - 1);
+    int s = max(Slice[id], 0);
+    float w0 = max(TopW[t], 0.0);
+    float w = Slice[id] >= 0 ? w0 : 0.0;   // no branch around the samples: gradients stay valid
+    PW += w0 - w;
+    float3 P = Pm / Tile[id];
+    float2 Ux = P.zy, Uy = P.xz, Uz = P.xy;
+    float3 Ax = TexBC.Sample(TexBCSampler, float3(Ux, s)).rgb;
+    float3 Ay = TexBC.Sample(TexBCSampler, float3(Uy, s)).rgb;
+    float3 Az = TexBC.Sample(TexBCSampler, float3(Uz, s)).rgb;
+    float3 Ox = TexORM.Sample(TexORMSampler, float3(Ux, s)).rgb;
+    float3 Oy = TexORM.Sample(TexORMSampler, float3(Uy, s)).rgb;
+    float3 Oz = TexORM.Sample(TexORMSampler, float3(Uz, s)).rgb;
+    float2 Nx2 = TexN.Sample(TexNSampler, float3(Ux, s)).rg * 2.0 - 1.0;
+    float2 Ny2 = TexN.Sample(TexNSampler, float3(Uy, s)).rg * 2.0 - 1.0;
+    float2 Nz2 = TexN.Sample(TexNSampler, float3(Uz, s)).rg * 2.0 - 1.0;
+    // Whiteout triplanar normal blend (tangent normals swizzled onto each projection axis).
+    float3 tx = float3(Nx2 + Nv.zy, sqrt(saturate(1.0 - dot(Nx2, Nx2))) * Nv.x);
+    float3 ty = float3(Ny2 + Nv.xz, sqrt(saturate(1.0 - dot(Ny2, Ny2))) * Nv.y);
+    float3 tz = float3(Nz2 + Nv.xy, sqrt(saturate(1.0 - dot(Nz2, Nz2))) * Nv.z);
+    float3 n3 = normalize(tx.zyx * Bw.x + ty.xzy * Bw.y + tz.xyz * Bw.z);
+    float3 orm = Ox * Bw.x + Oy * Bw.y + Oz * Bw.z;
+    // Break up visible tiling with the macro noise.
+    TAlb += (Ax * Bw.x + Ay * Bw.y + Az * Bw.z) * (0.85 + 0.3 * Macro) * w;
+    TR += orm.g * w;
+    TO += orm.r * w;
+    TN += n3 * w;
+    TW += w;
+}
+if (TW > 1e-4)
+{
+    float k = TW / max(TW + PW, 1e-4);   // share of the pixel drawn by scanned layers
+    Alb = lerp(Alb, TAlb / TW, k);
+    Rgh = lerp(Rgh, TR / TW, k);
+    Occ = lerp(Occ, TO / TW, k);
+    Nw = normalize(lerp(Nw, normalize(TN), k));
+}
+"""
+    code += r"""
+Roughness = Rgh;
+NormalWS = Nw;
+AO = Occ;
+return Alb;
+"""
+    return code
+
+
+def build_terrain(layers):
+    slices = [-1] * len(layers)
+    arrays = {k: EAL.load_asset(TEX_DIR + "/" + v) if EAL.does_asset_exist(TEX_DIR + "/" + v) else None
+              for k, v in ARRAY_NAMES.items()}
+    have_arrays = all(arrays.values())
+    if have_arrays:
+        s = 0
+        for L in layers:
+            if L.get("textures"):
+                slices[L["id"]] = s
+                s += 1
+        if s == 0:
+            have_arrays = False
+    if not have_arrays:
+        slices = [-1] * len(layers)
+        log("terrain: procedural layers only (no texture arrays in %s; see --arrays)" % TEX_DIR)
+    else:
+        log("terrain: %d scanned layers from texture arrays" % sum(1 for s in slices if s >= 0))
+
+    mat = fresh_material("M_AVTerrain")
+    mat.set_editor_property("tangent_space_normal", False)
+
+    local, org = texture_space_inputs(mat, -1600, -200)
+    nrm = node(mat, unreal.MaterialExpressionVertexNormalWS, -1600, 300)
+    vc = node(mat, unreal.MaterialExpressionVertexColor, -1600, 420)
+    vca = append(mat, vc, "", vc, "A", -1400, 440)
+    uv0 = node(mat, unreal.MaterialExpressionTextureCoordinate, -1600, 600, coordinate_index=0)
+    uv1 = node(mat, unreal.MaterialExpressionTextureCoordinate, -1600, 700, coordinate_index=1)
+    palette = [cpd_scalar(mat, "Palette%d" % k, k, 2.0, -1600, 820 + 80 * k) for k in range(8)]
+    lod = cpd_scalar(mat, "ChunkLod", 11, 0.0, -1600, 1500)
+
+    inputs = ["LocalCm", "Org", "N", "VC", "W45", "W67"] + ["P%d" % k for k in range(8)] + ["Lod"]
+    if have_arrays:
+        inputs += ["TexBC", "TexN", "TexORM"]
+    c = custom(mat, -900, 200, "AV terrain (triplanar, palette blend)", terrain_hlsl(layers, slices), inputs, F3,
+               [("Roughness", F1), ("NormalWS", F3), ("AO", F1)])
+    link(local, "", c, "LocalCm")
+    link(org, "", c, "Org")
+    link(nrm, "", c, "N")
+    link(vca, "", c, "VC")
+    link(uv0, "", c, "W45")
+    link(uv1, "", c, "W67")
+    for k in range(8):
+        link(palette[k], "", c, "P%d" % k)
+    link(lod, "", c, "Lod")
+    if have_arrays:
+        samplers = {"BaseColor": unreal.MaterialSamplerType.SAMPLERTYPE_COLOR,
+                    "Normal": unreal.MaterialSamplerType.SAMPLERTYPE_NORMAL,
+                    "ORM": unreal.MaterialSamplerType.SAMPLERTYPE_MASKS}
+        pins = {"BaseColor": "TexBC", "Normal": "TexN", "ORM": "TexORM"}
+        for i, (k, tex) in enumerate(arrays.items()):
+            t = node(mat, unreal.MaterialExpressionTextureObject, -1300, 1600 + 120 * i, texture=tex, sampler_type=samplers[k])
+            link(t, "", c, pins[k])
+
+    to_prop(c, "", unreal.MaterialProperty.MP_BASE_COLOR)
+    to_prop(c, "Roughness", unreal.MaterialProperty.MP_ROUGHNESS)
+    to_prop(c, "NormalWS", unreal.MaterialProperty.MP_NORMAL)
+    to_prop(c, "AO", unreal.MaterialProperty.MP_AMBIENT_OCCLUSION)
+    finish(mat)
+
+
+# --------------------------------------------------------------------------------------------
+# Water and ice
+# --------------------------------------------------------------------------------------------
+
+# Wave vectors are whole multiples of 2*pi/1024 per axis, so the wave field is periodic in the
+# 1024 m texture space; wavelengths 27, 21, 15, 9.6, 6.9 and 3.8 m. Dispersion w = sqrt(g k).
+WATER_HLSL = r"""
+static const float3 Kn[6] = {float3(37, 11, 5), float3(-23, 41, 9), float3(61, -17, 29),
+                             float3(5, 97, -44), float3(-130, 31, 72), float3(157, -201, 88)};
+static const float Amp[6] = {0.30, 0.22, 0.14, 0.07, 0.045, 0.02};
+float3 Pm = LocalCm * 0.01 + Org;
+float3 Nv = normalize(N);
+float Dist = Depth * 0.01;
+float3 G = 0;
+[unroll] for (int i = 0; i < 6; ++i)
+{
+    float3 K = Kn[i] * (6.2831853 / 1024.0);
+    float k = length(K);
+    float w = sqrt(9.81 * k);
+    float fade = exp(-Dist * k / 250.0);   // waves smaller than a few pixels fade out
+    float a = Amp[i] * Chop * fade;
+    G += a * k * cos(dot(K, Pm) - w * T) * (K / k);
+}
+G -= dot(G, Nv) * Nv;
+return normalize(Nv - G);
+"""
+
+ICE_HLSL = NOISE_HLSL + r"""
+AVNoise Nz;
+float3 Pm = LocalCm * 0.01 + Org;
+float3 Nv = normalize(N);
+float A = Nz.At(Pm, 0.125) * 0.5 + Nz.At(Pm, 0.5) * 0.3 + Nz.At(Pm, 2.0) * 0.2;
+const float E = 0.1;
+float Ax = Nz.At(Pm + float3(E, 0, 0), 0.5);
+float Ay = Nz.At(Pm + float3(0, E, 0), 0.5);
+float Az = Nz.At(Pm + float3(0, 0, E), 0.5);
+float B = Nz.At(Pm, 0.5);
+float3 G = float3(Ax - B, Ay - B, Az - B) / E;
+G -= dot(G, Nv) * Nv;
+NormalWS = normalize(Nv - G * 0.08);
+float Crack = smoothstep(0.47, 0.5, Nz.At(Pm, 0.25)) * smoothstep(0.53, 0.5, Nz.At(Pm, 0.25));
+Roughness = lerp(0.08, 0.35, A) + Crack * 0.3;
+return lerp(float3(0.55, 0.70, 0.80), float3(0.80, 0.88, 0.93), A) * (1.0 - 0.35 * Crack);
+"""
+
+
+def build_water():
+    mat = fresh_material("M_AVWater")
+    mat.set_editor_property("shading_model", unreal.MaterialShadingModel.MSM_SINGLE_LAYER_WATER)
+    mat.set_editor_property("tangent_space_normal", False)
+    mat.set_editor_property("two_sided", False)
+    local, org = texture_space_inputs(mat, -1400, -200)
+    nrm = node(mat, unreal.MaterialExpressionVertexNormalWS, -1400, 300)
+    t = node(mat, unreal.MaterialExpressionTime, -1400, 400)
+    depth = node(mat, unreal.MaterialExpressionPixelDepth, -1400, 500)
+    chop = node(mat, unreal.MaterialExpressionScalarParameter, -1400, 600, parameter_name="Choppiness", default_value=1.0)
+    c = custom(mat, -900, 100, "AV water waves (periodic, world-space normal)", WATER_HLSL,
+               ["LocalCm", "Org", "N", "T", "Depth", "Chop"], F3)
+    link(local, "", c, "LocalCm")
+    link(org, "", c, "Org")
+    link(nrm, "", c, "N")
+    link(t, "", c, "T")
+    link(depth, "", c, "Depth")
+    link(chop, "", c, "Chop")
+    to_prop(c, "", unreal.MaterialProperty.MP_NORMAL)
+
+    base = node(mat, unreal.MaterialExpressionConstant3Vector, -400, -200, constant=unreal.LinearColor(0.0, 0.0, 0.0, 1.0))
+    rough = node(mat, unreal.MaterialExpressionScalarParameter, -400, -80, parameter_name="Roughness", default_value=0.03)
+    spec = node(mat, unreal.MaterialExpressionConstant, -400, 20, r=0.5)
+    to_prop(base, "", unreal.MaterialProperty.MP_BASE_COLOR)
+    to_prop(rough, "", unreal.MaterialProperty.MP_ROUGHNESS)
+    to_prop(spec, "", unreal.MaterialProperty.MP_SPECULAR)
+
+    out = node(mat, unreal.MaterialExpressionSingleLayerWaterMaterialOutput, -200, 300)
+    scat = node(mat, unreal.MaterialExpressionVectorParameter, -500, 250, parameter_name="ScatteringCoefficients",
+                default_value=unreal.LinearColor(0.004, 0.016, 0.022, 1.0))
+    absn = node(mat, unreal.MaterialExpressionVectorParameter, -500, 400, parameter_name="AbsorptionCoefficients",
+                default_value=unreal.LinearColor(0.35, 0.065, 0.035, 1.0))
+    phase = node(mat, unreal.MaterialExpressionConstant, -500, 550, r=0.1)
+    link_any(scat, "", out, ["Scattering Coefficients", "ScatteringCoefficients"])
+    link_any(absn, "", out, ["Absorption Coefficients", "AbsorptionCoefficients"])
+    link_any(phase, "", out, ["Phase G", "PhaseG"])
+    finish(mat)
+
+
+def build_ice():
+    mat = fresh_material("M_AVIce")
+    mat.set_editor_property("tangent_space_normal", False)
+    local, org = texture_space_inputs(mat, -1400, -200)
+    nrm = node(mat, unreal.MaterialExpressionVertexNormalWS, -1400, 300)
+    c = custom(mat, -900, 100, "AV lake ice", ICE_HLSL, ["LocalCm", "Org", "N"], F3,
+               [("Roughness", F1), ("NormalWS", F3)])
+    link(local, "", c, "LocalCm")
+    link(org, "", c, "Org")
+    link(nrm, "", c, "N")
+    to_prop(c, "", unreal.MaterialProperty.MP_BASE_COLOR)
+    to_prop(c, "Roughness", unreal.MaterialProperty.MP_ROUGHNESS)
+    to_prop(c, "NormalWS", unreal.MaterialProperty.MP_NORMAL)
+    finish(mat)
+
+
+def build_vegetation_placeholder():
+    mat = fresh_material("M_AVVegetationPlaceholder")
+    mat.set_editor_property("used_with_instanced_static_meshes", True)
+    mat.set_editor_property("used_with_nanite", True)
+    col = node(mat, unreal.MaterialExpressionVectorParameter, -500, 0, parameter_name="Color",
+               default_value=unreal.LinearColor(0.1, 0.3, 0.1, 1.0))
+    rough = node(mat, unreal.MaterialExpressionConstant, -500, 200, r=0.85)
+    to_prop(col, "", unreal.MaterialProperty.MP_BASE_COLOR)
+    to_prop(rough, "", unreal.MaterialProperty.MP_ROUGHNESS)
+    finish(mat)
+
+
+VEG_DIR = "/Game/AVRender/Vegetation"
+
+
+def build_placeholder_meshes():
+    """Nanite copies of the engine shapes AVRender draws for vegetation with no mesh bound yet.
+    The engine shapes are not Nanite and have one LOD, so a million placeholder trees cost the GPU
+    far more than real Nanite plants would."""
+    if not EAL.does_directory_exist(VEG_DIR):
+        EAL.make_directory(VEG_DIR)
+    for shape in ("Cone", "Sphere", "Cylinder"):
+        dst = "%s/SM_AVPlaceholder_%s" % (VEG_DIR, shape)
+        if not EAL.does_asset_exist(dst):
+            if not EAL.duplicate_asset("/Engine/BasicShapes/" + shape, dst):
+                warn("could not copy /Engine/BasicShapes/%s; vegetation placeholders stay non-Nanite" % shape)
+                continue
+        mesh = EAL.load_asset(dst)
+        try:
+            ns = mesh.get_editor_property("nanite_settings")
+            ns.set_editor_property("enabled", True)
+            mesh.set_editor_property("nanite_settings", ns)
+        except Exception as e:  # property names differ between engine versions
+            warn("could not enable Nanite on %s (%s): enable it by hand in the mesh editor" % (dst, e))
+        EAL.save_loaded_asset(mesh)
+        log("saved " + dst)
+
+
+# --------------------------------------------------------------------------------------------
+# Scanned textures (optional)
+# --------------------------------------------------------------------------------------------
+
+SUFFIXES = {"BaseColor": ("_basecolor", "_albedo", "_d", "_bc", "_b", "_diffuse"),
+            "Normal": ("_normal", "_n"),
+            "ORM": ("_orm", "_ordp", "_ord", "_ard", "_arm")}
+
+
+def suggest(layers):
+    """Print texture sets whose asset names contain words of each layer's Fab search hint."""
+    reg = unreal.AssetRegistryHelpers.get_asset_registry()
+    flt = unreal.ARFilter(class_paths=[unreal.TopLevelAssetPath("/Script/Engine", "Texture2D")], package_paths=["/Game"], recursive_paths=True)
+    names = [(str(a.asset_name), str(a.package_name)) for a in reg.get_assets(flt)]
+    for L in layers:
+        words = [w for w in L["fab_search"].replace("/", " ").split() if len(w) > 3]
+        hits = [p for n, p in names if any(w in n.lower() for w in words) and n.lower().endswith(SUFFIXES["BaseColor"])]
+        log("%-12s %s" % (L["name"], ", ".join(hits[:4]) if hits else "-"))
+
+
+def build_arrays(layers):
+    """Texture2DArrays of BaseColor/Normal/ORM in material-id order (only layers with textures).
+    All source textures of one kind must share resolution and compression (download every Fab
+    surface at the same size, e.g. 2K)."""
+    if not EAL.does_directory_exist(TEX_DIR):
+        EAL.make_directory(TEX_DIR)
+    textured = [L for L in layers if L.get("textures")]
+    if not textured:
+        warn("no layer in av_terrain_layers.json has a 'textures' entry; nothing to build")
+        return
+    for kind, name in ARRAY_NAMES.items():
+        srcs = []
+        for L in textured:
+            path = L["textures"].get(kind)
+            tex = EAL.load_asset(path) if path else None
+            if not tex:
+                warn("layer %s: %s texture '%s' missing; arrays not built" % (L["name"], kind, path))
+                return
+            srcs.append(tex)
+        full = TEX_DIR + "/" + name
+        if EAL.does_asset_exist(full):
+            EAL.delete_asset(full)
+        try:
+            factory = unreal.Texture2DArrayFactory()
+            factory.set_editor_property("initial_textures", srcs)
+            arr = TOOLS.create_asset(name, TEX_DIR, unreal.Texture2DArray, factory)
+            if kind == "Normal":
+                arr.set_editor_property("compression_settings", unreal.TextureCompressionSettings.TC_NORMALMAP)
+            elif kind == "ORM":
+                arr.set_editor_property("compression_settings", unreal.TextureCompressionSettings.TC_MASKS)
+                arr.set_editor_property("srgb", False)
+            EAL.save_loaded_asset(arr)
+            log("built %s (%d slices)" % (full, len(srcs)))
+        except Exception as e:  # editor API names differ between engine versions
+            warn("could not build %s automatically (%s). Create it by hand: select the %s textures in "
+                 "layer-id order > right click > Create Texture Array, name it %s, save under %s." % (name, e, kind, name, TEX_DIR))
+            return
+
+
+def main(argv):
+    if not EAL.does_directory_exist(MAT_DIR):
+        EAL.make_directory(MAT_DIR)
+    layers = load_layers()
+    if "--suggest" in argv:
+        suggest(layers)
+        return
+    if "--arrays" in argv:
+        build_arrays(layers)
+    build_terrain(layers)
+    build_water()
+    build_ice()
+    build_vegetation_placeholder()
+    build_placeholder_meshes()
+    log("environment materials ready. Run Tools/Editor/av_bind_vegetation.py next to bind plant meshes.")
+
+
+main(sys.argv[1:])

@@ -35,6 +35,38 @@ namespace
 		return O;
 	}
 
+	PG::VegetationEntry ToPure(const FAVVegetationEntry& V)
+	{
+		PG::VegetationEntry E;
+		E.Name = ToStd(V.Name);
+		E.Kind = static_cast<PG::VegetationKind>(V.Kind);
+		E.DensityPer100m2 = V.DensityPer100m2;
+		E.MaxSlope = SlopeFromDegrees(V.MaxSlopeDegrees);
+		E.MinAltitude = V.MinAltitude;
+		E.MaxAltitude = V.MaxAltitude;
+		E.MinScale = V.MinScale;
+		E.MaxScale = V.MaxScale;
+		E.bAlignToNormal = V.bAlignToNormal;
+		E.MaxLod = V.MaxLod;
+		return E;
+	}
+
+	FAVVegetationEntry FromPure(const PG::VegetationEntry& V)
+	{
+		FAVVegetationEntry E;
+		E.Name = ToFName(V.Name);
+		E.Kind = static_cast<EAVVegetationKind>(V.Kind);
+		E.DensityPer100m2 = V.DensityPer100m2;
+		E.MaxSlopeDegrees = DegreesFromSlope(V.MaxSlope);
+		E.MinAltitude = V.MinAltitude;
+		E.MaxAltitude = V.MaxAltitude;
+		E.MinScale = V.MinScale;
+		E.MaxScale = V.MaxScale;
+		E.bAlignToNormal = V.bAlignToNormal;
+		E.MaxLod = V.MaxLod;
+		return E;
+	}
+
 	FAVNoiseLayer FromPure(const PG::NoiseLayer& L)
 	{
 		FAVNoiseLayer O;
@@ -109,17 +141,7 @@ void UAVPlanetArchetype::ToPure(PG::PlanetArchetype& O) const
 		P.ReliefHeight = B.ReliefHeight;
 		for (const FAVVegetationEntry& V : B.Vegetation)
 		{
-			PG::VegetationEntry E;
-			E.Name = ToStd(V.Name);
-			E.Kind = static_cast<PG::VegetationKind>(V.Kind);
-			E.DensityPer100m2 = V.DensityPer100m2;
-			E.MaxSlope = SlopeFromDegrees(V.MaxSlopeDegrees);
-			E.MinAltitude = V.MinAltitude;
-			E.MaxAltitude = V.MaxAltitude;
-			E.MinScale = V.MinScale;
-			E.MaxScale = V.MaxScale;
-			E.bAlignToNormal = V.bAlignToNormal;
-			P.Vegetation.push_back(E);
+			P.Vegetation.push_back(::ToPure(V));
 		}
 		O.Biomes.push_back(P);
 	}
@@ -159,6 +181,31 @@ void UAVPlanetArchetype::ToPure(PG::PlanetArchetype& O) const
 		P.Material = L.Material;
 		O.Landmarks.push_back(P);
 	}
+
+	PG::LakeDef& Lk = O.Lakes;
+	Lk.bEnabled = Lakes.bEnabled;
+	Lk.CellSize = Lakes.CellSize;
+	Lk.Probability = Lakes.Probability;
+	Lk.RadiusMin = Lakes.RadiusMin;
+	Lk.RadiusMax = Lakes.RadiusMax;
+	Lk.DepthRatio = Lakes.DepthRatio;
+	Lk.MaxDepth = Lakes.MaxDepth;
+	Lk.BankWidth = Lakes.BankWidth;
+	Lk.BankHeight = Lakes.BankHeight;
+	Lk.MinAltitude = Lakes.MinAltitude;
+	Lk.MaxAltitude = Lakes.MaxAltitude;
+	Lk.MaxSlope = SlopeFromDegrees(Lakes.MaxSlopeDegrees);
+	Lk.MinMoisture = Lakes.MinMoisture;
+	Lk.FreezeBelowC = Lakes.FreezeBelowC;
+	Lk.BedMaterial = Lakes.BedMaterial;
+	Lk.ShoreMaterial = Lakes.ShoreMaterial;
+	Lk.ShoreBand = Lakes.ShoreBand;
+	for (const FAVVegetationEntry& V : Lakes.ShoreVegetation)
+	{
+		Lk.ShoreVegetation.push_back(::ToPure(V));
+	}
+	Lk.ShoreVegetationInner = Lakes.ShoreVegetationInner;
+	Lk.ShoreVegetationOuter = Lakes.ShoreVegetationOuter;
 
 	PG::GasWorldDef& G = O.Gas;
 	G.CoreRadiusFraction = Gas.CoreRadiusFraction;
@@ -268,16 +315,7 @@ void UAVPlanetArchetype::FromPure(const PG::PlanetArchetype& In)
 		U.ReliefHeight = B.ReliefHeight;
 		for (const PG::VegetationEntry& V : B.Vegetation)
 		{
-			FAVVegetationEntry& E = U.Vegetation.AddDefaulted_GetRef();
-			E.Name = ToFName(V.Name);
-			E.Kind = static_cast<EAVVegetationKind>(V.Kind);
-			E.DensityPer100m2 = V.DensityPer100m2;
-			E.MaxSlopeDegrees = DegreesFromSlope(V.MaxSlope);
-			E.MinAltitude = V.MinAltitude;
-			E.MaxAltitude = V.MaxAltitude;
-			E.MinScale = V.MinScale;
-			E.MaxScale = V.MaxScale;
-			E.bAlignToNormal = V.bAlignToNormal;
+			U.Vegetation.Add(::FromPure(V));
 		}
 	}
 	BiomeBlendWidth = In.BiomeBlendWidth;
@@ -319,6 +357,32 @@ void UAVPlanetArchetype::FromPure(const PG::PlanetArchetype& In)
 		U.RimRatio = L.RimRatio;
 		U.Material = L.Material;
 	}
+
+	const PG::LakeDef& Lk = In.Lakes;
+	Lakes.bEnabled = Lk.bEnabled;
+	Lakes.CellSize = Lk.CellSize;
+	Lakes.Probability = Lk.Probability;
+	Lakes.RadiusMin = Lk.RadiusMin;
+	Lakes.RadiusMax = Lk.RadiusMax;
+	Lakes.DepthRatio = Lk.DepthRatio;
+	Lakes.MaxDepth = Lk.MaxDepth;
+	Lakes.BankWidth = Lk.BankWidth;
+	Lakes.BankHeight = Lk.BankHeight;
+	Lakes.MinAltitude = Lk.MinAltitude;
+	Lakes.MaxAltitude = Lk.MaxAltitude;
+	Lakes.MaxSlopeDegrees = DegreesFromSlope(Lk.MaxSlope);
+	Lakes.MinMoisture = Lk.MinMoisture;
+	Lakes.FreezeBelowC = Lk.FreezeBelowC;
+	Lakes.BedMaterial = Lk.BedMaterial;
+	Lakes.ShoreMaterial = Lk.ShoreMaterial;
+	Lakes.ShoreBand = Lk.ShoreBand;
+	Lakes.ShoreVegetation.Reset();
+	for (const PG::VegetationEntry& V : Lk.ShoreVegetation)
+	{
+		Lakes.ShoreVegetation.Add(::FromPure(V));
+	}
+	Lakes.ShoreVegetationInner = Lk.ShoreVegetationInner;
+	Lakes.ShoreVegetationOuter = Lk.ShoreVegetationOuter;
 
 	const PG::GasWorldDef& G = In.Gas;
 	Gas.CoreRadiusFraction = G.CoreRadiusFraction;

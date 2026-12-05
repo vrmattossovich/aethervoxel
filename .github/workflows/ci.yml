@@ -105,6 +105,31 @@ jobs:
       - name: Test (whole-planet watertightness, seams, edits, persistence)
         run: ctest --test-dir build-voxel -C Release --output-on-failure
 
+  render:
+    name: AVRender pure tests (${{ matrix.os }}, ${{ matrix.cxx }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest, cxx: g++ }
+          - { os: ubuntu-latest, cxx: clang++ }
+          - { os: windows-latest, cxx: msvc }
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure
+        shell: bash
+        run: |
+          if [ "${{ matrix.cxx }}" = "msvc" ]; then
+            cmake -S Plugins/AVRender/Tests -B build-render
+          else
+            cmake -S Plugins/AVRender/Tests -B build-render -DCMAKE_CXX_COMPILER=${{ matrix.cxx }} -DCMAKE_BUILD_TYPE=Release
+          fi
+      - name: Build
+        run: cmake --build build-render --config Release
+      - name: Test (ocean and lake surfaces)
+        run: ctest --test-dir build-render -C Release --output-on-failure
+
   dependency-rule:
     name: Plugin dependency rule
     runs-on: ubuntu-latest

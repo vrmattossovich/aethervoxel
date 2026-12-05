@@ -1,0 +1,159 @@
+# Copyright AetherVoxel. All rights reserved.
+"""
+av_bind_vegetation.py - fills /Game/AVRender/Vegetation/DA_AVVegetationLibrary with plant and rock
+meshes found in the project, matched to archetype vegetation names by keyword.
+
+Run inside the Unreal Editor after importing vegetation (e.g. Quixel Megascans plants from Fab):
+    py "D:/AetherVoxel/Tools/Editor/av_bind_vegetation.py" [--root /Game/Fab] [--dry-run]
+
+Matching (Tools/Editor/av_vegetation_keywords.json):
+  * every archetype vegetation type ("Broadleaf Tree", "Reeds", ...) lists keywords; a StaticMesh
+    whose asset name contains one (case-insensitive) becomes one of the type's variants, up to
+    MAX_VARIANTS, earlier keywords first;
+  * every kind (Tree, Shrub, Grass, ...) gets a fallback binding from its own keywords, used by
+    types with no match of their own (AVRender picks name, then kind, then a placeholder shape).
+Existing bindings you edited by hand are kept: a binding is only replaced when its Meshes list is
+empty or was written by this script (tag "auto" in the asset's metadata).
+
+Megascans plants are authored at real size and are Nanite-ready; keep ScaleMultiplier at 1.
+"""
+
+import json
+import os
+import sys
+
+import unreal
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+LIB_DIR = "/Game/AVRender/Vegetation"
+LIB_NAME = "DA_AVVegetationLibrary"
+MAX_VARIANTS = 4
+AUTO_TAG = "AVAutoBound"
+
+EAL = unreal.EditorAssetLibrary
+
+COLLIDES = {"Tree", "Rock", "Cactus", "Crystal"}
+NO_SHADOW = {"Grass", "Flower"}  # grass and flowers: contact shadows only, saves VSM pages
+
+
+def log(msg):
+    unreal.log("[AetherVoxel] " + msg)
+
+
+def warn(msg):
+    unreal.log_warning("[AetherVoxel] " + msg)
+
+
+def arg(name, default=None):
+    a = sys.argv[1:]
+    return a[a.index(name) + 1] if name in a and a.index(name) + 1 < len(a) else default
+
+
+def static_meshes(root):
+    reg = unreal.AssetRegistryHelpers.get_asset_registry()
+    flt = unreal.ARFilter(class_paths=[unreal.TopLevelAssetPath("/Script/Engine", "StaticMesh")],
+                          package_paths=[root], recursive_paths=True)
+    out = []
+    for a in reg.get_assets(flt):
+        name = str(a.asset_name)
+        pkg = str(a.package_name)
+        if pkg.startswith("/Game/AVRender"):
+            continue
+        out.append((name.lower(), pkg + "." + name))
+    out.sort()
+    return out
+
+
+def matches(meshes, keywords):
+    found = []
+    for kw in keywords:
+        k = kw.lower()
+        for low, path in meshes:
+            if k in low and path not in found:
+                found.append(path)
+                if len(found) >= MAX_VARIANTS:
+                    return found
+    return found
+
+
+def load_or_create_library():
+    full = LIB_DIR + "/" + LIB_NAME
+    if EAL.does_asset_exist(full):
+        return EAL.load_asset(full)
+    if not EAL.does_directory_exist(LIB_DIR):
+        EAL.make_directory(LIB_DIR)
+    factory = unreal.DataAssetFactory()
+    factory.set_editor_property("data_asset_class", unreal.AVVegetationLibrary)
+    return unreal.AssetToolsHelpers.get_asset_tools().create_asset(LIB_NAME, LIB_DIR, unreal.AVVegetationLibrary, factory)
+
+
+def kind_enum(kind):
+    return getattr(unreal.AVVegetationKind, kind.upper())
+
+
+def make_binding(type_name, kind, paths):
+    b = unreal.AVVegetationBinding()
+    b.set_editor_property("type_name", type_name if type_name else "None")
+    b.set_editor_property("kind", kind_enum(kind))
+    b.set_editor_property("meshes", [unreal.load_asset(p) for p in paths])
+    b.set_editor_property("scale_multiplier", 1.0)
+    b.set_editor_property("cast_shadow", kind not in NO_SHADOW)
+    b.set_editor_property("collision", kind in COLLIDES)
+    b.set_editor_property("sink_depth", 0.25 if kind in ("Tree", "Rock") else 0.05)
+    return b
+
+
+def main():
+    root = arg("--root", "/Game")
+    dry = "--dry-run" in sys.argv[1:]
+    with open(os.path.join(HERE, "av_vegetation_keywords.json"), "r") as f:
+        spec = json.load(f)
+    meshes = static_meshes(root)
+    log("scanning %d static meshes under %s" % (len(meshes), root))
+
+    lib = None if dry else load_or_create_library()
+    auto_names = set()
+    if lib:
+        auto_names = set((EAL.get_metadata_tag(lib, AUTO_TAG) or "").split("|"))
+    existing = list(lib.get_editor_property("bindings")) if lib else []
+    keep = []
+    for b in existing:
+        tn = str(b.get_editor_property("type_name"))
+        key = tn if tn != "None" else "kind:" + str(b.get_editor_property("kind"))
+        if b.get_editor_property("meshes") and key not in auto_names:
+            keep.append(b)  # edited by hand: leave it
+    kept_keys = set(str(b.get_editor_property("type_name")) for b in keep)
+
+    new = []
+    written = []
+    unmatched = []
+    for t in spec["types"]:
+        if t["name"] in kept_keys:
+            continue
+        paths = matches(meshes, t["keywords"])
+        if paths:
+            log("%-20s <- %s" % (t["name"], ", ".join(p.split(".")[-1] for p in paths)))
+            if not dry:
+                new.append(make_binding(t["name"], t["kind"], paths))
+            written.append(t["name"])
+        else:
+            unmatched.append(t["name"])
+    for kind, kws in spec["kinds"].items():
+        paths = matches(meshes, kws)
+        if paths:
+            log("%-20s <- %s" % ("(any " + kind + ")", ", ".join(p.split(".")[-1] for p in paths)))
+            if not dry:
+                new.append(make_binding(None, kind, paths))
+                written.append("kind:" + str(kind_enum(kind)))
+    if unmatched:
+        warn("no mesh for: %s (they use their kind's fallback or a placeholder)" % ", ".join(unmatched))
+    if dry:
+        log("dry run: library not changed")
+        return
+    lib.set_editor_property("bindings", keep + new)
+    EAL.set_metadata_tag(lib, AUTO_TAG, "|".join(written))
+    EAL.save_loaded_asset(lib)
+    log("saved %s: %d bindings (%d kept by hand, %d matched)" % (lib.get_path_name(), len(keep) + len(new), len(keep), len(new)))
+
+
+main()

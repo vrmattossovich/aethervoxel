@@ -116,7 +116,39 @@ namespace AV::PlanetGen
 		double MinScale = 0.8;
 		double MaxScale = 1.2;
 		bool bAlignToNormal = false;
+		/** Coarsest voxel LOD whose chunks still carry this entry; -1 = default for the kind. */
+		int32_t MaxLod = -1;
 	};
+
+	/** Default coarsest LOD per kind: small things only near the eye, trees out to a few km. */
+	inline int32_t DefaultVegetationMaxLod(VegetationKind Kind)
+	{
+		switch (Kind)
+		{
+		case VegetationKind::Grass:
+		case VegetationKind::Flower: return 1;
+		case VegetationKind::Shrub:
+		case VegetationKind::Fungus:
+		case VegetationKind::Coral:
+		case VegetationKind::Kelp: return 2;
+		case VegetationKind::Rock:
+		case VegetationKind::Crystal:
+		case VegetationKind::Cactus: return 4;
+		case VegetationKind::Tree: return 6; // forests stay visible from a few km up
+		}
+		return 2;
+	}
+
+	inline int32_t EffectiveMaxLod(const VegetationEntry& V)
+	{
+		return V.MaxLod >= 0 ? V.MaxLod : DefaultVegetationMaxLod(V.Kind);
+	}
+
+	/** Small scatter (grass, flowers) uses a finer cell grid so dense meadows stay exact. */
+	inline bool IsSmallVegetation(VegetationKind Kind)
+	{
+		return Kind == VegetationKind::Grass || Kind == VegetationKind::Flower;
+	}
 
 	struct BiomeDef
 	{
@@ -216,6 +248,42 @@ namespace AV::PlanetGen
 		}
 	};
 
+	/**
+	 * Lakes: still water in natural hollows on land, at most one per CellSize^3 lattice cell.
+	 *
+	 * A lake is a cap of a sphere (flat water at a constant radius). Its level is the lowest of the
+	 * large-scale ground at its centre and at six shoreline points, so the surrounding land holds
+	 * it; the bed is a paraboloid below that level, and a bank zone blends the bed back into the
+	 * terrain (raising a low levee where the land outside dips below the level). Placement is
+	 * climate-aware: only wet enough, gentle, dry-land sites; cold ones freeze over.
+	 */
+	struct LakeDef
+	{
+		bool bEnabled = false;
+		double CellSize = 6000.0;   // m
+		double Probability = 0.4;   // per cell crossing the surface (before site checks)
+		double RadiusMin = 120.0;   // m, shoreline radius
+		double RadiusMax = 650.0;   // m (RadiusMax * (1 + BankWidth) must stay <= CellSize / 4)
+		double DepthRatio = 0.06;   // centre depth = radius * DepthRatio, capped by MaxDepth
+		double MaxDepth = 35.0;     // m
+		double BankWidth = 0.6;     // bank zone outside the shore, fraction of the radius
+		double BankHeight = 1.5;    // m the bank rises above the water at its outer edge
+		double MinAltitude = 4.0;   // m above sea level (keeps lakes out of the ocean)
+		double MaxAltitude = 3000.0;
+		double MaxSlope = 0.12;     // large-scale slope at the centre (rise/run)
+		double MinMoisture = 0.3;   // climate moisture at the centre
+		double FreezeBelowC = -6.0; // frozen over below this temperature
+		uint8_t BedMaterial = 16;   // Silt
+		uint8_t ShoreMaterial = 4;  // Sand
+		double ShoreBand = 0.12;    // shore material for |t - 1| < band (t = distance / radius)
+		/** Reeds, rushes: grow in the band t in [1 - ShoreVegetationInner, 1 + ShoreVegetationOuter]. */
+		std::vector<VegetationEntry> ShoreVegetation;
+		double ShoreVegetationInner = 0.04;
+		double ShoreVegetationOuter = 0.25;
+
+		double InfluenceRadius() const { return RadiusMax * (1.0 + BankWidth); }
+	};
+
 	/** Surfaceless giant: islands float in the cloud deck above a crushing core. */
 	struct GasWorldDef
 	{
@@ -294,6 +362,7 @@ namespace AV::PlanetGen
 		StrataDef Strata;
 		CaveDef Caves;
 		std::vector<LandmarkLayer> Landmarks;
+		LakeDef Lakes;
 		GasWorldDef Gas;
 		AtmosphereDef Atmosphere;
 		WorldPossibilities World;
@@ -310,8 +379,10 @@ namespace AV::PlanetGen
 			{
 				Errors.push_back("A rocky world needs at least one biome");
 			}
+			int SpireLayers = 0;
 			for (const LandmarkLayer& L : Landmarks)
 			{
+				SpireLayers += L.Kind == LandmarkKind::Spire ? 1 : 0;
 				if (L.InfluenceRadius() * 4.0 > L.CellSize)
 				{
 					Errors.push_back("Landmark layer '" + L.Name + "': influence radius exceeds CellSize / 4");
@@ -320,6 +391,14 @@ namespace AV::PlanetGen
 				{
 					Errors.push_back("Landmark layer '" + L.Name + "': min > max");
 				}
+			}
+			if (Lakes.bEnabled && (Lakes.InfluenceRadius() * 4.0 > Lakes.CellSize || Lakes.RadiusMin > Lakes.RadiusMax || Lakes.RadiusMin <= 0.0))
+			{
+				Errors.push_back("Lakes: radius range invalid or influence exceeds CellSize / 4");
+			}
+			if (SpireLayers > 8)
+			{
+				Errors.push_back("At most 8 spire landmark layers per world");
 			}
 			if (Kind == WorldKind::GasGiant)
 			{

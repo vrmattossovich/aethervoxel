@@ -15,6 +15,8 @@
 #include "Frames/AVFrameAnchorComponent.h"
 #include "Frames/AVFrameSubsystem.h"
 #include "Contracts/AVDensitySource.h"
+#include "Contracts/AVPlanetSurface.h"
+#include "HAL/IConsoleManager.h"
 #include "Services/AVServiceRegistry.h"
 
 #include "Camera/CameraComponent.h"
@@ -678,6 +680,9 @@ void AAVPlayerCharacter::SetAcousticOverride(bool bActive, EAVAcousticSpace Spac
 
 // --- Debug -----------------------------------------------------------------------------------
 
+static TAutoConsoleVariable<bool> CVarSpawnAtRecommended(TEXT("AV.Player.SpawnAtRecommended"), true,
+	TEXT("On the first placement, move the player to the planet's recommended start (dry, mild, among vegetation) instead of straight below the PlayerStart."));
+
 bool AAVPlayerCharacter::TryPlaceOnTerrainSurface()
 {
 	const UAVFrameSubsystem* Frames = UAVFrameSubsystem::Get(this);
@@ -693,11 +698,27 @@ bool AAVPlayerCharacter::TryPlaceOnTerrainSurface()
 	}
 
 	const AV::DVec3 P = Frames->EngineToFrameLocal(GetActorLocation());
-	const double Len = P.Length();
-	const AV::DVec3 Dir = Len > 1.0 ? P / Len : AV::DVec3{0.0, 0.0, 1.0};
+	double Len = P.Length();
+	AV::DVec3 Dir = Len > 1.0 ? P / Len : AV::DVec3{0.0, 0.0, 1.0};
+
+	// First placement: the planet may recommend a better start than "straight down from the
+	// PlayerStart" (which lands on the north-pole glacier of the home planet).
+	bool bRelocated = false;
+	if (!bSpawnRelocated && CVarSpawnAtRecommended.GetValueOnGameThread())
+	{
+		bSpawnRelocated = true;
+		const IAVPlanetSurface* Surface = Cast<IAVPlanetSurface>(Registry->GetRaw(UAVPlanetSurface::StaticClass(), Frames->GetActiveFrameId()));
+		FVector3d Recommended;
+		if (Surface && Surface->FindSpawnDirection(Recommended))
+		{
+			Dir = AV::DVec3{Recommended.X, Recommended.Y, Recommended.Z};
+			bRelocated = true;
+			UE_LOG(LogAVPlayer, Log, TEXT("Spawn moved to the planet's recommended start (dir %.4f, %.4f, %.4f)."), Dir.X, Dir.Y, Dir.Z);
+		}
+	}
 	double MinR = 0.0, MaxR = 0.0;
 	Density->GetRadiusBounds(MinR, MaxR);
-	if (Len > MaxR + 1.0)
+	if (Len > MaxR + 1.0 && !bRelocated)
 	{
 		return true; // spawned above everything: just fall
 	}
@@ -728,7 +749,7 @@ bool AAVPlayerCharacter::TryPlaceOnTerrainSurface()
 
 	const double HalfHeightM = GetCapsuleComponent()->GetScaledCapsuleHalfHeight() * 0.01;
 	const double TargetR = Air + HalfHeightM + 0.5;
-	if (Len < TargetR)
+	if (Len < TargetR || bRelocated)
 	{
 		SetActorLocation(Frames->FrameLocalToEngine(Dir * TargetR), false, nullptr, ETeleportType::TeleportPhysics);
 		UE_LOG(LogAVPlayer, Log, TEXT("Spawn lifted %.1f m onto the terrain surface (r = %.1f m)."), TargetR - Len, Air);

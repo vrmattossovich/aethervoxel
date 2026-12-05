@@ -165,7 +165,9 @@ namespace AV::PlanetGen::Presets
 			Veg("Broadleaf Tree", VK::Tree, 2.5, 0.7, 0.8, 1.4),
 			Veg("Conifer", VK::Tree, 1.2, 0.9, 0.8, 1.5),
 			Veg("Fern", VK::Shrub, 6.0, 1.0, 0.6, 1.3),
-			Veg("Meadow Grass", VK::Grass, 25.0, 0.8, 0.7, 1.2, -1.0e9, 1.0e9, true)};
+			Veg("Forest Grass", VK::Grass, 60.0, 0.8, 0.7, 1.2, -1.0e9, 1.0e9, true),
+			Veg("Wildflowers", VK::Flower, 8.0, 0.6, 0.7, 1.1, -1.0e9, 1.0e9, true),
+			Veg("Mossy Boulder", VK::Rock, 0.15, 1.2, 0.5, 2.0, -1.0e9, 1.0e9, true)};
 
 		BiomeDef Rainforest = Biome("Rainforest", {18, 96, 38}, 26.0, 5.0, 0.8, 0.2, Mat::Moss, Mat::Mud, Mat::Rock);
 		Rainforest.MinAltitude = 0.0;
@@ -176,7 +178,8 @@ namespace AV::PlanetGen::Presets
 			Veg("Canopy Giant", VK::Tree, 2.5, 0.8, 1.0, 1.8),
 			Veg("Palm", VK::Tree, 1.5, 0.7, 0.8, 1.3),
 			Veg("Giant Fern", VK::Shrub, 10.0, 1.1, 0.7, 1.5),
-			Veg("Orchid Vine", VK::Flower, 6.0, 1.2, 0.6, 1.2)};
+			Veg("Orchid Vine", VK::Flower, 6.0, 1.2, 0.6, 1.2),
+			Veg("Jungle Undergrowth", VK::Grass, 80.0, 1.0, 0.8, 1.4, -1.0e9, 1.0e9, true)};
 
 		BiomeDef Desert = Biome("Desert", {222, 186, 112}, 27.0, 9.0, 0.08, 0.17, Mat::Sand, Mat::Sandstone, Mat::Sandstone);
 		Desert.MinAltitude = 0.0;
@@ -192,7 +195,7 @@ namespace AV::PlanetGen::Presets
 		Savanna.MinAltitude = 0.0;
 		Savanna.Vegetation = {
 			Veg("Acacia", VK::Tree, 0.2, 0.5, 0.8, 1.4),
-			Veg("Tall Grass", VK::Grass, 30.0, 0.7, 0.8, 1.3, -1.0e9, 1.0e9, true),
+			Veg("Tall Grass", VK::Grass, 140.0, 0.7, 0.8, 1.3, -1.0e9, 1.0e9, true),
 			Veg("Thorn Bush", VK::Shrub, 1.0, 0.7, 0.6, 1.2)};
 
 		BiomeDef Tundra = Biome("Tundra", {140, 150, 120}, -6.0, 6.0, 0.45, 0.4, Mat::Permafrost, Mat::Gravel, Mat::Rock);
@@ -200,7 +203,7 @@ namespace AV::PlanetGen::Presets
 		Tundra.Vegetation = {
 			Veg("Lichen Boulder", VK::Rock, 0.3, 1.2, 0.5, 2.0, -1.0e9, 1.0e9, true),
 			Veg("Dwarf Birch", VK::Shrub, 2.0, 0.6, 0.5, 1.0),
-			Veg("Tussock Grass", VK::Grass, 6.0, 0.7, 0.6, 1.1, -1.0e9, 1.0e9, true)};
+			Veg("Tussock Grass", VK::Grass, 30.0, 0.7, 0.6, 1.1, -1.0e9, 1.0e9, true)};
 
 		BiomeDef Glacier = Biome("Glacier", {236, 242, 250}, -24.0, 9.0, 0.5, 0.6, Mat::Snow, Mat::Ice, Mat::Ice);
 		Glacier.MinAltitude = -8.0;
@@ -211,7 +214,47 @@ namespace AV::PlanetGen::Presets
 		Alpine.CliffSlope = 0.8;
 		Alpine.Vegetation = {Veg("Alpine Cushion", VK::Shrub, 1.0, 0.7, 0.4, 0.9)};
 
-		A.Biomes = {Ocean, Beach, Forest, Rainforest, Desert, Savanna, Tundra, Glacier, Alpine};
+		BiomeDef Boreal = Biome("Boreal Forest", {38, 84, 60}, 1.0, 6.0, 0.6, 0.25, Mat::ForestFloor, Mat::Dirt, Mat::Granite);
+		Boreal.MinAltitude = 0.0;
+		Boreal.MaxAltitude = 1800.0;
+		Boreal.Relief = Layer(NoiseKind::Fbm, 80.0, 3, 0.5, 204);
+		Boreal.ReliefHeight = 1.2;
+		Boreal.Vegetation = {
+			Veg("Spruce", VK::Tree, 3.0, 0.9, 0.8, 1.5),
+			Veg("Birch", VK::Tree, 0.6, 0.7, 0.8, 1.2),
+			Veg("Blueberry Shrub", VK::Shrub, 5.0, 0.8, 0.6, 1.1),
+			Veg("Moss Carpet", VK::Grass, 40.0, 0.9, 0.7, 1.2, -1.0e9, 1.0e9, true),
+			Veg("Lichen Boulder", VK::Rock, 0.2, 1.2, 0.5, 2.0, -1.0e9, 1.0e9, true)};
+
+		BiomeDef Grassland = Biome("Temperate Grassland", {132, 168, 74}, 13.0, 7.0, 0.4, 0.1, Mat::Grass, Mat::Dirt, Mat::Rock);
+		Grassland.MinAltitude = 0.0;
+		Grassland.MaxAltitude = 1800.0;
+		Grassland.Relief = Layer(NoiseKind::Fbm, 140.0, 3, 0.5, 205);
+		Grassland.ReliefHeight = 2.0;
+		Grassland.Vegetation = {
+			Veg("Meadow Grass", VK::Grass, 160.0, 0.8, 0.7, 1.3, -1.0e9, 1.0e9, true),
+			Veg("Wildflowers", VK::Flower, 20.0, 0.6, 0.7, 1.1, -1.0e9, 1.0e9, true),
+			Veg("Lone Oak", VK::Tree, 0.04, 0.4, 0.9, 1.5),
+			Veg("Hedge Shrub", VK::Shrub, 0.5, 0.6, 0.7, 1.2)};
+
+		BiomeDef Wetland = Biome("Wetland", {64, 110, 84}, 18.0, 6.0, 0.7, 0.1, Mat::Mud, Mat::Clay, Mat::Rock);
+		Wetland.MinAltitude = 0.0;
+		Wetland.MaxAltitude = 300.0;
+		Wetland.Vegetation = {
+			Veg("Reeds", VK::Grass, 90.0, 0.4, 0.8, 1.3, -1.0e9, 1.0e9, true),
+			Veg("Swamp Cypress", VK::Tree, 0.8, 0.4, 0.8, 1.4),
+			Veg("Marsh Shrub", VK::Shrub, 4.0, 0.5, 0.6, 1.1)};
+
+		BiomeDef Scrub = Biome("Mediterranean Scrub", {150, 140, 80}, 20.0, 5.0, 0.26, 0.09, Mat::Dirt, Mat::Clay, Mat::Limestone);
+		Scrub.MinAltitude = 0.0;
+		Scrub.MaxAltitude = 1500.0;
+		Scrub.Vegetation = {
+			Veg("Olive Tree", VK::Tree, 0.3, 0.6, 0.7, 1.2),
+			Veg("Maquis Shrub", VK::Shrub, 4.0, 0.8, 0.6, 1.2),
+			Veg("Dry Grass", VK::Grass, 50.0, 0.8, 0.6, 1.1, -1.0e9, 1.0e9, true),
+			Veg("Limestone Boulder", VK::Rock, 0.2, 1.4, 0.5, 2.2, -1.0e9, 1.0e9, true)};
+
+		A.Biomes = {Ocean, Beach, Forest, Rainforest, Desert, Savanna, Tundra, Glacier, Alpine, Boreal, Grassland, Wetland, Scrub};
 		A.BiomeBlendWidth = 0.35;
 		A.BiomeAltitudeSoftness = 60.0;
 
@@ -233,6 +276,17 @@ namespace AV::PlanetGen::Presets
 			Landmark("Ancient impact basins", LandmarkKind::Crater, 80000.0, 0.15, 3000.0, 9000.0, 0.0, 0.0, 0.08, 0.3),
 			Landmark("Mesas", LandmarkKind::Mesa, 24000.0, 0.3, 600.0, 2000.0, 80.0, 220.0),
 			Landmark("Sea stacks and spires", LandmarkKind::Spire, 6000.0, 0.25, 25.0, 60.0, 80.0, 260.0)};
+
+		A.Lakes.bEnabled = true;
+		A.Lakes.CellSize = 6000.0;
+		A.Lakes.Probability = 0.55;
+		A.Lakes.RadiusMin = 120.0;
+		A.Lakes.RadiusMax = 650.0;
+		A.Lakes.MinMoisture = 0.3;
+		A.Lakes.ShoreVegetation = {
+			Veg("Reeds", VK::Grass, 140.0, 0.35, 0.8, 1.3, -1.0e9, 1.0e9, true),
+			Veg("Cattails", VK::Flower, 25.0, 0.35, 0.8, 1.2, -1.0e9, 1.0e9, true),
+			Veg("Willow", VK::Tree, 0.8, 0.3, 0.8, 1.3)};
 
 		A.Atmosphere = AtmosphereDef{};
 		A.Atmosphere.CloudCoverage = 0.55;
@@ -425,6 +479,21 @@ namespace AV::PlanetGen::Presets
 			Veg("Bunch Grass", VK::Grass, 4.0, 0.7, 0.6, 1.0, -1.0e9, 1.0e9, true)};
 
 		A.Biomes = {Erg, Hamada, Salt, Badlands, Oasis, Steppe};
+
+		// Rare oasis pools: only where the climate is wet enough (the oasis niche). No sea to breach.
+		A.Lakes.bEnabled = true;
+		A.Lakes.CellSize = 5000.0;
+		A.Lakes.Probability = 0.6;
+		A.Lakes.RadiusMin = 60.0;
+		A.Lakes.RadiusMax = 300.0;
+		A.Lakes.MaxDepth = 12.0;
+		A.Lakes.MinAltitude = -1.0e4;
+		A.Lakes.MinMoisture = 0.36;
+		A.Lakes.BedMaterial = Mat::Mud;
+		A.Lakes.ShoreMaterial = Mat::Sand;
+		A.Lakes.ShoreVegetation = {
+			Veg("Reeds", VegetationKind::Grass, 120.0, 0.35, 0.8, 1.3, -1.0e9, 1.0e9, true),
+			Veg("Date Palm", VegetationKind::Tree, 2.0, 0.3, 0.8, 1.3)};
 		A.BiomeBlendWidth = 0.3;
 		A.BiomeAltitudeSoftness = 80.0;
 

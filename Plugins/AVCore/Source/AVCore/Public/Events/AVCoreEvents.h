@@ -52,3 +52,37 @@ struct AVCORE_API FAVCockpitStateEvent
 	UPROPERTY(BlueprintReadOnly, Category = "AetherVoxel|Cockpit") FName VehicleId;
 	UPROPERTY(BlueprintReadOnly, Category = "AetherVoxel|Cockpit") FAVCockpitState State;
 };
+
+/** One voxel terrain chunk as other plugins need to see it (vegetation, decals, AI). */
+struct AVCORE_API FAVTerrainChunkInfo
+{
+	/** Stable key, unique per body (AVVoxel's packed chunk key). */
+	uint64 Key = 0;
+	int32 Lod = 0;
+	/** Unit directions of the chunk's four corners, counter-clockwise seen from outside. */
+	FVector3d Corners[4] = {FVector3d::UnitZ(), FVector3d::UnitZ(), FVector3d::UnitZ(), FVector3d::UnitZ()};
+	/**
+	 * Radial span, metres from the body centre: [MinRadius, MaxRadius). Chunks stack radially, so
+	 * two chunks can share one column of corners; anything placed on the ground belongs to the
+	 * chunk whose span contains its radius.
+	 */
+	double MinRadius = 0.0;
+	double MaxRadius = 0.0;
+};
+
+/**
+ * Published by AVVoxel on the game thread in the frame a new leaf set becomes visible: the chunks
+ * that appeared and the keys that disappeared (a refined chunk appears as its children plus its
+ * own removal, in the same event). Only chunks that cross the surface are listed.
+ */
+USTRUCT()
+struct AVCORE_API FAVTerrainChunksChangedEvent
+{
+	GENERATED_BODY()
+
+	FName BodyId;
+	TArray<FAVTerrainChunkInfo> Added;
+	TArray<uint64> Removed;
+	/** True when the body changed or the terrain restreamed: drop everything for older bodies. */
+	bool bReset = false;
+};

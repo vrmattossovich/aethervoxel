@@ -62,6 +62,7 @@ void UAVPlanetGenSubsystem::Deinitialize()
 		for (const TPair<FName, TObjectPtr<UAVPlanetDensitySource>>& Pair : Planets)
 		{
 			Registry->Unregister<IAVDensitySource>(Pair.Value, Pair.Key);
+			Registry->Unregister<IAVPlanetSurface>(Pair.Value, Pair.Key);
 		}
 	}
 	Planets.Reset();
@@ -90,7 +91,8 @@ void UAVPlanetGenSubsystem::OnWorldBeginPlay(UWorld& InWorld)
 
 		AV::PlanetGen::PlanetDesc Desc;
 		// Synchronous load at BeginPlay is fine for a handful of small data assets.
-		if (UAVPlanetArchetype* Asset = Binding.Archetype.LoadSynchronous())
+		UAVPlanetArchetype* Asset = Binding.Archetype.LoadSynchronous();
+		if (Asset)
 		{
 			LoadedArchetypes.Add(Asset);
 			Asset->ToPure(Desc.Archetype);
@@ -114,9 +116,10 @@ void UAVPlanetGenSubsystem::OnWorldBeginPlay(UWorld& InWorld)
 
 		TSharedRef<const AV::PlanetGen::PlanetGenerator> Generator = MakeShared<const AV::PlanetGen::PlanetGenerator>(Desc);
 		UAVPlanetDensitySource* Source = NewObject<UAVPlanetDensitySource>(this);
-		Source->Initialize(Binding.BodyId, Generator);
+		Source->Initialize(Binding.BodyId, Generator, Asset);
 		Planets.Add(Binding.BodyId, Source);
 		Registry->Register<IAVDensitySource>(Source, Binding.BodyId, AV::DefaultServicePriority);
+		Registry->Register<IAVPlanetSurface>(Source, Binding.BodyId, AV::DefaultServicePriority);
 
 		double Min = 0.0, Max = 0.0;
 		Generator->GetRadiusBounds(Min, Max);

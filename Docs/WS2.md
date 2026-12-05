@@ -73,3 +73,22 @@ home planet is still over the 2 ms budget inside cave regions (tunnels are per s
 - Shared terrain material table (ids + names) so AVRender reads the same ids without AVPlanetGen.
 - A planet-description contract (atmosphere, possibilities, surface query) for AVRender, AVPlayer,
   AVFlight, AVAudio; and frames taking their `BodyEnvironmentModel` from the archetype.
+
+## Update 2026-12-05: lakes, more biomes, LOD-stable scatter
+
+See [WS3.md](WS3.md) for the environment pass that consumes this. Summary of the WS2 side:
+
+* `SampleContext` caches reset in O(1) (epochs) and are leased per thread, so seam and column
+  samples no longer build a ~1.7 MB context per call (90 µs → 10 µs per seam sample).
+* Node caches are salted per LOD (`LodSalt`), which fixes collisions between LODs that shared one cache.
+* `LakeDef` per archetype: lakes are caps of a sphere, levelled below their lowest shore sample,
+  with a carved bed, shore material and shore vegetation. They freeze below `FreezeBelowC`.
+* New TemperateHome biomes: Boreal Forest, Temperate Grassland, Wetland, Mediterranean Scrub.
+  DuneWorld gets oases.
+* Scatter is decided on a fixed LOD-3 surface in two passes (4 m and 12 m cells), and each
+  instance belongs to exactly one chunk quad. Tests cover tiling without duplicates and stability
+  across LODs.
+* `FindSpawnDirection` picks a hospitable start site: dry, gentle, mild, near life and water.
+* Golden hashes were re-pinned: TemperateHome 0x0d4cf8822ebc53a5, AirlessMoon 0xf219e610870e51c5,
+  DuneWorld 0x9fc51f2bd4ed1d0d. CloudGiant is unchanged. Saved deltas from before this change
+  will not line up.

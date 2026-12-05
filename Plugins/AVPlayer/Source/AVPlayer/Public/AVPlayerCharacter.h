@@ -268,6 +268,8 @@ private:
 	bool bAwaitingGround = true;
 	bool bPlacedOnSurface = false;
 	float AwaitGroundElapsed = 0.0f;
+	/** The one-time move to the planet's recommended start has been considered. */
+	bool bSpawnRelocated = false;
 
 	// Plumbing
 	bool bServicesRegistered = false;
