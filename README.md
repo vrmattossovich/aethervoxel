@@ -19,6 +19,7 @@ Specification: [Foundation Architecture (Phases 1–3)](https://claude.ai/artifa
 | `Tools/check_plugin_deps.py` | Fails CI if a feature plugin depends on another |
 | `Docs/M0.md` | M0 gate and editor bring-up steps |
 | `Docs/THREADS.md` | Parallel workstream split and what each one starts from |
+| `Docs/WS1.md` | Voxel engine: lattice, seams, streaming, edits, budgets |
 
 ## Rules every workstream follows
 
