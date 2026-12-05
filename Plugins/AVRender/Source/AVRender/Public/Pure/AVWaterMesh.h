@@ -85,7 +85,6 @@ namespace AV::Render
 		};
 
 		Emit(C);
-		constexpr double TwoPi = 6.283185307179586;
 		for (int32_t R = 1; R <= Rings; ++R)
 		{
 			double Angle = RingArc(P, R) / P.Radius;
