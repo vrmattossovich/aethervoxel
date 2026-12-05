@@ -235,6 +235,14 @@ void UAVPlanetArchetype::ToPure(PG::PlanetArchetype& O) const
 	A.Composition = ToStd(Atmosphere.Composition);
 	A.CloudCoverage = Atmosphere.CloudCoverage;
 	A.SkyTint = ToRgb(Atmosphere.SkyTint);
+	A.CloudBase = Atmosphere.CloudBase;
+	A.CloudThickness = Atmosphere.CloudThickness;
+	A.Precipitation = Atmosphere.Precipitation;
+	A.Storminess = Atmosphere.Storminess;
+	A.DustStorms = Atmosphere.DustStorms;
+	A.WindSpeed = Atmosphere.WindSpeed;
+	A.CloudTint = ToRgb(Atmosphere.CloudTint);
+	A.DustColor = ToRgb(Atmosphere.DustColor);
 
 	PG::WorldPossibilities& W = O.World;
 	for (const FAVResourceDef& R : World.Resources)
@@ -413,6 +421,14 @@ void UAVPlanetArchetype::FromPure(const PG::PlanetArchetype& In)
 	Atmosphere.Composition = ToFString(A.Composition);
 	Atmosphere.CloudCoverage = A.CloudCoverage;
 	Atmosphere.SkyTint = ToColor(A.SkyTint);
+	Atmosphere.CloudBase = A.CloudBase;
+	Atmosphere.CloudThickness = A.CloudThickness;
+	Atmosphere.Precipitation = A.Precipitation;
+	Atmosphere.Storminess = A.Storminess;
+	Atmosphere.DustStorms = A.DustStorms;
+	Atmosphere.WindSpeed = A.WindSpeed;
+	Atmosphere.CloudTint = ToColor(A.CloudTint);
+	Atmosphere.DustColor = ToColor(A.DustColor);
 
 	World.Resources.Reset();
 	for (const PG::ResourceDef& R : In.World.Resources)

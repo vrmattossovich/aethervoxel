@@ -290,6 +290,11 @@ namespace AV::PlanetGen::Presets
 
 		A.Atmosphere = AtmosphereDef{};
 		A.Atmosphere.CloudCoverage = 0.55;
+		A.Atmosphere.CloudBase = 1400.0;      // cumulus over temperate land
+		A.Atmosphere.CloudThickness = 8500.0;
+		A.Atmosphere.Precipitation = 1.0;
+		A.Atmosphere.Storminess = 0.45;       // summer thunderstorms over the rainforest belt
+		A.Atmosphere.WindSpeed = 14.0;
 
 		WorldPossibilities& W = A.World;
 		W.Resources = {
@@ -521,6 +526,14 @@ namespace AV::PlanetGen::Presets
 		A.Atmosphere.Composition = "N2/O2/Ar, fine dust";
 		A.Atmosphere.CloudCoverage = 0.1;
 		A.Atmosphere.SkyTint = {220, 170, 120};
+		A.Atmosphere.CloudBase = 4500.0;      // high, thin, dusty cloud deck
+		A.Atmosphere.CloudThickness = 3000.0;
+		A.Atmosphere.CloudTint = {240, 214, 186};
+		A.Atmosphere.Precipitation = 0.05;    // a shower over an oasis, rarely
+		A.Atmosphere.Storminess = 0.05;
+		A.Atmosphere.DustStorms = 0.7;        // the haboob world
+		A.Atmosphere.DustColor = {206, 140, 82};
+		A.Atmosphere.WindSpeed = 22.0;
 
 		WorldPossibilities& W = A.World;
 		W.Resources = {
@@ -592,6 +605,12 @@ namespace AV::PlanetGen::Presets
 		A.Atmosphere.Composition = "H2/He, NH3 clouds";
 		A.Atmosphere.CloudCoverage = 1.0;
 		A.Atmosphere.SkyTint = {210, 180, 140};
+		A.Atmosphere.CloudBase = 0.0;         // decks from the island tops upward
+		A.Atmosphere.CloudThickness = 20000.0;
+		A.Atmosphere.CloudTint = {236, 214, 176}; // ammonia ice, tan
+		A.Atmosphere.Precipitation = 0.4;     // ammonia snow
+		A.Atmosphere.Storminess = 0.8;        // giant convective storms, constant lightning
+		A.Atmosphere.WindSpeed = 120.0;       // zonal jets
 
 		WorldPossibilities& W = A.World;
 		W.Resources = {

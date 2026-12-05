@@ -319,6 +319,16 @@ namespace AV::PlanetGen
 		std::string Composition = "N2/O2";
 		double CloudCoverage = 0.5;
 		Rgb8 SkyTint{120, 170, 235};
+
+		// Weather personality (read by AVRender through IAVPlanetSurface::GetAtmosphere).
+		double CloudBase = 1500.0;      // m above sea level
+		double CloudThickness = 8000.0; // m
+		Rgb8 CloudTint{255, 255, 255};
+		double Precipitation = 1.0;     // 0 = never rains or snows
+		double Storminess = 0.35;       // 0..1 convective storms where moist
+		double DustStorms = 0.0;        // 0..1 dust storms where dry
+		Rgb8 DustColor{190, 140, 90};
+		double WindSpeed = 12.0;        // m/s at cloud level
 	};
 
 	struct ResourceDef

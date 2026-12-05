@@ -181,6 +181,14 @@ bool UAVPlanetDensitySource::GetAtmosphere(FAVAtmosphereInfo& Out) const
 	// the Earth-like default (120, 170, 235) so white means unmodified Rayleigh scattering.
 	auto Ratio = [](uint8 V, double Ref) { return float(FMath::Clamp(double(V) / Ref, 0.05, 2.0)); };
 	Out.SkyTint = FLinearColor(Ratio(A.SkyTint.R, 120.0), Ratio(A.SkyTint.G, 170.0), Ratio(A.SkyTint.B, 235.0));
+	Out.CloudBase = A.CloudBase;
+	Out.CloudThickness = A.CloudThickness;
+	Out.CloudTint = FLinearColor::FromSRGBColor(FColor(A.CloudTint.R, A.CloudTint.G, A.CloudTint.B));
+	Out.Precipitation = A.Precipitation;
+	Out.Storminess = A.Storminess;
+	Out.DustStorms = A.DustStorms;
+	Out.DustColor = FLinearColor::FromSRGBColor(FColor(A.DustColor.R, A.DustColor.G, A.DustColor.B));
+	Out.WindSpeed = A.WindSpeed;
 	return true;
 }
 

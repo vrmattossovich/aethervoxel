@@ -53,6 +53,25 @@ struct AVCORE_API FAVCockpitStateEvent
 	UPROPERTY(BlueprintReadOnly, Category = "AetherVoxel|Cockpit") FAVCockpitState State;
 };
 
+/**
+ * A lightning strike near the camera (AVRender's weather). AVAudio schedules thunder from it:
+ * the sound arrives Distance / 343 m/s later. Positions are engine space at publish time.
+ */
+USTRUCT(BlueprintType)
+struct AVCORE_API FAVLightningEvent
+{
+	GENERATED_BODY()
+
+	UPROPERTY(BlueprintReadOnly, Category = "AetherVoxel|Weather") FName BodyId;
+	UPROPERTY(BlueprintReadOnly, Category = "AetherVoxel|Weather") FVector EnginePosition = FVector::ZeroVector;
+	/** Straight-line distance from the camera, metres. */
+	UPROPERTY(BlueprintReadOnly, Category = "AetherVoxel|Weather") float DistanceM = 0.0f;
+	/** 0..1; cloud-to-ground strikes near 1, in-cloud flashes lower. */
+	UPROPERTY(BlueprintReadOnly, Category = "AetherVoxel|Weather") float Energy = 1.0f;
+	UPROPERTY(BlueprintReadOnly, Category = "AetherVoxel|Weather") bool bCloudToGround = false;
+	UPROPERTY(BlueprintReadOnly, Category = "AetherVoxel|Weather") double UniversalTime = 0.0;
+};
+
 /** One voxel terrain chunk as other plugins need to see it (vegetation, decals, AI). */
 struct AVCORE_API FAVTerrainChunkInfo
 {
