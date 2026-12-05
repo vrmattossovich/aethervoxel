@@ -55,7 +55,7 @@ static TAutoConsoleVariable<float> CVarHysteresis(TEXT("AV.Voxel.Hysteresis"), 0
 static TAutoConsoleVariable<int32> CVarMaxNewChunks(TEXT("AV.Voxel.MaxNewChunks"), 48, TEXT("New chunks one selection may ask for (bounds the time to each commit; 2:1 balance adds more). 48 shows ground ~5 s after spawn on a 16-core PC; 384 took ~25 s."));
 static TAutoConsoleVariable<int32> CVarMaxJobs(TEXT("AV.Voxel.MaxJobs"), 0, TEXT("Mesh jobs in flight; 0 = 2 x worker threads."));
 static TAutoConsoleVariable<float> CVarSelectInterval(TEXT("AV.Voxel.SelectInterval"), 0.1f, TEXT("Seconds between LOD selections."));
-static TAutoConsoleVariable<float> CVarGameThreadBudget(TEXT("AV.Voxel.GameThreadBudgetMs"), 1.5f, TEXT("Game-thread streaming budget per frame (ms)."));
+static TAutoConsoleVariable<float> CVarGameThreadBudget(TEXT("AV.Voxel.GameThreadBudgetMs"), 1.0f, TEXT("Time-sliced upload budget per frame (ms); selection, swap and bookkeeping add ~0.3-0.5 ms on top, so 1.0 keeps the total near the 1.5 ms target."));
 static TAutoConsoleVariable<int32> CVarCollisionMaxLod(TEXT("AV.Voxel.CollisionMaxLod"), 1, TEXT("Chunks at this LOD or finer get collision (async cooked)."));
 static TAutoConsoleVariable<int32> CVarMeshCacheMB(TEXT("AV.Voxel.MeshCacheMB"), 1024, TEXT("CPU mesh cache cap (MB)."));
 static TAutoConsoleVariable<int32> CVarSampleCacheMB(TEXT("AV.Voxel.SampleCacheMB"), 256, TEXT("Compressed sample grid cache cap (MB)."));
@@ -983,9 +983,14 @@ void UAVVoxelWorldSubsystem::Commit(double Deadline)
 	{
 		if (It.Value.Component)
 		{
+			// Only a visibility flag here: anything that dirties render state (ray tracing
+			// visibility) would rebuild the procedural mesh proxy, which copies every vertex on the
+			// game thread a second time. Collision only where a collision mesh was cooked.
 			It.Value.Component->SetVisibility(true);
-			It.Value.Component->SetVisibleInRayTracing(CVarRayTracing.GetValueOnGameThread());
-			It.Value.Component->SetCollisionEnabled(ECollisionEnabled::QueryAndPhysics);
+			if (AV::Voxel::ChunkKey::Unpack(It.Key).Lod <= CVarCollisionMaxLod.GetValueOnGameThread())
+			{
+				It.Value.Component->SetCollisionEnabled(ECollisionEnabled::QueryAndPhysics);
+			}
 			if (Context.IsValid())
 			{
 				Changed.Added.Add(AVVoxelPrivate::MakeChunkInfo(Context->Lattice, It.Key));
@@ -1036,9 +1041,7 @@ UProceduralMeshComponent* UAVVoxelWorldSubsystem::AcquireComponent()
 		C->SetVisibleInRayTracing(false);
 		C->RegisterComponent();
 	}
-	C->SetVisibility(false);
-	// Staged chunks stay out of the ray tracing scene until the whole leaf set swaps in.
-	C->SetVisibleInRayTracing(false);
+	C->SetVisibility(false); // hidden primitives are not in the ray tracing scene either
 	return C;
 }
 
@@ -1061,6 +1064,9 @@ void UAVVoxelWorldSubsystem::UploadChunk(UProceduralMeshComponent* Component, co
 	const bool bCollision = Mesh.Lod <= CVarCollisionMaxLod.GetValueOnGameThread();
 	static const TArray<FVector2D> NoUVs;
 	static const TArray<FProcMeshTangent> NoTangents;
+	// Set in the same frame as the section, so one proxy build covers both (staged chunks are
+	// hidden, and hidden primitives are not in the ray tracing scene).
+	Component->SetVisibleInRayTracing(CVarRayTracing.GetValueOnGameThread());
 	// The terrain material builds its own tangent frame (triplanar), so no tangents are sent.
 	Component->CreateMeshSection(0, Mesh.Vertices, Mesh.Triangles, Mesh.Normals, Mesh.UV0, Mesh.UV1, NoUVs, NoUVs, Mesh.Colors, NoTangents, bCollision);
 	Component->SetMaterial(0, GetTerrainMaterial());

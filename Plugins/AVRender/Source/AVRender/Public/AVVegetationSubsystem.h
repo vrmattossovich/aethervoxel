@@ -134,7 +134,7 @@ private:
 	void RebuildDirtyClusters(int32 InstanceBudget);
 	void RebuildCluster(uint64 ClusterKey, FCluster& Cluster);
 	static uint64 ClusterKeyFor(const FAVTerrainChunkInfo& Chunk);
-	UHierarchicalInstancedStaticMeshComponent* AcquireComponent(const FTypeVisual& Visual, UStaticMesh* Mesh, bool bCollide);
+	UHierarchicalInstancedStaticMeshComponent* AcquireComponent(const FTypeVisual& Visual, UStaticMesh* Mesh, bool bCollide, bool bShadowLod);
 	void ReleaseComponent(UHierarchicalInstancedStaticMeshComponent* C);
 	void CancelJobs();
 	void CollectOverlay(TArray<FString>& Lines) const;

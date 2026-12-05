@@ -65,6 +65,13 @@ never includes AVPlanetGen or AVVoxel. It reads the surface contract and the chu
 * **Clusters**: up to 4×4 neighbouring chunks of one LOD share one pooled HISM per mesh variant,
   and a cluster is rebuilt when one of its chunks changes. The first build had one component per
   chunk, which made 3,200 draws at the spawn; clusters cut component count by about 10×.
+* **Distance thinning**: past each kind's full-density LOD (trees 3, rocks 2, shrubs 1, grass 0),
+  every LOD step keeps `AV.Vegetation.Thinning` (0.5) of the instances. The draw is deterministic
+  per instance, and survivors grow by up to 30% so canopy cover holds. The second Kanpeki build
+  showed 1.58M placeholder instances at the spawn (26 ms GPU); thinning removes about 85% of the
+  distant trees. Vegetation on chunks coarser than `AV.Vegetation.ShadowMaxLod` (4) casts no shadow.
+* **Placeholders are Nanite**: `av_setup_environment.py` makes Nanite copies of the engine cone,
+  sphere and cylinder in /Game/AVRender/Vegetation.
 * **Coarse-chunk speed**: the sample caches never evict, so scatter walks 16×16-cell tiles with
   fresh caches. A 1 km chunk went from 4.2 s to 97 ms.
 * **No popping**: a refined chunk keeps its vegetation until its children have theirs, or until
@@ -129,6 +136,10 @@ equivalent. They fall back to their kind's binding until custom meshes exist.
 
 ## Rendering config
 
+`r.AllowStaticLighting=False`: lighting is fully dynamic (Lumen, a moving sun, streamed
+terrain), so there are no lightmaps and no "lighting needs to be rebuilt" warning. The atmosphere
+subsystem also makes the sun and sky light movable.
+
 `Config/DefaultEngine.ini` turns on hardware ray tracing for Lumen. Procedural mesh sections have
 no mesh distance field, so software Lumen would only see the terrain in screen space. Ray tracing
 needs DX12 with SM6 and an editor restart. GPUs without ray tracing fall back to software Lumen.
@@ -155,6 +166,9 @@ needs DX12 with SM6 and an editor restart. GPUs without ray tracing fall back to
 | `AV.Vegetation.CullScale` | 1.0 | scales every cull distance |
 | `AV.Vegetation.CollisionMaxLod` | 1 | coarsest chunk LOD with vegetation collision |
 | `AV.Vegetation.HoldSeconds` | 1.5 | longest no-pop handover |
+| `AV.Vegetation.Thinning` | 0.5 | share kept per LOD step past full density |
+| `AV.Vegetation.ShadowMaxLod` | 4 | coarsest chunk LOD whose vegetation casts shadows |
+| `AV.Voxel.GameThreadBudgetMs` | 1.0 | upload time slice (the total including the swap stays near 1.5 ms) |
 | `AV.Atmosphere.Enable` | 1 | planet-centred SkyAtmosphere, hide flat height fog |
 | `AV.Atmosphere.KeepHeightFog` | 0 | keep ExponentialHeightFog on bodies |
 | `AV.Voxel.RayTracing` | 1 | displayed terrain visible to hardware ray tracing |

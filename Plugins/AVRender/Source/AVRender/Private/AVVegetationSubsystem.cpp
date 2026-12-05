@@ -20,6 +20,7 @@
 #include "HAL/PlatformProcess.h"
 #include "HAL/PlatformTime.h"
 #include "Materials/MaterialInstanceDynamic.h"
+#include "Misc/Paths.h"
 #include "Tasks/Task.h"
 
 DECLARE_CYCLE_STAT(TEXT("Vegetation adopt"), STAT_AV_VegetationAdopt, STATGROUP_AetherVoxel);
@@ -34,6 +35,11 @@ static TAutoConsoleVariable<float> CVarVegDensity(TEXT("AV.Vegetation.CullScale"
 	TEXT("Multiplies every cull distance (lower on weak GPUs)."));
 static TAutoConsoleVariable<int32> CVarVegCollisionLod(TEXT("AV.Vegetation.CollisionMaxLod"), 1,
 	TEXT("Coarsest chunk LOD whose trees and rocks get collision."));
+static TAutoConsoleVariable<float> CVarVegThinning(TEXT("AV.Vegetation.Thinning"), 0.5f,
+	TEXT("Fraction of instances kept per LOD step past each kind's full-density LOD (1 = no thinning). ")
+	TEXT("Distant chunks are coarse, so they keep fewer, slightly larger trees: 1.58M instances at the spawn was GPU-bound."));
+static TAutoConsoleVariable<int32> CVarVegShadowLod(TEXT("AV.Vegetation.ShadowMaxLod"), 4,
+	TEXT("Coarsest chunk LOD whose vegetation casts shadows (distant forests are shaded by the terrain's AO and the sky)."));
 static TAutoConsoleVariable<float> CVarVegHoldSeconds(TEXT("AV.Vegetation.HoldSeconds"), 1.5f,
 	TEXT("Longest time a replaced chunk keeps its vegetation while the new chunks scatter."));
 
@@ -65,6 +71,37 @@ namespace
 		};
 		const int32 I = FMath::Clamp(int32(K), 0, int32(UE_ARRAY_COUNT(Table)) - 1);
 		return Table[I];
+	}
+
+	/** Finest LOD that thins nothing: past it each step keeps AV.Vegetation.Thinning of the rest. */
+	int32 FullDensityLod(EAVVegetationKind K)
+	{
+		switch (K)
+		{
+		case EAVVegetationKind::Tree: return 3;
+		case EAVVegetationKind::Rock:
+		case EAVVegetationKind::Cactus:
+		case EAVVegetationKind::Crystal: return 2;
+		case EAVVegetationKind::Grass:
+		case EAVVegetationKind::Flower: return 0;
+		default: return 1;
+		}
+	}
+
+	/** Nanite copy of an engine shape made by av_setup_environment.py, else the engine shape. */
+	UStaticMesh* LoadPlaceholderShape(const TCHAR* EnginePath)
+	{
+		FString Path(EnginePath), Package, Name;
+		if (!Path.Split(TEXT("."), &Package, &Name, ESearchCase::CaseSensitive, ESearchDir::FromEnd))
+		{
+			Name = FPaths::GetBaseFilename(Path);
+		}
+		const FString Game = FString::Printf(TEXT("/Game/AVRender/Vegetation/SM_AVPlaceholder_%s.SM_AVPlaceholder_%s"), *Name, *Name);
+		if (UStaticMesh* M = LoadObject<UStaticMesh>(nullptr, *Game, nullptr, LOAD_NoWarn | LOAD_Quiet))
+		{
+			return M;
+		}
+		return LoadObject<UStaticMesh>(nullptr, EnginePath);
 	}
 
 	uint32 HashPosition(const FVector3d& P)
@@ -241,7 +278,7 @@ void UAVVegetationSubsystem::OnChunksChanged(const FAVTerrainChunksChangedEvent&
 		Wanted.Add(C.Key, C);
 		if (!Chunks.Contains(C.Key) && !Launched.Contains(C.Key))
 		{
-			PendingLaunch.AddUnique(C.Key);
+			PendingLaunch.Add(C.Key); // duplicates are skipped at launch (Launched/Chunks checks)
 		}
 		if (MaxScatterLod >= 0 && C.Lod <= MaxScatterLod && !Chunks.Contains(C.Key))
 		{
@@ -386,7 +423,7 @@ void UAVVegetationSubsystem::ResolveVisuals()
 		}
 		if (V.Meshes.IsEmpty() && Settings->bUsePlaceholderMeshes)
 		{
-			if (UStaticMesh* Shape = LoadObject<UStaticMesh>(nullptr, Def.Shape))
+			if (UStaticMesh* Shape = LoadPlaceholderShape(Def.Shape))
 			{
 				V.Meshes.Add(Shape);
 				V.PlaceholderSize = Def.Size;
@@ -565,6 +602,8 @@ void UAVVegetationSubsystem::BuildChunk(const FAVVegetationJobResult& R)
 	Chunk.Lod = R.Lod;
 	Chunk.Cluster = ClusterKeyFor(*Info);
 	const bool bCollisionLod = R.Lod <= CVarVegCollisionLod.GetValueOnGameThread();
+	const float Thinning = FMath::Clamp(CVarVegThinning.GetValueOnGameThread(), 0.01f, 1.0f);
+	const TConstArrayView<FAVVegetationType> Types = Surface ? Surface->GetVegetationTypes() : TConstArrayView<FAVVegetationType>();
 
 	for (const FAVScatterInstance& I : R.Instances)
 	{
@@ -577,11 +616,20 @@ void UAVVegetationSubsystem::BuildChunk(const FAVVegetationJobResult& R)
 		{
 			continue;
 		}
-		const int32 Variant = V.Meshes.Num() > 1 ? int32(HashPosition(I.Position) % uint32(V.Meshes.Num())) : 0;
+		const uint32 Hash = HashPosition(I.Position);
+		// Distance thinning: a deterministic per-instance draw, so the same trees survive every time.
+		const int32 Steps = Types.IsValidIndex(I.Type) ? FMath::Max(0, R.Lod - FullDensityLod(Types[I.Type].Kind)) : 0;
+		const float Keep = Steps > 0 ? FMath::Pow(Thinning, float(Steps)) : 1.0f;
+		if (Keep < 1.0f && float(Hash >> 8) * (1.0f / 16777216.0f) >= Keep)
+		{
+			continue;
+		}
+		const int32 Variant = V.Meshes.Num() > 1 ? int32((Hash * 2654435761u) % uint32(V.Meshes.Num())) : 0;
 		const FVector Up(I.Up.X, I.Up.Y, I.Up.Z);
 		const FQuat Tilt = FQuat::FindBetweenNormals(FVector::UpVector, Up);
 		const FQuat Yaw(FVector::UpVector, double(I.Yaw01) * UE_DOUBLE_TWO_PI);
-		const double S = double(I.Scale) * V.ScaleMultiplier;
+		// Survivors grow a little so thinned distant forests keep their canopy cover.
+		const double S = double(I.Scale) * V.ScaleMultiplier * FMath::Min(1.0 + 0.1 * Steps, 1.3);
 		const FVector Scale = FVector(V.PlaceholderSize.X, V.PlaceholderSize.Y, V.PlaceholderSize.Z) * S;
 		// Sink so trunks and rocks never float on slopes; lift placeholders off their centre pivot.
 		const double Lift = (double(V.PivotLift) - double(V.SinkDepth)) * S;
@@ -692,7 +740,9 @@ void UAVVegetationSubsystem::RebuildCluster(uint64 ClusterKey, FCluster& Cluster
 		}
 		else
 		{
-			C = AcquireComponent(Visuals[SlotMeshes[Slot].Value], SlotMeshes[Slot].Key, (P.Key & 1) != 0);
+			const int32 ClusterLod = int32(ClusterKey >> 56);
+			C = AcquireComponent(Visuals[SlotMeshes[Slot].Value], SlotMeshes[Slot].Key, (P.Key & 1) != 0,
+				ClusterLod <= CVarVegShadowLod.GetValueOnGameThread());
 			if (!C)
 			{
 				continue;
@@ -716,7 +766,7 @@ int32 UAVVegetationSubsystem::GetComponentCount() const
 	return N;
 }
 
-UHierarchicalInstancedStaticMeshComponent* UAVVegetationSubsystem::AcquireComponent(const FTypeVisual& V, UStaticMesh* Mesh, bool bCollide)
+UHierarchicalInstancedStaticMeshComponent* UAVVegetationSubsystem::AcquireComponent(const FTypeVisual& V, UStaticMesh* Mesh, bool bCollide, bool bShadowLod)
 {
 	UHierarchicalInstancedStaticMeshComponent* C = nullptr;
 	if (!Pool.IsEmpty())
@@ -745,7 +795,7 @@ UHierarchicalInstancedStaticMeshComponent* UAVVegetationSubsystem::AcquireCompon
 	}
 	const float Cull = V.CullDistance * CVarVegDensity.GetValueOnGameThread() * float(AV::MetresToUU);
 	C->SetCullDistances(int32(Cull * 0.8f), int32(Cull));
-	C->SetCastShadow(V.bCastShadow);
+	C->SetCastShadow(V.bCastShadow && bShadowLod);
 	C->SetVisibleInRayTracing(V.bCastShadow); // trees and rocks feed Lumen; ground cover stays out of the BVH
 	C->SetCollisionEnabled(bCollide ? ECollisionEnabled::QueryAndPhysics : ECollisionEnabled::NoCollision);
 	if (bCollide)

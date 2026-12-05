@@ -109,7 +109,16 @@ void UAVAtmosphereSubsystem::Bind()
 	{
 		if (UDirectionalLightComponent* L = Cast<UDirectionalLightComponent>(It->GetLightComponent()))
 		{
-			L->SetAtmosphereSunLight(true);
+			// Movable: the sun will move (day/night), and a static or stationary light needs a
+			// lighting build that streamed terrain can never have.
+			if (L->Mobility != EComponentMobility::Movable)
+			{
+				L->SetMobility(EComponentMobility::Movable);
+			}
+			if (!L->IsUsedAsAtmosphereSunLight())
+			{
+				L->SetAtmosphereSunLight(true);
+			}
 			break;
 		}
 	}
@@ -117,7 +126,14 @@ void UAVAtmosphereSubsystem::Bind()
 	{
 		if (USkyLightComponent* L = It->GetLightComponent())
 		{
-			L->SetRealTimeCaptureEnabled(true);
+			if (L->Mobility != EComponentMobility::Movable)
+			{
+				L->SetMobility(EComponentMobility::Movable);
+			}
+			if (!L->bRealTimeCapture)
+			{
+				L->SetRealTimeCaptureEnabled(true);
+			}
 		}
 	}
 }
@@ -143,7 +159,10 @@ void UAVAtmosphereSubsystem::ApplyBody()
 	const double Bottom = Surface->GetSeaLevelRadius(SeaRadius) ? SeaRadius : Surface->GetMeanRadius();
 	BottomRadiusKm = Bottom / 1000.0;
 
-	S->SetMobility(EComponentMobility::Movable);
+	if (S->Mobility != EComponentMobility::Movable)
+	{
+		S->SetMobility(EComponentMobility::Movable);
+	}
 	S->TransformMode = ESkyAtmosphereTransformMode::PlanetCenterAtComponentTransform;
 	S->SetBottomRadius(float(BottomRadiusKm));
 	S->SetVisibility(bHasAtmosphere);
@@ -174,10 +193,15 @@ void UAVAtmosphereSubsystem::Tick(float DeltaTime)
 		return;
 	}
 	const double Now = FPlatformTime::Seconds();
-	if (bRebind || Frames->GetActiveFrameId() != ActiveBody || !Sky.IsValid() || Now >= NextBindSeconds)
+	if (bRebind || Frames->GetActiveFrameId() != ActiveBody || !Sky.IsValid())
 	{
 		ApplyBody();
-		NextBindSeconds = Now + 5.0; // pick up lights and fog actors that appear later
+		NextBindSeconds = Now + 5.0;
+	}
+	else if (Now >= NextBindSeconds)
+	{
+		Bind(); // pick up lights that appear later (guarded setters: no render-state churn)
+		NextBindSeconds = Now + 5.0;
 	}
 
 	// Planet centre in engine space; moves with every origin rebase.

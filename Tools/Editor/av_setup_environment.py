@@ -501,6 +501,32 @@ def build_vegetation_placeholder():
     finish(mat)
 
 
+VEG_DIR = "/Game/AVRender/Vegetation"
+
+
+def build_placeholder_meshes():
+    """Nanite copies of the engine shapes AVRender draws for vegetation with no mesh bound yet.
+    The engine shapes are not Nanite and have one LOD, so a million placeholder trees cost the GPU
+    far more than real Nanite plants would."""
+    if not EAL.does_directory_exist(VEG_DIR):
+        EAL.make_directory(VEG_DIR)
+    for shape in ("Cone", "Sphere", "Cylinder"):
+        dst = "%s/SM_AVPlaceholder_%s" % (VEG_DIR, shape)
+        if not EAL.does_asset_exist(dst):
+            if not EAL.duplicate_asset("/Engine/BasicShapes/" + shape, dst):
+                warn("could not copy /Engine/BasicShapes/%s; vegetation placeholders stay non-Nanite" % shape)
+                continue
+        mesh = EAL.load_asset(dst)
+        try:
+            ns = mesh.get_editor_property("nanite_settings")
+            ns.set_editor_property("enabled", True)
+            mesh.set_editor_property("nanite_settings", ns)
+        except Exception as e:  # property names differ between engine versions
+            warn("could not enable Nanite on %s (%s): enable it by hand in the mesh editor" % (dst, e))
+        EAL.save_loaded_asset(mesh)
+        log("saved " + dst)
+
+
 # --------------------------------------------------------------------------------------------
 # Scanned textures (optional)
 # --------------------------------------------------------------------------------------------
@@ -573,6 +599,7 @@ def main(argv):
     build_water()
     build_ice()
     build_vegetation_placeholder()
+    build_placeholder_meshes()
     log("environment materials ready. Run Tools/Editor/av_bind_vegetation.py next to bind plant meshes.")
 
 
