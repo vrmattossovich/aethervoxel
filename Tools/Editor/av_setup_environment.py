@@ -15,6 +15,8 @@ It creates or rebuilds, under /Game/AVRender/Materials:
   M_AVWater                   Single Layer Water for the ocean and lakes
   M_AVIce                     frozen lakes
   M_AVVegetationPlaceholder   tinted stand-in for vegetation types with no mesh bound yet
+M_AVTerrain also reads MPC_AVSky (created here if missing; see av_mpc.py and av_setup_sky.py)
+for ground wetness and snow cover from the weather.
 
 How M_AVTerrain reads the voxel mesh (contract with AVVoxel's UploadChunk):
   Custom primitive data 0-7   palette: the AV terrain material id of each of the chunk's 8 slots
@@ -37,6 +39,9 @@ import sys
 import unreal
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+if HERE not in sys.path:
+    sys.path.insert(0, HERE)
+import av_mpc  # noqa: E402  (shared sky/weather parameters: wetness and snow cover)
 MAT_DIR = "/Game/AVRender/Materials"
 TEX_DIR = "/Game/AVRender/Textures"
 ARRAY_NAMES = {"BaseColor": "TA_AVTerrain_BaseColor", "Normal": "TA_AVTerrain_Normal", "ORM": "TA_AVTerrain_ORM"}
@@ -387,11 +392,42 @@ def build_terrain(layers):
             t = node(mat, unreal.MaterialExpressionTextureObject, -1300, 1600 + 120 * i, texture=tex, sampler_type=samplers[k])
             link(t, "", c, pins[k])
 
-    to_prop(c, "", unreal.MaterialProperty.MP_BASE_COLOR)
-    to_prop(c, "Roughness", unreal.MaterialProperty.MP_ROUGHNESS)
+    # Weather on the ground (UAVWeatherSubsystem via MPC_AVSky): wet darkening and glossy puddles
+    # on flats, snow cover on up-facing surfaces. "Up" is away from the planet centre, never +Z.
+    mpc = av_mpc.ensure_sky_mpc()
+    wp = node(mat, unreal.MaterialExpressionWorldPosition, -600, 900)
+    centre = av_mpc.collection_param(MEL, mat, mpc, "PlanetCentre", -600, 1000)
+    weather = av_mpc.collection_param(MEL, mat, mpc, "Weather", -600, 1100)
+    w = custom(mat, -300, 300, "AV wetness and snow cover", TERRAIN_WEATHER_HLSL,
+               ["BaseColor", "Rough", "NormalWS", "WP", "Centre", "Weather"], F3, [("RoughOut", F1)])
+    link(c, "", w, "BaseColor")
+    link(c, "Roughness", w, "Rough")
+    link(c, "NormalWS", w, "NormalWS")
+    link(wp, "", w, "WP")
+    link(centre, "", w, "Centre")
+    link(weather, "", w, "Weather")
+
+    to_prop(w, "", unreal.MaterialProperty.MP_BASE_COLOR)
+    to_prop(w, "RoughOut", unreal.MaterialProperty.MP_ROUGHNESS)
     to_prop(c, "NormalWS", unreal.MaterialProperty.MP_NORMAL)
     to_prop(c, "AO", unreal.MaterialProperty.MP_AMBIENT_OCCLUSION)
     finish(mat)
+
+
+TERRAIN_WEATHER_HLSL = r"""
+float3 Up = normalize(WP - Centre.xyz);
+float3 N = normalize(NormalWS);
+float Flat = saturate((dot(N, Up) - 0.55) / 0.35);
+float Wet = Weather.x;
+float Snow = saturate(Weather.y * 1.3 * Flat - 0.2 * (1.0 - Flat));
+// Porous (rough) ground darkens more when wet; smooth rock mostly turns glossy.
+float Porous = saturate(Rough);
+float3 C = BaseColor * lerp(1.0, lerp(0.75, 0.5, Porous), Wet * (0.4 + 0.6 * Flat));
+RoughOut = lerp(Rough, lerp(0.35, 0.08, Flat), Wet);
+C = lerp(C, float3(0.88, 0.9, 0.94), Snow);
+RoughOut = lerp(RoughOut, 0.7, Snow);
+return C;
+"""
 
 
 # --------------------------------------------------------------------------------------------

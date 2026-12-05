@@ -1,0 +1,458 @@
+# Copyright AetherVoxel. All rights reserved.
+"""
+av_setup_sky.py - builds the sky and weather assets AVRender's sky and weather subsystems look for.
+
+Run inside the Unreal Editor (Python Editor Script Plugin enabled), then re-run
+av_setup_environment.py so the terrain material picks up wetness and snow cover:
+    py "D:/AetherVoxel/Tools/Editor/av_setup_sky.py"
+    py "D:/AetherVoxel/Tools/Editor/av_setup_environment.py"
+
+It creates or rebuilds, under /Game/AVRender:
+  Materials/MPC_AVSky           shared parameters (see av_mpc.py), kept across runs
+  Materials/M_AVClouds          volumetric cloud material on a sphere (weather atlas by direction)
+  Materials/M_AVStars           additive star field, fixed in the System frame
+  Materials/M_AVPrecipitation   rain streaks, snow flakes and blowing dust (camera cylinders)
+  Textures/T_AVCloudShape       128^3 Perlin-Worley, padded tile atlas (Tools/Editor/Sky)
+  Textures/T_AVCloudDetail      32^3 Worley octaves, padded tile atlas
+  Textures/T_AVWeatherDefault   flat 50% cover until the runtime weather atlas is bound
+
+Every material is deleted and recreated from scratch (a cleared material keeps stale output
+nodes; see av_setup_environment.py).
+
+How M_AVClouds works (contract with UAVWeatherSubsystem / UAVSkySubsystem):
+  * The VolumetricCloud inherits the planet centre and radius from the planet-centred
+    SkyAtmosphere, so its layer is a spherical shell. The material works in planet-relative
+    metres: P = (AbsoluteWorldPosition - PlanetCentre) / 100.
+  * Coverage, convection (cloud type), precipitation come from the weather atlas sampled by
+    direction from the planet centre, with exactly the cube-sphere mapping of
+    AV::Render::Weather::Atlas (FaceSize 128, 1-texel gutters, equal-angle warp).
+  * Altitude in the layer shapes the vertical profile (flat stratus to towering cumulonimbus);
+    Perlin-Worley shape noise (12.8 km tiles) and Worley detail erosion (1.6 km tiles) are
+    offset by the wind drift (wrapped to 51.2 km so float precision never degrades).
+"""
+
+import os
+import sys
+
+import unreal
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+if HERE not in sys.path:
+    sys.path.insert(0, HERE)
+import av_mpc  # noqa: E402
+
+MAT_DIR = av_mpc.MAT_DIR
+TEX_DIR = "/Game/AVRender/Textures"
+SKY_SRC = os.path.join(HERE, "Sky")
+
+MEL = unreal.MaterialEditingLibrary
+EAL = unreal.EditorAssetLibrary
+TOOLS = unreal.AssetToolsHelpers.get_asset_tools()
+F1, F2, F3, F4 = (unreal.CustomMaterialOutputType.CMOT_FLOAT1, unreal.CustomMaterialOutputType.CMOT_FLOAT2,
+                  unreal.CustomMaterialOutputType.CMOT_FLOAT3, unreal.CustomMaterialOutputType.CMOT_FLOAT4)
+
+
+def log(msg):
+    unreal.log("[AetherVoxel] " + msg)
+
+
+def warn(msg):
+    unreal.log_warning("[AetherVoxel] " + msg)
+
+
+def try_set(obj, prop, value):
+    try:
+        obj.set_editor_property(prop, value)
+        return True
+    except Exception as e:  # property names drift between engine versions
+        warn("could not set %s.%s (%s)" % (obj.get_name(), prop, e))
+        return False
+
+
+def fresh_material(name):
+    path = MAT_DIR + "/" + name
+    if EAL.does_asset_exist(path) and not EAL.delete_asset(path):
+        warn("could not delete %s to rebuild it; clearing it in place instead" % path)
+        mat = EAL.load_asset(path)
+        MEL.delete_all_material_expressions(mat)
+        return mat
+    return TOOLS.create_asset(name, MAT_DIR, unreal.Material, unreal.MaterialFactoryNew())
+
+
+def node(mat, cls, x, y, **props):
+    e = MEL.create_material_expression(mat, cls, x, y)
+    for k, v in props.items():
+        e.set_editor_property(k, v)
+    return e
+
+
+def link(src, src_out, dst, dst_in):
+    if not MEL.connect_material_expressions(src, src_out, dst, dst_in):
+        warn("could not connect %s.%s -> %s.%s" % (src.get_name(), src_out, dst.get_name(), dst_in))
+
+
+def to_prop(src, src_out, prop):
+    if not MEL.connect_material_property(src, src_out, prop):
+        warn("could not connect %s.%s -> %s" % (src.get_name(), src_out, prop))
+
+
+def custom(mat, x, y, desc, code, inputs, out_type, extra_outputs=()):
+    c = node(mat, unreal.MaterialExpressionCustom, x, y)
+    c.set_editor_property("description", desc)
+    c.set_editor_property("code", code)
+    c.set_editor_property("output_type", out_type)
+    ins = []
+    for n in inputs:
+        ci = unreal.CustomInput()
+        ci.set_editor_property("input_name", n)
+        ins.append(ci)
+    c.set_editor_property("inputs", ins)
+    outs = []
+    for n, t in extra_outputs:
+        co = unreal.CustomOutput()
+        co.set_editor_property("output_name", n)
+        co.set_editor_property("output_type", t)
+        outs.append(co)
+    c.set_editor_property("additional_outputs", outs)
+    return c
+
+
+def finish(mat):
+    MEL.layout_material_expressions(mat)
+    MEL.recompile_material(mat)
+    EAL.save_loaded_asset(mat)
+    log("saved " + mat.get_path_name())
+
+
+# --------------------------------------------------------------------------------------------
+# Textures
+# --------------------------------------------------------------------------------------------
+
+def import_texture(filename, name, compression, srgb=False):
+    src = os.path.join(SKY_SRC, filename)
+    if not os.path.exists(src):
+        warn("missing %s (run Tools/Editor/Sky/gen_cloud_noise.py)" % src)
+        return None
+    if not EAL.does_directory_exist(TEX_DIR):
+        EAL.make_directory(TEX_DIR)
+    task = unreal.AssetImportTask()
+    task.set_editor_property("filename", src)
+    task.set_editor_property("destination_path", TEX_DIR)
+    task.set_editor_property("destination_name", name)
+    task.set_editor_property("replace_existing", True)
+    task.set_editor_property("automated", True)
+    task.set_editor_property("save", False)
+    TOOLS.import_asset_tasks([task])
+    tex = EAL.load_asset(TEX_DIR + "/" + name)
+    if not tex:
+        warn("import of %s failed" % src)
+        return None
+    tex.set_editor_property("srgb", srgb)
+    tex.set_editor_property("compression_settings", compression)
+    tex.set_editor_property("mip_gen_settings", unreal.TextureMipGenSettings.TMGS_NO_MIPMAPS)
+    tex.set_editor_property("filter", unreal.TextureFilter.TF_BILINEAR)
+    tex.set_editor_property("never_stream", True)
+    tex.set_editor_property("address_x", unreal.TextureAddress.TA_CLAMP)
+    tex.set_editor_property("address_y", unreal.TextureAddress.TA_CLAMP)
+    try_set(tex, "lod_group", unreal.TextureGroup.TEXTUREGROUP_EFFECTS_NOT_FILTERED)
+    tex.set_editor_property("filter", unreal.TextureFilter.TF_BILINEAR)
+    EAL.save_loaded_asset(tex)
+    log("imported " + tex.get_path_name())
+    return tex
+
+
+# --------------------------------------------------------------------------------------------
+# Clouds
+# --------------------------------------------------------------------------------------------
+
+CLOUD_HLSL = r"""
+struct AVCloudFns
+{
+    // Pseudo-volume lookup in a padded tile atlas: slice z at tile (z % Cols, z / Cols), each tile
+    // N + 2 texels with a wrap border, so bilinear filtering is exactly periodic. Two slices lerped.
+    float4 Pv(Texture2D Tx, SamplerState Sm, float3 P, float N, float Cols, float Rows)
+    {
+        float3 F = frac(P) * N;
+        float Z = F.z - 0.5;
+        float Z0 = floor(Z);
+        float T = Z - Z0;
+        float S0 = fmod(Z0 + N, N);
+        float S1 = fmod(S0 + 1.0, N);
+        float Stride = N + 2.0;
+        float2 Size = float2(Cols, Rows) * Stride;
+        float2 In = F.xy + 1.0;
+        float2 A = float2(fmod(S0, Cols), floor(S0 / Cols)) * Stride + In;
+        float2 B = float2(fmod(S1, Cols), floor(S1 / Cols)) * Stride + In;
+        return lerp(Tx.SampleLevel(Sm, A / Size, 0), Tx.SampleLevel(Sm, B / Size, 0), T);
+    }
+};
+AVCloudFns Fn;
+
+// Planet-relative metres (frame-local axes; the planet centre is in engine cm).
+float3 Pp = (WP - Centre.xyz) * 0.01;
+float R = length(Pp);
+float3 Dir = Pp / max(R, 1.0);
+float H = saturate((R - Centre.w * 0.01 - Layer.x) / max(Layer.y, 1.0));
+
+// Weather atlas by direction: mirror of AV::Render::Weather::Atlas (FaceSize 128, gutter 1).
+static const float3 FN[6] = {float3(1, 0, 0), float3(-1, 0, 0), float3(0, 1, 0), float3(0, -1, 0), float3(0, 0, 1), float3(0, 0, -1)};
+static const float3 FA[6] = {float3(0, 1, 0), float3(0, -1, 0), float3(-1, 0, 0), float3(1, 0, 0), float3(0, 1, 0), float3(0, 1, 0)};
+static const float3 FB[6] = {float3(0, 0, 1), float3(0, 0, 1), float3(0, 0, 1), float3(0, 0, 1), float3(-1, 0, 0), float3(1, 0, 0)};
+float3 Ad = abs(Dir);
+int F = (Ad.x >= Ad.y && Ad.x >= Ad.z) ? (Dir.x >= 0.0 ? 0 : 1) : ((Ad.y >= Ad.z) ? (Dir.y >= 0.0 ? 2 : 3) : (Dir.z >= 0.0 ? 4 : 5));
+float Inv = 1.0 / dot(Dir, FN[F]);
+float Wc = atan(dot(Dir, FA[F]) * Inv) * (4.0 / 3.14159265);
+float Vc = atan(dot(Dir, FB[F]) * Inv) * (4.0 / 3.14159265);
+const float FS = 128.0;
+const float ST = 130.0;
+float2 Px = float2(float(F % 3) * ST + 1.0 + (Wc + 1.0) * 0.5 * FS, float(F / 3) * ST + 1.0 + (Vc + 1.0) * 0.5 * FS);
+float4 Wx = WeatherTex.SampleLevel(WeatherTexSampler, Px / float2(3.0 * ST, 2.0 * ST), 0);
+float Cover = saturate(Wx.r + Layer.z);
+float Conv = Wx.g;
+float Rain = Wx.b;
+
+// Vertical profile: flat low stratus (Conv 0) to full-height cumulonimbus with an anvil (Conv 1).
+float Top = lerp(0.18, 1.0, Conv);
+float Bottom = 0.02 * Conv;
+float Profile = saturate((H - Bottom) / 0.07) * saturate((Top - H) / (0.35 * Top));
+float Anvil = saturate((Conv - 0.75) * 4.0) * smoothstep(Top - 0.25, Top - 0.06, H) * saturate((Top - H) / 0.05);
+Profile = saturate(Profile + Anvil * 0.6);
+
+float3 Q = Pp + Wind.xyz;
+float Shape = Fn.Pv(ShapeTex, ShapeTexSampler, Q / 12800.0, 128.0, 16.0, 8.0).r;
+float Base = saturate((Shape * Profile - (1.0 - Cover)) / max(Cover, 0.05));
+Extinction = 0;
+Emissive = 0;
+if (Base <= 0.0)
+{
+    return Tint.rgb;
+}
+float3 Dn = Fn.Pv(DetailTex, DetailTexSampler, Q / 1600.0 + float3(0.0, 0.0, H * 0.37), 32.0, 8.0, 4.0).rgb;
+float Fbm = Dn.r * 0.625 + Dn.g * 0.25 + Dn.b * 0.125;
+float Ero = lerp(Fbm, 1.0 - Fbm, saturate(H * 4.0)) * 0.35; // wispy bases, billowy tops
+float D = saturate((Base - Ero) / (1.0 - Ero));
+D *= lerp(0.8, 1.6, Conv) * (1.0 + Rain); // rain clouds are denser, so darker underneath
+Extinction = D * Layer.w;
+Emissive = Flash * D * smoothstep(0.3, 0.7, Conv) * float3(0.8, 0.85, 1.0) * 40.0;
+return Tint.rgb * lerp(0.97, 0.85, Rain);
+"""
+
+
+def build_clouds(mpc, shape, detail, default_weather):
+    mat = fresh_material("M_AVClouds")
+    mat.set_editor_property("material_domain", unreal.MaterialDomain.MD_VOLUME)
+    mat.set_editor_property("blend_mode", unreal.BlendMode.BLEND_ADDITIVE)
+    try_set(mat, "used_with_volumetric_cloud", True)
+
+    wp = node(mat, unreal.MaterialExpressionWorldPosition, -1500, -300)
+    centre = av_mpc.collection_param(MEL, mat, mpc, "PlanetCentre", -1500, -150)
+    layer = av_mpc.collection_param(MEL, mat, mpc, "CloudLayer", -1500, 0)
+    wind = av_mpc.collection_param(MEL, mat, mpc, "CloudWind", -1500, 150)
+    tint = av_mpc.collection_param(MEL, mat, mpc, "CloudTint", -1500, 300)
+    flash = av_mpc.collection_param(MEL, mat, mpc, "Lightning", -1500, 450)
+    weather = node(mat, unreal.MaterialExpressionTextureObjectParameter, -1500, 600, parameter_name="WeatherMap",
+                   texture=default_weather, sampler_type=unreal.MaterialSamplerType.SAMPLERTYPE_LINEAR_COLOR)
+    shp = node(mat, unreal.MaterialExpressionTextureObject, -1500, 800, texture=shape,
+               sampler_type=unreal.MaterialSamplerType.SAMPLERTYPE_LINEAR_GRAYSCALE)
+    det = node(mat, unreal.MaterialExpressionTextureObject, -1500, 1000, texture=detail,
+               sampler_type=unreal.MaterialSamplerType.SAMPLERTYPE_LINEAR_COLOR)
+
+    c = custom(mat, -900, 200, "AV clouds on a sphere (weather atlas + Perlin-Worley)", CLOUD_HLSL,
+               ["WP", "Centre", "Layer", "Wind", "Tint", "Flash", "WeatherTex", "ShapeTex", "DetailTex"], F3,
+               [("Extinction", F3), ("Emissive", F3)])
+    for n, src in (("WP", wp), ("Centre", centre), ("Layer", layer), ("Wind", wind), ("Tint", tint), ("Flash", flash),
+                   ("WeatherTex", weather), ("ShapeTex", shp), ("DetailTex", det)):
+        link(src, "", c, n)
+    to_prop(c, "", unreal.MaterialProperty.MP_BASE_COLOR)
+    to_prop(c, "Extinction", unreal.MaterialProperty.MP_SUBSURFACE_COLOR)
+    to_prop(c, "Emissive", unreal.MaterialProperty.MP_EMISSIVE_COLOR)
+    finish(mat)
+
+
+# --------------------------------------------------------------------------------------------
+# Stars
+# --------------------------------------------------------------------------------------------
+
+STARS_HLSL = r"""
+struct AVStarFns
+{
+    uint Hash(int3 C)
+    {
+        uint3 U = uint3(C + 65536);
+        uint H = U.x * 73856093u ^ U.y * 19349663u ^ U.z * 83492791u;
+        H = H * 747796405u + 2891336453u;
+        H = ((H >> ((H >> 28u) + 4u)) ^ H) * 277803737u;
+        return (H >> 22u) ^ H;
+    }
+    float Unit(uint H) { return float(H & 0xFFFFu) / 65535.0; }
+};
+AVStarFns Fn;
+
+float3 V = normalize(WP - Cam);
+float3 S = normalize(V.x * FX.xyz + V.y * FY.xyz + V.z * FZ.xyz); // System axes: fixed in space
+float3 Up = normalize(Cam - Centre.xyz);
+float CosZ = dot(V, Up);
+
+float Acc = 0.0;
+float3 Colour = 0.0;
+[unroll] for (int L = 0; L < 2; ++L)
+{
+    float K = L == 0 ? 140.0 : 360.0;
+    float3 G = S * K;
+    float3 C = floor(G);
+    uint H = Fn.Hash(int3(C) + L * 7919);
+    float3 Off = float3(Fn.Unit(H), Fn.Unit(H * 1664525u + 1013904223u), Fn.Unit(H * 22695477u + 1u));
+    float Mag = pow(Fn.Unit(H * 134775813u + 7u), L == 0 ? 14.0 : 24.0);
+    float Px = max(length(fwidth(G)), 1e-4);
+    float Dd = length(G - C - Off);
+    float Spot = saturate(1.0 - Dd / (1.3 * Px));
+    float Tmp = Fn.Unit(H * 2891336453u + 3u);
+    float3 Tint = lerp(float3(1.0, 0.75, 0.55), float3(0.7, 0.8, 1.0), Tmp);
+    Acc += Mag * Spot;
+    Colour += Tint * Mag * Spot;
+}
+// A faint galactic band (fixed System-frame normal).
+float3 Ng = normalize(float3(0.3, -0.5, 0.81));
+float Band = exp(-pow(dot(S, Ng), 2.0) / 0.015) * (0.6 + 0.4 * sin(dot(S, float3(7.0, 3.0, 5.0)) * 3.0));
+float Airmass = 1.0 / max(CosZ + 0.03, 0.03);
+float Ext = exp(-0.25 * Star.z * Airmass) * (1.0 - 0.95 * Star.w);
+return (Colour * 8.0 + float3(0.55, 0.6, 0.75) * Band * 0.05) * Star.x * Star.y * Ext;
+"""
+
+
+def build_stars(mpc):
+    mat = fresh_material("M_AVStars")
+    mat.set_editor_property("blend_mode", unreal.BlendMode.BLEND_ADDITIVE)
+    mat.set_editor_property("shading_model", unreal.MaterialShadingModel.MSM_UNLIT)
+    mat.set_editor_property("two_sided", True)
+    try_set(mat, "use_translucency_vertex_fog", False)  # "Apply Fogging": the sky is already there
+    try_set(mat, "apply_cloud_fogging", False)
+    try_set(mat, "used_with_static_mesh", True)
+    wp = node(mat, unreal.MaterialExpressionWorldPosition, -1300, -200)
+    cam = node(mat, unreal.MaterialExpressionCameraPositionWS, -1300, -50)
+    ins = {"WP": wp, "Cam": cam}
+    y = 100
+    for n, p in (("Centre", "PlanetCentre"), ("FX", "FrameToSystemX"), ("FY", "FrameToSystemY"),
+                 ("FZ", "FrameToSystemZ"), ("Star", "StarParams")):
+        ins[n] = av_mpc.collection_param(MEL, mat, mpc, p, -1300, y)
+        y += 150
+    c = custom(mat, -700, 100, "AV star field (System frame)", STARS_HLSL, list(ins.keys()), F3)
+    for n, src in ins.items():
+        link(src, "", c, n)
+    to_prop(c, "", unreal.MaterialProperty.MP_EMISSIVE_COLOR)
+    finish(mat)
+
+
+# --------------------------------------------------------------------------------------------
+# Precipitation
+# --------------------------------------------------------------------------------------------
+
+PRECIP_HLSL = r"""
+struct AVPrecipFns
+{
+    uint Hash(int2 C)
+    {
+        uint2 U = uint2(C + 65536);
+        uint H = U.x * 73856093u ^ U.y * 19349663u;
+        H = H * 747796405u + 2891336453u;
+        H = ((H >> ((H >> 28u) + 4u)) ^ H) * 277803737u;
+        return (H >> 22u) ^ H;
+    }
+    float Unit(uint H) { return float(H & 0xFFFFu) / 65535.0; }
+    float Noise(float2 P)
+    {
+        float2 I = floor(P), F = frac(P);
+        float2 U = F * F * (3.0 - 2.0 * F);
+        float A = Unit(Hash(int2(I))), B = Unit(Hash(int2(I) + int2(1, 0)));
+        float C = Unit(Hash(int2(I) + int2(0, 1))), D = Unit(Hash(int2(I) + int2(1, 1)));
+        return lerp(lerp(A, B, U.x), lerp(C, D, U.x), U.y);
+    }
+};
+AVPrecipFns Fn;
+
+float2 P = UV0;                 // metres around and along the cylinder
+float Ring = UV1.x;
+float Scale = 1.0 + Ring * 0.9; // farther rings use bigger cells: even density on screen
+float EndFade = 1.0 - smoothstep(0.55, 1.0, abs(P.y) / (1.5 * UV1.y));
+
+// Rain: streak columns falling at their own speeds.
+float Cw = 0.08 * Scale;
+float Col = floor(P.x / Cw);
+uint Hr = Fn.Hash(int2(int(Col), int(Ring) * 977));
+float H1 = Fn.Unit(Hr), H2 = Fn.Unit(Hr * 1664525u + 1013904223u);
+float Len = (0.4 + 0.5 * H2) * Scale;
+float Vv = P.y + T * Fall * (0.85 + 0.3 * H1) + H1 * 37.0;
+float Fy = frac(Vv / (Len * 3.0));
+float Streak = smoothstep(0.0, 0.04, Fy) * (1.0 - smoothstep(0.24, 0.33, Fy));
+Streak *= 1.0 - smoothstep(0.1, 0.3, abs(frac(P.x / Cw) - 0.5) * 2.0);
+float RainA = Streak * step(H2, saturate(Rain * 1.3)) * 0.4;
+
+// Snow: flakes in cells, drifting and wobbling.
+float Cs = 0.28 * Scale;
+float2 Qs = float2(P.x + T * Wind * 0.6 + sin(T * 1.3 + P.y * 0.7) * 0.15 * Scale, P.y + T * Fall);
+float2 Cc = floor(Qs / Cs);
+float2 Fq = frac(Qs / Cs);
+uint Hs = Fn.Hash(int2(Cc) + int2(0, int(Ring) * 4099));
+float2 Off = 0.2 + 0.6 * float2(Fn.Unit(Hs), Fn.Unit(Hs * 22695477u + 1u));
+float Sz = 0.05 + 0.07 * Fn.Unit(Hs * 134775813u + 7u);
+float Flake = 1.0 - smoothstep(Sz * 0.45, Sz, length(Fq - Off));
+float SnowA = Flake * step(Fn.Unit(Hs * 2891336453u), saturate(Snow * 1.2)) * 0.85;
+
+// Dust: sheets of noise blown across.
+float2 Qd = float2(P.x + T * max(Wind, 3.0), P.y * 1.6) / (5.0 * Scale);
+float N = Fn.Noise(Qd) * 0.65 + Fn.Noise(Qd * 2.7 + 13.0) * 0.35;
+float DustA = Dust * saturate(0.25 + 0.75 * N) * 0.55;
+
+Opacity = saturate(RainA + SnowA + DustA) * EndFade;
+float Wt = max(RainA + SnowA + DustA, 1e-4);
+return (float3(0.62, 0.66, 0.70) * RainA + float3(0.95, 0.96, 0.98) * SnowA + DustC.rgb * DustA) / Wt;
+"""
+
+
+def build_precipitation():
+    mat = fresh_material("M_AVPrecipitation")
+    mat.set_editor_property("blend_mode", unreal.BlendMode.BLEND_TRANSLUCENT)
+    mat.set_editor_property("two_sided", True)
+    try_set(mat, "translucency_lighting_mode", unreal.TranslucencyLightingMode.TLM_VOLUMETRIC_NON_DIRECTIONAL)
+    try_set(mat, "use_translucency_vertex_fog", True)
+    uv0 = node(mat, unreal.MaterialExpressionTextureCoordinate, -1300, -200, coordinate_index=0)
+    uv1 = node(mat, unreal.MaterialExpressionTextureCoordinate, -1300, -80, coordinate_index=1)
+    t = node(mat, unreal.MaterialExpressionTime, -1300, 40)
+    ins = {"UV0": uv0, "UV1": uv1, "T": t}
+    y = 160
+    for n, d in (("Rain", 0.0), ("Snow", 0.0), ("Dust", 0.0), ("Fall", 9.0), ("Wind", 0.0)):
+        p = {"Fall": "FallSpeed", "Wind": "WindSpeed"}.get(n, n)
+        ins[n] = node(mat, unreal.MaterialExpressionScalarParameter, -1300, y, parameter_name=p, default_value=d)
+        y += 100
+    ins["DustC"] = node(mat, unreal.MaterialExpressionVectorParameter, -1300, y, parameter_name="DustColor",
+                        default_value=unreal.LinearColor(0.75, 0.55, 0.35, 1.0))
+    c = custom(mat, -700, 100, "AV rain / snow / dust", PRECIP_HLSL, list(ins.keys()), F3, [("Opacity", F1)])
+    for n, src in ins.items():
+        link(src, "", c, n)
+    fade = node(mat, unreal.MaterialExpressionDepthFade, -300, 300)
+    link(c, "Opacity", fade, "Opacity")
+    try_set(fade, "fade_distance_default", 60.0)
+    to_prop(c, "", unreal.MaterialProperty.MP_BASE_COLOR)
+    to_prop(fade, "", unreal.MaterialProperty.MP_OPACITY)
+    rough = node(mat, unreal.MaterialExpressionConstant, -300, 450, r=0.4)
+    to_prop(rough, "", unreal.MaterialProperty.MP_ROUGHNESS)
+    finish(mat)
+
+
+def main(argv):
+    if not EAL.does_directory_exist(MAT_DIR):
+        EAL.make_directory(MAT_DIR)
+    mpc = av_mpc.ensure_sky_mpc()
+    shape = import_texture("T_AVCloudShape.png", "T_AVCloudShape", unreal.TextureCompressionSettings.TC_GRAYSCALE)
+    detail = import_texture("T_AVCloudDetail.png", "T_AVCloudDetail", unreal.TextureCompressionSettings.TC_VECTOR_DISPLACEMENTMAP)
+    default_weather = import_texture("T_AVWeatherDefault.png", "T_AVWeatherDefault", unreal.TextureCompressionSettings.TC_VECTOR_DISPLACEMENTMAP)
+    if shape and detail and default_weather:
+        build_clouds(mpc, shape, detail, default_weather)
+    else:
+        warn("cloud textures missing: M_AVClouds not built")
+    build_stars(mpc)
+    build_precipitation()
+    log("sky assets ready. Re-run Tools/Editor/av_setup_environment.py so the terrain gets wetness and snow cover.")
+
+
+main(sys.argv[1:])

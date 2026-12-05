@@ -2,6 +2,8 @@
 
 #include "AVAtmosphereSubsystem.h"
 
+#include "AVWeatherSubsystem.h"
+
 #include "AVCoreModule.h"
 #include "Debug/AVDebugSubsystem.h"
 #include "Events/AVCoreEvents.h"
@@ -107,7 +109,12 @@ void UAVAtmosphereSubsystem::Bind()
 	}
 	for (TActorIterator<ADirectionalLight> It(World); It; ++It)
 	{
-		if (UDirectionalLightComponent* L = Cast<UDirectionalLightComponent>(It->GetLightComponent()))
+		UDirectionalLightComponent* L = Cast<UDirectionalLightComponent>(It->GetLightComponent());
+		if (L && L->GetAtmosphereSunLightIndex() != 0)
+		{
+			continue; // the sky subsystem's night light (atmosphere light 1)
+		}
+		if (L)
 		{
 			// Movable: the sun will move (day/night), and a static or stationary light needs a
 			// lighting build that streamed terrain can never have.
@@ -191,6 +198,10 @@ void UAVAtmosphereSubsystem::ApplyBody()
 		S->SetRayleighScattering(EarthRayleigh * Info.SkyTint);
 		S->SetRayleighScatteringScale(0.0331f * DensityRatio);
 		S->SetMieScatteringScale(0.003996f * DensityRatio);
+		BaseMieScale = 0.003996f * DensityRatio;
+		BaseMieAbsorption = 0.000444f * DensityRatio;
+		DustTint = Info.DustColor;
+		AppliedHaze = -1.0f;
 	}
 	S->MarkRenderStateDirty();
 	UE_LOG(LogAetherVoxel, Log, TEXT("AVRender: atmosphere for %s: %s, bottom radius %.1f km."),
@@ -227,6 +238,9 @@ void UAVAtmosphereSubsystem::Tick(float DeltaTime)
 		}
 	}
 
+	// Weather haze: rain and dust thicken the Mie layer (aerial perspective) and tint it.
+	ApplyHaze(DeltaTime);
+
 	// Flat height fog cannot follow a sphere: hide it while a body is active.
 	HiddenFogs = 0;
 	const bool bHide = !CVarKeepFog.GetValueOnGameThread() && !ActiveBody.IsNone();
@@ -243,8 +257,34 @@ void UAVAtmosphereSubsystem::Tick(float DeltaTime)
 	}
 }
 
+void UAVAtmosphereSubsystem::ApplyHaze(float DeltaTime)
+{
+	USkyAtmosphereComponent* S = Sky.Get();
+	const UAVWeatherSubsystem* Weather = GetWorld() ? GetWorld()->GetSubsystem<UAVWeatherSubsystem>() : nullptr;
+	if (!S || !bHasAtmosphere || !Weather)
+	{
+		return;
+	}
+	const FAVLocalWeather& L = Weather->GetLocal();
+	// Koschmieder-ish: heavy rain cuts visibility ~20x, a dust storm ~100x at the camera. The
+	// Mie layer is planet-wide, so this is a local look, applied smoothly.
+	const float Precip = FMath::Max(L.Rain, L.Snow * 2.0f);
+	const float TargetHaze = 4.0f * Precip + 40.0f * L.Dust * L.Dust + 1.5f * float(FMath::Max(0.0, L.Cell.Coverage - 0.7));
+	SmoothedHaze += (TargetHaze - SmoothedHaze) * (1.0f - FMath::Exp(-DeltaTime / 2.0f));
+	if (FMath::Abs(SmoothedHaze - AppliedHaze) < 0.02f * FMath::Max(1.0f, AppliedHaze))
+	{
+		return;
+	}
+	AppliedHaze = SmoothedHaze;
+	const float DustShare = FMath::Clamp(40.0f * L.Dust * L.Dust / FMath::Max(SmoothedHaze, 1e-3f), 0.0f, 1.0f);
+	S->SetMieScatteringScale(BaseMieScale * (1.0f + SmoothedHaze));
+	S->SetMieAbsorptionScale(BaseMieAbsorption * (1.0f + SmoothedHaze * (0.3f + 2.0f * DustShare)));
+	S->SetMieScattering(FMath::Lerp(FLinearColor::White, DustTint, DustShare));
+	S->SetMieAbsorption(FMath::Lerp(FLinearColor::White, FLinearColor::White - DustTint * 0.6f, DustShare));
+}
+
 void UAVAtmosphereSubsystem::CollectOverlay(TArray<FString>& Lines) const
 {
-	Lines.Add(FString::Printf(TEXT("sky       %s  bottom %.1f km  height fog hidden %d"),
-		!Sky.IsValid() ? TEXT("no SkyAtmosphere") : (bHasAtmosphere ? TEXT("planet-centred") : TEXT("airless")), BottomRadiusKm, HiddenFogs));
+	Lines.Add(FString::Printf(TEXT("atmo      %s  bottom %.1f km  height fog hidden %d  haze x%.1f"),
+		!Sky.IsValid() ? TEXT("no SkyAtmosphere") : (bHasAtmosphere ? TEXT("planet-centred") : TEXT("airless")), BottomRadiusKm, HiddenFogs, 1.0f + AppliedHaze));
 }

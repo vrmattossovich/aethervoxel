@@ -1,0 +1,651 @@
+// Copyright AetherVoxel. All rights reserved.
+
+#include "AVWeatherSubsystem.h"
+#include "AVRenderSettings.h"
+
+#include "AVCoreConversions.h"
+#include "AVCoreModule.h"
+#include "Debug/AVDebugSubsystem.h"
+#include "Debug/AVStats.h"
+#include "Events/AVCoreEvents.h"
+#include "Frames/AVFrameSubsystem.h"
+#include "Pure/AVSolar.h"
+#include "Services/AVServiceRegistry.h"
+#include "Time/AVUniversalClockSubsystem.h"
+
+#include "Async/ParallelFor.h"
+#include "Misc/Crc.h"
+#include "Camera/PlayerCameraManager.h"
+#include "Engine/Texture2D.h"
+#include "Engine/World.h"
+#include "GameFramework/Actor.h"
+#include "GameFramework/PlayerController.h"
+#include "HAL/IConsoleManager.h"
+#include "HAL/PlatformTime.h"
+#include "Materials/MaterialInstanceDynamic.h"
+#include "Materials/MaterialInterface.h"
+#include "ProceduralMeshComponent.h"
+#include "TextureResource.h"
+
+DECLARE_CYCLE_STAT(TEXT("Weather update"), STAT_AV_WeatherUpdate, STATGROUP_AetherVoxel);
+
+namespace W = AV::Render::Weather;
+
+static TAutoConsoleVariable<bool> CVarWeatherEnable(TEXT("AV.Weather.Enable"), true,
+	TEXT("Planetary weather: cloud atlas, rain/snow/dust, wetness, lightning."));
+static TAutoConsoleVariable<float> CVarAtlasSeconds(TEXT("AV.Weather.AtlasSeconds"), 2.0f,
+	TEXT("Real seconds between weather atlas rebuilds (sooner under time warp: at most 120 game seconds apart)."));
+static TAutoConsoleVariable<bool> CVarPrecipVisuals(TEXT("AV.Weather.Precipitation"), true,
+	TEXT("Draw rain, snow and blowing dust around the camera."));
+static TAutoConsoleVariable<bool> CVarLightning(TEXT("AV.Weather.Lightning"), true, TEXT("Lightning flashes and FAVLightningEvent."));
+static TAutoConsoleVariable<float> CVarForceRain(TEXT("AV.Weather.ForceRain"), -1.0f,
+	TEXT("Debug: force precipitation at the camera to this 0..1 value (-1 = off). Snow below freezing."));
+static TAutoConsoleVariable<float> CVarForceDust(TEXT("AV.Weather.ForceDust"), -1.0f, TEXT("Debug: force dust at the camera (-1 = off)."));
+static TAutoConsoleVariable<float> CVarForceStorm(TEXT("AV.Weather.ForceStorm"), -1.0f, TEXT("Debug: force storm activity at the camera (-1 = off)."));
+
+namespace
+{
+	constexpr int32 NumRings = 3;
+	constexpr float RingRadiusM[NumRings] = {4.0f, 10.0f, 24.0f};
+
+	/** Open cylinder (no caps) of unit height along +Z, UV0 in metres, UV1.x = ring index. */
+	void BuildRainCylinders(TArray<FVector>& V, TArray<int32>& T, TArray<FVector>& N, TArray<FVector2D>& UV0, TArray<FVector2D>& UV1)
+	{
+		constexpr int32 Segments = 40;
+		for (int32 R = 0; R < NumRings; ++R)
+		{
+			const float Radius = RingRadiusM[R];
+			const float Half = Radius * 1.5f; // taller than wide: the camera sees no ends at normal pitch
+			const int32 Base = V.Num();
+			for (int32 S = 0; S <= Segments; ++S)
+			{
+				const float A = float(S) / Segments * 2.0f * PI;
+				const FVector Dir(FMath::Cos(A), FMath::Sin(A), 0.0f);
+				for (int32 K = 0; K < 2; ++K)
+				{
+					const float Z = K == 0 ? -Half : Half;
+					V.Add(Dir * Radius * AV::MetresToUU + FVector(0, 0, Z * AV::MetresToUU));
+					N.Add(-Dir);
+					UV0.Add(FVector2D(float(S) / Segments * 2.0f * PI * Radius, Z));
+					UV1.Add(FVector2D(float(R), Radius));
+				}
+			}
+			for (int32 S = 0; S < Segments; ++S)
+			{
+				const int32 A0 = Base + 2 * S, A1 = A0 + 1, B0 = A0 + 2, B1 = A0 + 3;
+				T.Append({A0, B0, A1, A1, B0, B1});
+			}
+		}
+	}
+} // namespace
+
+bool UAVWeatherSubsystem::DoesSupportWorldType(const EWorldType::Type WorldType) const
+{
+	return WorldType == EWorldType::Game || WorldType == EWorldType::PIE;
+}
+
+TStatId UAVWeatherSubsystem::GetStatId() const
+{
+	RETURN_QUICK_DECLARE_CYCLE_STAT(UAVWeatherSubsystem, STATGROUP_Tickables);
+}
+
+void UAVWeatherSubsystem::Initialize(FSubsystemCollectionBase& Collection)
+{
+	Super::Initialize(Collection);
+	Collection.InitializeDependency<UAVFrameSubsystem>();
+	Collection.InitializeDependency<UAVServiceRegistry>();
+	Collection.InitializeDependency<UAVEventBus>();
+	Collection.InitializeDependency<UAVDebugSubsystem>();
+	Collection.InitializeDependency<UAVUniversalClockSubsystem>();
+}
+
+void UAVWeatherSubsystem::OnWorldBeginPlay(UWorld& InWorld)
+{
+	Super::OnWorldBeginPlay(InWorld);
+	if (UAVEventBus* Bus = UAVEventBus::Get(this))
+	{
+		HandoffHandle = Bus->Subscribe<FAVFrameHandoffEvent>([this](const FAVFrameHandoffEvent&) { bBodyDirty = true; });
+		ServiceHandle = Bus->Subscribe<FAVServiceChangedEvent>([this](const FAVServiceChangedEvent& E)
+		{
+			if (E.Interface == UAVPlanetSurface::StaticClass())
+			{
+				bBodyDirty = true;
+			}
+		});
+	}
+	if (UAVDebugSubsystem* Debug = InWorld.GetSubsystem<UAVDebugSubsystem>())
+	{
+		OverlayHandle = Debug->OnCollectOverlayLines.AddUObject(this, &UAVWeatherSubsystem::CollectOverlay);
+	}
+	if (UAVServiceRegistry* Registry = UAVServiceRegistry::Get(this))
+	{
+		Registry->Register<IAVWeatherQuery>(this, NAME_None, 0);
+	}
+}
+
+void UAVWeatherSubsystem::Deinitialize()
+{
+	if (bClimateInFlight)
+	{
+		ClimateJob.Wait();
+		bClimateInFlight = false;
+	}
+	if (bAtlasInFlight)
+	{
+		AtlasJob.Wait();
+		bAtlasInFlight = false;
+	}
+	if (UAVServiceRegistry* Registry = UAVServiceRegistry::Get(this))
+	{
+		Registry->Unregister<IAVWeatherQuery>(this, NAME_None);
+	}
+	if (UAVEventBus* Bus = UAVEventBus::Get(this))
+	{
+		Bus->Unsubscribe(HandoffHandle);
+		Bus->Unsubscribe(ServiceHandle);
+	}
+	if (UAVDebugSubsystem* Debug = GetWorld() ? GetWorld()->GetSubsystem<UAVDebugSubsystem>() : nullptr)
+	{
+		Debug->OnCollectOverlayLines.Remove(OverlayHandle);
+	}
+	Super::Deinitialize();
+}
+
+bool UAVWeatherSubsystem::CameraFrameLocal(AV::DVec3& Out, FVector* OutEngine) const
+{
+	const UAVFrameSubsystem* Frames = UAVFrameSubsystem::Get(this);
+	const UWorld* World = GetWorld();
+	const APlayerController* PC = World ? World->GetFirstPlayerController() : nullptr;
+	if (!Frames || !PC || !PC->PlayerCameraManager)
+	{
+		return false;
+	}
+	const FVector Cam = PC->PlayerCameraManager->GetCameraLocation();
+	Out = Frames->EngineToFrameLocal(Cam);
+	if (OutEngine)
+	{
+		*OutEngine = Cam;
+	}
+	return true;
+}
+
+// --- Body, climate, atlas ----------------------------------------------------------------------
+
+void UAVWeatherSubsystem::ResetBody()
+{
+	bBodyDirty = false;
+	if (bClimateInFlight)
+	{
+		ClimateJob.Wait();
+		bClimateInFlight = false;
+	}
+	if (bAtlasInFlight)
+	{
+		AtlasJob.Wait();
+		bAtlasInFlight = false;
+	}
+	const UAVFrameSubsystem* Frames = UAVFrameSubsystem::Get(this);
+	const UAVServiceRegistry* Registry = UAVServiceRegistry::Get(this);
+	ActiveBody = Frames ? Frames->GetActiveFrameId() : NAME_None;
+	SurfaceObject = Registry ? Registry->GetRaw(UAVPlanetSurface::StaticClass(), ActiveBody) : nullptr;
+	const IAVPlanetSurface* S = GetSurface();
+	Climate.Reset();
+	AtlasCpu.Reset();
+	AtlasBuiltForTime = -1.0e30;
+	Local = FAVLocalWeather();
+	Atmosphere = FAVAtmosphereInfo();
+	bHasAtmosphere = S && S->GetAtmosphere(Atmosphere);
+
+	Params = W::WorldParams();
+	Params.bHasAtmosphere = bHasAtmosphere;
+	if (S)
+	{
+		// FName hashes differ between runs; the body name string does not.
+		Params.Seed = AV::Mix64(uint64(FCrc::StrCrc32(*ActiveBody.ToString())) ^ 0x57EA7E4ull);
+		Params.Radius = S->GetMeanRadius();
+		Params.Coverage = Atmosphere.CloudCoverage;
+		Params.Precipitation = Atmosphere.Precipitation;
+		Params.Storminess = Atmosphere.Storminess;
+		Params.DustStorms = Atmosphere.DustStorms;
+		Params.WindSpeed = Atmosphere.WindSpeed;
+		StartClimate();
+	}
+	UE_LOG(LogAetherVoxel, Log, TEXT("AVRender: weather for %s: %s (cover %.2f, rain x%.2f, storms %.2f, dust %.2f, wind %.0f m/s)."),
+		*ActiveBody.ToString(), bHasAtmosphere ? TEXT("on") : TEXT("none"), Params.Coverage, Params.Precipitation,
+		Params.Storminess, Params.DustStorms, Params.WindSpeed);
+}
+
+void UAVWeatherSubsystem::StartClimate()
+{
+	const IAVPlanetSurface* S = GetSurface();
+	if (!S || !bHasAtmosphere)
+	{
+		return;
+	}
+	const FName Body = ActiveBody;
+	bClimateInFlight = true;
+	const double Start = FPlatformTime::Seconds();
+	ClimateJob = UE::Tasks::Launch(UE_SOURCE_LOCATION, [S, Body, Start, this]()
+	{
+		TSharedPtr<FClimateCache, ESPMode::ThreadSafe> Out = MakeShared<FClimateCache, ESPMode::ThreadSafe>();
+		Out->Body = Body;
+		W::Atlas A;
+		A.FaceSize = FaceSize;
+		const int32 Wd = A.Width(), Ht = A.Height();
+		Out->Texels.SetNum(Wd * Ht);
+		const bool bSolid = S->HasSolidSurface();
+		// One query per texel at a coarse LOD (climate is smooth); rows in parallel.
+		ParallelFor(Ht, [&](int32 Y)
+		{
+			for (int32 X = 0; X < Wd; ++X)
+			{
+				const AV::DVec3 D = A.TexelDirection(X, Y);
+				W::Climate& C = Out->Texels[Y * Wd + X];
+				if (!bSolid)
+				{
+					C.Moisture = 0.7;
+					C.TemperatureC = -60.0; // deep, cold cloud decks: ammonia snow
+					C.bWater = false;
+					continue;
+				}
+				const FAVSurfacePoint P = S->QuerySurface(FVector3d(D.X, D.Y, D.Z), 6);
+				C.Moisture = P.Moisture;
+				C.TemperatureC = P.TemperatureC;
+				C.bWater = P.bUnderwater;
+			}
+		});
+		ClimateMs = (FPlatformTime::Seconds() - Start) * 1000.0;
+		return Out;
+	}, UE::Tasks::ETaskPriority::BackgroundNormal);
+}
+
+W::Climate UAVWeatherSubsystem::ClimateAt(const AV::DVec3& Dir) const
+{
+	if (!Climate.IsValid())
+	{
+		return W::Climate();
+	}
+	W::Atlas A;
+	A.FaceSize = FaceSize;
+	double X = 0.0, Y = 0.0;
+	A.DirectionToTexel(Dir, X, Y);
+	const int32 IX = FMath::Clamp(int32(X), 0, A.Width() - 1);
+	const int32 IY = FMath::Clamp(int32(Y), 0, A.Height() - 1);
+	return Climate->Texels[IY * A.Width() + IX];
+}
+
+void UAVWeatherSubsystem::StartAtlas(double UniversalTime)
+{
+	if (!Climate.IsValid())
+	{
+		return;
+	}
+	bAtlasInFlight = true;
+	AtlasBuiltForTime = UniversalTime;
+	TSharedPtr<FClimateCache, ESPMode::ThreadSafe> Cl = Climate;
+	const W::WorldParams P = Params;
+	const double Start = FPlatformTime::Seconds();
+	AtlasJob = UE::Tasks::Launch(UE_SOURCE_LOCATION, [Cl, P, UniversalTime, Start, this]()
+	{
+		W::Atlas A;
+		A.FaceSize = FaceSize;
+		TSharedPtr<TArray<uint8>, ESPMode::ThreadSafe> Out = MakeShared<TArray<uint8>, ESPMode::ThreadSafe>();
+		Out->SetNumZeroed(A.Width() * A.Height() * 4);
+		constexpr int32 Band = 13;
+		const int32 Bands = (A.Height() + Band - 1) / Band;
+		ParallelFor(Bands, [&](int32 B)
+		{
+			const int32 R0 = B * Band, R1 = FMath::Min(A.Height(), R0 + Band);
+			W::FillAtlasRows(A, P, UniversalTime, [&](int I) { return Cl->Texels[I]; }, R0, R1, Out->GetData());
+		});
+		LastAtlasMs = (FPlatformTime::Seconds() - Start) * 1000.0;
+		return Out;
+	}, UE::Tasks::ETaskPriority::BackgroundNormal);
+}
+
+void UAVWeatherSubsystem::UploadAtlas(const TArray<uint8>& Rgba)
+{
+	W::Atlas A;
+	A.FaceSize = FaceSize;
+	const int32 Wd = A.Width(), Ht = A.Height();
+	if (!WeatherTexture)
+	{
+		WeatherTexture = UTexture2D::CreateTransient(Wd, Ht, PF_R8G8B8A8, TEXT("AV_WeatherAtlas"));
+		if (!WeatherTexture)
+		{
+			return;
+		}
+		WeatherTexture->SRGB = false;
+		WeatherTexture->Filter = TF_Bilinear;
+		WeatherTexture->AddressX = TA_Clamp;
+		WeatherTexture->AddressY = TA_Clamp;
+		WeatherTexture->CompressionSettings = TC_VectorDisplacementmap;
+		WeatherTexture->NeverStream = true;
+		WeatherTexture->UpdateResource();
+	}
+	// UpdateTextureRegions copies from our buffer on the render thread: hand it its own copy.
+	TArray<uint8>* Copy = new TArray<uint8>(Rgba);
+	FUpdateTextureRegion2D* Region = new FUpdateTextureRegion2D(0, 0, 0, 0, uint32(Wd), uint32(Ht));
+	WeatherTexture->UpdateTextureRegions(0, 1, Region, uint32(Wd * 4), 4, Copy->GetData(),
+		[Copy](uint8*, const FUpdateTextureRegion2D* Regions)
+		{
+			delete Copy;
+			delete Regions;
+		});
+	++AtlasesBuilt;
+}
+
+// --- Query -------------------------------------------------------------------------------------
+
+FAVWeatherSample UAVWeatherSubsystem::QueryWeather(const FVector& EnginePosition) const
+{
+	FAVWeatherSample Out;
+	Out.BodyId = ActiveBody;
+	const UAVFrameSubsystem* Frames = UAVFrameSubsystem::Get(this);
+	const UAVUniversalClockSubsystem* Clock = UAVUniversalClockSubsystem::Get(this);
+	if (!Frames || !Clock)
+	{
+		return Out;
+	}
+	const AV::DVec3 P = Frames->EngineToFrameLocal(EnginePosition);
+	const AV::DVec3 Dir = P.Normalized();
+	const AV::DVec3 Sun = AV::Solar::StarDirectionLocal(Frames->GetActiveFrameState(), P);
+	Out.SunElevationDeg = float(FMath::RadiansToDegrees(AV::Solar::Elevation(P, Sun)));
+	Out.LocalSolarHours = float(AV::Solar::LocalSolarHours(P, Sun));
+	if (!bHasAtmosphere || Dir.LengthSquared() < 0.5)
+	{
+		return Out;
+	}
+	const W::Climate C = ClimateAt(Dir);
+	const W::Cell Cell = W::Evaluate(Params, Dir, C, Clock->GetUniversalTime());
+	Out.CloudCover = float(Cell.Coverage);
+	Out.Convection = float(Cell.Convection);
+	Out.Precipitation = float(Cell.Precipitation);
+	Out.PrecipitationType = Cell.Precipitation < 0.02 ? EAVPrecipitation::None : (Cell.bSnow ? EAVPrecipitation::Snow : EAVPrecipitation::Rain);
+	Out.Dust = float(Cell.Dust);
+	Out.Storm = float(Cell.Storm);
+	Out.VisibilityM = float(W::Visibility(Cell));
+	Out.Gustiness = float(FMath::Clamp(0.15 + Cell.Storm * 0.7 + Cell.Dust * 0.5, 0.0, 1.0));
+	// Local east/north tangent basis (spin axis +Z), engine axes = frame-local axes.
+	const AV::DVec3 East = AV::Cross(AV::DVec3{0, 0, 1}, Dir).Normalized();
+	const AV::DVec3 North = AV::Cross(Dir, East);
+	const AV::DVec3 Wind = East * Cell.WindEast + North * Cell.WindNorth;
+	Out.Wind = FVector(Wind.X, Wind.Y, Wind.Z) * AV::MetresToUU;
+	// Wetness and snow cover are integrated at the camera only.
+	Out.GroundWetness = Local.Wetness;
+	Out.SnowCover = Local.SnowCover;
+	if (Local.bUnderCover)
+	{
+		Out.Precipitation = 0.0f;
+		Out.PrecipitationType = EAVPrecipitation::None;
+	}
+	return Out;
+}
+
+// --- Tick --------------------------------------------------------------------------------------
+
+void UAVWeatherSubsystem::Tick(float DeltaTime)
+{
+	Super::Tick(DeltaTime);
+	AV_SCOPE_CYCLE(STAT_AV_WeatherUpdate, AetherVoxel_WeatherUpdate);
+	const UAVFrameSubsystem* Frames = UAVFrameSubsystem::Get(this);
+	const UAVUniversalClockSubsystem* Clock = UAVUniversalClockSubsystem::Get(this);
+	if (!Frames || !Clock || !CVarWeatherEnable.GetValueOnGameThread())
+	{
+		if (PrecipActor)
+		{
+			PrecipActor->SetActorHiddenInGame(true);
+		}
+		return;
+	}
+	if (bBodyDirty || Frames->GetActiveFrameId() != ActiveBody)
+	{
+		ResetBody();
+	}
+
+	// Collect finished jobs.
+	if (bClimateInFlight && ClimateJob.IsCompleted())
+	{
+		bClimateInFlight = false;
+		TSharedPtr<FClimateCache, ESPMode::ThreadSafe> R = ClimateJob.GetResult();
+		if (R.IsValid() && R->Body == ActiveBody)
+		{
+			Climate = R;
+			NextAtlasRealSeconds = 0.0;
+		}
+	}
+	if (bAtlasInFlight && AtlasJob.IsCompleted())
+	{
+		bAtlasInFlight = false;
+		AtlasCpu = AtlasJob.GetResult();
+		if (AtlasCpu.IsValid())
+		{
+			UploadAtlas(*AtlasCpu);
+		}
+	}
+
+	const double Now = FPlatformTime::Seconds();
+	const double T = Clock->GetUniversalTime();
+	if (bHasAtmosphere && Climate.IsValid() && !bAtlasInFlight)
+	{
+		const bool bTimeDue = Now >= NextAtlasRealSeconds || FMath::Abs(T - AtlasBuiltForTime) > 120.0;
+		if (bTimeDue)
+		{
+			StartAtlas(T);
+			NextAtlasRealSeconds = Now + FMath::Max(0.25f, CVarAtlasSeconds.GetValueOnGameThread());
+		}
+	}
+
+	const double GameDt = LastUniversalTime < 0.0 ? 0.0 : FMath::Clamp(T - LastUniversalTime, 0.0, 3600.0);
+	LastUniversalTime = T;
+	UpdateLocal(T, GameDt, DeltaTime);
+	UpdatePrecipitationVisuals(DeltaTime);
+}
+
+void UAVWeatherSubsystem::UpdateLocal(double UniversalTime, double GameDt, float RealDt)
+{
+	AV::DVec3 Cam;
+	FVector CamEngine;
+	if (!bHasAtmosphere || !CameraFrameLocal(Cam, &CamEngine))
+	{
+		Local.Rain = Local.Snow = Local.Dust = 0.0f;
+		Local.Flash = 0.0f;
+		return;
+	}
+	const AV::DVec3 Dir = Cam.Normalized();
+	const W::Climate C = ClimateAt(Dir);
+	W::Cell Cell = W::Evaluate(Params, Dir, C, UniversalTime);
+	if (CVarForceRain.GetValueOnGameThread() >= 0.0f)
+	{
+		Cell.Precipitation = FMath::Clamp(CVarForceRain.GetValueOnGameThread(), 0.0f, 1.0f);
+		Cell.Coverage = FMath::Max(Cell.Coverage, 0.85);
+	}
+	if (CVarForceDust.GetValueOnGameThread() >= 0.0f)
+	{
+		Cell.Dust = FMath::Clamp(CVarForceDust.GetValueOnGameThread(), 0.0f, 1.0f);
+	}
+	if (CVarForceStorm.GetValueOnGameThread() >= 0.0f)
+	{
+		Cell.Storm = FMath::Clamp(CVarForceStorm.GetValueOnGameThread(), 0.0f, 1.0f);
+		Cell.Convection = FMath::Max(Cell.Convection, Cell.Storm);
+	}
+	Local.Cell = Cell;
+
+	// Under cover: below the ground (caves, overhangs streamed as terrain) or under water.
+	const double Now = FPlatformTime::Seconds();
+	const IAVPlanetSurface* S = GetSurface();
+	if (S && S->HasSolidSurface() && Now >= NextCoverCheckSeconds)
+	{
+		NextCoverCheckSeconds = Now + 0.25;
+		const FAVSurfacePoint P = S->QuerySurface(FVector3d(Dir.X, Dir.Y, Dir.Z), 0);
+		const double Alt = Cam.Length() - S->GetMeanRadius();
+		Local.bUnderCover = Alt < P.Height - 3.0 || (P.bUnderwater && Alt < P.WaterSurfaceHeight);
+		Local.GroundTemperatureC = float(P.TemperatureC);
+	}
+
+	// Smooth the visuals over a couple of seconds so cell edges never pop.
+	const float K = 1.0f - FMath::Exp(-RealDt / 1.5f);
+	const float Precip = Local.bUnderCover ? 0.0f : float(Cell.Precipitation);
+	const bool bSnow = Cell.bSnow;
+	Local.Rain += ((bSnow ? 0.0f : Precip) - Local.Rain) * K;
+	Local.Snow += ((bSnow ? Precip : 0.0f) - Local.Snow) * K;
+	Local.Dust += ((Local.bUnderCover ? 0.0f : float(Cell.Dust)) - Local.Dust) * K;
+
+	// Ground state integrates in game time (time warp dries the ground faster too).
+	Local.Wetness = float(W::StepWetness(Local.Wetness, bSnow ? 0.0 : Cell.Precipitation, Local.GroundTemperatureC, GameDt));
+	Local.SnowCover = float(W::StepSnow(Local.SnowCover, bSnow ? Cell.Precipitation : 0.0, Local.GroundTemperatureC, GameDt));
+
+	// Wind (engine cm/s) and the cloud-level drift of the detail noise.
+	const AV::DVec3 East = AV::Cross(AV::DVec3{0, 0, 1}, Dir).Normalized();
+	const AV::DVec3 North = AV::Cross(Dir, East);
+	const AV::DVec3 WindM = East * Cell.WindEast + North * Cell.WindNorth;
+	Local.WindEngine = FVector(WindM.X, WindM.Y, WindM.Z) * AV::MetresToUU;
+	const AV::DVec3 Drift = WindM * (GameDt / 0.45); // cloud level ~2.2x the surface wind
+	CloudWindOffset = FVector(W::WrapPeriodic(CloudWindOffset.X + Drift.X, CloudNoisePeriod),
+		W::WrapPeriodic(CloudWindOffset.Y + Drift.Y, CloudNoisePeriod),
+		W::WrapPeriodic(CloudWindOffset.Z + Drift.Z, CloudNoisePeriod));
+
+	// Lightning: Poisson strikes near the camera while a storm is overhead; each flash is 2-3 pulses.
+	if (FlashTimer > 0.0f)
+	{
+		FlashTimer -= RealDt;
+		if (FlashTimer <= 0.0f && FlashPulses > 0)
+		{
+			--FlashPulses;
+			Local.Flash = Rng.FRandRange(0.5f, 1.0f);
+			FlashTimer = Rng.FRandRange(0.05f, 0.12f);
+		}
+	}
+	Local.Flash = FMath::Max(0.0f, Local.Flash - RealDt / 0.15f);
+	const double Rate = W::LightningRate(Cell.Storm);
+	if (CVarLightning.GetValueOnGameThread() && Rate > 0.0 && Rng.FRand() < float(Rate * RealDt))
+	{
+		const AV::DVec3 Tangent = (East * double(Rng.FRandRange(-1.f, 1.f)) + North * double(Rng.FRandRange(-1.f, 1.f))).Normalized();
+		const double Dist = double(Rng.FRandRange(1500.0f, 14000.0f));
+		const bool bGround = Rng.FRand() < 0.35f;
+		const double CloudBase = Atmosphere.CloudBase + 800.0;
+		const double GroundR = S ? S->GetMeanRadius() : Cam.Length();
+		const AV::DVec3 At = (Cam + Tangent * Dist).Normalized() * (bGround ? GroundR : GroundR + CloudBase);
+		const UAVFrameSubsystem* Frames = UAVFrameSubsystem::Get(this);
+		const UAVUniversalClockSubsystem* Clock = UAVUniversalClockSubsystem::Get(this);
+		FAVLightningEvent E;
+		E.BodyId = ActiveBody;
+		E.EnginePosition = Frames ? Frames->FrameLocalToEngine(At) : FVector::ZeroVector;
+		E.DistanceM = float((At - Cam).Length());
+		E.bCloudToGround = bGround;
+		E.Energy = bGround ? Rng.FRandRange(0.7f, 1.0f) : Rng.FRandRange(0.2f, 0.6f);
+		E.UniversalTime = Clock ? Clock->GetUniversalTime() : 0.0;
+		Local.Flash = FMath::Clamp(E.Energy * (1.0f - E.DistanceM / 20000.0f) + 0.2f, 0.0f, 1.0f);
+		FlashPulses = Rng.RandRange(1, 3);
+		FlashTimer = Rng.FRandRange(0.06f, 0.15f);
+		++Strikes;
+		if (UAVEventBus* Bus = UAVEventBus::Get(this))
+		{
+			Bus->Publish(E);
+		}
+	}
+}
+
+// --- Precipitation visuals ---------------------------------------------------------------------
+
+void UAVWeatherSubsystem::EnsurePrecipitationActor()
+{
+	if (PrecipActor)
+	{
+		return;
+	}
+	UWorld* World = GetWorld();
+	if (!World)
+	{
+		return;
+	}
+	FActorSpawnParameters SP;
+	SP.Name = TEXT("AV_Precipitation");
+	SP.ObjectFlags |= RF_Transient;
+	PrecipActor = World->SpawnActor<AActor>(AActor::StaticClass(), FTransform::Identity, SP);
+	if (!PrecipActor)
+	{
+		return;
+	}
+	PrecipMesh = NewObject<UProceduralMeshComponent>(PrecipActor, TEXT("Precipitation"));
+	PrecipActor->SetRootComponent(PrecipMesh);
+	PrecipMesh->SetMobility(EComponentMobility::Movable);
+	PrecipMesh->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+	PrecipMesh->SetCastShadow(false);
+	PrecipMesh->bVisibleInRayTracing = false;
+	PrecipMesh->bAffectDistanceFieldLighting = false;
+	PrecipMesh->SetTranslucentSortPriority(10);
+	TArray<FVector> V, N;
+	TArray<int32> Tri;
+	TArray<FVector2D> UV0, UV1;
+	BuildRainCylinders(V, Tri, N, UV0, UV1);
+	PrecipMesh->CreateMeshSection_LinearColor(0, V, Tri, N, UV0, UV1, {}, {}, {}, {}, false);
+	PrecipMesh->RegisterComponent();
+	const UAVRenderSettings* Settings = GetDefault<UAVRenderSettings>();
+	if (UMaterialInterface* M = Settings->PrecipitationMaterial.LoadSynchronous())
+	{
+		PrecipMID = UMaterialInstanceDynamic::Create(M, this);
+		PrecipMesh->SetMaterial(0, PrecipMID);
+	}
+	else
+	{
+		UE_LOG(LogAetherVoxel, Warning, TEXT("AVRender: no precipitation material (%s). Run Tools/Editor/av_setup_sky.py."),
+			*Settings->PrecipitationMaterial.ToString());
+	}
+}
+
+void UAVWeatherSubsystem::UpdatePrecipitationVisuals(float RealDt)
+{
+	const float Amount = FMath::Max3(Local.Rain, Local.Snow, Local.Dust);
+	const bool bShow = CVarPrecipVisuals.GetValueOnGameThread() && Amount > 0.01f;
+	if (!bShow)
+	{
+		if (PrecipActor && !PrecipActor->IsHidden())
+		{
+			PrecipActor->SetActorHiddenInGame(true);
+		}
+		return;
+	}
+	EnsurePrecipitationActor();
+	AV::DVec3 Cam;
+	FVector CamEngine;
+	if (!PrecipActor || !PrecipMID || !CameraFrameLocal(Cam, &CamEngine))
+	{
+		return;
+	}
+	PrecipActor->SetActorHiddenInGame(false);
+	// Axis = fall line: local up tilted by the wind against the fall speed (rain 9 m/s, snow 1.2).
+	const AV::DVec3 Up = Cam.Normalized();
+	const FVector UpE(Up.X, Up.Y, Up.Z);
+	const bool bSnow = Local.Snow > Local.Rain;
+	const float Fall = bSnow ? 1.2f : 9.0f;
+	const FVector WindM = Local.WindEngine / AV::MetresToUU;
+	const FVector Axis = (Local.Dust > FMath::Max(Local.Rain, Local.Snow)) ? UpE : (UpE * Fall - WindM).GetSafeNormal();
+	const FQuat Rot = FQuat::FindBetweenNormals(FVector::UpVector, Axis);
+	PrecipActor->SetActorLocationAndRotation(CamEngine, Rot);
+
+	// Wind across the cylinder, in the cylinder's frame, for blowing dust and snow drift.
+	const FVector WindLocal = Rot.UnrotateVector(WindM);
+	PrecipMID->SetScalarParameterValue(TEXT("Rain"), Local.Rain);
+	PrecipMID->SetScalarParameterValue(TEXT("Snow"), Local.Snow);
+	PrecipMID->SetScalarParameterValue(TEXT("Dust"), Local.Dust);
+	PrecipMID->SetScalarParameterValue(TEXT("FallSpeed"), FMath::Sqrt(Fall * Fall + float(WindM.SizeSquared())));
+	PrecipMID->SetScalarParameterValue(TEXT("WindSpeed"), float(FVector2D(WindLocal.X, WindLocal.Y).Size()));
+	PrecipMID->SetVectorParameterValue(TEXT("DustColor"), Atmosphere.DustColor);
+	(void)RealDt;
+}
+
+void UAVWeatherSubsystem::CollectOverlay(TArray<FString>& Lines) const
+{
+	if (!bHasAtmosphere)
+	{
+		Lines.Add(TEXT("weather   none (airless or no surface contract)"));
+		return;
+	}
+	const W::Cell& C = Local.Cell;
+	Lines.Add(FString::Printf(TEXT("weather   cover %.2f conv %.2f %s %.2f dust %.2f storm %.2f wind %.1f m/s  wet %.2f snowcover %.2f%s"),
+		C.Coverage, C.Convection, Local.Snow > Local.Rain ? TEXT("snow") : TEXT("rain"), FMath::Max(Local.Rain, Local.Snow), Local.Dust,
+		C.Storm, Local.WindEngine.Size() / AV::MetresToUU, Local.Wetness, Local.SnowCover, Local.bUnderCover ? TEXT("  (under cover)") : TEXT("")));
+	Lines.Add(FString::Printf(TEXT("weather   atlas %dx%d built %d (last %.0f ms, climate %.0f ms%s)  strikes %d"),
+		3 * (FaceSize + 2), 2 * (FaceSize + 2), AtlasesBuilt, LastAtlasMs, ClimateMs, bClimateInFlight ? TEXT(", computing") : TEXT(""), Strikes));
+}

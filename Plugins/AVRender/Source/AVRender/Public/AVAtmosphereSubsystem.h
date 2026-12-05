@@ -17,7 +17,8 @@
 //     SkyAtmosphere replaces it) unless AV.Atmosphere.KeepHeightFog is set;
 //   * flags the first directional light as the atmosphere sun and the sky light as real-time
 //     capture, so lighting follows the sky.
-// A missing SkyAtmosphere is spawned (transient). Nothing here touches gameplay.
+// It also thickens and tints the Mie layer from the weather at the camera (rain haze, dust
+// storms). A missing SkyAtmosphere is spawned (transient). Nothing here touches gameplay.
 
 #pragma once
 
@@ -47,6 +48,7 @@ protected:
 private:
 	void Bind();
 	void ApplyBody();
+	void ApplyHaze(float DeltaTime);
 	void CollectOverlay(TArray<FString>& Lines) const;
 
 	TWeakObjectPtr<USkyAtmosphereComponent> Sky;
@@ -56,6 +58,11 @@ private:
 	double BottomRadiusKm = 0.0;
 	double NextBindSeconds = 0.0;
 	int32 HiddenFogs = 0;
+	float BaseMieScale = 0.003996f;
+	float BaseMieAbsorption = 0.000444f;
+	FLinearColor DustTint = FLinearColor(0.75f, 0.55f, 0.35f);
+	float SmoothedHaze = 0.0f;
+	float AppliedHaze = 0.0f;
 
 	FDelegateHandle OverlayHandle;
 	FAVEventHandle HandoffHandle;

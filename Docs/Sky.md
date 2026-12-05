@@ -1,0 +1,163 @@
+# Sky, clouds, day/night and weather (AVRender, Wave 2)
+
+Status: first pass on branch `claude/project-thread-unm4jv`, stacked on PR #4. The pure layers
+(solar time, weather model) are tested in CI; the Unreal code has not been compiled yet.
+
+## Architecture
+
+```
+                  universal clock ──► frames (body spin + orbit)
+                                            │
+                       AV::Solar (AVCore, pure): star direction, elevation, local solar time
+                                            │
+IAVPlanetSurface ──climate per texel──┐     ▼
+FAVAtmosphereInfo (weather data) ─────┼─► AV::Render::Weather (pure) ──► UAVWeatherSubsystem
+                                      │      cube-sphere atlas on a worker     │ IAVWeatherQuery
+                                      │      + point samples at the camera     │ FAVLightningEvent
+                                      ▼                                        ▼
+  UAVAtmosphereSubsystem          UAVSkySubsystem                       rain / snow / dust
+  planet-centred SkyAtmosphere    sun + night light, VolumetricCloud,   cylinders, wetness,
+  + weather haze (Mie)            stars, sky light, exposure, MPC_AVSky snow cover
+```
+
+Plugin rule unchanged: AVRender reads AVCore contracts only. The new shared pieces went into AVCore:
+`Pure/AVSolar.h`, `Contracts/AVWeatherQuery.h`, `FAVLightningEvent`, and weather fields on
+`FAVAtmosphereInfo`. AVPlanetGen fills those fields from each archetype.
+
+### Day and night come from the frames
+
+Nothing animates the sun. The body frame spins (`AV::BodySpin`) and orbits the star at the System
+origin, so for a point P on the body, the star direction in frame-local axes is
+`Frame.DirectionFromParent(normalize(-P_system))`. The clock alone moves the sun; time warp, saves
+and multiplayer agree for free. `AV::Solar` also gives elevation, local solar time (hour angle
+about the spin axis +Z), the solar day `2π / (ω_spin − n_orbit)` and the phase of other bodies.
+
+* **Sun**: the atmosphere sun light (index 0) points along `−starDir`. Its intensity is the
+  level's authored value times a twilight factor (+3° to −4°; sharp on airless bodies). At night it
+  is hidden, so its virtual shadow maps cost nothing. Cloud shadows, shadows on clouds and
+  per-pixel atmosphere transmittance are on: across a curved planet one transmittance per view is
+  wrong near the terminator.
+* **Night light**: the brightest body in `NightLightBodies` (phase / distance²: the moon on the
+  home planet, planetshine on the moon) drives a second atmosphere light (index 1). It casts
+  shadows only while the sun is off, so only one directional light ever casts.
+* **Stars**: an additive dome around the camera. The material rotates view directions into System
+  axes (the `FrameToSystem` columns), so the sky turns as the planet spins. Faded by daylight,
+  airmass `1/cos z` and cloud cover; always visible on airless bodies.
+* **Sky light**: moved to the camera. Its real-time capture is taken at the actor, and at the
+  origin of a planet-centred sky it missed the clouds in reflections (Epic forum report on
+  planet-centred SkyAtmosphere and clouds; the suggested fix is moving the sky light).
+* **Exposure**: an unbound post-process volume (priority −10) widens auto exposure to EV100 −4..18,
+  biases nights by `AV.Sky.NightExposureBias` and desaturates a little under heavy overcast.
+
+### Clouds on a sphere
+
+A VolumetricCloud inherits the planet centre and bottom radius from the planet-centred
+SkyAtmosphere, so its layer is a spherical shell. The usual cloud material samples a weather map
+by world XY, which only works on a flat world. `M_AVClouds` works in planet-relative metres
+`P = (AbsoluteWorldPosition − PlanetCentre) / 100` and samples the weather atlas **by direction**:
+
+* **Atlas**: 6 cube faces × 128² texels, each with a 1-texel gutter (390 × 260 RGBA8). Face
+  coordinates use the equal-angle warp `w = atan(u)·4/π`, so texels stay within 1.4× of the same
+  size. Gutters hold the field evaluated just past each edge, so bilinear filtering is continuous
+  across faces. Channels: R cover, G convection (cloud type), B precipitation, A dust. The HLSL
+  mapping mirrors `AV::Render::Weather::Atlas` line for line.
+* **Vertical profile**: `H` = altitude fraction in the layer. Stratus (G = 0) tops out at 18% of
+  the layer; cumulonimbus (G = 1) fills it and grows an anvil.
+* **Shape**: Perlin-Worley 128³ (12.8 km tiles), coverage remap `(shape·profile − (1 − cover)) /
+  cover`. **Detail**: Worley 32³ (1.6 km tiles) erodes edges, wispy at the base and billowy on top.
+  Both are padded tile atlases sampled as pseudo-volumes, so `av_setup_sky.py` only imports PNGs.
+  The wind drift is wrapped to 51.2 km so float precision never degrades.
+* **Layer data** per archetype: base, thickness, tint. TemperateHome 1.4–9.9 km, DuneWorld
+  4.5–7.5 km (dusty tint), CloudGiant 0–20 km (tan ammonia decks).
+* **Tracing**: the start distance grows with altitude to the horizon distance
+  `√(h² + 2Rh)` plus 200 km (350–4,000 km), so the clouds are seen across the disc from orbit.
+
+### Weather as a pure function
+
+`AV::Render::Weather::Evaluate(params, direction, climate, time)` has no state, so there is
+nothing to save, time warp just works, and every client agrees:
+
+* **Zonal circulation**: `U(lat) = W(0.2 − 0.8 cos 6·lat) cos lat` gives easterly trades,
+  westerlies and polar easterlies. The angular drift `U / (R cos lat)` has no polar singularity.
+* **Synoptic field**: domain-warped fBm at about R/4 scale, advected upstream about the spin axis.
+  Differential rotation would shear the field without bound, so it lives in **epochs** (6 h): the
+  newest epoch blends in while the previous one fades. Every field is at most 12 h old, and a
+  variance fix keeps the mid-blend from going grey.
+* **Climate**: moisture and temperature come from `IAVPlanetSurface::QuerySurface`, once per body on
+  a worker. On top of that: an ITCZ band, dry subtropical highs, convective storms where it is warm
+  and moist (`Storminess`), rain from thick cover (`Precipitation`; 0 = never), snow below +1 °C at
+  the ground, and dust storms where it is dry (`DustStorms`).
+* **Camera effects**: rain, snow and dust visuals smoothed over 1.5 s; none under cover (below
+  the ground or under water). Ground wetness and snow cover integrate in game time. Lightning
+  strikes are Poisson events while a storm is overhead: a flash on the clouds plus
+  `FAVLightningEvent`, so AVAudio can schedule thunder at distance / 343 m/s.
+* **Haze**: rain and dust thicken and tint the SkyAtmosphere Mie layer around the camera.
+* **Terrain**: `M_AVTerrain` darkens and glosses wet ground (puddles on flats) and whitens
+  up-facing surfaces with snow cover, with "up" measured from the planet centre.
+
+### Worlds play differently
+
+| Archetype | Clouds | Weather |
+|---|---|---|
+| TemperateHome | cumulus 1.4 km base, 55% cover | rain, thunderstorms in the rainforest belt, snow on cold ground |
+| DuneWorld | thin dusty deck at 4.5 km, 10% | haboobs (`DustStorms` 0.7), a rare oasis shower, 22 m/s wind |
+| CloudGiant | 20 km ammonia decks, full cover | constant lightning, ammonia snow, 120 m/s jets |
+| AirlessMoon | none | none; stars by day, sharp sunset, planetshine at night |
+
+## GPU budget and how to measure it
+
+Kanpeki ran PR 4 at 88–102 fps (9.6 ms GPU at the spawn). The sky costs are designed to scale:
+
+* Clouds: `AV.Clouds.Quality` 1/2/3 sets view/shadow/reflection sample scales (0.5/1/2) and the march
+  distance (50/80/120 km). The material exits after the shape test in empty air, before any detail
+  sample.
+* Night: the sun's shadow maps turn off; the night light casts only while the sun is down.
+* The stars are skipped by day; rain cylinders exist only while something falls.
+* Weather CPU work runs on workers. An atlas is about 100k texels; the time is shown on the overlay.
+
+**`AV.Render.Benchmark [frames]`** measures GPU time over the same view in four phases: baseline,
+then clouds, stars and forced heavy rain added in turn. It prints each phase's increment to the
+log and on screen. Run it at the spawn, at 2 km and from orbit.
+
+## Console variables and commands
+
+| Name | Default | Meaning |
+|---|---|---|
+| `AV.Sky.Enable` | 1 | sun, night light, stars, clouds, exposure from the frames |
+| `AV.Sky.SetTime <h>` | | advance the clock to that local solar time at the camera |
+| `AV.Sky.Warp <x>` | | clock warp (600 = a 12 h day in 72 s) |
+| `AV.Sky.Stars` / `AV.Sky.StarBrightness` | 1 / 1 | star field |
+| `AV.Sky.NightLight` | 0.03 | full-moon light as a fraction of the sun |
+| `AV.Sky.NightShadows` | 1 | night light casts while the sun is down |
+| `AV.Sky.PerPixelTransmittance` | 1 | per-pixel atmosphere transmittance on the sun |
+| `AV.Sky.Exposure` / `AV.Sky.NightExposureBias` | 1 / −1.5 | post-process volume |
+| `AV.Clouds.Enable` / `AV.Clouds.Quality` | 1 / 2 | volumetric clouds |
+| `AV.Clouds.Extinction` | 0.05 | extinction per metre at full density |
+| `AV.Clouds.CoverOffset` | 0 | added to atlas cover in the material (tuning) |
+| `AV.Weather.Enable` | 1 | weather model, atlas, effects |
+| `AV.Weather.AtlasSeconds` | 2 | real seconds between atlas rebuilds (at most 120 game s apart) |
+| `AV.Weather.Precipitation` / `AV.Weather.Lightning` | 1 / 1 | effects |
+| `AV.Weather.ForceRain` / `ForceDust` / `ForceStorm` | −1 | debug overrides at the camera |
+| `AV.Render.Benchmark [frames]` | | GPU A/B of clouds, stars and rain |
+
+Overlay (`AV.Debug.Overlay`): `sky` (local time, sun elevation, night light, cloud layer),
+`atmo` (haze), `weather` (cover, rain or snow, dust, storm, wind, wetness, atlas timings).
+
+## Setting up in the editor
+
+1. Build, open the project, then run `Tools/Editor/av_setup_sky.py`. It creates `MPC_AVSky`, the
+   cloud noise textures (baked by `Tools/Editor/Sky/gen_cloud_noise.py`), `M_AVClouds`, `M_AVStars`
+   and `M_AVPrecipitation`.
+2. Re-run `Tools/Editor/av_setup_environment.py` so `M_AVTerrain` picks up wetness and snow.
+3. Play. Missing VolumetricCloud and night-light actors are spawned at runtime (transient).
+
+## Known limits and follow-ups
+
+* Lumen hardware ray-traced reflections and the path tracer do not show volumetric clouds with a
+  planet-centred SkyAtmosphere (an engine limitation in the Epic forum report). Moving the sky
+  light covers the reflection capture; mirror-like water may still miss clouds.
+* The stars are drawn over clouds in proportion to the clear sky at the camera, not per pixel.
+* Rain shafts under distant storms come from cloud density only; there are no precipitation
+  volumes yet.
+* `IAVEnvironmentQuery::Wind` is still the stub's zero: AVFlight should also read `IAVWeatherQuery`
+  (or the environment stub should forward it) when flight lands.
