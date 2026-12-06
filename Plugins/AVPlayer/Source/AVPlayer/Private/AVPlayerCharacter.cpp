@@ -126,6 +126,7 @@ void AAVPlayerCharacter::BeginPlay()
 					Self->GravityMovement->RefreshGravity();
 				}
 				Self->ResyncBodyFrame();
+				Self->OnFrameHandoff();
 			}
 		});
 	}
@@ -329,6 +330,10 @@ void AAVPlayerCharacter::Tick(float DeltaSeconds)
 	if (bAwaitingGround)
 	{
 		UpdateAwaitGround(DeltaSeconds);
+	}
+	else if (!bSeated)
+	{
+		CheckFallThrough(DeltaSeconds);
 	}
 	if (bSeated)
 	{
@@ -683,6 +688,46 @@ void AAVPlayerCharacter::SetAcousticOverride(bool bActive, EAVAcousticSpace Spac
 static TAutoConsoleVariable<bool> CVarSpawnAtRecommended(TEXT("AV.Player.SpawnAtRecommended"), true,
 	TEXT("On the first placement, move the player to the planet's recommended start (dry, mild, among vegetation) instead of straight below the PlayerStart."));
 
+namespace
+{
+	/**
+	 * Outermost ground along Dir: march down from the top of the terrain to the first solid sample
+	 * (so caves and overhangs never trap us), then bisect to ~1 cm. Returns false when the ray
+	 * finds no solid ground. OutAirR is the last radius in air.
+	 */
+	bool FindOuterSurface(const IAVDensitySource& Density, const AV::DVec3& Dir, double& OutAirR)
+	{
+		double MinR = 0.0, MaxR = 0.0;
+		Density.GetRadiusBounds(MinR, MaxR);
+		constexpr double Step = 4.0;
+		auto IsSolid = [&](double R) { return Density.Sample(Dir.X * R, Dir.Y * R, Dir.Z * R, 0).Distance < 0.0f; };
+		double Air = MaxR + Step, Solid = Air;
+		for (double R = MaxR; R >= MinR - Step; R -= Step)
+		{
+			if (IsSolid(R))
+			{
+				Solid = R;
+				break;
+			}
+			Air = R;
+		}
+		if (Solid >= Air)
+		{
+			return false;
+		}
+		for (int32 I = 0; I < 12; ++I)
+		{
+			const double Mid = 0.5 * (Air + Solid);
+			(IsSolid(Mid) ? Solid : Air) = Mid;
+		}
+		OutAirR = Air;
+		return true;
+	}
+
+	/** Above the ground by more than this when placed: fall instead of hovering until collision. */
+	constexpr double FallFromAboveMetres = 30.0;
+} // namespace
+
 bool AAVPlayerCharacter::TryPlaceOnTerrainSurface()
 {
 	const UAVFrameSubsystem* Frames = UAVFrameSubsystem::Get(this);
@@ -718,33 +763,16 @@ bool AAVPlayerCharacter::TryPlaceOnTerrainSurface()
 	}
 	double MinR = 0.0, MaxR = 0.0;
 	Density->GetRadiusBounds(MinR, MaxR);
-	if (Len > MaxR + 1.0 && !bRelocated)
+	if (Len > MaxR + FallFromAboveMetres && !bRelocated)
 	{
-		return true; // spawned above everything: just fall
+		bFallFromAbove = true; // above everything: just fall (terrain streams in on the way down)
+		return true;
 	}
 
-	// March down from the top of the terrain to the first solid sample (the outermost surface,
-	// so caves and overhangs never trap us), then bisect to ~1 cm.
-	constexpr double Step = 4.0;
-	auto IsSolid = [&](double R) { return Density->Sample(Dir.X * R, Dir.Y * R, Dir.Z * R, 0).Distance < 0.0f; };
-	double Air = MaxR + Step, Solid = Air;
-	for (double R = MaxR; R >= MinR - Step; R -= Step)
-	{
-		if (IsSolid(R))
-		{
-			Solid = R;
-			break;
-		}
-		Air = R;
-	}
-	if (Solid >= Air)
+	double Air = 0.0;
+	if (!FindOuterSurface(*Density, Dir, Air))
 	{
 		return true; // no solid found along this ray
-	}
-	for (int32 I = 0; I < 12; ++I)
-	{
-		const double Mid = 0.5 * (Air + Solid);
-		(IsSolid(Mid) ? Solid : Air) = Mid;
 	}
 
 	const double HalfHeightM = GetCapsuleComponent()->GetScaledCapsuleHalfHeight() * 0.01;
@@ -752,7 +780,14 @@ bool AAVPlayerCharacter::TryPlaceOnTerrainSurface()
 	if (Len < TargetR || bRelocated)
 	{
 		SetActorLocation(Frames->FrameLocalToEngine(Dir * TargetR), false, nullptr, ETeleportType::TeleportPhysics);
-		UE_LOG(LogAVPlayer, Log, TEXT("Spawn lifted %.1f m onto the terrain surface (r = %.1f m)."), TargetR - Len, Air);
+		UE_LOG(LogAVPlayer, Log, TEXT("Placed %.1f m onto the terrain surface (r = %.1f m)."), TargetR - Len, Air);
+	}
+	else if (Len > TargetR + FallFromAboveMetres)
+	{
+		// Well above the ground (e.g. 4 km up after a jump): collision only exists on fine chunks
+		// near the player, so a short trace would never find it. Fall; the terrain refines below
+		// us on the way down, and CheckFallThrough catches a miss.
+		bFallFromAbove = true;
 	}
 	return true;
 }
@@ -774,19 +809,154 @@ void AAVPlayerCharacter::UpdateAwaitGround(float DeltaSeconds)
 	FCollisionQueryParams Params(SCENE_QUERY_STAT(AVAwaitGround), false, this);
 	FHitResult Hit;
 	const bool bGround = bPlacedOnSurface && GetWorld()->LineTraceSingleByChannel(Hit, Start, End, ECC_Pawn, Params);
-	if (bGround || AwaitGroundElapsed > Timeout)
+	const bool bFall = bPlacedOnSurface && bFallFromAbove;
+	if (bGround || bFall || AwaitGroundElapsed > Timeout)
 	{
 		bAwaitingGround = false;
+		bFallFromAbove = false;
 		if (GravityMovement && GravityMovement->MovementMode == MOVE_None && !bSeated)
 		{
 			GravityMovement->SetMovementMode(MOVE_Falling);
 		}
-		if (!bGround)
+		if (bFall && !bGround)
+		{
+			UE_LOG(LogAVPlayer, Log, TEXT("Well above the terrain: falling to it."));
+		}
+		else if (!bGround)
 		{
 			UE_LOG(LogAVPlayer, Warning, TEXT("No ground collision under the player after %.0f s; releasing anyway."), AwaitGroundElapsed);
 		}
 	}
 }
+
+void AAVPlayerCharacter::BeginAwaitGround(const TCHAR* Reason)
+{
+	if (bSeated)
+	{
+		return;
+	}
+	bAwaitingGround = true;
+	bPlacedOnSurface = false;
+	bFallFromAbove = false;
+	AwaitGroundElapsed = 0.0f;
+	if (GravityMovement)
+	{
+		GravityMovement->StopMovementImmediately();
+		GravityMovement->SetMovementMode(MOVE_None);
+	}
+	UE_LOG(LogAVPlayer, Log, TEXT("Holding still until ground collision exists (%s)."), Reason);
+}
+
+void AAVPlayerCharacter::OnFrameHandoff()
+{
+	// The terrain of the new frame starts streaming from nothing. Near the ground, hold still
+	// (and get lifted back on top if needed) instead of falling through while it loads; far
+	// from any terrain (flight, space) carry on.
+	const UAVFrameSubsystem* Frames = UAVFrameSubsystem::Get(this);
+	const UAVServiceRegistry* Registry = UAVServiceRegistry::Get(this);
+	const IAVDensitySource* Density = Frames && Registry ? Cast<IAVDensitySource>(Registry->GetRaw(UAVDensitySource::StaticClass(), Frames->GetActiveFrameId())) : nullptr;
+	if (!Density || bSeated)
+	{
+		return;
+	}
+	double MinR = 0.0, MaxR = 0.0;
+	Density->GetRadiusBounds(MinR, MaxR);
+	if (Frames->EngineToFrameLocal(GetActorLocation()).Length() < MaxR + 200.0)
+	{
+		BeginAwaitGround(TEXT("frame handoff"));
+	}
+}
+
+void AAVPlayerCharacter::CheckFallThrough(float DeltaSeconds)
+{
+	FallThroughCheckTimer -= DeltaSeconds;
+	if (FallThroughCheckTimer > 0.0f)
+	{
+		return;
+	}
+	FallThroughCheckTimer = 0.25f;
+	const UAVFrameSubsystem* Frames = UAVFrameSubsystem::Get(this);
+	const UAVServiceRegistry* Registry = UAVServiceRegistry::Get(this);
+	const IAVDensitySource* Density = Frames && Registry ? Cast<IAVDensitySource>(Registry->GetRaw(UAVDensitySource::StaticClass(), Frames->GetActiveFrameId())) : nullptr;
+	if (!Density)
+	{
+		return;
+	}
+	// Feet well inside generated rock...
+	const AV::DVec3 Feet = Frames->EngineToFrameLocal(GetActorLocation() - AV::ToFVector(Basis.Up()) * GetCapsuleComponent()->GetScaledCapsuleHalfHeight());
+	if (Density->Sample(Feet.X, Feet.Y, Feet.Z, 0).Distance > -2.0f)
+	{
+		return;
+	}
+	// ...and no collision floor under us. (A hole dug by edits has a floor; the density source
+	// does not know about edits, so the floor check keeps us from being lifted out of it.)
+	const FVector Start = GetActorLocation();
+	const FVector End = Start - AV::ToFVector(Basis.Up()) * (GetCapsuleComponent()->GetScaledCapsuleHalfHeight() + 300.0);
+	FCollisionQueryParams Params(SCENE_QUERY_STAT(AVFallThrough), false, this);
+	FHitResult Hit;
+	if (GetWorld()->LineTraceSingleByChannel(Hit, Start, End, ECC_Pawn, Params))
+	{
+		return;
+	}
+	BeginAwaitGround(TEXT("caught below the terrain surface"));
+}
+
+bool AAVPlayerCharacter::GotoBody(FName BodyId)
+{
+	UAVFrameSubsystem* Frames = UAVFrameSubsystem::Get(this);
+	const UAVServiceRegistry* Registry = UAVServiceRegistry::Get(this);
+	if (!Frames || !Registry || !Frames->HasFrame(BodyId))
+	{
+		UE_LOG(LogAVPlayer, Warning, TEXT("AV.Player.GotoBody: unknown body %s."), *BodyId.ToString());
+		return false;
+	}
+	const IAVDensitySource* Density = Cast<IAVDensitySource>(Registry->GetRaw(UAVDensitySource::StaticClass(), BodyId));
+	const IAVPlanetSurface* Surface = Cast<IAVPlanetSurface>(Registry->GetRaw(UAVPlanetSurface::StaticClass(), BodyId));
+	if (!Density)
+	{
+		UE_LOG(LogAVPlayer, Warning, TEXT("AV.Player.GotoBody: %s has no terrain to stand on."), *BodyId.ToString());
+		return false;
+	}
+	AV::DVec3 Dir{0.0, 0.0, 1.0};
+	FVector3d Recommended;
+	if (Surface && Surface->FindSpawnDirection(Recommended))
+	{
+		Dir = AV::DVec3{Recommended.X, Recommended.Y, Recommended.Z}.Normalized();
+	}
+	double Air = 0.0;
+	if (!FindOuterSurface(*Density, Dir, Air))
+	{
+		double MinR = 0.0, MaxR = 0.0;
+		Density->GetRadiusBounds(MinR, MaxR);
+		Air = MaxR;
+	}
+	const double TargetR = Air + GetCapsuleComponent()->GetScaledCapsuleHalfHeight() * 0.01 + 0.5;
+	if (!Frames->TeleportFocus(BodyId, Dir * TargetR))
+	{
+		UE_LOG(LogAVPlayer, Warning, TEXT("AV.Player.GotoBody: this player is not the frame focus."));
+		return false;
+	}
+	// The handoff event already started a ground wait; we are on the surface, so no relocation.
+	bSpawnRelocated = true;
+	UE_LOG(LogAVPlayer, Log, TEXT("AV.Player.GotoBody: on %s at r = %.1f m."), *BodyId.ToString(), TargetR);
+	return true;
+}
+
+static FAutoConsoleCommandWithWorldAndArgs GAVPlayerGotoBodyCmd(
+	TEXT("AV.Player.GotoBody"),
+	TEXT("AV.Player.GotoBody <BodyId> — debug travel: stand on another body's surface (its recommended start), at rest."),
+	FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& Args, UWorld* World)
+	{
+		if (!World || Args.Num() == 0)
+		{
+			return;
+		}
+		APlayerController* PC = World->GetFirstPlayerController();
+		if (AAVPlayerCharacter* Player = PC ? Cast<AAVPlayerCharacter>(PC->GetPawn()) : nullptr)
+		{
+			Player->GotoBody(FName(*Args[0]));
+		}
+	}));
 
 void AAVPlayerCharacter::CollectOverlay(TArray<FString>& Lines) const
 {

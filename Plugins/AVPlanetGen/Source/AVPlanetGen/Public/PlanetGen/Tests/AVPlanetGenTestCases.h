@@ -36,11 +36,16 @@ namespace AV::PlanetGen::Tests
 		uint64_t Hash;
 	};
 
-	/** Pinned output hashes (see GoldenHash). Identical on g++ 13 and clang (-O0 and -O2). */
+	/**
+	 * Pinned output hashes (see GoldenHash). Identical on g++ 13, clang and MSVC, with and without
+	 * AV_PG_NO_SIMD. Re-pinned 2026-12-05 for generation v2 of caves (tube distance interpolated
+	 * per cave-lattice node instead of the raw fields; surfaces moved 5 mm on average, < 0.2 m
+	 * worst case near the surface). The gas giant has no caves and kept its hash.
+	 */
 	inline constexpr GoldenEntry Golden[] = {
-		{Presets::Id::TemperateHome, Presets::HomePlanetSeed, 0x0d4cf8822ebc53a5ull},
-		{Presets::Id::AirlessMoon, Presets::MoonSeed, 0xf219e610870e51c5ull},
-		{Presets::Id::DuneWorld, Presets::HomePlanetSeed, 0x9fc51f2bd4ed1d0dull},
+		{Presets::Id::TemperateHome, Presets::HomePlanetSeed, 0x93d3ae4adaec7a79ull},
+		{Presets::Id::AirlessMoon, Presets::MoonSeed, 0xa214f43d5da7bca3ull},
+		{Presets::Id::DuneWorld, Presets::HomePlanetSeed, 0x98205e8d41c0ce9dull},
 		{Presets::Id::CloudGiant, Presets::HomePlanetSeed, 0x8b0cfb35ef4138a4ull},
 	};
 	inline constexpr uint64_t GoldenNoiseHash = 0xf6be9fb3e65c078cull;
@@ -322,6 +327,107 @@ namespace AV::PlanetGen::Tests
 			R.True(N1.c_str(), bSame);
 			R.Near(N2.c_str(), WorstVsPoint, 1e-3);
 		}
+	}
+
+	/** FastFloor must be std::floor bit for bit, signed zero included. */
+	inline void FastFloorIsExact(Reporter& R)
+	{
+		const double Cases[] = {0.0, -0.0, 0.5, -0.5, 1.0, -1.0, 0.999999999999, -0.999999999999, 1e-300, -1e-300,
+			123456.75, -123456.75, 3.9e15, -3.9e15, 4.0e15 + 0.5, -4.0e15 - 0.5, 1e300, -1e300, 4503599627370495.5};
+		bool bOk = true;
+		for (const double V : Cases)
+		{
+			const double A = FastFloor(V), B = std::floor(V);
+			uint64_t BA = 0, BB = 0;
+			std::memcpy(&BA, &A, 8);
+			std::memcpy(&BB, &B, 8);
+			bOk &= BA == BB;
+		}
+		uint64_t H = 0x1234567ull;
+		for (int32_t I = 0; I < 200000; ++I)
+		{
+			H = Mix64(H + 1);
+			const double V = (HashToUnit(H) - 0.5) * std::ldexp(1.0, static_cast<int>(H >> 58) - 20);
+			const double A = FastFloor(V), B = std::floor(V);
+			bOk &= std::memcmp(&A, &B, 8) == 0;
+		}
+		R.True("Noise: FastFloor == std::floor bit for bit (signed zero, huge values)", bOk);
+	}
+
+	/** GradientNoise2 lanes must equal two scalar GradientNoise calls bit for bit. */
+	inline void NoisePairIsExact(Reporter& R)
+	{
+		bool bOk = true;
+		uint64_t H = 0xABCDEFull;
+		for (int32_t I = 0; I < 20000; ++I)
+		{
+			H = Mix64(H + 7);
+			const DVec3 PA{(HashToUnit(H) - 0.5) * 1e4, (HashToUnit(Mix64(H ^ 1)) - 0.5) * 1e4, (HashToUnit(Mix64(H ^ 2)) - 0.5) * 50.0};
+			const DVec3 PB{(HashToUnit(Mix64(H ^ 3)) - 0.5) * 3.0, (HashToUnit(Mix64(H ^ 4)) - 0.5) * 1e6, -0.0};
+			NoiseSample A2, B2;
+			GradientNoise2(H, PA, H ^ 0x55, PB, A2, B2);
+			const NoiseSample A1 = GradientNoise(H, PA), B1 = GradientNoise(H ^ 0x55, PB);
+			bOk &= std::memcmp(&A1.Value, &A2.Value, 8) == 0 && std::memcmp(&B1.Value, &B2.Value, 8) == 0;
+			bOk &= std::memcmp(&A1.Gradient, &A2.Gradient, sizeof(DVec3)) == 0 && std::memcmp(&B1.Gradient, &B2.Gradient, sizeof(DVec3)) == 0;
+		}
+		R.True("Noise: paired SIMD evaluation == scalar, bit for bit", bOk);
+	}
+
+	/**
+	 * The per-thread memos persist across calls and generators. Interleaving two planets, LODs
+	 * and stacked chunks on one thread must give exactly what a fresh generator gives.
+	 */
+	inline void ThreadMemosNeverMixPlanets(Reporter& R)
+	{
+		auto Chunk = [](const PlanetGenerator& G, int32_t Lod, double Offset, std::vector<VoxelSample>& Out)
+		{
+			const double Vs = PlanetGenerator::VoxelSize(Lod);
+			const DVec3 C = DVec3{0.31, 0.52, 0.79}.Normalized();
+			const DVec3 T1 = Cross(C, DVec3{0, 0, 1}).Normalized(), T2 = Cross(C, T1);
+			std::vector<DVec3> Dirs;
+			for (int32_t J = 0; J < 9; ++J)
+				for (int32_t I = 0; I < 9; ++I)
+					Dirs.push_back((C + T1 * (I * Vs / G.GetRadius()) + T2 * (J * Vs / G.GetRadius())).Normalized());
+			const double Ground = G.Archetype().Kind == WorldKind::GasGiant ? 3000.0 : G.QuerySurface(C, Lod).Height;
+			std::vector<double> Radii;
+			for (int32_t K = 0; K < 9; ++K) Radii.push_back(G.GetRadius() + Ground + Offset + (K - 4) * Vs);
+			Out.resize(Dirs.size() * Radii.size());
+			G.SampleColumns(Dirs.data(), static_cast<int32_t>(Dirs.size()), Radii.data(), 9, Lod, Out.data());
+		};
+		// Reference: each result computed right after a context change on a fresh generator.
+		struct Job { Presets::Id Id; uint64_t Seed; int32_t Lod; double Offset; };
+		const Job Jobs[] = {
+			{Presets::Id::TemperateHome, 1, 0, 0.0}, {Presets::Id::TemperateHome, 2, 0, 0.0},
+			{Presets::Id::AirlessMoon, 1, 0, -10.0}, {Presets::Id::TemperateHome, 1, 1, -4.0},
+			{Presets::Id::TemperateHome, 1, 0, -40.0}, {Presets::Id::DuneWorld, 2, 2, 0.0}};
+		std::vector<std::vector<VoxelSample>> Expected;
+		for (const Job& J : Jobs)
+		{
+			std::vector<VoxelSample> Out;
+			const PlanetGenerator Fresh = MakePlanet(J.Id, J.Seed);
+			Chunk(Fresh, J.Lod, J.Offset, Out);
+			Expected.push_back(Out);
+		}
+		// Now interleave long-lived generators (same seeds) in a different order, twice.
+		const PlanetGenerator Home1 = MakePlanet(Presets::Id::TemperateHome, 1);
+		const PlanetGenerator Home2 = MakePlanet(Presets::Id::TemperateHome, 2);
+		const PlanetGenerator Moon = MakePlanet(Presets::Id::AirlessMoon, 1);
+		const PlanetGenerator Dune = MakePlanet(Presets::Id::DuneWorld, 2);
+		const PlanetGenerator* Gens[] = {&Home1, &Home2, &Moon, &Home1, &Home1, &Dune};
+		bool bOk = true;
+		for (int32_t Pass = 0; Pass < 2; ++Pass)
+		{
+			for (int32_t K = 5; K >= 0; --K)
+			{
+				std::vector<VoxelSample> Out;
+				Chunk(*Gens[K], Jobs[K].Lod, Jobs[K].Offset, Out);
+				for (size_t I = 0; I < Out.size(); ++I)
+				{
+					bOk &= Out[I].Distance == Expected[static_cast<size_t>(K)][I].Distance && Out[I].Material == Expected[static_cast<size_t>(K)][I].Material;
+				}
+			}
+		}
+		R.True("Determinism: per-thread memos never mix planets, seeds or LODs", bOk);
 	}
 
 	// --- Density contract ---------------------------------------------------------------------
@@ -787,12 +893,15 @@ namespace AV::PlanetGen::Tests
 	{
 		NoiseRangeAndDerivatives(R);
 		NoiseGolden(R);
+		FastFloorIsExact(R);
+		NoisePairIsExact(R);
 		PresetsValidate(R);
 		WorldsAreDistinct(R);
 		GoldenPlanets(R);
 		SeedsChangeTheWorld(R);
 		BlockEqualsPointSamples(R);
 		ColumnsAreSelfConsistent(R);
+		ThreadMemosNeverMixPlanets(R);
 		RadiusBoundsHold(R);
 		DistanceFieldQuality(R);
 		LodConsistency(R);

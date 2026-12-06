@@ -35,10 +35,12 @@
 #include "Pure/AVDensity.h"
 #include "Pure/AVEnvironmentModel.h"
 
+#include <atomic>
 #include <cmath>
 #include <cstdint>
 #include <memory>
 #include <vector>
+
 
 namespace AV::PlanetGen
 {
@@ -171,63 +173,161 @@ namespace AV::PlanetGen
 	};
 
 	/**
-	 * Memo of lattice nodes for one call (single thread). Open addressing; when a probe run is full
-	 * it simply stops caching, which only costs speed, never changes a value.
+	 * What the volume needs from the tunnel fields at a cave-lattice node, packed for one 2-wide
+	 * SIMD lane pair: V[0] = tube value sqrt(A^2 + B^2) (noise units, 0 on a tunnel axis),
+	 * V[1] = metres per tube unit, 1 / |grad tube|. Samples interpolate these two values
+	 * trilinearly (generation v2; v1 interpolated A, B and both gradients, then took the square
+	 * roots per sample, which was four times the arithmetic for a visually identical tunnel).
+	 */
+	struct alignas(16) CavePacked
+	{
+		double V[2];
+	};
+
+	/**
+	 * Dense, lazily filled block of the cave lattice covering one SampleColumns call's bounding box.
+	 * Replaces eight hash probes per cell change with direct indexing. Node values are a pure
+	 * function of the node index, so a node read here has the same bits as one from the hash cache.
+	 */
+	struct CaveGrid
+	{
+		static constexpr int64_t MaxNodes = 28 * 28 * 28; // ~1.4 MB of nodes per thread at most
+		bool bActive = false;
+		int32_t Lod = -1;
+		int64_t X0 = 0, Y0 = 0, Z0 = 0;
+		int64_t NX = 0, NY = 0, NZ = 0;
+		std::vector<CavePacked> Nodes;
+		std::vector<uint32_t> Stamps;     // == Epoch when the node is filled
+		std::vector<uint32_t> CellStamps; // == Epoch when all eight corners of the cell are filled
+		int64_t CornerOffset[8] = {};
+		int64_t LastBase = -1;                  // consecutive samples usually share a cell
+		double ExactInvSpacing = 0.0;           // 1 / spacing when that is exact (power of two), else 0
+		const CavePacked* LastCorners[8] = {};
+		uint32_t Epoch = 1;
+
+		/** Start a block (all nodes empty) in O(1); false when the box is too large (hash path then). */
+		bool Begin(int32_t InLod, int64_t InX0, int64_t InY0, int64_t InZ0, int64_t InX1, int64_t InY1, int64_t InZ1)
+		{
+			bActive = false;
+			NX = InX1 - InX0 + 1;
+			NY = InY1 - InY0 + 1;
+			NZ = InZ1 - InZ0 + 1;
+			if (NX <= 0 || NY <= 0 || NZ <= 0 || NX > MaxNodes || NY > MaxNodes || NZ > MaxNodes || NX * NY * NZ > MaxNodes)
+			{
+				return false;
+			}
+			const size_t Count = static_cast<size_t>(NX * NY * NZ);
+			if (Nodes.size() < Count)
+			{
+				Nodes.resize(Count);
+				Stamps.resize(Count, 0);
+				CellStamps.resize(Count, 0);
+			}
+			if (++Epoch == 0)
+			{
+				for (uint32_t& S : Stamps) S = 0;
+				for (uint32_t& S : CellStamps) S = 0;
+				Epoch = 1;
+			}
+			for (int32_t K = 0; K < 8; ++K)
+			{
+				CornerOffset[K] = (K & 1) + NX * (((K >> 1) & 1) + NY * (K >> 2));
+			}
+			LastBase = -1;
+			Lod = InLod;
+			X0 = InX0;
+			Y0 = InY0;
+			Z0 = InZ0;
+			bActive = true;
+			return true;
+		}
+
+		void End() { bActive = false; }
+
+		/** Index of the cell's (0,0,0) node when all eight corners are inside the block, else -1. */
+		int64_t CellIndex(int64_t IX, int64_t IY, int64_t IZ) const
+		{
+			const int64_t X = IX - X0, Y = IY - Y0, Z = IZ - Z0;
+			if (X < 0 || Y < 0 || Z < 0 || X + 1 >= NX || Y + 1 >= NY || Z + 1 >= NZ)
+			{
+				return -1;
+			}
+			return X + NX * (Y + NY * Z);
+		}
+	};
+
+	/**
+	 * Memo of lattice nodes (single thread). Open addressing, 16-slot probe runs.
 	 *
-	 * Reset() is O(1): every slot carries the epoch it was written in, and a new epoch makes every
-	 * older slot read as empty. That lets one context per thread be reused for every call (the
-	 * caches total ~1.7 MB, and clearing them per call used to cost ~90 us, which dominated the
+	 * Every slot carries the epoch it was written in. Reset() starts a new epoch in O(1) (the
+	 * caches total ~1.7 MB; clearing them per call used to cost ~90 us, which dominated the
 	 * one-sample SampleColumns calls AVVoxel makes for LOD seams).
+	 *
+	 * Transient caches (bPersistent = false) treat every older slot as empty: one call's memo.
+	 *
+	 * Persistent caches keep older slots as valid hits across calls on the same thread. That is
+	 * safe because every value is a pure function of (generator, key): slots are tagged with the
+	 * owning generator's id, and keys already carry the LOD salt. Slots written in the current
+	 * epoch are pinned, so a pointer handed out during a call stays valid until the next Reset();
+	 * older slots are recycled when a probe run has no empty slot. A full run of pinned slots
+	 * returns nullptr (the caller computes into a local), which costs speed, never a value.
 	 */
 	template <typename TValue>
 	class NodeCache
 	{
 	public:
-		explicit NodeCache(uint32_t Log2Capacity)
+		explicit NodeCache(uint32_t Log2Capacity, bool bInPersistent = false)
 			: Mask((1u << Log2Capacity) - 1u)
+			, bPersistent(bInPersistent)
 			, Keys(static_cast<size_t>(Mask) + 1u, 0)
 			, Stamps(static_cast<size_t>(Mask) + 1u, 0)
+			, Owners(static_cast<size_t>(Mask) + 1u, 0)
 			, Values(static_cast<size_t>(Mask) + 1u)
 		{
-		}
-
-		const TValue* Find(uint64_t Key) const
-		{
-			for (uint32_t Probe = 0, I = Slot(Key); Probe < 16; ++Probe, I = (I + 1) & Mask)
-			{
-				if (Stamps[I] != Epoch) return nullptr;
-				if (Keys[I] == Key) return &Values[I];
-			}
-			return nullptr;
 		}
 
 		/** Existing entry (bFound = true), a freshly claimed slot to fill (bFound = false), or nullptr when full. */
 		TValue* FindOrClaim(uint64_t Key, bool& bFound)
 		{
+			bFound = false;
+			uint32_t Free = ~0u;
 			for (uint32_t Probe = 0, I = Slot(Key); Probe < 16; ++Probe, I = (I + 1) & Mask)
 			{
-				if (Stamps[I] != Epoch)
+				const uint32_t St = Stamps[I];
+				const bool bLive = bPersistent ? St != 0 : St == Epoch;
+				if (!bLive)
 				{
-					Stamps[I] = Epoch;
-					Keys[I] = Key;
-					++Count;
-					bFound = false;
-					return &Values[I];
+					// Entries are never removed, only recycled in place, so an empty slot ends the run.
+					Free = Free == ~0u ? I : Free;
+					break;
 				}
-				if (Keys[I] == Key)
+				if (Keys[I] == Key && Owners[I] == Owner)
 				{
+					Stamps[I] = Epoch; // pin for this call
 					bFound = true;
 					return &Values[I];
 				}
+				if (St != Epoch && Free == ~0u)
+				{
+					Free = I; // stale (persistent): recyclable if the key is not further along
+				}
 			}
-			bFound = false;
-			return nullptr;
+			if (Free == ~0u)
+			{
+				return nullptr;
+			}
+			Stamps[Free] = Epoch;
+			Keys[Free] = Key;
+			Owners[Free] = Owner;
+			++Count;
+			return &Values[Free];
 		}
 
-		/** Forget every entry in O(1). */
-		void Reset()
+		/** Start a new call for generator InOwner: forgets everything (transient) or unpins it (persistent). */
+		void Reset(uint32_t InOwner = 0)
 		{
 			Count = 0;
+			Owner = InOwner;
 			if (++Epoch == 0)
 			{
 				// Wrapped after 4 billion resets: clear for real once.
@@ -236,14 +336,18 @@ namespace AV::PlanetGen
 			}
 		}
 
+		/** Slots claimed since the last Reset(). */
 		uint32_t Num() const { return Count; }
 
 	private:
 		uint32_t Slot(uint64_t Key) const { return static_cast<uint32_t>(Mix64(Key)) & Mask; }
 		uint32_t Mask;
+		bool bPersistent;
 		uint32_t Epoch = 1;
+		uint32_t Owner = 0;
 		std::vector<uint64_t> Keys;
 		std::vector<uint32_t> Stamps;
+		std::vector<uint32_t> Owners;
 		std::vector<TValue> Values;
 		uint32_t Count = 0;
 	};
@@ -251,23 +355,29 @@ namespace AV::PlanetGen
 	/** Caches shared by every sample of one SampleBlock / SampleColumns call. Pass nullptr for one-off queries. */
 	struct SampleContext
 	{
-		NodeCache<SurfaceInfo> Surface{13};
-		NodeCache<MacroInfo> Macro{9};
-		NodeCache<CaveNode> Caves{12};
-		NodeCache<LakeSite> Lakes{7};
+		// Surface, macro and lake values are pure in (generator, salted key): they persist across
+		// calls on a thread, so vertically stacked chunks and neighbours reuse the same columns.
+		// Cave keys carry no LOD, so that memo is per call.
+		NodeCache<SurfaceInfo> Surface{13, true};
+		NodeCache<MacroInfo> Macro{9, true};
+		NodeCache<CavePacked> Caves{12};
+		NodeCache<LakeSite> Lakes{7, true};
+		CaveGrid CaveBlock;
 
 		// Consecutive samples usually fall in the same lattice cell: remember the last one.
 		uint64_t LastSurfaceKey = ~0ull;
 		const SurfaceInfo* LastSurface[4] = {};
 		uint64_t LastCaveKey = ~0ull;
-		const CaveNode* LastCave[8] = {};
+		const CavePacked* LastCave[8] = {};
 
-		void Reset()
+		/** Start a call for the generator with cache id Owner (see PlanetGenerator::CacheId). */
+		void Reset(uint32_t Owner = 0)
 		{
-			Surface.Reset();
-			Macro.Reset();
-			Caves.Reset();
-			Lakes.Reset();
+			Surface.Reset(Owner);
+			Macro.Reset(Owner);
+			Caves.Reset(Owner);
+			Lakes.Reset(Owner);
+			CaveBlock.End();
 			LastSurfaceKey = ~0ull;
 			LastCaveKey = ~0ull;
 		}
@@ -280,7 +390,8 @@ namespace AV::PlanetGen
 	class ThreadContextLease
 	{
 	public:
-		ThreadContextLease()
+		/** Owner: the calling generator's CacheId(), so persistent memos never mix two planets. */
+		explicit ThreadContextLease(uint32_t Owner)
 		{
 			Slot& S = ThreadSlot();
 			if (!S.bBusy)
@@ -292,12 +403,13 @@ namespace AV::PlanetGen
 				S.bBusy = true;
 				bLeased = true;
 				Ctx = S.Ctx.get();
-				Ctx->Reset();
+				Ctx->Reset(Owner);
 			}
 			else
 			{
 				Owned.reset(new SampleContext());
 				Ctx = Owned.get();
+				Ctx->Reset(Owner);
 			}
 		}
 		~ThreadContextLease()
@@ -350,6 +462,12 @@ namespace AV::PlanetGen
 			}
 			ComputeBounds();
 		}
+
+		/**
+		 * Tag for per-thread memos. Unique per constructed generator (copies share it, and are
+		 * identical), never 0, so lattice values memoised for one planet are never read for another.
+		 */
+		uint32_t CacheId() const { return Id; }
 
 		const PlanetArchetype& Archetype() const { return Arch; }
 		uint64_t GetSeed() const { return Seed; }
@@ -571,7 +689,7 @@ namespace AV::PlanetGen
 		/** Out[x + y*Dim + z*Dim*Dim] = Sample(Origin + (x,y,z) * Spacing), sharing lattice nodes. */
 		void SampleBlock(const DVec3& Origin, double Spacing, int32_t Dim, int32_t Lod, VoxelSample* Out) const
 		{
-			const ThreadContextLease Lease;
+			const ThreadContextLease Lease(CacheId());
 			SampleContext& Ctx = *Lease.Get();
 			size_t Index = 0;
 			for (int32_t Z = 0; Z < Dim; ++Z)
@@ -593,7 +711,7 @@ namespace AV::PlanetGen
 			const LandmarkLayer& L = Arch.Landmarks[LayerIndex];
 			const double Cell = L.CellSize;
 			const double Infl = L.InfluenceRadius();
-			const double CX = std::floor(Q.X / Cell), CY = std::floor(Q.Y / Cell), CZ = std::floor(Q.Z / Cell);
+			const double CX = FastFloor(Q.X / Cell), CY = FastFloor(Q.Y / Cell), CZ = FastFloor(Q.Z / Cell);
 			const uint64_t H = CornerHash(SubSeed(Seed, 0x1A4D3A2Cull + LayerIndex),
 				static_cast<int64_t>(CX), static_cast<int64_t>(CY), static_cast<int64_t>(CZ));
 			if (HashToUnit(H) >= L.Probability)
@@ -636,9 +754,9 @@ namespace AV::PlanetGen
 				return false;
 			}
 			const double Cell = L.CellSize;
-			const int64_t CX = static_cast<int64_t>(std::floor(Q.X / Cell));
-			const int64_t CY = static_cast<int64_t>(std::floor(Q.Y / Cell));
-			const int64_t CZ = static_cast<int64_t>(std::floor(Q.Z / Cell));
+			const int64_t CX = static_cast<int64_t>(FastFloor(Q.X / Cell));
+			const int64_t CY = static_cast<int64_t>(FastFloor(Q.Y / Cell));
+			const int64_t CZ = static_cast<int64_t>(FastFloor(Q.Z / Cell));
 			DVec3 Centre;
 			uint64_t H = 0;
 			if (!LakeCandidate(CX, CY, CZ, Centre, H) || (Q - Centre).LengthSquared() > L.InfluenceRadius() * L.InfluenceRadius())
@@ -722,8 +840,9 @@ namespace AV::PlanetGen
 		 */
 		void SampleColumns(const DVec3* Dirs, int32_t NumDirs, const double* Radii, int32_t NumRadii, int32_t Lod, VoxelSample* Out) const
 		{
-			const ThreadContextLease Lease;
+			const ThreadContextLease Lease(CacheId());
 			SampleContext& Ctx = *Lease.Get();
+			BeginCaveBlock(Dirs, NumDirs, Radii, NumRadii, Lod, Ctx);
 			for (int32_t D = 0; D < NumDirs; ++D)
 			{
 				ColumnGround Column;
@@ -747,6 +866,14 @@ namespace AV::PlanetGen
 		double MacroLimit = 1.0e9;
 		double CaveLimit = 1.0e9;
 		int32_t NumSpireLayers = 0;
+		uint32_t Id = NextCacheId();
+
+		static uint32_t NextCacheId()
+		{
+			static std::atomic<uint32_t> Counter{0};
+			uint32_t V = Counter.fetch_add(1, std::memory_order_relaxed) + 1;
+			return V == 0 ? Counter.fetch_add(1, std::memory_order_relaxed) + 1 : V;
+		}
 
 		// --- Lattices ----------------------------------------------------------------------
 
@@ -775,7 +902,7 @@ namespace AV::PlanetGen
 			const CubeSphere::FaceCoord F = CubeSphere::FromDirection(Dir);
 			const double Half = 0.5 * static_cast<double>(N);
 			const double GU = (F.U + 1.0) * Half, GV = (F.V + 1.0) * Half;
-			int64_t I0 = static_cast<int64_t>(std::floor(GU)), J0 = static_cast<int64_t>(std::floor(GV));
+			int64_t I0 = static_cast<int64_t>(FastFloor(GU)), J0 = static_cast<int64_t>(FastFloor(GV));
 			I0 = I0 < 0 ? 0 : (I0 > N - 1 ? N - 1 : I0);
 			J0 = J0 < 0 ? 0 : (J0 > N - 1 ? N - 1 : J0);
 			const double TU = Saturate(GU - static_cast<double>(I0));
@@ -882,22 +1009,182 @@ namespace AV::PlanetGen
 			return Out;
 		}
 
+		/** The two tunnel fields at cave-lattice node (X, Y, Z). Pure function of the node index. */
+		CaveNode EvalCaveNode(int64_t X, int64_t Y, int64_t Z, double Sp, double MinWave) const
+		{
+			NoiseLayer LB = Arch.Caves.Tunnels;
+			LB.Salt += 7;
+			const DVec3 NodeP{static_cast<double>(X) * Sp, static_cast<double>(Y) * Sp, static_cast<double>(Z) * Sp};
+			const NoiseSample A = EvalLayer(Arch.Caves.Tunnels, Seed, NodeP, MinWave);
+			const NoiseSample B = EvalLayer(LB, Seed, NodeP, MinWave);
+			CaveNode N;
+			N.A = A.Value;
+			N.B = B.Value;
+			N.GA = A.Gradient;
+			N.GB = B.Gradient;
+			return N;
+		}
+
+		static CavePacked PackCave(const CaveNode& N)
+		{
+			const double Tube = std::sqrt(N.A * N.A + N.B * N.B);
+			const DVec3 GTube = Tube > 1e-12 ? (N.GA * N.A + N.GB * N.B) / Tube : N.GA;
+			const double GLen = GTube.Length();
+			return CavePacked{{Tube, 1.0 / (GLen > 1e-6 ? GLen : 1e-6)}};
+		}
+
+		/**
+		 * Trilinear blend of eight packed nodes: W[k] = (wx * wy) * wz, accumulated corner 0..7 from
+		 * +0.0 with separate multiply and add. The SIMD and scalar branches give the same bits.
+		 */
+		static CavePacked TrilinearPacked(const CavePacked* const (&Nodes)[8], double TX, double TY, double TZ)
+		{
+			alignas(16) double Acc[2];
+#if AV_PG_SIMD_SSE2
+			const __m128d VX = _mm_set_pd(TX, 1.0 - TX);
+			const __m128d XY0 = _mm_mul_pd(VX, _mm_set1_pd(1.0 - TY));
+			const __m128d XY1 = _mm_mul_pd(VX, _mm_set1_pd(TY));
+			const __m128d Z0 = _mm_set1_pd(1.0 - TZ), Z1 = _mm_set1_pd(TZ);
+			const __m128d WP[4] = {_mm_mul_pd(XY0, Z0), _mm_mul_pd(XY1, Z0), _mm_mul_pd(XY0, Z1), _mm_mul_pd(XY1, Z1)};
+			__m128d A = _mm_setzero_pd();
+			for (int32_t P = 0; P < 4; ++P)
+			{
+				A = _mm_add_pd(A, _mm_mul_pd(_mm_load_pd(Nodes[2 * P]->V), _mm_unpacklo_pd(WP[P], WP[P])));
+				A = _mm_add_pd(A, _mm_mul_pd(_mm_load_pd(Nodes[2 * P + 1]->V), _mm_unpackhi_pd(WP[P], WP[P])));
+			}
+			_mm_store_pd(Acc, A);
+#elif AV_PG_SIMD_NEON
+			const double WX[2] = {1.0 - TX, TX}, WY[2] = {1.0 - TY, TY}, WZ[2] = {1.0 - TZ, TZ};
+			float64x2_t A = vdupq_n_f64(0.0);
+			for (int32_t K = 0; K < 8; ++K)
+			{
+				const double W = WX[K & 1] * WY[(K >> 1) & 1] * WZ[K >> 2];
+				// vmulq + vaddq (never vfmaq / vmlaq): two roundings, like the scalar code.
+				A = vaddq_f64(A, vmulq_f64(vld1q_f64(Nodes[K]->V), vdupq_n_f64(W)));
+			}
+			vst1q_f64(Acc, A);
+#else
+			const double WX[2] = {1.0 - TX, TX}, WY[2] = {1.0 - TY, TY}, WZ[2] = {1.0 - TZ, TZ};
+			Acc[0] = 0.0;
+			Acc[1] = 0.0;
+			for (int32_t K = 0; K < 8; ++K)
+			{
+				const double W = WX[K & 1] * WY[(K >> 1) & 1] * WZ[K >> 2];
+				Acc[0] += Nodes[K]->V[0] * W;
+				Acc[1] += Nodes[K]->V[1] * W;
+			}
+#endif
+			return CavePacked{{Acc[0], Acc[1]}};
+		}
+
+		/** Point the dense cave block at the bounding box of a column call (no-op when caves cannot appear). */
+		void BeginCaveBlock(const DVec3* Dirs, int32_t NumDirs, const double* Radii, int32_t NumRadii, int32_t Lod, SampleContext& Ctx) const
+		{
+			const CaveDef& Cv = Arch.Caves;
+			if (!Cv.bEnabled || Lod > Cv.MaxLod || Arch.Kind != WorldKind::Rocky || NumDirs <= 0 || NumRadii <= 0)
+			{
+				return;
+			}
+			// Only radii inside the cave band can reach CaveAt.
+			const double RLo = Radius + MinHeight - Cv.MaxDepth - 1.0;
+			const double RHi = Radius + MaxHeight;
+			double R0 = 1e300, R1 = -1e300;
+			for (int32_t R = 0; R < NumRadii; ++R)
+			{
+				const double Rv = Radii[R];
+				if (Rv < RLo || Rv > RHi) continue;
+				R0 = Rv < R0 ? Rv : R0;
+				R1 = Rv > R1 ? Rv : R1;
+			}
+			if (R0 > R1)
+			{
+				return;
+			}
+			// P = Dir * r is monotonic in r per component (correctly rounded products), so the box
+			// of the end radii holds every sample. Cells outside it fall back to the hash path anyway.
+			double Lo[3] = {1e300, 1e300, 1e300}, Hi[3] = {-1e300, -1e300, -1e300};
+			for (int32_t D = 0; D < NumDirs; ++D)
+			{
+				for (const double Rv : {R0, R1})
+				{
+					const DVec3 P = Dirs[D] * Rv;
+					const double C[3] = {P.X, P.Y, P.Z};
+					for (int32_t A = 0; A < 3; ++A)
+					{
+						Lo[A] = C[A] < Lo[A] ? C[A] : Lo[A];
+						Hi[A] = C[A] > Hi[A] ? C[A] : Hi[A];
+					}
+				}
+			}
+			const double Sp = CaveSpacing(Lod);
+			int64_t I0[3], I1[3];
+			for (int32_t A = 0; A < 3; ++A)
+			{
+				const double L = std::floor(Lo[A] / Sp), H = std::floor(Hi[A] / Sp);
+				if (!(L > -9.0e15 && H < 9.0e15))
+				{
+					return;
+				}
+				I0[A] = static_cast<int64_t>(L);
+				I1[A] = static_cast<int64_t>(H) + 1;
+			}
+			if (Ctx.CaveBlock.Begin(Lod, I0[0], I0[1], I0[2], I1[0], I1[1], I1[2]))
+			{
+				int Exp = 0;
+				Ctx.CaveBlock.ExactInvSpacing = std::frexp(Sp, &Exp) == 0.5 ? 1.0 / Sp : 0.0;
+			}
+		}
+
 		/** Tunnel fields, trilinear over a global frame-local lattice (CaveSpacing). */
-		CaveNode CaveAt(const DVec3& P, int32_t Lod, SampleContext* Ctx) const
+		CavePacked CaveAt(const DVec3& P, int32_t Lod, SampleContext* Ctx) const
 		{
 			const double Sp = CaveSpacing(Lod);
 			const double MinWave = 2.0 * VoxelSize(Lod);
-			const double GX = P.X / Sp, GY = P.Y / Sp, GZ = P.Z / Sp;
-			const double FX = std::floor(GX), FY = std::floor(GY), FZ = std::floor(GZ);
+			// Spacing is usually a power of two (4 voxels), and then x / Sp == x * (1 / Sp) exactly.
+			const double InvSp = (Ctx && Ctx->CaveBlock.bActive && Ctx->CaveBlock.Lod == Lod) ? Ctx->CaveBlock.ExactInvSpacing : 0.0;
+			const double GX = InvSp > 0.0 ? P.X * InvSp : P.X / Sp;
+			const double GY = InvSp > 0.0 ? P.Y * InvSp : P.Y / Sp;
+			const double GZ = InvSp > 0.0 ? P.Z * InvSp : P.Z / Sp;
+			const double FX = FastFloor(GX), FY = FastFloor(GY), FZ = FastFloor(GZ);
 			const double TX = GX - FX, TY = GY - FY, TZ = GZ - FZ;
 			const int64_t IX = static_cast<int64_t>(FX), IY = static_cast<int64_t>(FY), IZ = static_cast<int64_t>(FZ);
+
+			// Dense block (SampleColumns): direct indexing, packed SIMD trilinear.
+			if (Ctx && Ctx->CaveBlock.bActive && Ctx->CaveBlock.Lod == Lod)
+			{
+				CaveGrid& Gd = Ctx->CaveBlock;
+				const int64_t Base = Gd.CellIndex(IX, IY, IZ);
+				if (Base >= 0)
+				{
+					if (Base != Gd.LastBase)
+					{
+						if (Gd.CellStamps[static_cast<size_t>(Base)] != Gd.Epoch)
+						{
+							for (int32_t K = 0; K < 8; ++K)
+							{
+								const size_t Idx = static_cast<size_t>(Base + Gd.CornerOffset[K]);
+								if (Gd.Stamps[Idx] != Gd.Epoch)
+								{
+									Gd.Nodes[Idx] = PackCave(EvalCaveNode(IX + (K & 1), IY + ((K >> 1) & 1), IZ + (K >> 2), Sp, MinWave));
+									Gd.Stamps[Idx] = Gd.Epoch;
+								}
+							}
+							Gd.CellStamps[static_cast<size_t>(Base)] = Gd.Epoch;
+						}
+						for (int32_t K = 0; K < 8; ++K)
+						{
+							Gd.LastCorners[K] = &Gd.Nodes[static_cast<size_t>(Base + Gd.CornerOffset[K])];
+						}
+						Gd.LastBase = Base;
+					}
+					return TrilinearPacked(Gd.LastCorners, TX, TY, TZ);
+				}
+			}
+
 			constexpr int64_t Range = int64_t(1) << 20;
 			const bool bKeyable = IX > -Range && IX < Range - 1 && IY > -Range && IY < Range - 1 && IZ > -Range && IZ < Range - 1;
-			NoiseLayer LB = Arch.Caves.Tunnels;
-			LB.Salt += 7;
-
-			const CaveNode* Nodes[8];
-			CaveNode Local[8];
+			const CavePacked* Nodes[8];
+			CavePacked Local[8];
 			const uint64_t CellKey = bKeyable
 				? (static_cast<uint64_t>(IX + Range) << 42) | (static_cast<uint64_t>(IY + Range) << 21) | static_cast<uint64_t>(IZ + Range)
 				: ~0ull;
@@ -912,7 +1199,7 @@ namespace AV::PlanetGen
 				{
 					const int64_t X = IX + (K & 1), Y = IY + ((K >> 1) & 1), Z = IZ + (K >> 2);
 					bool bFound = false;
-					CaveNode* Slot = nullptr;
+					CavePacked* Slot = nullptr;
 					if (Ctx && bKeyable)
 					{
 						const uint64_t Key = (static_cast<uint64_t>(X + Range) << 42) | (static_cast<uint64_t>(Y + Range) << 21) | static_cast<uint64_t>(Z + Range);
@@ -925,13 +1212,7 @@ namespace AV::PlanetGen
 					}
 					if (!bFound)
 					{
-						const DVec3 NodeP{static_cast<double>(X) * Sp, static_cast<double>(Y) * Sp, static_cast<double>(Z) * Sp};
-						const NoiseSample A = EvalLayer(Arch.Caves.Tunnels, Seed, NodeP, MinWave);
-						const NoiseSample B = EvalLayer(LB, Seed, NodeP, MinWave);
-						Slot->A = A.Value;
-						Slot->B = B.Value;
-						Slot->GA = A.Gradient;
-						Slot->GB = B.Gradient;
+						*Slot = PackCave(EvalCaveNode(X, Y, Z, Sp, MinWave));
 					}
 					Nodes[K] = Slot;
 				}
@@ -942,16 +1223,7 @@ namespace AV::PlanetGen
 				}
 			}
 
-			CaveNode Out;
-			for (int32_t K = 0; K < 8; ++K)
-			{
-				const double W = ((K & 1) ? TX : 1.0 - TX) * (((K >> 1) & 1) ? TY : 1.0 - TY) * ((K >> 2) ? TZ : 1.0 - TZ);
-				Out.A += Nodes[K]->A * W;
-				Out.B += Nodes[K]->B * W;
-				Out.GA += Nodes[K]->GA * W;
-				Out.GB += Nodes[K]->GB * W;
-			}
-			return Out;
+			return TrilinearPacked(Nodes, TX, TY, TZ);
 		}
 
 		// --- Lakes (private) ------------------------------------------------------------------
@@ -1298,6 +1570,7 @@ namespace AV::PlanetGen
 			bool bValid = false;
 			SurfaceInfo Surface;
 			double SlopeNorm = 1.0; // sqrt(1 + slope^2), the heightfield -> SDF correction
+			double CaveRegionFade = 0.0; // smoothstep of the cave-region mask; 0 = no caves in this column
 			SpireSet Spires;
 		};
 
@@ -1306,6 +1579,10 @@ namespace AV::PlanetGen
 		{
 			Out.Surface = InterpolatedSurface(Dir, Lod, Ctx);
 			Out.SlopeNorm = std::sqrt(1.0 + Out.Surface.Slope * Out.Surface.Slope);
+			const CaveDef& Cv = Arch.Caves;
+			Out.CaveRegionFade = (Cv.bEnabled && Lod <= Cv.MaxLod && Out.Surface.CaveRegion > Cv.RegionThreshold)
+				? SmoothStep(Cv.RegionThreshold, Cv.RegionThreshold + 0.15, Out.Surface.CaveRegion)
+				: 0.0;
 			Out.Spires.Num = 0;
 			if (NumSpireLayers > 0)
 			{
@@ -1349,15 +1626,26 @@ namespace AV::PlanetGen
 				return Out;
 			}
 
-			ColumnGround Local;
 			if (!Column)
 			{
-				Column = &Local;
+				// Point path: build this direction's column on the spot (kept out of line so the
+				// column path does not construct a ColumnGround per sample).
+				ColumnGround Local;
+				PrepareColumn(Dir, Lod, Ctx, Local);
+				return SampleRockyColumn(P, R, Lod, Ctx, Local);
 			}
 			if (!Column->bValid)
 			{
 				PrepareColumn(Dir, Lod, Ctx, *Column);
 			}
+			return SampleRockyColumn(P, R, Lod, Ctx, *Column);
+		}
+
+		/** The volume at P = Dir * R inside the radius bounds, given its prepared column. */
+		VoxelSample SampleRockyColumn(const DVec3& P, double R, int32_t Lod, SampleContext* Ctx, const ColumnGround& Col) const
+		{
+			VoxelSample Out;
+			const ColumnGround* Column = &Col;
 			const SurfaceInfo& S = Column->Surface;
 			const double Depth = (Radius + S.Height) - R; // > 0 below ground
 			double D = -Depth / Column->SlopeNorm;
@@ -1379,22 +1667,20 @@ namespace AV::PlanetGen
 			// Caves carve the solid.
 			bool bCave = false;
 			const CaveDef& Cv = Arch.Caves;
-			if (Cv.bEnabled && Lod <= Cv.MaxLod && Depth > Cv.MinDepth && Depth < Cv.MaxDepth)
+			if (Column->CaveRegionFade > 0.0 && Depth > Cv.MinDepth && Depth < Cv.MaxDepth)
 			{
-				const double Mask = S.CaveRegion;
-				if (Mask > Cv.RegionThreshold)
 				{
-					const double Fade = SmoothStep(Cv.RegionThreshold, Cv.RegionThreshold + 0.15, Mask)
-						* SmoothStep(Cv.MinDepth, Cv.MinDepth + 12.0, Depth)
-						* (1.0 - SmoothStep(Cv.MaxDepth - 60.0, Cv.MaxDepth, Depth));
+					// Region fade is per column. Inside the depth band both depth smoothsteps are
+					// exactly 1 and 0, so skipping them leaves Fade bit-identical.
+					const double Fade = (Depth >= Cv.MinDepth + 12.0 && Depth <= Cv.MaxDepth - 60.0)
+						? Column->CaveRegionFade * 1.0 * (1.0 - 0.0)
+						: Column->CaveRegionFade
+							* SmoothStep(Cv.MinDepth, Cv.MinDepth + 12.0, Depth)
+							* (1.0 - SmoothStep(Cv.MaxDepth - 60.0, Cv.MaxDepth, Depth));
 					if (Fade > 0.0)
 					{
-						const CaveNode Cn = CaveAt(P, Lod, Ctx);
-						const double Tube = std::sqrt(Cn.A * Cn.A + Cn.B * Cn.B);
-						const DVec3 GTube = Tube > 1e-12 ? (Cn.GA * Cn.A + Cn.GB * Cn.B) / Tube : Cn.GA;
-						const double GLen = GTube.Length();
-						const double MetresPerUnit = 1.0 / (GLen > 1e-6 ? GLen : 1e-6);
-						const double CaveD = (Tube - Cv.Radius * Fade) * MetresPerUnit; // < 0 inside the tunnel
+						const CavePacked Cn = CaveAt(P, Lod, Ctx); // {tube, metres per unit}
+						const double CaveD = (Cn.V[0] - Cv.Radius * Fade) * Cn.V[1]; // < 0 inside the tunnel
 						const double Carved = SmoothMax(D, -CaveD, 1.0);
 						if (-CaveD > D)
 						{

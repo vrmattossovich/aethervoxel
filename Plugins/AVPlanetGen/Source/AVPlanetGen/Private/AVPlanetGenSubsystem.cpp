@@ -63,6 +63,7 @@ void UAVPlanetGenSubsystem::Deinitialize()
 		{
 			Registry->Unregister<IAVDensitySource>(Pair.Value, Pair.Key);
 			Registry->Unregister<IAVPlanetSurface>(Pair.Value, Pair.Key);
+			Registry->Unregister<IAVPlanetDescription>(Pair.Value, Pair.Key);
 		}
 	}
 	Planets.Reset();
@@ -120,6 +121,7 @@ void UAVPlanetGenSubsystem::OnWorldBeginPlay(UWorld& InWorld)
 		Planets.Add(Binding.BodyId, Source);
 		Registry->Register<IAVDensitySource>(Source, Binding.BodyId, AV::DefaultServicePriority);
 		Registry->Register<IAVPlanetSurface>(Source, Binding.BodyId, AV::DefaultServicePriority);
+		Registry->Register<IAVPlanetDescription>(Source, Binding.BodyId, AV::DefaultServicePriority);
 
 		double Min = 0.0, Max = 0.0;
 		Generator->GetRadiusBounds(Min, Max);
