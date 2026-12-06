@@ -55,9 +55,57 @@ void UAVPlanetDensitySource::Initialize(FName InBodyId, TSharedRef<const AV::Pla
 		}
 	}
 
+	BuildDescription();
+
 	AV::DVec3 D;
 	bHasSpawn = PG::FindSpawnDirection(*Generator, D);
 	SpawnDirection = FVector3d(D.X, D.Y, D.Z);
+}
+
+void UAVPlanetDensitySource::BuildDescription()
+{
+	namespace PG = AV::PlanetGen;
+	const PG::PlanetArchetype& A = Generator->Archetype();
+	auto Name = [](const std::string& S) { return FName(UTF8_TO_TCHAR(S.c_str())); };
+	FAVPlanetDescriptionInfo& D = Description;
+	D = FAVPlanetDescriptionInfo();
+	D.BodyId = BodyId;
+	D.DisplayName = UTF8_TO_TCHAR(A.Name.c_str());
+	D.Description = UTF8_TO_TCHAR(A.Description.c_str());
+	D.Seed = Generator->GetSeed();
+	D.MeanRadius = Generator->GetRadius();
+	D.SurfaceGravity = A.SurfaceGravity;
+	D.bSolidSurface = A.Kind == PG::WorldKind::Rocky;
+	D.bHasOcean = D.bSolidSurface && A.Terrain.bHasOcean;
+
+	FAVAtmospherePhysics& Air = D.Atmosphere;
+	Air.SeaLevelDensity = A.Atmosphere.SeaLevelDensity;
+	Air.ScaleHeight = A.Atmosphere.ScaleHeight;
+	Air.SeaLevelPressure = A.Atmosphere.SeaLevelDensity > 0.0 ? A.Atmosphere.SeaLevelPressure : 0.0;
+	Air.SeaLevelTemperatureK = A.Atmosphere.SeaLevelTemperatureK;
+	Air.bBreathable = A.Atmosphere.SeaLevelDensity > 0.0 && A.Atmosphere.bBreathable;
+	Air.Composition = UTF8_TO_TCHAR(A.Atmosphere.Composition.c_str());
+	// The archetype has no heat-capacity field yet: CO2-dominated air is ~1.3, diatomic air 1.4.
+	Air.HeatCapacityRatio = A.Atmosphere.Composition.rfind("CO2", 0) == 0 ? 1.3 : 1.4;
+	Air.SpeedOfSound = AV::SpeedOfSound(Air.HeatCapacityRatio, Air.SeaLevelPressure, Air.SeaLevelDensity);
+
+	D.Wind.MeanSurfaceSpeed = Air.SeaLevelDensity > 0.0 ? A.World.MeanWindSpeed : 0.0;
+	D.Wind.Turbulence = Air.SeaLevelDensity > 0.0 ? A.World.Turbulence : 0.0;
+	D.Radio.Reception = A.World.RadioReception;
+	D.Radio.Interference = A.World.RadioInterference;
+
+	for (const PG::BiomeDef& B : A.Biomes) D.Biomes.Add(Name(B.Name));
+	for (const std::string& H : A.World.Hazards) D.Hazards.Add(Name(H));
+	for (const std::string& Ac : A.World.Activities) D.Activities.Add(Name(Ac));
+	for (const PG::ResourceDef& R : A.World.Resources)
+	{
+		FAVResourceInfo& Out = D.Resources.AddDefaulted_GetRef();
+		Out.Name = Name(R.Name);
+		Out.HostBiome = R.HostBiome.empty() ? NAME_None : Name(R.HostBiome);
+		Out.MinDepth = R.MinDepth;
+		Out.MaxDepth = R.MaxDepth;
+		Out.Abundance = R.Abundance;
+	}
 }
 
 uint64 UAVPlanetDensitySource::GetPlanetSeed() const

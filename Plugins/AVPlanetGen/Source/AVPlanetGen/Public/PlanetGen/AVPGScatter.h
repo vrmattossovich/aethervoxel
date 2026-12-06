@@ -346,7 +346,7 @@ namespace AV::PlanetGen
 			VMax = V > VMax ? V : VMax;
 		}
 
-		const ThreadContextLease Lease;
+		const ThreadContextLease Lease(G.CacheId());
 		for (const bool bSmall : {false, true})
 		{
 			const ScatterPass Pass = MakeScatterPass(G, bSmall);
@@ -368,7 +368,7 @@ namespace AV::PlanetGen
 			{
 				for (int64_t TI = I0; TI <= I1; TI += Tile)
 				{
-					Lease.Get()->Reset();
+					Lease.Get()->Reset(G.CacheId());
 					const int64_t JEnd = TJ + Tile - 1 < J1 ? TJ + Tile - 1 : J1;
 					const int64_t IEnd = TI + Tile - 1 < I1 ? TI + Tile - 1 : I1;
 					for (int64_t J = TJ; J <= JEnd; ++J)
