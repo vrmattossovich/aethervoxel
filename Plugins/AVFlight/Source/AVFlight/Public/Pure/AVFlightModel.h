@@ -162,7 +162,10 @@ namespace AV::Flight
 		double BetaGain = 1.5;
 		double AlphaLimitMargin = 3.5 * DegToRad;  // protection starts this far below stall
 		double AlphaLimitGain = 4.0;
-		double BankLimit = 60.0 * DegToRad;        // with the stick centred, bank returns to this
+		double BankLimit = 60.0 * DegToRad;        // bank hold mode: with the stick centred, bank returns to this
+		bool bAutoLevel = true;                    // stick centred in Assist: roll the wings level
+		double AutoLevelGain = 0.6;                // 1/s: roll-rate command per radian of bank
+		double AutoLevelMaxRate = 15.0 * DegToRad;
 		double PitchUpLimit = 30.0 * DegToRad;     // attitude protection in Assist
 		double PitchDownLimit = 25.0 * DegToRad;
 		double AttitudeGain = 1.0;                 // 1/s: pitch-rate cap per radian of margin
@@ -602,11 +605,19 @@ namespace AV::Flight
 				break;
 			}
 
-			// Roll: rate command, attitude hold, bank protection beyond BankLimit.
+			// Roll: rate command. Stick centred: wings level (AutoLevel) or bank hold with
+			// protection beyond BankLimit.
 			double PCmd = C.Roll * F.MaxRollRate;
-			if (std::fabs(C.Roll) < 0.05 && std::fabs(BankAngle) > F.BankLimit)
+			if (std::fabs(C.Roll) < 0.05)
 			{
-				PCmd = -Sign(BankAngle) * Clamp(std::fabs(BankAngle) - F.BankLimit, 0.0, 0.5) * 2.0;
+				if (F.bAutoLevel)
+				{
+					PCmd = Clamp(-F.AutoLevelGain * BankAngle, -F.AutoLevelMaxRate, F.AutoLevelMaxRate);
+				}
+				else if (std::fabs(BankAngle) > F.BankLimit)
+				{
+					PCmd = -Sign(BankAngle) * Clamp(std::fabs(BankAngle) - F.BankLimit, 0.0, 0.5) * 2.0;
+				}
 			}
 			const double V = Air.TrueAirspeed > 15.0 ? Air.TrueAirspeed : 15.0;
 			const double FeedForward = (A.ClAileron > 0.0 && A.MaxAileron > 0.0)

@@ -128,45 +128,79 @@ bool UAVFlightSubsystem::FindSpot(const APawn& Pawn, FVector& OutLocation, FQuat
 	}
 
 	const double RestingHeightUU = AV::Flight::RestingHeight(AV::Flight::MakeLightSportSpec(), 9.81) * 100.0;
-	double BestScore = -1.0;
-	// Rings at 22 m and 35 m, starting to the player's right, so the aircraft is in view but clear.
-	for (const double Radius : {2200.0, 3500.0})
+
+	// Ground under a point: hit, and flat enough to roll on.
+	auto Ground = [&](const FVector& Near, FHitResult& Hit, double MinFlatness)
 	{
-		for (int32 I = 0; I < 12; ++I)
+		const FVector Top = Near + Up * 3000.0;
+		return World->LineTraceSingleByObjectType(Hit, Top, Top - Up * 8000.0, Objects, Params)
+			&& FVector::DotProduct(Hit.ImpactNormal, Up) >= MinFlatness;
+	};
+	// Anything solid (terrain bumps, trees, rocks) in a 10 m slice of the airframe's swept volume,
+	// from 0.4 m above the local ground to 3.4 m: wings sit ~0.8 m up, the fin tops out near 2.9 m.
+	const FVector SliceHalf(500.0, 600.0, 150.0);
+	auto SliceBlocked = [&](const FVector& GroundPoint, const FQuat& Rot)
+	{
+		return World->OverlapAnyTestByObjectType(GroundPoint + Up * 190.0, Rot, Objects, FCollisionShape::MakeBox(SliceHalf), Params);
+	};
+
+	constexpr int32 CorridorSlices = 12;      // 10 m each: a 120 m clear take-off run ahead
+	constexpr double SliceLength = 1000.0;
+	double BestScore = -1.0;
+	int32 BestClear = -1;
+
+	// Rings from 25 m out to 180 m; at each candidate try eight headings, the player's facing first.
+	for (const double Radius : {2500.0, 4000.0, 6000.0, 9000.0, 13000.0, 18000.0})
+	{
+		for (int32 I = 0; I < 16; ++I)
 		{
-			const double A = I * (UE_DOUBLE_PI * 2.0 / 12.0);
+			const double A = I * (UE_DOUBLE_PI * 2.0 / 16.0);
 			const FVector Offset = Right * (FMath::Cos(A) * Radius) + Fwd * (FMath::Sin(A) * Radius);
-			const FVector Top = Pawn.GetActorLocation() + Offset + Up * 3000.0;
-			const FVector Bottom = Top - Up * 8000.0;
 			FHitResult Hit;
-			if (!World->LineTraceSingleByObjectType(Hit, Top, Bottom, Objects, Params))
+			if (!Ground(Pawn.GetActorLocation() + Offset, Hit, 0.97))
 			{
 				continue;
 			}
-			const double Flatness = FVector::DotProduct(Hit.ImpactNormal, Up);
-			if (Flatness < 0.97) // ~14 degrees
+			for (int32 H = 0; H < 8; ++H)
 			{
-				continue;
-			}
-			// Wings and tail need clear air: box the airframe at its resting pose.
-			const FVector Centre = Hit.ImpactPoint + Up * (RestingHeightUU + 60.0);
-			const FQuat Rot = FRotationMatrix::MakeFromXZ(Fwd, Up).ToQuat();
-			if (World->OverlapAnyTestByObjectType(Centre + Up * 60.0, Rot, Objects, FCollisionShape::MakeBox(FVector(480.0, 560.0, 90.0)), Params))
-			{
-				continue;
-			}
-			const double Score = Flatness - Radius * 1e-6;
-			if (Score > BestScore)
-			{
-				BestScore = Score;
-				OutLocation = Centre;
-				OutRotation = Rot;
+				const FVector Heading = Fwd.RotateAngleAxis(H * 45.0, Up);
+				const FQuat Rot = FRotationMatrix::MakeFromXZ(Heading, Up).ToQuat();
+				if (SliceBlocked(Hit.ImpactPoint, Rot))
+				{
+					continue; // the airframe itself does not fit here
+				}
+				int32 ClearSlices = 0;
+				for (int32 K = 1; K <= CorridorSlices; ++K)
+				{
+					FHitResult G;
+					const FVector Ahead = Hit.ImpactPoint + Heading * (K * SliceLength);
+					if (!Ground(Ahead, G, 0.95) || FMath::Abs(FVector::DotProduct(G.ImpactPoint - Hit.ImpactPoint, Up)) > 300.0
+						|| SliceBlocked(G.ImpactPoint, Rot))
+					{
+						break;
+					}
+					++ClearSlices;
+				}
+				const double Score = ClearSlices * 10.0 + FVector::DotProduct(Hit.ImpactNormal, Up) - Radius * 1e-5;
+				if (Score > BestScore)
+				{
+					BestScore = Score;
+					BestClear = ClearSlices;
+					OutLocation = Hit.ImpactPoint + Up * (RestingHeightUU + 30.0);
+					OutRotation = Rot;
+				}
+				if (ClearSlices == CorridorSlices)
+				{
+					UE_LOG(LogAVFlight, Log, TEXT("Spawn site %.0f m from the player with a clear %d m take-off run"), Radius / 100.0, ClearSlices * 10);
+					return true;
+				}
 			}
 		}
-		if (BestScore > 0.0)
-		{
-			return true;
-		}
+	}
+	if (BestScore >= 0.0)
+	{
+		UE_LOG(LogAVFlight, Log, TEXT("Spawn site: no fully clear run found; best has %d m of clear ground ahead"), BestClear * 10);
+		return true;
 	}
 	return false;
 }

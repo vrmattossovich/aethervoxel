@@ -97,7 +97,13 @@ AAVAircraft::AAVAircraft(const FObjectInitializer& ObjectInitializer)
 
 	// Airframe (metres, body axes, origin = centre of mass; matches AV::Flight::MakeLightSportSpec).
 	const FRotator AlongX(90.0f, 0.0f, 0.0f); // cylinder axis Z -> X
-	Fuselage = MakePart(TEXT("Fuselage"), Cylinder, Hull, FVector(0.45, 0, 0), AlongX, FVector(1.25, 1.25, 4.3));
+	// Fuselage in three pieces around an open cockpit: the engine cowling ahead of the panel, a tub
+	// whose sills stay below the panel (so the pilot sees every gauge), and the rear section.
+	Fuselage = MakePart(TEXT("Fuselage"), Cylinder, Hull, FVector(1.95, 0, 0), AlongX, FVector(1.25, 1.25, 1.3));
+	MakePart(TEXT("CockpitTub"), Cube, Hull, FVector(0.45, 0, -0.21), FRotator::ZeroRotator, FVector(1.7, 1.25, 0.83));
+	MakePart(TEXT("CockpitSillL"), Cube, Hull, FVector(0.45, -0.6, 0.33), FRotator::ZeroRotator, FVector(1.7, 0.05, 0.25), false);
+	MakePart(TEXT("CockpitSillR"), Cube, Hull, FVector(0.45, 0.6, 0.33), FRotator::ZeroRotator, FVector(1.7, 0.05, 0.25), false);
+	MakePart(TEXT("RearFuselage"), Cylinder, Hull, FVector(-1.05, 0, 0), AlongX, FVector(1.25, 1.25, 1.3));
 	TailBoom = MakePart(TEXT("TailBoom"), Cylinder, Hull, FVector(-3.2, 0, 0.12), AlongX, FVector(0.62, 0.62, 3.5));
 	Wing = MakePart(TEXT("Wing"), Cube, Hull, FVector(-0.375, 0, -0.35), FRotator::ZeroRotator, FVector(1.5, 11.0, 0.14));
 	Stabilizer = MakePart(TEXT("Stabilizer"), Cube, Hull, FVector(-4.35, 0, 0.15), FRotator::ZeroRotator, FVector(0.8, 3.6, 0.08));
@@ -120,7 +126,7 @@ AAVAircraft::AAVAircraft(const FObjectInitializer& ObjectInitializer)
 
 	// Canopy hinged at its rear edge: opening lifts the front.
 	CanopyHinge = MakeHinge(TEXT("CanopyHinge"), Hull, FVector(-0.4, 0, 0.6));
-	Canopy = MakePart(TEXT("Canopy"), Sphere, CanopyHinge, FVector(0.9, 0, 0.0), FRotator::ZeroRotator, FVector(1.7, 0.95, 0.8), false);
+	Canopy = MakePart(TEXT("Canopy"), Sphere, CanopyHinge, FVector(0.9, 0, 0.0), FRotator::ZeroRotator, FVector(1.7, 1.2, 0.8), false);
 	Canopy->SetCastShadow(false);
 
 	// Landing gear: one strut + wheel per gear leg of the default spec (nose, left main, right main).
@@ -171,20 +177,20 @@ AAVAircraft::AAVAircraft(const FObjectInitializer& ObjectInitializer)
 	ChaseCamera->SetFieldOfView(80.0f);
 	ChaseCamera->SetAutoActivate(false);
 
-	Panel = MakePart(TEXT("Panel"), Cube, Hull, FVector(1.22, 0, 0.47), FRotator(-15.0f, 0.0f, 0.0f), FVector(0.06, 0.95, 0.32), false);
-	HorizonBar = MakePart(TEXT("HorizonBar"), Cube, Hull, FVector(1.17, 0, 0.5), FRotator::ZeroRotator, FVector(0.005, 0.16, 0.006), false);
+	Panel = MakePart(TEXT("Panel"), Cube, Hull, FVector(1.22, 0, 0.53), FRotator::ZeroRotator, FVector(0.06, 1.0, 0.34), false);
+	HorizonBar = MakePart(TEXT("HorizonBar"), Cube, Hull, FVector(1.17, 0, 0.6), FRotator::ZeroRotator, FVector(0.005, 0.16, 0.006), false);
 	HorizonBar->SetCastShadow(false);
-	GaugesLeft = MakeText(TEXT("GaugesLeft"), FVector(1.18, -0.42, 0.6), 2.3f);
-	GaugesRight = MakeText(TEXT("GaugesRight"), FVector(1.18, 0.12, 0.6), 2.3f);
-	Annunciator = MakeText(TEXT("Annunciator"), FVector(1.16, -0.25, 0.72), 2.8f);
+	GaugesLeft = MakeText(TEXT("GaugesLeft"), FVector(1.185, -0.44, 0.685), 2.4f);
+	GaugesRight = MakeText(TEXT("GaugesRight"), FVector(1.185, 0.12, 0.685), 2.4f);
+	Annunciator = MakeText(TEXT("Annunciator"), FVector(1.185, -0.30, 0.50), 2.6f);
 
-	MakeControl(TEXT("CtlGear"), EAVCockpitControl::GearLever, FVector(1.16, -0.38, 0.36), Cube);
-	MakeControl(TEXT("CtlFlaps"), EAVCockpitControl::FlapLever, FVector(1.16, -0.30, 0.36), Cube);
-	MakeControl(TEXT("CtlEngine"), EAVCockpitControl::EngineMaster, FVector(1.16, -0.18, 0.36), Cube);
-	MakeControl(TEXT("CtlAssist"), EAVCockpitControl::AssistMode, FVector(1.16, -0.08, 0.36), Cube);
-	MakeControl(TEXT("CtlPark"), EAVCockpitControl::ParkingBrake, FVector(1.16, 0.18, 0.36), Cube);
-	MakeControl(TEXT("CtlLight"), EAVCockpitControl::LandingLight, FVector(1.16, 0.28, 0.36), Cube);
-	MakeControl(TEXT("CtlCanopy"), EAVCockpitControl::Canopy, FVector(1.16, 0.38, 0.36), Cube);
+	MakeControl(TEXT("CtlGear"), EAVCockpitControl::GearLever, FVector(1.175, -0.38, 0.415), Cube);
+	MakeControl(TEXT("CtlFlaps"), EAVCockpitControl::FlapLever, FVector(1.175, -0.30, 0.415), Cube);
+	MakeControl(TEXT("CtlEngine"), EAVCockpitControl::EngineMaster, FVector(1.175, -0.18, 0.415), Cube);
+	MakeControl(TEXT("CtlAssist"), EAVCockpitControl::AssistMode, FVector(1.175, -0.08, 0.415), Cube);
+	MakeControl(TEXT("CtlPark"), EAVCockpitControl::ParkingBrake, FVector(1.175, 0.18, 0.415), Cube);
+	MakeControl(TEXT("CtlLight"), EAVCockpitControl::LandingLight, FVector(1.175, 0.28, 0.415), Cube);
+	MakeControl(TEXT("CtlCanopy"), EAVCockpitControl::Canopy, FVector(1.175, 0.38, 0.415), Cube);
 
 	LandingLight = CreateDefaultSubobject<USpotLightComponent>(TEXT("LandingLight"));
 	LandingLight->SetupAttachment(Hull);
@@ -329,10 +335,11 @@ void AAVAircraft::ApplyColours()
 		}
 		const FString N = C->GetName();
 		FLinearColor Colour = Grey;
-		if (N == TEXT("Fuselage") || N == TEXT("TailBoom") || N == TEXT("Wing")) { Colour = White; }
+		if (N == TEXT("Fuselage") || N == TEXT("TailBoom") || N == TEXT("Wing") || N == TEXT("CockpitTub") || N == TEXT("RearFuselage")) { Colour = White; }
 		else if (N == TEXT("Fin") || N == TEXT("Stabilizer") || N == TEXT("Rudder") || N == TEXT("Elevator") || N == TEXT("Spinner")) { Colour = Accent; }
 		else if (N == TEXT("Canopy")) { Colour = FLinearColor(0.02f, 0.05f, 0.08f); }
 		else if (N == TEXT("Propeller") || N.StartsWith(TEXT("GearWheel")) || N == TEXT("Panel")) { Colour = Dark; }
+		else if (N.StartsWith(TEXT("CockpitSill"))) { Colour = FLinearColor(0.15f, 0.15f, 0.16f); }
 		else if (N == TEXT("PilotSeatMesh")) { Colour = FLinearColor(0.12f, 0.07f, 0.04f); }
 		else if (N == TEXT("HorizonBar")) { Colour = FLinearColor(1.0f, 0.9f, 0.3f); }
 		Paint(C, Colour);
@@ -377,6 +384,11 @@ void AAVAircraft::BuildDefaultInput()
 	auto Map = [IMC](UInputAction* Action, const FKey& Key, bool bNegate = false)
 	{
 		FEnhancedActionKeyMapping& Mapping = IMC->MapKey(Action, Key);
+		if (Key.IsAnalog() && !Key.IsMouseButton() && Key != EKeys::Mouse2D)
+		{
+			// Stick and trigger drift must not read as input (Assist would hold a bank or yaw).
+			Mapping.Modifiers.Add(NewObject<UInputModifierDeadZone>(IMC));
+		}
 		if (bNegate)
 		{
 			Mapping.Modifiers.Add(NewObject<UInputModifierNegate>(IMC));
@@ -501,12 +513,14 @@ void AAVAircraft::OnCamera(const FInputActionValue& V)
 	bChaseCamera = !bChaseCamera;
 	PilotCamera->SetActive(!bChaseCamera);
 	ChaseCamera->SetActive(bChaseCamera);
-	HeadYaw = HeadPitch = 0.0f;
+	HeadYaw = 0.0f;
+	HeadPitch = RestHeadPitch;
 }
 
 void AAVAircraft::OnRecenter(const FInputActionValue& V)
 {
-	HeadYaw = HeadPitch = 0.0f;
+	HeadYaw = 0.0f;
+	HeadPitch = RestHeadPitch;
 }
 
 void AAVAircraft::OnExitStarted(const FInputActionValue& V)
@@ -541,7 +555,8 @@ void AAVAircraft::PossessedBy(AController* NewController)
 	FrameAnchor->bIsFocus = true;
 	FlightMovement->SetPiloted(true);
 	RegisterServices();
-	HeadYaw = HeadPitch = 0.0f;
+	HeadYaw = 0.0f;
+	HeadPitch = RestHeadPitch;
 	PitchInput = RollInput = YawInput = ThrottleInput = BrakeInput = 0.0f;
 	if (bAutoStartOnBoard && !IsCrashed())
 	{
@@ -955,7 +970,7 @@ void AAVAircraft::UpdateVisuals(float DeltaSeconds)
 
 	// Attitude bar: the horizon as the pilot sees it, counter-rotated against bank, lowered by pitch.
 	const FRotator Att = CockpitState.HorizonAttitude;
-	HorizonBar->SetRelativeLocation(FVector(1.17f * UUPerMetre, 0.0f, 0.5f * UUPerMetre - FMath::Clamp(static_cast<float>(Att.Pitch) * 0.25f, -6.0f, 6.0f)));
+	HorizonBar->SetRelativeLocation(FVector(1.17f * UUPerMetre, 0.0f, 0.6f * UUPerMetre - FMath::Clamp(static_cast<float>(Att.Pitch) * 0.2f, -5.0f, 5.0f)));
 	HorizonBar->SetRelativeRotation(FRotator(0.0f, 0.0f, -static_cast<float>(Att.Roll)));
 }
 

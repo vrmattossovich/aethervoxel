@@ -8,8 +8,9 @@ stepping out / ejecting through `IAVSeatOccupant`. Depends on `AVCore` and the e
 ## Try it
 
 1. Build and open the project, play `Sandbox`.
-2. Once you have landed on the planet and stood still for two seconds, an aircraft appears 22–35 m
-   away on flat, clear ground (`AV.Flight.AutoSpawn 1`; `AV.Flight.Spawn` moves it next to you again).
+2. Once you have landed on the planet and stood still for two seconds, an aircraft appears 25–180 m
+   away on flat ground with a clear 120 m take-off run ahead of it, away from trees and rocks
+   (`AV.Flight.AutoSpawn 1`; `AV.Flight.Spawn` moves it next to you again).
 3. Look at it and press **E** to board. The canopy closes and the engine starts.
 4. **Shift** to add throttle, keep straight with **Q/E**, pull back on **S** at about 100 km/h,
    raise the gear with **G** once climbing.
@@ -57,13 +58,13 @@ Optional editor assets: `py "D:/AetherVoxel/Tools/Editor/av_setup_flight.py"` cr
    IAVStreamingFocus "Vehicle" (3 s look-ahead), IAVListenerContextProvider (while piloted)
    UAVFrameAnchorComponent (focus while piloted), placeholder airframe, cockpit gauges,
    UAVCockpitControlComponent × 7 (gear, flaps, engine, assist, parking brake, light, canopy)
- UAVFlightSubsystem: spawns one next to the player once terrain collision exists
+ UAVFlightSubsystem: spawns one near the player on clear ground once terrain collision exists
 ```
 
 | Piece | What it does |
 | --- | --- |
 | `Pure/AVFlightModel.h` | The whole flight model, engine-free: aero, propulsion, RCS, fly-by-wire, contacts, integrator, horizon. |
-| `Pure/Tests/AVFlightTestCases.h` | 59 checks shared by CI (`Tests/FlightMathTests`) and `AetherVoxel.Flight.Math`. |
+| `Pure/Tests/AVFlightTestCases.h` | 62 checks shared by CI (`Tests/FlightMathTests`) and `AetherVoxel.Flight.Math`. |
 | `UAVFlightMovementComponent` | Runs the model on the clock, feeds it the planet, places the actor. |
 | `AAVAircraft` | Pawn: airframe, cockpit, input, seat handshake, contracts. |
 | `UAVAircraftSpec` | Data asset: mass, wing, aero derivatives, engine, FBW limits, contact points. |
@@ -104,10 +105,11 @@ airless moons give no lift or air-breathing thrust at all and the RCS takes over
 with throttle and density. RCS torque fades in as q̄ drops below 150 Pa.
 
 **Fly-by-wire.** *Direct*: stick = surfaces. *Stability*: rate dampers + automatic turn
-coordination. *Assist* (default): stick commands roll and pitch rate, centred stick holds
-attitude (integrators), the pitch law adds `g sinφ tanφ / V` so a released bank is a level turn,
+coordination. *Assist* (default): stick commands roll and pitch rate; with the stick centred the wings roll
+back level (at most 15°/s) and pitch attitude is held (integrator), the pitch law adds `g sinφ tanφ / V` so a released bank is a level turn,
 an AoA limiter caps the pitch-rate command before the stall, attitude protection stops held pulls
-at +30° and dives at −25°, bank beyond 60° returns to 60°. Gains are scheduled by `q̄_ref/q̄`; the
+at +30° and dives at −25°. With `FbwSpec::bAutoLevel = false` the roll axis holds bank instead,
+and bank beyond 60° returns to 60°. Gains are scheduled by `q̄_ref/q̄`; the
 roll channel has a model-based feed-forward from Clδa and Clp. On the ground Assist falls back to
 direct stick with the integrators pre-loaded for a bumpless lift-off.
 

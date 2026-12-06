@@ -135,6 +135,8 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "AetherVoxel|Flight") float ThrottleRate = 0.6f;
 	/** Degrees of view per unit of look input. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "AetherVoxel|Flight") float LookSensitivity = 0.6f;
+	/** Resting view pitch in the cockpit (degrees, negative = looking down): panel and horizon both in view. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "AetherVoxel|Flight") float RestHeadPitch = -6.0f;
 	/** Hold time (s) for F to leave on the ground / to eject in flight. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "AetherVoxel|Flight") float ExitHoldSeconds = 0.35f;
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "AetherVoxel|Flight") float EjectHoldSeconds = 1.5f;
@@ -237,7 +239,7 @@ private:
 	float Throttle = 0.0f;
 
 	// View.
-	float HeadYaw = 0.0f, HeadPitch = 0.0f;
+	float HeadYaw = 0.0f, HeadPitch = -6.0f;
 	bool bChaseCamera = false;
 	TWeakObjectPtr<UAVCockpitControlComponent> FocusedControl;
 

@@ -4,9 +4,11 @@
 //
 // Voxel terrain streams in after BeginPlay and the player is moved to the planet's recommended
 // start, so the aircraft cannot be placed in the level. Instead, once the local player's pawn has
-// stood still for a moment with terrain collision under it, the subsystem looks around it for a
-// flat, clear spot (ring of candidates, ground traces along local gravity) and spawns one there,
-// nose in the player's facing, settling onto its gear.
+// stood still for a moment with terrain collision under it, the subsystem searches rings from
+// 25 m to 180 m around it, eight headings per spot, for flat ground where the airframe fits and
+// a 120 m take-off run ahead is free of trees, rocks and terrain (box overlaps against
+// WorldStatic/WorldDynamic, which includes vegetation collision). The first fully clear site
+// wins; otherwise the one with the longest clear run.
 //
 //   AV.Flight.AutoSpawn 0/1      spawn automatically (default 1)
 //   AV.Flight.AircraftClass      class path to spawn (default /Game/AVFlight/BP_AVAircraft, else AAVAircraft)

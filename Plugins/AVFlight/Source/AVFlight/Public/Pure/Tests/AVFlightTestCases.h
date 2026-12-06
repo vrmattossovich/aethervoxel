@@ -271,25 +271,45 @@ namespace AV::Tests::Flight
 
 	inline void AssistHoldsAttitudeAndProtectsAoA(Reporter& R)
 	{
-		const AircraftSpec S = MakeLightSportSpec();
+		AircraftSpec Hold = MakeLightSportSpec();
+		Hold.Fbw.bAutoLevel = false;
 		World W;
-		State St = MakeInFlight(S, W, 1500.0, 60.0);
+		State St = MakeInFlight(Hold, W, 1500.0, 60.0);
 		Controls C; C.Assist = AssistMode::Assist; C.Throttle = 0.7; C.bGearDown = false;
 
-		// Roll to ~30 deg, release, and the bank stays.
+		// Bank-hold variant: roll to ~30 deg, release, and the bank stays.
 		C.Roll = 0.4;
 		for (int I = 0; I < 120 * 3 && ComputeHorizon(St.Position, St.Orientation).Roll < 30.0 * DegToRad; ++I)
 		{
-			Step(S, C, W.At(St.Position), &W.Ground, Dt, St);
+			Step(Hold, C, W.At(St.Position), &W.Ground, Dt, St);
 		}
 		C.Roll = 0.0;
-		Run(S, W, C, St, 1.0);
+		Run(Hold, W, C, St, 1.0);
 		const double Bank0 = ComputeHorizon(St.Position, St.Orientation).Roll;
-		Run(S, W, C, St, 10.0);
+		Run(Hold, W, C, St, 10.0);
 		const double Bank1 = ComputeHorizon(St.Position, St.Orientation).Roll;
 		R.True("FBW: rolled to a real bank (> 25 deg)", Bank0 > 25.0 * DegToRad);
-		R.Near("FBW: stick released holds the bank for 10 s (deg)", std::fabs(Bank1 - Bank0) * RadToDeg, 4.0);
+		R.Near("FBW (bank hold): stick released holds the bank for 10 s (deg)", std::fabs(Bank1 - Bank0) * RadToDeg, 4.0);
 		R.Near("FBW: and coordinates the turn (sideslip, deg)", std::fabs(St.Air.Beta) * RadToDeg, 2.0);
+
+		// Default Assist: released stick rolls the wings level, and the turn stays coordinated.
+		const AircraftSpec S = MakeLightSportSpec();
+		State L = MakeInFlight(S, W, 1500.0, 60.0);
+		Controls CL = C;
+		CL.Roll = 0.5;
+		for (int I = 0; I < 120 * 3 && ComputeHorizon(L.Position, L.Orientation).Roll < 35.0 * DegToRad; ++I)
+		{
+			Step(S, CL, W.At(L.Position), &W.Ground, Dt, L);
+		}
+		CL.Roll = 0.0;
+		Run(S, W, CL, L, 8.0);
+		R.Near("FBW (auto-level): released stick levels the wings within 8 s (deg)", std::fabs(ComputeHorizon(L.Position, L.Orientation).Roll) * RadToDeg, 3.0);
+		R.Near("FBW (auto-level): and keeps altitude while doing it (m/s vertical)", std::fabs(VerticalSpeed(L)), 3.0);
+
+		// A disturbance (asymmetric gust: 0.3 rad/s roll kick) with hands off settles back level.
+		L.AngularVelocity = L.AngularVelocity + OmegaFromRates({-0.3, 0.0, 0.0});
+		Run(S, W, CL, L, 8.0);
+		R.Near("FBW (auto-level): recovers from a roll upset hands-off (deg)", std::fabs(ComputeHorizon(L.Position, L.Orientation).Roll) * RadToDeg, 3.0);
 
 		// Full back stick for 20 s: the AoA limiter keeps the wing flying.
 		State S2 = MakeInFlight(S, W, 1500.0, 45.0);
