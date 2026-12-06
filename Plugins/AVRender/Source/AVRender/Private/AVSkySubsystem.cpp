@@ -46,6 +46,8 @@ static TAutoConsoleVariable<float> CVarCloudExtinction(TEXT("AV.Clouds.Extinctio
 	TEXT("Cloud extinction per metre at full density (thicker, darker clouds when higher)."));
 static TAutoConsoleVariable<float> CVarCloudCover(TEXT("AV.Clouds.CoverOffset"), 0.0f,
 	TEXT("Added to the weather atlas cloud cover in the material (-1..1, debugging and tuning)."));
+static TAutoConsoleVariable<bool> CVarRainShafts(TEXT("AV.Clouds.RainShafts"), true,
+	TEXT("Grey rain shafts below raining clouds (the traced layer extends to sea level on worlds that rain)."));
 static TAutoConsoleVariable<bool> CVarStars(TEXT("AV.Sky.Stars"), true, TEXT("Star field at night (and always on airless bodies)."));
 static TAutoConsoleVariable<float> CVarStarBrightness(TEXT("AV.Sky.StarBrightness"), 1.0f, TEXT("Star field brightness scale."));
 static TAutoConsoleVariable<float> CVarNightLight(TEXT("AV.Sky.NightLight"), 0.08f,
@@ -538,12 +540,17 @@ void UAVSkySubsystem::UpdateClouds(const FVector& CamEngine, double AltitudeM, d
 	const FAVAtmosphereInfo& Info = Weather->GetAtmosphereInfo();
 	const double BottomKm = FMath::Max(0.0, Info.CloudBase) / 1000.0;
 	const double HeightKm = FMath::Max(500.0, Info.CloudThickness) / 1000.0;
-	if (!FMath::IsNearlyEqual(BottomKm, CloudBottomKm, 1e-3) || !FMath::IsNearlyEqual(HeightKm, CloudHeightKm, 1e-3))
+	// Rain shafts hang below the cloud base, outside the cloud layer: when the world can rain, the
+	// traced layer reaches down to sea level and the material draws shafts under raining cells
+	// (the cloud base itself stays CloudBase, passed through MPC_AVSky).
+	const bool bShafts = CVarRainShafts.GetValueOnGameThread() && Info.Precipitation > 0.0 && BottomKm > 0.2;
+	if (!FMath::IsNearlyEqual(BottomKm, CloudBottomKm, 1e-3) || !FMath::IsNearlyEqual(HeightKm, CloudHeightKm, 1e-3) || bShafts != bAppliedShafts)
 	{
 		CloudBottomKm = BottomKm;
 		CloudHeightKm = HeightKm;
-		C->SetLayerBottomAltitude(float(BottomKm));
-		C->SetLayerHeight(float(HeightKm));
+		bAppliedShafts = bShafts;
+		C->SetLayerBottomAltitude(float(bShafts ? 0.0 : BottomKm));
+		C->SetLayerHeight(float(bShafts ? BottomKm + HeightKm : HeightKm));
 		C->SetbUsePerSampleAtmosphericLightTransmittance(true);
 		C->SetSkyLightCloudBottomOcclusion(0.35f); // 0.6 made partly cloudy days dim
 		C->SetStopTracingTransmittanceThreshold(0.005f);
@@ -680,6 +687,10 @@ void UAVSkySubsystem::UpdateParameters(const FVector& CamEngine, double BottomRa
 		CVarCloudCover.GetValueOnGameThread(), CVarCloudExtinction.GetValueOnGameThread()));
 	const FVector Wind = Weather ? Weather->GetCloudWindOffset() : FVector::ZeroVector;
 	I->SetVectorParameterValue(TEXT("CloudWind"), FLinearColor(float(Wind.X), float(Wind.Y), float(Wind.Z), 0.0f));
+	// Surface wind at the camera for foliage sway (engine axes, m/s; w = gustiness).
+	const FVector SurfaceWind = L ? L->WindEngine / AV::MetresToUU : FVector::ZeroVector;
+	const float Gust = L ? float(FMath::Clamp(0.15 + L->Cell.Storm * 0.7 + L->Cell.Dust * 0.5, 0.0, 1.0)) : 0.0f;
+	I->SetVectorParameterValue(TEXT("Wind"), FLinearColor(float(SurfaceWind.X), float(SurfaceWind.Y), float(SurfaceWind.Z), Gust));
 	I->SetVectorParameterValue(TEXT("CloudTint"), Info.CloudTint);
 	// Columns of the frame-local -> System rotation, so stars stay fixed while the planet turns.
 	const AV::DVec3 CX = State.DirectionToParent({1, 0, 0}), CY = State.DirectionToParent({0, 1, 0}), CZ = State.DirectionToParent({0, 0, 1});

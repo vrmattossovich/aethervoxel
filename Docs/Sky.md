@@ -82,6 +82,11 @@ by world XY, which only works on a flat world. `M_AVClouds` works in planet-rela
   coverage edge softens, so the 12.8 km tile never reads as a grid of dots from orbit.
 * **Lighting**: a multiple-scattering approximation (one octave) keeps thick clouds white rather
   than dark grey. Above the layer, rays march 30 km with 1.5× samples, which removes limb streaks.
+* **Rain shafts**: on worlds that can rain (`Precipitation` > 0) the traced layer reaches down to
+  sea level while the cloud base stays at `CloudBase` (passed in `MPC_AVSky.CloudLayer`). Below
+  the base the material draws grey shafts under cells that rain at high cover: the shape noise is
+  stretched about 8x along local up and thins to 55% at the ground. Cells that do not rain exit
+  after one atlas sample. `AV.Clouds.RainShafts 0` restores the plain layer.
 * **Tracing**: the start distance grows with altitude to the horizon distance
   `√(h² + 2Rh)` plus 200 km (350–4,000 km), so the clouds are seen across the disc from orbit.
 
@@ -105,6 +110,11 @@ nothing to save, time warp just works, and every client agrees:
   strikes are Poisson events while a storm is overhead: a flash on the clouds plus
   `FAVLightningEvent`, so AVAudio can schedule thunder at distance / 343 m/s.
 * **Haze**: rain and dust thicken and tint the SkyAtmosphere Mie layer around the camera.
+* **Wind on foliage**: `MPC_AVSky.Wind` carries the surface wind at the camera (engine axes, m/s;
+  w = gustiness from storm and dust). The vegetation placeholder material sways by world position
+  offset, growing with height above the pivot (H²) and capped at 25 m/s. HISM components stop
+  evaluating WPO past `AV.Vegetation.WindDistance` (60 m), so distant forests cost nothing.
+  Megascans meshes bound by `av_bind_vegetation.py` keep their own wind unless they read `Wind`.
 * **Terrain**: `M_AVTerrain` darkens and glosses wet ground (puddles on flats) and whitens
   up-facing surfaces with snow cover, with "up" measured from the planet centre.
 
@@ -148,6 +158,8 @@ log and on screen. Run it at the spawn, at 2 km and from orbit.
 | `AV.Clouds.Enable` / `AV.Clouds.Quality` | 1 / 2 | volumetric clouds |
 | `AV.Clouds.Extinction` | 0.035 | extinction per metre at full density |
 | `AV.Clouds.CoverOffset` | 0 | added to atlas cover in the material (tuning) |
+| `AV.Clouds.RainShafts` | 1 | rain shafts below raining clouds (layer reaches sea level) |
+| `AV.Vegetation.WindDistance` | 60 | metres past which foliage WPO (wind sway) is skipped |
 | `AV.Weather.Enable` | 1 | weather model, atlas, effects |
 | `AV.Weather.AtlasSeconds` | 2 | real seconds between atlas rebuilds (at most 120 game s apart) |
 | `AV.Weather.Precipitation` / `AV.Weather.Lightning` | 1 / 1 | effects |
@@ -172,7 +184,11 @@ Overlay (`AV.Debug.Overlay`): `sky` (local time, sun elevation, night light, clo
   light covers the reflection capture; mirror-like water may still miss clouds.
 * The stars are drawn over clouds in proportion to the clear sky at the camera, not per pixel. They
   are masked by scene depth, so trees, terrain and the planet seen from orbit hide them.
-* Rain shafts under distant storms come from cloud density only; there are no precipitation
-  volumes yet.
+* Rain shafts are part of the cloud volume, so they are lit and shadowed like cloud but have no
+  streak motion. Extending the layer to sea level spreads the same march samples over ~15% more
+  height; `AV.Render.Benchmark` with `AV.Clouds.RainShafts 0/1` measures the difference.
+* Forests are not visible from orbit yet: HISM vegetation streams out past LOD 4, and the far
+  terrain material has no canopy tint. The fix is a vegetation-density channel in the AVVoxel vertex
+  data (or the height shell) that the terrain material darkens with; it waits on WS1's PR 10.
 * `IAVEnvironmentQuery::Wind` is still the stub's zero: AVFlight should also read `IAVWeatherQuery`
   (or the environment stub should forward it) when flight lands.

@@ -540,7 +540,35 @@ def build_vegetation_placeholder():
     rough = node(mat, unreal.MaterialExpressionConstant, -500, 200, r=0.85)
     to_prop(col, "", unreal.MaterialProperty.MP_BASE_COLOR)
     to_prop(rough, "", unreal.MaterialProperty.MP_ROUGHNESS)
+    # Wind sway from the weather (MPC_AVSky.Wind): tops bend downwind, each plant on its own phase.
+    # AVRender turns WPO off past AV.Vegetation.WindDistance, so distant forests keep their
+    # cached virtual shadow maps.
+    try:
+        mpc = av_mpc.ensure_sky_mpc()
+        lp = node(mat, unreal.MaterialExpressionLocalPosition, -900, 400)
+        op = node(mat, unreal.MaterialExpressionObjectPositionWS, -900, 500)
+        t = node(mat, unreal.MaterialExpressionTime, -900, 600)
+        wind = av_mpc.collection_param(MEL, mat, mpc, "Wind", -900, 700)
+        sway = custom(mat, -500, 500, "AV foliage sway", FOLIAGE_SWAY_HLSL, ["LocalPos", "Obj", "T", "Wind"], F3)
+        link(lp, "", sway, "LocalPos")
+        link(op, "", sway, "Obj")
+        link(t, "", sway, "T")
+        link(wind, "", sway, "Wind")
+        to_prop(sway, "", unreal.MaterialProperty.MP_WORLD_POSITION_OFFSET)
+    except Exception as e:
+        warn("foliage sway skipped (%s)" % e)
     finish(mat)
+
+
+# Engine placeholder shapes are 100 cm tall around their pivot (z -50..50).
+FOLIAGE_SWAY_HLSL = r"""
+float H = saturate((LocalPos.z + 50.0) / 100.0);
+float Speed = length(Wind.xyz);
+float3 Dir = Speed > 0.01 ? Wind.xyz / Speed : float3(0, 0, 0);
+float Phase = dot(Obj, float3(0.0013, 0.0017, 0.0011));
+float Osc = 0.65 + 0.35 * sin(T * (1.1 + Speed * 0.08) + Phase) + 0.15 * Wind.w * sin(T * 4.3 + Phase * 3.0);
+return Dir * min(Speed, 25.0) * Osc * (1.0 + Wind.w) * H * H * 3.0;
+"""
 
 
 VEG_DIR = "/Game/AVRender/Vegetation"

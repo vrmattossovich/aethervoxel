@@ -192,7 +192,8 @@ AVCloudFns Fn;
 float3 Pp = (WP - Centre.xyz) * 0.01;
 float R = length(Pp);
 float3 Dir = Pp / max(R, 1.0);
-float H = saturate((R - Centre.w * 0.01 - Layer.x) / max(Layer.y, 1.0));
+float Hr = (R - Centre.w * 0.01 - Layer.x) / max(Layer.y, 1.0);
+float H = saturate(Hr);
 
 // Weather atlas by direction: mirror of AV::Render::Weather::Atlas (FaceSize 128, gutter 1).
 static const float3 FN[6] = {float3(1, 0, 0), float3(-1, 0, 0), float3(0, 1, 0), float3(0, -1, 0), float3(0, 0, 1), float3(0, 0, -1)};
@@ -219,6 +220,25 @@ float Anvil = saturate((Conv - 0.75) * 4.0) * smoothstep(Top - 0.25, Top - 0.06,
 Profile = saturate(Profile + Anvil * 0.6);
 
 float3 Q = Pp + Wind.xyz;
+Extinction = 0;
+Emissive = 0;
+
+// Below the cloud base (the traced layer reaches sea level on worlds that rain): grey rain shafts
+// under raining cells, streaked along local up and thinning toward the ground.
+if (Hr < 0.0)
+{
+    float ShaftAmt = smoothstep(0.08, 0.35, Rain) * smoothstep(0.55, 0.75, Cover);
+    if (ShaftAmt <= 0.0)
+    {
+        return Tint.rgb;
+    }
+    float Below = -Hr * Layer.y;
+    float3 Qs = Q - Dir * dot(Q, Dir) * 0.88; // features ~8x longer vertically
+    float Col = Fn.Pv(ShapeTex, ShapeTexSampler, Qs / 6400.0 + 0.61, 128.0, 16.0, 8.0).r;
+    float Fade = lerp(1.0, 0.55, saturate(Below / max(Layer.x, 1.0)));
+    Extinction = ShaftAmt * smoothstep(0.42, 0.72, Col) * 0.14 * Fade * Layer.w;
+    return float3(0.62, 0.64, 0.68) * Tint.rgb;
+}
 // Far field: a 12.8 km tile repeated across a planet reads as a grid of dots from orbit
 // (Kanpeki, 487 km). Past ~30 km the shape blends toward a 51.2 km octave, detail erosion fades
 // out, and the coverage edge softens, so distant cloud fields are broad soft shapes.
@@ -229,8 +249,6 @@ float ShapeFar = Fn.Pv(ShapeTex, ShapeTexSampler, Q / 51200.0 + 0.37, 128.0, 16.
 Shape = lerp(Shape, ShapeFar * 0.7 + Shape * 0.3, Far);
 float Soft = lerp(1.0, 1.6, Far);
 float Base = saturate((Shape * Profile - (1.0 - Cover)) / max(Cover * Soft, 0.05));
-Extinction = 0;
-Emissive = 0;
 if (Base <= 0.0)
 {
     return Tint.rgb;

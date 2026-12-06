@@ -94,6 +94,7 @@ private:
 
 	TWeakObjectPtr<UVolumetricCloudComponent> MaterialAppliedTo;
 	int32 AppliedQuality = -1;
+	bool bAppliedShafts = false;
 	float AppliedStartMaxKm = -1.0f;
 	float SunBaseIntensity = -1.0f;
 	float NightBaseIntensity = -1.0f;

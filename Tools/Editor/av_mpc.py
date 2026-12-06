@@ -14,6 +14,7 @@ writes these every frame; the cloud, star, precipitation and terrain materials r
     SunDirection     unit star direction (frame-local = engine axes), w = daylight 0..1
     StarParams       visibility, brightness, airmass (density / Earth), cloud cover at camera
     Weather          ground wetness, snow cover, precipitation, dust (camera)
+    Wind             surface wind at the camera, engine axes m/s (xyz), gustiness (w): foliage sway
   Scalars
     Lightning        flash 0..1
 
@@ -38,6 +39,7 @@ VECTORS = {
     "SunDirection": (0.0, 0.0, 1.0, 1.0),
     "StarParams": (0.0, 1.0, 1.0, 0.0),
     "Weather": (0.0, 0.0, 0.0, 0.0),
+    "Wind": (0.0, 0.0, 0.0, 0.0),
 }
 SCALARS = {
     "Lightning": 0.0,
