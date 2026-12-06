@@ -216,7 +216,21 @@ namespace AVTerrain
 
 FAVTerrainLayer::~FAVTerrainLayer()
 {
-	// Components belong to the owner actor and go away with it; only wait for merge tasks.
+	// Components belong to the owner actor and go away with it; only wait for worker tasks.
+	if (bHasPlanTask)
+	{
+		PlanTask.Wait();
+		if (const TSharedPtr<FPlan>& Plan = PlanTask.GetResult())
+		{
+			for (FStaged& S : Plan->Staged)
+			{
+				if (S.bHasMerge)
+				{
+					S.Merge.Wait();
+				}
+			}
+		}
+	}
 	for (FStaged& S : Staged)
 	{
 		if (S.bHasMerge)
@@ -230,6 +244,7 @@ const TCHAR* FAVTerrainLayer::PhaseName() const
 {
 	switch (Phase)
 	{
+	case EPhase::Planning: return TEXT("planning");
 	case EPhase::Merging: return TEXT("merging");
 	case EPhase::Uploading: return TEXT("uploading");
 	case EPhase::WaitingCollision: return TEXT("cooking collision");
@@ -239,9 +254,19 @@ const TCHAR* FAVTerrainLayer::PhaseName() const
 
 void FAVTerrainLayer::Configure(AActor* InOwner, UMaterialInterface* InMaterial, const FAVTerrainLayerSettings& InSettings)
 {
+	AbortCommit(); // staged batches were built for the old settings
 	if (Settings.Renderer != InSettings.Renderer)
 	{
-		Pool.Empty(); // the other component type; the actor still owns them
+		// Pooled components of the other type are of no use any more. Displayed ones stay until
+		// the next swap releases them (Release destroys a component of the wrong type).
+		for (UPrimitiveComponent* C : Pool)
+		{
+			if (C)
+			{
+				C->DestroyComponent();
+			}
+		}
+		Pool.Empty();
 	}
 	Owner = InOwner;
 	Material = InMaterial;
@@ -264,13 +289,14 @@ void FAVTerrainLayer::AddReferencedObjects(FReferenceCollector& Collector)
 
 bool FAVTerrainLayer::NeedsCommit(const TArray<FAVTerrainCommitItem>& Target) const
 {
-	if (Target.Num() != DisplayedChunks.Num())
+	const FChunkMap& Shown = *DisplayedChunks;
+	if (Target.Num() != Shown.Num())
 	{
 		return true;
 	}
 	for (const FAVTerrainCommitItem& T : Target)
 	{
-		const FChunkState* D = DisplayedChunks.Find(T.Key);
+		const FChunkState* D = Shown.Find(T.Key);
 		if (!D || D->Version != T.Version)
 		{
 			return true;
@@ -279,27 +305,44 @@ bool FAVTerrainLayer::NeedsCommit(const TArray<FAVTerrainCommitItem>& Target) co
 	return false;
 }
 
-void FAVTerrainLayer::BeginCommit(TArray<FAVTerrainCommitItem>&& Target)
+TSharedPtr<FAVTerrainLayer::FPlan> FAVTerrainLayer::MakePlan(TArray<FAVTerrainCommitItem>&& Target, const TMap<uint64, uint64>& DisplayedSignatures,
+	const TSharedPtr<const FChunkMap>& Shown, int32 ClusterLevels, int32 RootLod)
 {
-	check(Phase == EPhase::Idle);
-	TargetChunks.Reset();
-	TargetClusters.Reset();
+	TSharedPtr<FPlan> Plan = MakeShared<FPlan>();
+	TSharedPtr<FChunkMap> TargetChunks = MakeShared<FChunkMap>();
+	TargetChunks->Reserve(Target.Num());
 	TMap<uint64, TArray<const FAVTerrainCommitItem*>> ByCluster;
 	for (const FAVTerrainCommitItem& T : Target)
 	{
 		const bool bNonEmpty = T.Mesh.IsValid() && !T.Mesh->Triangles.IsEmpty();
-		TargetChunks.Add(T.Key, FChunkState{T.Version, bNonEmpty});
+		TargetChunks->Add(T.Key, FChunkState{T.Version, bNonEmpty});
 		if (bNonEmpty)
 		{
-			const uint64 Id = AV::Voxel::ClusterOf(T.Key, Settings.ClusterLevels, Settings.RootLod);
-			TargetClusters.Add(Id); // clusters with something to draw
+			const uint64 Id = AV::Voxel::ClusterOf(T.Key, ClusterLevels, RootLod);
+			Plan->TargetClusters.Add(Id); // clusters with something to draw
 			ByCluster.FindOrAdd(Id).Add(&T);
 		}
 	}
 
-	StatMergedClusters = 0;
-	StatKeptClusters = 0;
-	Staged.Reset();
+	// Chunk diff for FAVTerrainChunksChangedEvent, against what is displayed now (nothing else
+	// changes the displayed set while a commit runs).
+	for (const auto& It : *Shown)
+	{
+		const FChunkState* T = TargetChunks->Find(It.Key);
+		if (It.Value.bNonEmpty && (!T || T->Version != It.Value.Version))
+		{
+			Plan->Diff.Removed.Add(It.Key);
+		}
+	}
+	for (const auto& It : *TargetChunks)
+	{
+		const FChunkState* D = Shown->Find(It.Key);
+		if (It.Value.bNonEmpty && (!D || D->Version != It.Value.Version))
+		{
+			Plan->Diff.Added.Add(It.Key);
+		}
+	}
+
 	for (auto& It : ByCluster)
 	{
 		std::vector<std::pair<uint64_t, uint64_t>> KV;
@@ -309,12 +352,12 @@ void FAVTerrainLayer::BeginCommit(TArray<FAVTerrainCommitItem>&& Target)
 			KV.emplace_back(T->Key, T->Version);
 		}
 		const uint64 Signature = AV::Voxel::ClusterSignature(KV);
-		if (const FCluster* D = Displayed.Find(It.Key); D && D->Signature == Signature)
+		if (const uint64* D = DisplayedSignatures.Find(It.Key); D && *D == Signature)
 		{
-			++StatKeptClusters;
+			++Plan->Kept;
 			continue;
 		}
-		++StatMergedClusters;
+		++Plan->Merged;
 		It.Value.Sort([](const FAVTerrainCommitItem& A, const FAVTerrainCommitItem& B) { return A.Key < B.Key; });
 		TArray<TSharedPtr<const FAVTerrainMesh>> Members;
 		Members.Reserve(It.Value.Num());
@@ -322,7 +365,7 @@ void FAVTerrainLayer::BeginCommit(TArray<FAVTerrainCommitItem>&& Target)
 		{
 			Members.Add(T->Mesh);
 		}
-		FStaged& S = Staged.AddDefaulted_GetRef();
+		FStaged& S = Plan->Staged.AddDefaulted_GetRef();
 		S.Id = It.Key;
 		S.Signature = Signature;
 		S.Cluster.Signature = Signature;
@@ -330,7 +373,29 @@ void FAVTerrainLayer::BeginCommit(TArray<FAVTerrainCommitItem>&& Target)
 		S.Merge = UE::Tasks::Launch(UE_SOURCE_LOCATION, [Members = MoveTemp(Members)]() { return AVTerrain::MergeCluster(Members); },
 			UE::Tasks::ETaskPriority::BackgroundHigh);
 	}
-	Phase = EPhase::Merging;
+	Plan->TargetChunks = MoveTemp(TargetChunks);
+	return Plan;
+}
+
+void FAVTerrainLayer::BeginCommit(TArray<FAVTerrainCommitItem>&& Target)
+{
+	check(Phase == EPhase::Idle);
+	// Grouping, signatures and the chunk diff run on a worker: the game thread only snapshots
+	// the displayed cluster signatures (a few hundred entries).
+	TMap<uint64, uint64> Signatures;
+	Signatures.Reserve(Displayed.Num());
+	for (const auto& It : Displayed)
+	{
+		Signatures.Add(It.Key, It.Value.Signature);
+	}
+	PlanTask = UE::Tasks::Launch(UE_SOURCE_LOCATION,
+		[Target = MoveTemp(Target), Signatures = MoveTemp(Signatures), Shown = DisplayedChunks, Levels = Settings.ClusterLevels, Root = Settings.RootLod]() mutable
+		{
+			return MakePlan(MoveTemp(Target), Signatures, Shown, Levels, Root);
+		},
+		UE::Tasks::ETaskPriority::BackgroundHigh);
+	bHasPlanTask = true;
+	Phase = EPhase::Planning;
 }
 
 bool FAVTerrainLayer::Tick(double Deadline, TFunctionRef<FVector(const AV::DVec3&)> ToEngine, FAVTerrainChunkDiff& OutDiff)
@@ -338,6 +403,23 @@ bool FAVTerrainLayer::Tick(double Deadline, TFunctionRef<FVector(const AV::DVec3
 	if (Phase == EPhase::Idle)
 	{
 		return false;
+	}
+	if (Phase == EPhase::Planning)
+	{
+		if (!PlanTask.IsCompleted())
+		{
+			return false;
+		}
+		TSharedPtr<FPlan> Plan = PlanTask.GetResult();
+		PlanTask = {};
+		bHasPlanTask = false;
+		Staged = MoveTemp(Plan->Staged);
+		TargetClusters = MoveTemp(Plan->TargetClusters);
+		TargetChunks = MoveTemp(Plan->TargetChunks);
+		PendingDiff = MoveTemp(Plan->Diff);
+		StatKeptClusters = Plan->Kept;
+		StatMergedClusters = Plan->Merged;
+		Phase = EPhase::Merging;
 	}
 	if (Phase == EPhase::Merging)
 	{
@@ -411,24 +493,8 @@ bool FAVTerrainLayer::Tick(double Deadline, TFunctionRef<FVector(const AV::DVec3
 
 void FAVTerrainLayer::Swap(FAVTerrainChunkDiff& OutDiff)
 {
-	OutDiff.Added.Reset();
-	OutDiff.Removed.Reset();
-	for (const auto& It : DisplayedChunks)
-	{
-		const FChunkState* T = TargetChunks.Find(It.Key);
-		if (It.Value.bNonEmpty && (!T || T->Version != It.Value.Version))
-		{
-			OutDiff.Removed.Add(It.Key);
-		}
-	}
-	for (const auto& It : TargetChunks)
-	{
-		const FChunkState* D = DisplayedChunks.Find(It.Key);
-		if (It.Value.bNonEmpty && (!D || D->Version != It.Value.Version))
-		{
-			OutDiff.Added.Add(It.Key);
-		}
-	}
+	OutDiff = MoveTemp(PendingDiff);
+	PendingDiff = {};
 
 	// Release clusters that left the set or are replaced.
 	TSet<uint64> Replaced;
@@ -462,7 +528,14 @@ void FAVTerrainLayer::Swap(FAVTerrainChunkDiff& OutDiff)
 		Displayed.Add(S.Id, MoveTemp(S.Cluster));
 	}
 	Staged.Reset();
-	DisplayedChunks = MoveTemp(TargetChunks);
+	if (TargetChunks.IsValid())
+	{
+		DisplayedChunks = MoveTemp(TargetChunks);
+	}
+	else
+	{
+		DisplayedChunks = MakeShared<FChunkMap>();
+	}
 	TargetChunks.Reset();
 	TargetClusters.Reset();
 	Phase = EPhase::Idle;
@@ -484,6 +557,23 @@ void FAVTerrainLayer::Swap(FAVTerrainChunkDiff& OutDiff)
 
 void FAVTerrainLayer::AbortCommit()
 {
+	if (bHasPlanTask)
+	{
+		// Rare (body change, renderer change): wait for the plan so its merges can be drained.
+		PlanTask.Wait();
+		if (TSharedPtr<FPlan> Plan = PlanTask.GetResult())
+		{
+			for (FStaged& S : Plan->Staged)
+			{
+				if (S.bHasMerge)
+				{
+					S.Merge.Wait();
+				}
+			}
+		}
+		PlanTask = {};
+		bHasPlanTask = false;
+	}
 	for (FStaged& S : Staged)
 	{
 		if (S.bHasMerge)
@@ -498,6 +588,7 @@ void FAVTerrainLayer::AbortCommit()
 	Staged.Reset();
 	TargetChunks.Reset();
 	TargetClusters.Reset();
+	PendingDiff = {};
 	Phase = EPhase::Idle;
 }
 
@@ -522,7 +613,7 @@ void FAVTerrainLayer::ReleaseAll(TArray<uint64>* OutRemoved)
 	AbortCommit();
 	if (OutRemoved)
 	{
-		for (const auto& It : DisplayedChunks)
+		for (const auto& It : *DisplayedChunks)
 		{
 			if (It.Value.bNonEmpty)
 			{
@@ -538,7 +629,7 @@ void FAVTerrainLayer::ReleaseAll(TArray<uint64>* OutRemoved)
 		}
 	}
 	Displayed.Reset();
-	DisplayedChunks.Reset();
+	DisplayedChunks = MakeShared<FChunkMap>();
 	DisplayedBatchCount = 0;
 	DisplayedTriangles = 0;
 	DisplayedGpuBytes = 0;
@@ -586,6 +677,12 @@ void FAVTerrainLayer::Release(UPrimitiveComponent* C)
 	C->SetVisibility(false);
 	C->SetVisibleInRayTracing(false);
 	C->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+	const bool bProxyComponent = C->IsA<UAVTerrainMeshComponent>();
+	if (bProxyComponent != (Settings.Renderer == EAVTerrainRenderer::Proxy))
+	{
+		C->DestroyComponent(); // made for the renderer the layer used before a Configure
+		return;
+	}
 	if (UAVTerrainMeshComponent* T = Cast<UAVTerrainMeshComponent>(C))
 	{
 		T->ClearBatch();

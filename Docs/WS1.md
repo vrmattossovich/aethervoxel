@@ -65,6 +65,19 @@ distance from the focus' look-ahead capsule; split above `PixelError × 1.25`, m
 reached quickly and refinement converges over a few updates. A GPU-budget governor raises the pixel
 error when visible meshes exceed `GpuBudgetMB`.
 
+Game-thread work only runs when its inputs changed: the target walk that launches jobs (~2.6k map
+lookups near the ground) runs after a new selection, a finished mesh, an edit, or a freed job slot;
+the commit check runs after the same events or a finished swap. Clustering, signatures and the chunk
+diff for a commit run on a worker (the layer's "planning" phase), and the selection worker shares the
+committed tree instead of getting a copy. The overlay's "voxel GT ms" line splits the cost by section
+(foci, drain, select, schedule, commit check, layers = upload/swap, evict).
+
+`AV.Voxel.Restream` re-meshes in place: the terrain on screen and its collision stay until the
+re-meshed set swaps in. The previous leaf set seeds the first selection at no budget cost, so the
+first commit is the same detail, rebuilt with the current settings (renderer, static draw path,
+cluster levels, collision LOD). Before, it released every batch at once and the player fell through
+the world (Kanpeki, to -1,960 m).
+
 Foci: every `IAVStreamingFocus` in the registry; with none, the player camera. Handoffs drop the old
 body. Rebasing needs nothing: chunks are actors' components and move with `ApplyWorldOffset`.
 

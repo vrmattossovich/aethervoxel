@@ -47,6 +47,7 @@
 
 class UMaterialInterface;
 class FAVTerrainLayer;
+class IAVDensitySource;
 struct FAVVoxelBodyContext;
 struct FAVTerrainMesh;
 struct FAVVoxelSelectionResult;
@@ -94,7 +95,10 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "AetherVoxel|Voxel")
 	bool LoadEdits();
 
-	/** Drop every chunk and restream (keeps edits). */
+	/**
+	 * Re-mesh every chunk with the current settings (keeps edits). The terrain on screen, and its
+	 * collision, stays until the re-meshed set swaps in, so nothing under the player disappears.
+	 */
 	UFUNCTION(BlueprintCallable, Category = "AetherVoxel|Voxel")
 	void Restream();
 
@@ -135,8 +139,10 @@ private:
 	};
 
 	void FollowActiveFrame();
+	TSharedPtr<FAVVoxelBodyContext> MakeBodyContext(FName Body, IAVDensitySource* Density) const;
+	void RestreamInPlace();
 	void ResetBody();
-	void ConfigureLayers();
+	void ConfigureLayers(bool bResetVisibility = true);
 	void UpdateMode();
 	void DrainResults(double Deadline);
 	void MaybeStartSelection(double Now);
@@ -180,11 +186,11 @@ private:
 	bool bVoxelActive = true;
 	bool bShellActive = false;
 
-	// Voxel leaf sets
-	TUniquePtr<AV::Voxel::VoxelOctree> Committed;
+	// Voxel leaf sets. Trees are immutable once built and shared with the selection worker.
+	TSharedPtr<const AV::Voxel::VoxelOctree> Committed;
 	TArray<FTargetLeaf> Target;
-	TUniquePtr<AV::Voxel::VoxelOctree> TargetTree;
-	TUniquePtr<AV::Voxel::VoxelOctree> CommittingTree;
+	TSharedPtr<const AV::Voxel::VoxelOctree> TargetTree;
+	TSharedPtr<const AV::Voxel::VoxelOctree> CommittingTree;
 	TFuture<TSharedPtr<FAVVoxelSelectionResult>> SelectionFuture;
 	bool bSelectionInFlight = false;
 	double LastSelectionTime = -1e9;
@@ -199,6 +205,14 @@ private:
 	int64 MeshCacheBytes = 0;
 	uint64 NextVersion = 1;
 	int32 PendingMeshes = 0;
+
+	// Per-frame work runs only when its inputs changed (target, meshes, layer state).
+	bool bVoxelScheduleDirty = true;
+	bool bVoxelJobLimitHit = false;
+	bool bVoxelCommitDirty = true;
+	bool bShellScheduleDirty = true;
+	bool bShellJobLimitHit = false;
+	bool bShellCommitDirty = true;
 
 	// Heightfield shell
 	TMap<uint64, FCachedMesh> ShellCache;
@@ -227,6 +241,11 @@ private:
 	FAVEventHandle HandoffHandle;
 	FAVEventHandle ServiceHandle;
 	bool bResetRequested = false;
+	bool bRestreamRequested = false;
+
+	// Game-thread time per Tick section (smoothed ms), for the overlay.
+	enum ESection : uint8 { SecFrame, SecFoci, SecDrain, SecSelect, SecSchedule, SecCommit, SecLayers, SecEvict, SecCount };
+	double SectionMs[SecCount] = {};
 	FVector LastCameraEngine = FVector::ZeroVector;
 	double LastCameraTime = -1.0;
 };

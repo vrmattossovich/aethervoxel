@@ -165,6 +165,8 @@ namespace AV::Voxel
 		explicit VoxelOctree(const CubeSphereLattice* InLattice = nullptr) : Lattice(InLattice) {}
 
 		const CubeSphereLattice* GetLattice() const { return Lattice; }
+		/** Point at another lattice of the same shape (a restream builds a new body context). */
+		void SetLattice(const CubeSphereLattice* InLattice) { Lattice = InLattice; }
 		const std::unordered_set<uint64_t>& LeafSet() const { return Leaves; }
 		size_t NumLeaves() const { return Leaves.size(); }
 		bool IsLeaf(const ChunkKey& K) const { return Leaves.count(K.Pack()) != 0; }

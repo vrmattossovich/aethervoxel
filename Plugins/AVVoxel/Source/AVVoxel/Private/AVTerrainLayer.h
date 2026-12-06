@@ -5,9 +5,11 @@
 // one component per chunk.
 //
 // Commit pipeline (one commit at a time):
-//   1. BeginCommit(target): group the target's meshes into clusters (Pure/AVTerrainClusters.h).
-//      A cluster whose (chunk, mesh version) signature matches the displayed one is kept as is;
-//      every other cluster is merged on a worker task into one batch per palette group.
+//   1. BeginCommit(target): a worker task groups the target's meshes into clusters
+//      (Pure/AVTerrainClusters.h) and diffs them against what is displayed. A cluster whose
+//      (chunk, mesh version) signature matches the displayed one is kept as is; every other
+//      cluster is merged on its own worker task into one batch per palette group. The game
+//      thread only hands the target over.
 //   2. Uploading: batches go into hidden pooled components, time-sliced on the game thread.
 //      With the custom proxy that is a pointer hand-off; the GPU copy runs on the render thread.
 //   3. Collision: batches at or below CollisionMaxLod wait (bounded) for their async cook, so
@@ -16,6 +18,10 @@
 //
 // Meshes are captured as shared pointers at BeginCommit, so an edit during a commit can't tear
 // it: the commit finishes with what it started with and the next one picks up the edit.
+//
+// Configure may run while batches are displayed (AV.Voxel.Restream with new settings): the
+// displayed batches stay, with their collision, until the next swap replaces them. Components
+// of a renderer type that is no longer selected are destroyed when released, not pooled.
 
 #pragma once
 
@@ -121,12 +127,15 @@ public:
 	explicit FAVTerrainLayer(const TCHAR* InName) : Name(InName) {}
 	~FAVTerrainLayer();
 
-	/** Owner actor, material and settings; call while idle with nothing displayed (body reset). */
+	/**
+	 * Owner actor, material and settings. Aborts a commit in progress; what is displayed stays
+	 * until the next swap (which then uses the new settings).
+	 */
 	void Configure(AActor* InOwner, UMaterialInterface* InMaterial, const FAVTerrainLayerSettings& InSettings);
 	const FAVTerrainLayerSettings& GetSettings() const { return Settings; }
 
 	bool IsIdle() const { return Phase == EPhase::Idle; }
-	bool HasDisplayed() const { return !DisplayedChunks.IsEmpty(); }
+	bool HasDisplayed() const { return !DisplayedChunks->IsEmpty(); }
 
 	/** True if Target differs from what is displayed (set or any mesh version). */
 	bool NeedsCommit(const TArray<FAVTerrainCommitItem>& Target) const;
@@ -150,7 +159,7 @@ public:
 
 	// Stats
 	int32 NumBatches() const { return DisplayedBatchCount; }
-	int32 NumChunks() const { return DisplayedChunks.Num(); }
+	int32 NumChunks() const { return DisplayedChunks->Num(); }
 	int64 VisibleTriangles() const { return DisplayedTriangles; }
 	int64 VisibleGpuBytes() const { return DisplayedGpuBytes; }
 	int32 LastMergedClusters() const { return StatMergedClusters; }
@@ -163,6 +172,7 @@ private:
 	enum class EPhase : uint8
 	{
 		Idle,
+		Planning,
 		Merging,
 		Uploading,
 		WaitingCollision,
@@ -190,6 +200,21 @@ private:
 		uint64 Version = 0;
 		bool bNonEmpty = false;
 	};
+	using FChunkMap = TMap<uint64, FChunkState>;
+
+	/** What the planning task works out for a commit (off the game thread). */
+	struct FPlan
+	{
+		TArray<FStaged> Staged; // merge tasks already launched
+		TSet<uint64> TargetClusters;
+		TSharedPtr<const FChunkMap> TargetChunks;
+		FAVTerrainChunkDiff Diff;
+		int32 Kept = 0;
+		int32 Merged = 0;
+	};
+
+	static TSharedPtr<FPlan> MakePlan(TArray<FAVTerrainCommitItem>&& Target, const TMap<uint64, uint64>& DisplayedSignatures,
+		const TSharedPtr<const FChunkMap>& Shown, int32 ClusterLevels, int32 RootLod);
 
 	UPrimitiveComponent* Acquire();
 	void Release(UPrimitiveComponent* C);
@@ -206,13 +231,16 @@ private:
 	bool bVisible = true;
 
 	EPhase Phase = EPhase::Idle;
+	UE::Tasks::TTask<TSharedPtr<FPlan>> PlanTask;
+	bool bHasPlanTask = false;
 	TArray<FStaged> Staged;
 	TSet<uint64> TargetClusters;
-	TMap<uint64, FChunkState> TargetChunks;
+	TSharedPtr<const FChunkMap> TargetChunks;
+	FAVTerrainChunkDiff PendingDiff;
 	double CollisionDeadline = 0.0;
 
 	TMap<uint64, FCluster> Displayed;
-	TMap<uint64, FChunkState> DisplayedChunks;
+	TSharedPtr<const FChunkMap> DisplayedChunks = MakeShared<FChunkMap>();
 	TArray<TObjectPtr<UPrimitiveComponent>> Pool;
 
 	int32 DisplayedBatchCount = 0;
