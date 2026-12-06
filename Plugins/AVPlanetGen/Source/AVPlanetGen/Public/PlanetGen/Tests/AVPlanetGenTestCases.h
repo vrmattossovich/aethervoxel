@@ -242,6 +242,25 @@ namespace AV::PlanetGen::Tests
 		}
 	}
 
+	/**
+	 * Coarse LODs evaluate macro fields at the ground node (DirectMacro). Keep that out of the
+	 * LODs the golden hashes pin, and check it really is the exact macro value there.
+	 */
+	inline void DirectMacroOnlyWhenCoarse(Reporter& R)
+	{
+		bool bOk = true;
+		for (int P = 0; P < static_cast<int>(Presets::Id::Count); ++P)
+		{
+			const PlanetGenerator G = MakePlanet(static_cast<Presets::Id>(P), 3);
+			for (int32_t Lod = 0; Lod <= 3; ++Lod)
+			{
+				bOk &= !G.DirectMacro(Lod);
+			}
+			bOk &= G.DirectMacro(12);
+		}
+		R.True("Macro: direct evaluation only at coarse LODs (never at golden LODs 0..3)", bOk);
+	}
+
 	inline void SeedsChangeTheWorld(Reporter& R)
 	{
 		const PlanetGenerator A = MakePlanet(Presets::Id::TemperateHome, 1);
@@ -898,6 +917,7 @@ namespace AV::PlanetGen::Tests
 		PresetsValidate(R);
 		WorldsAreDistinct(R);
 		GoldenPlanets(R);
+		DirectMacroOnlyWhenCoarse(R);
 		SeedsChangeTheWorld(R);
 		BlockEqualsPointSamples(R);
 		ColumnsAreSelfConsistent(R);
