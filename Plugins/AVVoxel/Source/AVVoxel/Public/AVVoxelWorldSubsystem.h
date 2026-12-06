@@ -42,9 +42,8 @@
 #include "Pure/AVVoxelLattice.h"
 #include "Pure/AVVoxelEdits.h"
 #include "Pure/AVVoxelOctree.h"
-#include "AVVoxelWorldSubsystem.generated.h"
-
 #include <unordered_set>
+#include "AVVoxelWorldSubsystem.generated.h"
 
 class UMaterialInterface;
 class FAVTerrainLayer;
@@ -80,11 +79,11 @@ public:
 
 	/** Apply a sphere edit at an engine-space position (cm). Radius in metres. */
 	UFUNCTION(BlueprintCallable, Category = "AetherVoxel|Voxel")
-	bool EditSphere(FVector EnginePosition, float RadiusMetres, EAVVoxelEditMode Mode, uint8 Material = 1, float SmoothMetres = 0.25f);
+	bool EditSphere(FVector EnginePosition, float RadiusMetres, EAVVoxelEditMode EditMode, uint8 Material = 1, float SmoothMetres = 0.25f);
 
 	/** Apply an oriented box edit. Half extents in metres. */
 	UFUNCTION(BlueprintCallable, Category = "AetherVoxel|Voxel")
-	bool EditBox(FVector EnginePosition, FRotator Rotation, FVector HalfExtentsMetres, EAVVoxelEditMode Mode, uint8 Material = 1, float SmoothMetres = 0.0f);
+	bool EditBox(FVector EnginePosition, FRotator Rotation, FVector HalfExtentsMetres, EAVVoxelEditMode EditMode, uint8 Material = 1, float SmoothMetres = 0.0f);
 
 	/** Apply a raw op (frame-local metres) to the active body. Server/replication entry point. */
 	bool ApplyEditOp(const AV::Voxel::EditOp& Op);

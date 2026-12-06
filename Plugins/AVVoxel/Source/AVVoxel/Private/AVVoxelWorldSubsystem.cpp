@@ -1382,7 +1382,7 @@ static AV::Voxel::EditMode ToEditMode(EAVVoxelEditMode Mode)
 	}
 }
 
-bool UAVVoxelWorldSubsystem::EditSphere(FVector EnginePosition, float RadiusMetres, EAVVoxelEditMode Mode, uint8 Material, float SmoothMetres)
+bool UAVVoxelWorldSubsystem::EditSphere(FVector EnginePosition, float RadiusMetres, EAVVoxelEditMode EditMode, uint8 Material, float SmoothMetres)
 {
 	const UAVFrameSubsystem* Frames = UAVFrameSubsystem::Get(this);
 	if (!Frames || RadiusMetres <= 0.0f)
@@ -1391,7 +1391,7 @@ bool UAVVoxelWorldSubsystem::EditSphere(FVector EnginePosition, float RadiusMetr
 	}
 	AV::Voxel::EditOp Op;
 	Op.Shape = AV::Voxel::EditShape::Sphere;
-	Op.Mode = ToEditMode(Mode);
+	Op.Mode = ToEditMode(EditMode);
 	Op.Material = Material;
 	Op.Smooth = FMath::Max(SmoothMetres, 0.0f);
 	Op.Centre = Frames->EngineToFrameLocal(EnginePosition);
@@ -1399,7 +1399,7 @@ bool UAVVoxelWorldSubsystem::EditSphere(FVector EnginePosition, float RadiusMetr
 	return ApplyEditOp(Op);
 }
 
-bool UAVVoxelWorldSubsystem::EditBox(FVector EnginePosition, FRotator Rotation, FVector HalfExtentsMetres, EAVVoxelEditMode Mode, uint8 Material, float SmoothMetres)
+bool UAVVoxelWorldSubsystem::EditBox(FVector EnginePosition, FRotator Rotation, FVector HalfExtentsMetres, EAVVoxelEditMode EditMode, uint8 Material, float SmoothMetres)
 {
 	const UAVFrameSubsystem* Frames = UAVFrameSubsystem::Get(this);
 	if (!Frames)
@@ -1408,7 +1408,7 @@ bool UAVVoxelWorldSubsystem::EditBox(FVector EnginePosition, FRotator Rotation, 
 	}
 	AV::Voxel::EditOp Op;
 	Op.Shape = AV::Voxel::EditShape::Box;
-	Op.Mode = ToEditMode(Mode);
+	Op.Mode = ToEditMode(EditMode);
 	Op.Material = Material;
 	Op.Smooth = FMath::Max(SmoothMetres, 0.0f);
 	Op.Centre = Frames->EngineToFrameLocal(EnginePosition);
