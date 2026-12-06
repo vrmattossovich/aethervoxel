@@ -54,6 +54,21 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "AetherVoxel|Frames")
 	bool RequestHandoff(FName ToFrame);
 
+	/**
+	 * Is the focus inside FrameId's sphere of influence (with the entry hysteresis)? A handoff to
+	 * a frame the focus is not inside is undone by the automatic SOI selection on the next update,
+	 * so tools should check this first (AV.Frames.Handoff refuses otherwise).
+	 */
+	bool IsFocusInsideSoi(FName FrameId) const;
+
+	/**
+	 * Debug/tools: hand off to ToFrame (may be the active frame) with the focus actor moved to
+	 * FrameLocalPosition at rest relative to that frame; other anchors are carried across
+	 * unchanged. The engine origin is re-centred on the new position, so jumps of any distance
+	 * stay jitter-free. Publishes FAVFrameHandoffEvent (FromFrame == ToFrame for a same-body jump).
+	 */
+	bool TeleportFocus(FName ToFrame, const AV::DVec3& FrameLocalPosition);
+
 	UFUNCTION(BlueprintPure, Category = "AetherVoxel|Frames")
 	FName GetActiveFrameId() const { return ActiveFrameId; }
 
@@ -95,6 +110,7 @@ private:
 	void OnClockAdvanced(double UniversalTime, double ScaledDelta);
 	void EvaluateFrames(double UniversalTime);
 	FName SelectFrameForFocus() const;
+	bool HandoffInternal(FName ToFrame, const AV::DVec3* FocusPositionOverride);
 	void MaybeRebase();
 	void ShiftWorld(const AV::DVec3& ShiftM);
 
@@ -105,5 +121,7 @@ private:
 	AV::FrameState ActiveState;
 	AV::RebaseState Rebase;
 	double CurrentTime = 0.0;
+	/** Real time of the last handoff: automatic SOI handoffs wait AV.Frames.HandoffCooldown after it. */
+	double LastHandoffRealTime = -1e30;
 	FDelegateHandle ClockHandle;
 };

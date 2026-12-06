@@ -31,6 +31,22 @@
 #include <cmath>
 #include <cstdint>
 
+// 2-wide double SIMD (noise pairs in AVPGNoise.h, cave trilinear in AVPGGenerator.h). SSE2 is baseline on every x86-64 target and NEON on
+// every AArch64 target; mul and add stay separate instructions (no FMA), so results are the same
+// bits as the scalar fallback. Define AV_PG_NO_SIMD to force the scalar path (tests compare both).
+#if !defined(AV_PG_NO_SIMD) && (defined(__SSE2__) || defined(_M_X64) || defined(_M_AMD64))
+	#include <emmintrin.h>
+	#define AV_PG_SIMD_SSE2 1
+	#define AV_PG_SIMD_NEON 0
+#elif !defined(AV_PG_NO_SIMD) && (defined(__aarch64__) || defined(_M_ARM64))
+	#include <arm_neon.h>
+	#define AV_PG_SIMD_SSE2 0
+	#define AV_PG_SIMD_NEON 1
+#else
+	#define AV_PG_SIMD_SSE2 0
+	#define AV_PG_SIMD_NEON 0
+#endif
+
 namespace AV::PlanetGen
 {
 	/** One hash per lattice corner (HashLattice costs four). Platform independent. */
@@ -55,6 +71,22 @@ namespace AV::PlanetGen
 		DVec3 Gradient; // d Value / d position, in the noise's own units
 	};
 
+	/**
+	 * floor() without a libm call, same bits as std::floor. For |V| < 2^52 the truncating
+	 * conversion is exact and one correction step gives the floor's magnitude. A floor always has
+	 * the sign of its argument (floor(-0.5) = -1, floor(0.5) = +0, floor(-0.0) = -0.0), so
+	 * copysign restores the one case truncation gets wrong, -0.0. Huge, inf and NaN go to std::floor.
+	 */
+	inline double FastFloor(double V)
+	{
+		if (V > -4.0e15 && V < 4.0e15)
+		{
+			const double T = static_cast<double>(static_cast<int64_t>(V));
+			return std::copysign(T > V ? T - 1.0 : T, V);
+		}
+		return std::floor(V);
+	}
+
 	namespace Detail
 	{
 		// 12 cube-edge gradients plus 4 repeats so a 4-bit index is unbiased-enough (Perlin 2002).
@@ -72,9 +104,172 @@ namespace AV::PlanetGen
 
 		inline double FloorToInt(double V, int64_t& OutI)
 		{
-			const double F = std::floor(V);
+			const double F = FastFloor(V);
 			OutI = static_cast<int64_t>(F);
 			return V - F;
+		}
+
+		/**
+		 * Per-thread memo of the eight corner gradient indices of the last lattice cell each octave
+		 * stream visited (direct-mapped by stream seed). Neighbouring planet samples usually fall in
+		 * the same noise cell (a 300 m octave spans hundreds of voxels), so this skips eight hashes.
+		 * It only decides which table row is read, never a value, so it cannot change any result.
+		 */
+		struct CornerMemo
+		{
+			struct Entry
+			{
+				uint64_t Seed = 0;
+				int64_t X = 0, Y = 0, Z = 0;
+				bool bValid = false;
+				uint8_t Index[8] = {};
+			};
+			static constexpr uint32_t Slots = 256;
+			Entry Entries[Slots];
+
+			static CornerMemo& Get()
+			{
+				static thread_local CornerMemo Memo;
+				return Memo;
+			}
+
+			const uint8_t* Lookup(uint64_t Seed, int64_t X, int64_t Y, int64_t Z)
+			{
+				Entry& E = Entries[static_cast<uint32_t>(Seed >> 20) & (Slots - 1)];
+				if (!E.bValid || E.Seed != Seed || E.X != X || E.Y != Y || E.Z != Z)
+				{
+					for (int32_t K = 0; K < 8; ++K)
+					{
+						E.Index[K] = static_cast<uint8_t>(CornerHash(Seed, X + (K & 1), Y + ((K >> 1) & 1), Z + (K >> 2)) >> 60);
+					}
+					E.Seed = Seed;
+					E.X = X;
+					E.Y = Y;
+					E.Z = Z;
+					E.bValid = true;
+				}
+				return E.Index;
+			}
+		};
+
+		inline DVec3 GradAt(uint8_t Index)
+		{
+			const double* G = GradTable[Index];
+			return {G[0], G[1], G[2]};
+		}
+	} // namespace Detail
+
+	namespace Detail
+	{
+		/**
+		 * Two doubles evaluated side by side. With SSE2 / NEON each operator is one 2-lane
+		 * instruction; otherwise it is two scalar operations. Either way each lane performs exactly
+		 * the scalar operation (IEEE add / sub / mul, no FMA), so a lane's result has the same bits
+		 * as the scalar code. Only +, -, *, unary - are provided, which is all NoiseCore needs.
+		 */
+		struct Pair
+		{
+#if AV_PG_SIMD_SSE2
+			__m128d V;
+			Pair(double S) : V(_mm_set1_pd(S)) {}
+			Pair(double A, double B) : V(_mm_set_pd(B, A)) {}
+			explicit Pair(__m128d In) : V(In) {}
+			friend Pair operator+(Pair A, Pair B) { return Pair(_mm_add_pd(A.V, B.V)); }
+			friend Pair operator-(Pair A, Pair B) { return Pair(_mm_sub_pd(A.V, B.V)); }
+			friend Pair operator*(Pair A, Pair B) { return Pair(_mm_mul_pd(A.V, B.V)); }
+			Pair operator-() const { return Pair(_mm_xor_pd(V, _mm_set1_pd(-0.0))); } // exact negation
+			double Lane0() const { return _mm_cvtsd_f64(V); }
+			double Lane1() const { return _mm_cvtsd_f64(_mm_unpackhi_pd(V, V)); }
+#elif AV_PG_SIMD_NEON
+			float64x2_t V;
+			Pair(double S) : V(vdupq_n_f64(S)) {}
+			Pair(double A, double B) { const double T[2] = {A, B}; V = vld1q_f64(T); }
+			explicit Pair(float64x2_t In) : V(In) {}
+			friend Pair operator+(Pair A, Pair B) { return Pair(vaddq_f64(A.V, B.V)); }
+			friend Pair operator-(Pair A, Pair B) { return Pair(vsubq_f64(A.V, B.V)); }
+			friend Pair operator*(Pair A, Pair B) { return Pair(vmulq_f64(A.V, B.V)); }
+			Pair operator-() const { return Pair(vnegq_f64(V)); }
+			double Lane0() const { return vgetq_lane_f64(V, 0); }
+			double Lane1() const { return vgetq_lane_f64(V, 1); }
+#else
+			double A0, A1;
+			Pair(double S) : A0(S), A1(S) {}
+			Pair(double A, double B) : A0(A), A1(B) {}
+			friend Pair operator+(Pair A, Pair B) { return Pair(A.A0 + B.A0, A.A1 + B.A1); }
+			friend Pair operator-(Pair A, Pair B) { return Pair(A.A0 - B.A0, A.A1 - B.A1); }
+			friend Pair operator*(Pair A, Pair B) { return Pair(A.A0 * B.A0, A.A1 * B.A1); }
+			Pair operator-() const { return Pair(-A0, -A1); }
+			double Lane0() const { return A0; }
+			double Lane1() const { return A1; }
+#endif
+		};
+
+		template <typename T>
+		struct V3
+		{
+			T X, Y, Z;
+			V3 operator+(const V3& O) const { return {X + O.X, Y + O.Y, Z + O.Z}; }
+			V3 operator-(const V3& O) const { return {X - O.X, Y - O.Y, Z - O.Z}; }
+			V3 operator*(const T& S) const { return {X * S, Y * S, Z * S}; }
+		};
+
+		template <typename T>
+		inline T Dot3(const V3<T>& A, const V3<T>& B) { return A.X * B.X + A.Y * B.Y + A.Z * B.Z; }
+
+		/**
+		 * The arithmetic of gradient noise, written once for doubles and for Pair, so the scalar and
+		 * the 2-lane paths are the same expression trees (same operations, same order).
+		 * F = position inside the cell, G = the eight corner gradients (a, b, c, d, e, f, g, h).
+		 */
+		template <typename T>
+		inline void NoiseCore(const T& FX, const T& FY, const T& FZ, const V3<T> (&G)[8], T& OutValue, V3<T>& OutGrad)
+		{
+			const T UX = FX * FX * FX * (FX * (FX * T(6.0) - T(15.0)) + T(10.0));
+			const T UY = FY * FY * FY * (FY * (FY * T(6.0) - T(15.0)) + T(10.0));
+			const T UZ = FZ * FZ * FZ * (FZ * (FZ * T(6.0) - T(15.0)) + T(10.0));
+			const T DUX = T(30.0) * FX * FX * (FX * (FX - T(2.0)) + T(1.0));
+			const T DUY = T(30.0) * FY * FY * (FY * (FY - T(2.0)) + T(1.0));
+			const T DUZ = T(30.0) * FZ * FZ * (FZ * (FZ - T(2.0)) + T(1.0));
+
+			const V3<T>& GA = G[0];
+			const V3<T>& GB = G[1];
+			const V3<T>& GC = G[2];
+			const V3<T>& GD = G[3];
+			const V3<T>& GE = G[4];
+			const V3<T>& GF = G[5];
+			const V3<T>& GG = G[6];
+			const V3<T>& GH = G[7];
+
+			const T One(1.0), Zero(0.0);
+			const V3<T> F{FX, FY, FZ};
+			const T VA = Dot3(GA, F);
+			const T VB = Dot3(GB, F - V3<T>{One, Zero, Zero});
+			const T VC = Dot3(GC, F - V3<T>{Zero, One, Zero});
+			const T VD = Dot3(GD, F - V3<T>{One, One, Zero});
+			const T VE = Dot3(GE, F - V3<T>{Zero, Zero, One});
+			const T VF = Dot3(GF, F - V3<T>{One, Zero, One});
+			const T VG = Dot3(GG, F - V3<T>{Zero, One, One});
+			const T VH = Dot3(GH, F - V3<T>{One, One, One});
+
+			const T K0 = VA - VB - VC + VD; // xy
+			const T K1 = VA - VC - VE + VG; // yz
+			const T K2 = VA - VB - VE + VF; // zx
+			const T K3 = -VA + VB + VC - VD + VE - VF - VG + VH;
+
+			OutValue = VA + UX * (VB - VA) + UY * (VC - VA) + UZ * (VE - VA)
+				+ UX * UY * K0 + UY * UZ * K1 + UZ * UX * K2 + UX * UY * UZ * K3;
+
+			const V3<T> GK0 = GA - GB - GC + GD;
+			const V3<T> GK1 = GA - GC - GE + GG;
+			const V3<T> GK2 = GA - GB - GE + GF;
+			const V3<T> GK3 = (GB - GA) + (GC - GD) + (GE - GF) + (GH - GG);
+			const V3<T> GradPart = GA + (GB - GA) * UX + (GC - GA) * UY + (GE - GA) * UZ
+				+ GK0 * (UX * UY) + GK1 * (UY * UZ) + GK2 * (UZ * UX) + GK3 * (UX * UY * UZ);
+			const V3<T> DerivPart{
+				DUX * ((VB - VA) + UY * K0 + UZ * K2 + UY * UZ * K3),
+				DUY * ((VC - VA) + UZ * K1 + UX * K0 + UZ * UX * K3),
+				DUZ * ((VE - VA) + UX * K2 + UY * K1 + UX * UY * K3)};
+			OutGrad = GradPart + DerivPart;
 		}
 	} // namespace Detail
 
@@ -86,54 +281,51 @@ namespace AV::PlanetGen
 		const double FX = FloorToInt(P.X, IX);
 		const double FY = FloorToInt(P.Y, IY);
 		const double FZ = FloorToInt(P.Z, IZ);
-
-		const double UX = FX * FX * FX * (FX * (FX * 6.0 - 15.0) + 10.0);
-		const double UY = FY * FY * FY * (FY * (FY * 6.0 - 15.0) + 10.0);
-		const double UZ = FZ * FZ * FZ * (FZ * (FZ * 6.0 - 15.0) + 10.0);
-		const double DUX = 30.0 * FX * FX * (FX * (FX - 2.0) + 1.0);
-		const double DUY = 30.0 * FY * FY * (FY * (FY - 2.0) + 1.0);
-		const double DUZ = 30.0 * FZ * FZ * (FZ * (FZ - 2.0) + 1.0);
-
-		const DVec3 GA = Grad(Seed, IX, IY, IZ);
-		const DVec3 GB = Grad(Seed, IX + 1, IY, IZ);
-		const DVec3 GC = Grad(Seed, IX, IY + 1, IZ);
-		const DVec3 GD = Grad(Seed, IX + 1, IY + 1, IZ);
-		const DVec3 GE = Grad(Seed, IX, IY, IZ + 1);
-		const DVec3 GF = Grad(Seed, IX + 1, IY, IZ + 1);
-		const DVec3 GG = Grad(Seed, IX, IY + 1, IZ + 1);
-		const DVec3 GH = Grad(Seed, IX + 1, IY + 1, IZ + 1);
-
-		const DVec3 F{FX, FY, FZ};
-		const double VA = Dot(GA, F);
-		const double VB = Dot(GB, F - DVec3{1, 0, 0});
-		const double VC = Dot(GC, F - DVec3{0, 1, 0});
-		const double VD = Dot(GD, F - DVec3{1, 1, 0});
-		const double VE = Dot(GE, F - DVec3{0, 0, 1});
-		const double VF = Dot(GF, F - DVec3{1, 0, 1});
-		const double VG = Dot(GG, F - DVec3{0, 1, 1});
-		const double VH = Dot(GH, F - DVec3{1, 1, 1});
-
-		const double K0 = VA - VB - VC + VD; // xy
-		const double K1 = VA - VC - VE + VG; // yz
-		const double K2 = VA - VB - VE + VF; // zx
-		const double K3 = -VA + VB + VC - VD + VE - VF - VG + VH;
-
+		const uint8_t* Gi = CornerMemo::Get().Lookup(Seed, IX, IY, IZ);
+		V3<double> G[8];
+		for (int32_t K = 0; K < 8; ++K)
+		{
+			const double* T = GradTable[Gi[K]];
+			G[K] = {T[0], T[1], T[2]};
+		}
 		NoiseSample S;
-		S.Value = VA + UX * (VB - VA) + UY * (VC - VA) + UZ * (VE - VA)
-			+ UX * UY * K0 + UY * UZ * K1 + UZ * UX * K2 + UX * UY * UZ * K3;
-
-		const DVec3 GK0 = GA - GB - GC + GD;
-		const DVec3 GK1 = GA - GC - GE + GG;
-		const DVec3 GK2 = GA - GB - GE + GF;
-		const DVec3 GK3 = (GB - GA) + (GC - GD) + (GE - GF) + (GH - GG);
-		const DVec3 GradPart = GA + (GB - GA) * UX + (GC - GA) * UY + (GE - GA) * UZ
-			+ GK0 * (UX * UY) + GK1 * (UY * UZ) + GK2 * (UZ * UX) + GK3 * (UX * UY * UZ);
-		const DVec3 DerivPart{
-			DUX * ((VB - VA) + UY * K0 + UZ * K2 + UY * UZ * K3),
-			DUY * ((VC - VA) + UZ * K1 + UX * K0 + UZ * UX * K3),
-			DUZ * ((VE - VA) + UX * K2 + UY * K1 + UX * UY * K3)};
-		S.Gradient = GradPart + DerivPart;
+		V3<double> Grad;
+		NoiseCore<double>(FX, FY, FZ, G, S.Value, Grad);
+		S.Gradient = {Grad.X, Grad.Y, Grad.Z};
 		return S;
+	}
+
+	/** Two independent gradient-noise evaluations at once; each equals GradientNoise() bit for bit. */
+	inline void GradientNoise2(uint64_t SeedA, const DVec3& PA, uint64_t SeedB, const DVec3& PB, NoiseSample& OutA, NoiseSample& OutB)
+	{
+		using namespace Detail;
+		int64_t AX, AY, AZ, BX, BY, BZ;
+		const double FAX = FloorToInt(PA.X, AX), FAY = FloorToInt(PA.Y, AY), FAZ = FloorToInt(PA.Z, AZ);
+		const double FBX = FloorToInt(PB.X, BX), FBY = FloorToInt(PB.Y, BY), FBZ = FloorToInt(PB.Z, BZ);
+		CornerMemo& Memo = CornerMemo::Get();
+		uint8_t Ia[8], Ib[8];
+		{
+			const uint8_t* G0 = Memo.Lookup(SeedA, AX, AY, AZ);
+			for (int32_t K = 0; K < 8; ++K) Ia[K] = G0[K];
+			const uint8_t* G1 = Memo.Lookup(SeedB, BX, BY, BZ); // may evict SeedA's entry: copied above
+			for (int32_t K = 0; K < 8; ++K) Ib[K] = G1[K];
+		}
+		V3<Pair> G[8] = {
+			{0.0, 0.0, 0.0}, {0.0, 0.0, 0.0}, {0.0, 0.0, 0.0}, {0.0, 0.0, 0.0},
+			{0.0, 0.0, 0.0}, {0.0, 0.0, 0.0}, {0.0, 0.0, 0.0}, {0.0, 0.0, 0.0}};
+		for (int32_t K = 0; K < 8; ++K)
+		{
+			const double* A = GradTable[Ia[K]];
+			const double* B = GradTable[Ib[K]];
+			G[K] = {Pair(A[0], B[0]), Pair(A[1], B[1]), Pair(A[2], B[2])};
+		}
+		Pair Value(0.0);
+		V3<Pair> Grad{0.0, 0.0, 0.0};
+		NoiseCore<Pair>(Pair(FAX, FBX), Pair(FAY, FBY), Pair(FAZ, FBZ), G, Value, Grad);
+		OutA.Value = Value.Lane0();
+		OutB.Value = Value.Lane1();
+		OutA.Gradient = {Grad.X.Lane0(), Grad.Y.Lane0(), Grad.Z.Lane0()};
+		OutB.Gradient = {Grad.X.Lane1(), Grad.Y.Lane1(), Grad.Z.Lane1()};
 	}
 
 	enum class NoiseKind : uint8_t
@@ -189,30 +381,64 @@ namespace AV::PlanetGen
 	{
 		NoiseSample Out;
 		const uint64_t LayerSeed = SubSeed(Seed, L.Salt);
-		double Freq = 1.0 / L.Wavelength;
-		double Wave = L.Wavelength;
+		const double Norm = 1.0 / L.AmplitudeSum();
+
+		// Pass 1: which octaves run, and the raw noise of each, two octaves per SIMD call. The
+		// octaves are independent of each other; only the combination below is sequential.
+		constexpr int32_t MaxBatched = 32; // the asset clamps Octaves to 16
+		NoiseSample Raw[MaxBatched];
+		double Fades[MaxBatched];
+		double Freqs[MaxBatched];
+		int32_t Count = 0;
+		{
+			double Freq = 1.0 / L.Wavelength;
+			double Wave = L.Wavelength;
+			uint64_t PendingSeed = 0;
+			DVec3 PendingP;
+			for (int32_t I = 0; I < L.Octaves && I < MaxBatched; ++I)
+			{
+				double Fade = 1.0;
+				if (Wave < 2.0 * MinWavelength)
+				{
+					if (Wave < MinWavelength)
+					{
+						break;
+					}
+					Fade = Wave / MinWavelength - 1.0; // 1 at 2x min, 0 at 1x min
+				}
+				// Offset each octave so lattice points never line up across octaves.
+				const uint64_t OctSeed = SubSeed(LayerSeed, static_cast<uint64_t>(I) + 1);
+				const DVec3 Shift{static_cast<double>(I) * 17.31, static_cast<double>(I) * -9.77, static_cast<double>(I) * 4.13};
+				const DVec3 OctP = P * Freq + Shift;
+				Fades[Count] = Fade;
+				Freqs[Count] = Freq;
+				if (Count & 1)
+				{
+					GradientNoise2(PendingSeed, PendingP, OctSeed, OctP, Raw[Count - 1], Raw[Count]);
+				}
+				else
+				{
+					PendingSeed = OctSeed;
+					PendingP = OctP;
+				}
+				++Count;
+				Freq *= L.Lacunarity;
+				Wave /= L.Lacunarity;
+			}
+			if (Count & 1)
+			{
+				Raw[Count - 1] = GradientNoise(PendingSeed, PendingP);
+			}
+		}
+
+		// Pass 2: combine in octave order, exactly as a one-octave-at-a-time loop would.
 		double Amp = 1.0;
 		double Weight = 1.0; // ridged: previous octave's crest weight
 		DVec3 Accum{};       // erosion: accumulated gradient (unnormalised)
-		const double Norm = 1.0 / L.AmplitudeSum();
-
-		for (int32_t I = 0; I < L.Octaves; ++I)
+		for (int32_t I = 0; I < Count; ++I)
 		{
-			double Fade = 1.0;
-			if (Wave < 2.0 * MinWavelength)
-			{
-				if (Wave < MinWavelength)
-				{
-					break;
-				}
-				Fade = Wave / MinWavelength - 1.0; // 1 at 2x min, 0 at 1x min
-			}
-
-			// Offset each octave so lattice points never line up across octaves.
-			const uint64_t OctSeed = SubSeed(LayerSeed, static_cast<uint64_t>(I) + 1);
-			const DVec3 Shift{static_cast<double>(I) * 17.31, static_cast<double>(I) * -9.77, static_cast<double>(I) * 4.13};
-			NoiseSample N = GradientNoise(OctSeed, P * Freq + Shift);
-			N.Gradient = N.Gradient * Freq; // per metre
+			NoiseSample N = Raw[I];
+			N.Gradient = N.Gradient * Freqs[I]; // per metre
 
 			double V = N.Value;
 			DVec3 G = N.Gradient;
@@ -242,7 +468,7 @@ namespace AV::PlanetGen
 			}
 			}
 
-			double OctAmp = Amp * Fade;
+			double OctAmp = Amp * Fades[I];
 			if (L.Erosion > 0.0 && I > 0)
 			{
 				const double Damp = 1.0 / (1.0 + L.Erosion * Accum.LengthSquared() * L.Wavelength * L.Wavelength);
@@ -252,8 +478,6 @@ namespace AV::PlanetGen
 			Out.Gradient += G * OctAmp;
 			Accum += G * Amp;
 
-			Freq *= L.Lacunarity;
-			Wave /= L.Lacunarity;
 			Amp *= L.Gain;
 		}
 		Out.Value *= Norm;

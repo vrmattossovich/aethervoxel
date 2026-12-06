@@ -63,6 +63,12 @@ class AVPLAYER_API AAVPlayerCharacter : public ACharacter,
 	GENERATED_BODY()
 
 public:
+	/**
+	 * Debug travel: move to another body's surface (its recommended start, or straight above
+	 * the pole), at rest, through UAVFrameSubsystem::TeleportFocus. Console: AV.Player.GotoBody.
+	 */
+	bool GotoBody(FName BodyId);
+
 	AAVPlayerCharacter(const FObjectInitializer& ObjectInitializer);
 
 	// --- AActor / APawn / ACharacter -----------------------------------------------------------
@@ -221,6 +227,12 @@ private:
 	/** Spawn safety: lift onto the terrain surface, then hold still until ground collision exists. */
 	bool TryPlaceOnTerrainSurface();
 	void UpdateAwaitGround(float DeltaSeconds);
+	/** Hold still and wait for ground again (handoff, teleport, or caught inside the terrain). */
+	void BeginAwaitGround(const TCHAR* Reason);
+	/** After a handoff the terrain restreams: if we were near the ground, wait for it. */
+	void OnFrameHandoff();
+	/** Caught below the terrain with no collision under us (streaming hiccup): put us back on top. */
+	void CheckFallThrough(float DeltaSeconds);
 
 	void OnMoveAction(const FInputActionValue& Value);
 	void OnLookAction(const FInputActionValue& Value);
@@ -270,6 +282,9 @@ private:
 	float AwaitGroundElapsed = 0.0f;
 	/** The one-time move to the planet's recommended start has been considered. */
 	bool bSpawnRelocated = false;
+	/** Placement found us well above the ground: release into a fall instead of waiting. */
+	bool bFallFromAbove = false;
+	float FallThroughCheckTimer = 0.0f;
 
 	// Plumbing
 	bool bServicesRegistered = false;

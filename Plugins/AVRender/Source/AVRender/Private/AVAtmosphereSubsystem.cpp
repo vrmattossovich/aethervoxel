@@ -130,9 +130,15 @@ void UAVAtmosphereSubsystem::Bind()
 			{
 				L->SetMobility(EComponentMobility::Movable);
 			}
-			if (!L->bRealTimeCapture)
+			// Real-time capture follows the atmosphere: on with a sky, off on airless bodies (it
+			// warns when there is no sky to capture). Set in ApplyBody.
+			if (L->bRealTimeCapture != bHasAtmosphere)
 			{
-				L->SetRealTimeCaptureEnabled(true);
+				L->SetRealTimeCaptureEnabled(bHasAtmosphere);
+				if (!bHasAtmosphere)
+				{
+					L->RecaptureSky(); // one capture of the black sky and the scene
+				}
 			}
 			// A movable real-time sky light captures the atmosphere's "ground" below the horizon
 			// (grey 0.4 albedo by default). That grey lower hemisphere fed the ambient of the
@@ -151,7 +157,7 @@ void UAVAtmosphereSubsystem::Bind()
 void UAVAtmosphereSubsystem::ApplyBody()
 {
 	bRebind = false;
-	Bind();
+	Bind(); // finds or spawns the SkyAtmosphere; sky light capture mode is refreshed below
 	const UAVFrameSubsystem* Frames = UAVFrameSubsystem::Get(this);
 	const UAVServiceRegistry* Registry = UAVServiceRegistry::Get(this);
 	ActiveBody = Frames ? Frames->GetActiveFrameId() : NAME_None;
@@ -193,6 +199,7 @@ void UAVAtmosphereSubsystem::ApplyBody()
 		S->SetMieScatteringScale(0.003996f * DensityRatio);
 	}
 	S->MarkRenderStateDirty();
+	Bind(); // sky light capture mode for this body's bHasAtmosphere
 	UE_LOG(LogAetherVoxel, Log, TEXT("AVRender: atmosphere for %s: %s, bottom radius %.1f km."),
 		*ActiveBody.ToString(), bHasAtmosphere ? TEXT("on") : TEXT("airless"), BottomRadiusKm);
 }
