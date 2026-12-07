@@ -740,6 +740,8 @@ void UAVSkySubsystem::UpdateParameters(const FVector& CamEngine, double BottomRa
 	// white surface to (illuminance / pi). Bright against a night sky, a faint pulse by day.
 	const float SunLux = SunBaseIntensity > 0.0f ? SunBaseIntensity : 10.0f;
 	I->SetScalarParameterValue(TEXT("Lightning"), L ? L->Flash * SunLux * 0.03f / PI : 0.0f);
+	// Rain curtains scatter the diffuse light of an overcast day: ~8% of the sun's illuminance / pi.
+	I->SetScalarParameterValue(TEXT("RainGlow"), SunLux * 0.08f / PI * LastDaylight);
 }
 
 // --- Commands ----------------------------------------------------------------------------------

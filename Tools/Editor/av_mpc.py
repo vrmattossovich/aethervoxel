@@ -16,7 +16,8 @@ writes these every frame; the cloud, star, precipitation and terrain materials r
     Weather          ground wetness, snow cover, precipitation, dust (camera)
     Wind             surface wind at the camera, engine axes m/s (xyz), gustiness (w): foliage sway
   Scalars
-    Lightning        flash 0..1
+    Lightning        lightning glow luminance (flash x fraction of the sun)
+    RainGlow         luminance of rain curtains under the deck (diffuse daylight they scatter)
 
 Parameters are added if missing and never deleted, so their GUIDs (which materials reference)
 survive re-runs.
@@ -43,6 +44,7 @@ VECTORS = {
 }
 SCALARS = {
     "Lightning": 0.0,
+    "RainGlow": 0.0,
 }
 
 

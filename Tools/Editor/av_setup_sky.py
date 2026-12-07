@@ -244,6 +244,11 @@ if (Hr < 0.0)
     float Fade = lerp(1.0, 0.6, saturate(Below / max(Layer.x, 1.0)));
     // Dense enough to read as a solid curtain across 1-2 km (0.16 gave faint streaks on Kanpeki).
     Extinction = ShaftAmt * Curtain * 0.5 * Fade * Layer.w;
+    // Under the deck the sun is shadowed by the cloud above, so lit only by the dim sky light the
+    // curtains vanished into the dark base (Kanpeki, rounds 4-7). Rain scatters the diffuse daylight
+    // around it; RainGlow is that luminance, emitted in proportion to extinction so a thick curtain
+    // reads as a pale grey wall against the shadowed base and the darker ground.
+    Emissive = Extinction * RainGlow * float3(0.86, 0.88, 0.92);
     return float3(0.78, 0.8, 0.84) * Tint.rgb;
 }
 // Far field: a 12.8 km tile repeated across a planet reads as a grid of dots from orbit
@@ -290,6 +295,7 @@ def build_clouds(mpc, shape, detail, default_weather):
     wind = av_mpc.collection_param(MEL, mat, mpc, "CloudWind", -1500, 150)
     tint = av_mpc.collection_param(MEL, mat, mpc, "CloudTint", -1500, 300)
     flash = av_mpc.collection_param(MEL, mat, mpc, "Lightning", -1500, 450)
+    glow = av_mpc.collection_param(MEL, mat, mpc, "RainGlow", -1500, 525)
     weather = node(mat, unreal.MaterialExpressionTextureObjectParameter, -1500, 600, parameter_name="WeatherMap",
                    texture=default_weather, sampler_type=unreal.MaterialSamplerType.SAMPLERTYPE_LINEAR_COLOR)
     shp = node(mat, unreal.MaterialExpressionTextureObject, -1500, 800, texture=shape,
@@ -298,9 +304,9 @@ def build_clouds(mpc, shape, detail, default_weather):
                sampler_type=unreal.MaterialSamplerType.SAMPLERTYPE_LINEAR_COLOR)
 
     c = custom(mat, -900, 200, "AV clouds on a sphere (weather atlas + Perlin-Worley)", CLOUD_HLSL,
-               ["WP", "Cam", "Centre", "Layer", "Wind", "Tint", "Flash", "WeatherTex", "ShapeTex", "DetailTex"], F3,
+               ["WP", "Cam", "Centre", "Layer", "Wind", "Tint", "Flash", "RainGlow", "WeatherTex", "ShapeTex", "DetailTex"], F3,
                [("Extinction", F3), ("Emissive", F3)])
-    for n, src in (("WP", wp), ("Cam", cam), ("Centre", centre), ("Layer", layer), ("Wind", wind), ("Tint", tint), ("Flash", flash),
+    for n, src in (("WP", wp), ("Cam", cam), ("Centre", centre), ("Layer", layer), ("Wind", wind), ("Tint", tint), ("Flash", flash), ("RainGlow", glow),
                    ("WeatherTex", weather), ("ShapeTex", shp), ("DetailTex", det)):
         link(src, "", c, n)
     to_prop(c, "", unreal.MaterialProperty.MP_BASE_COLOR)
