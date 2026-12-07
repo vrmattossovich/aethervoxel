@@ -421,7 +421,7 @@ void UAVFrameSubsystem::ShiftWorld(const AV::DVec3& ShiftM)
 		return;
 	}
 	const AV::DVec3 Applied{double(DoneX) * AV::UUToMetres, double(DoneY) * AV::UUToMetres, double(DoneZ) * AV::UUToMetres};
-	const FVector AppliedUU(double(DoneX), double(DoneY), double(DoneZ));
+	const FVector AppliedUU{double(DoneX), double(DoneY), double(DoneZ)};
 	AV::ApplyRebase(Rebase, Applied);
 
 	if (UAVEventBus* Bus = GetWorld()->GetSubsystem<UAVEventBus>())
