@@ -165,7 +165,8 @@ the subsystem asks it instead, on a worker thread:
    corridor of half the span + 1.5 m is clear when every centreline sample has that much clearance
    (plus one cell for the raster). Ground (`QuerySurface`, LOD 0, cached on a 5 m lattice) must be
    dry, ≤ 6° at the site and ≤ 10° along the run, within 3 m + 3 % of the site's height.
-4. Nothing within 600 m: widen to 1.5 km; then accept a run that only covers the ground roll; then
+4. Nothing within 600 m: widen to 1 km, then 1.5 km (tiles scatter in parallel with `ParallelFor`,
+   and each step only scatters and stamps its new ring); then accept a run that only covers the ground roll; then
    the old collision search. The log line `Spawn search: ...` says which, and why.
 5. On the game thread the site is checked against collision where it exists (exact height, the
    airframe fits) and the aircraft is placed with take-off flaps.
