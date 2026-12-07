@@ -224,6 +224,7 @@ void UAVWeatherSubsystem::ResetBody()
 	AtlasCpu.Reset();
 	AtlasBuiltForTime = -1.0e30;
 	Local = FAVLocalWeather();
+	bGroundAnchor = false;
 	Atmosphere = FAVAtmosphereInfo();
 	bHasAtmosphere = S && S->GetAtmosphere(Atmosphere);
 
@@ -603,7 +604,22 @@ void UAVWeatherSubsystem::UpdateLocal(double UniversalTime, double GameDt, float
 	Local.Snow += ((bSnow ? Precip : 0.0f) - Local.Snow) * K;
 	Local.Dust += ((Local.bUnderCover ? 0.0f : float(Cell.Dust)) - Local.Dust) * K;
 
-	// Ground state integrates in game time (time warp dries the ground faster too).
+	// Ground state integrates in game time (time warp dries the ground faster too). It belongs to
+	// the ground where it was integrated: after a jump of more than 3 km (teleport, fast flight) it
+	// is re-estimated from the weather there (Kanpeki: a teleport out of a storm kept wet 0.97 and
+	// flooded dry land 27 km away).
+	if (!bGroundAnchor || (Cam - GroundAnchor).Length() > W::GroundStateRadius)
+	{
+		double Wet = 0.0, Snow = 0.0;
+		W::EstimateGround(Cell, Wet, Snow);
+		if (bGroundAnchor)
+		{
+			Local.Wetness = float(Wet);
+			Local.SnowCover = float(Snow);
+		}
+		GroundAnchor = Cam;
+		bGroundAnchor = true;
+	}
 	Local.Wetness = float(W::StepWetness(Local.Wetness, bSnow ? 0.0 : Cell.Precipitation, Local.GroundTemperatureC, GameDt));
 	Local.SnowCover = float(W::StepSnow(Local.SnowCover, bSnow ? Cell.Precipitation : 0.0, Local.GroundTemperatureC, GameDt));
 

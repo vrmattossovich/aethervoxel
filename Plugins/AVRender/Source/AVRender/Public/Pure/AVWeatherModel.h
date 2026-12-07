@@ -542,6 +542,20 @@ namespace AV::Render::Weather
 		return Saturate(W + (Wet - (Rain > 0.05 ? 0.0 : Dry)) * Dt);
 	}
 
+	/**
+	 * Ground state for a place we have no history for (the camera jumped there): wet if it is raining
+	 * now, snow-covered if it is snowing now, otherwise dry. The integrators take over from here.
+	 */
+	inline void EstimateGround(const Cell& C, double& OutWetness, double& OutSnow)
+	{
+		const double P = C.Precipitation < 0.05 ? 0.0 : C.Precipitation;
+		OutWetness = C.bSnow ? 0.0 : Saturate(P * 3.0);
+		OutSnow = C.bSnow ? Saturate(P * 2.0) : 0.0;
+	}
+
+	/** Metres the camera may move before ground wetness integrated at the old spot no longer applies. */
+	constexpr double GroundStateRadius = 3000.0;
+
 	/** Snow cover, 0..1: full in ~15 minutes of heavy snow; melts above 0 C in ~30 minutes at 10 C. */
 	inline double StepSnow(double S, double Snow, double TemperatureC, double Dt)
 	{

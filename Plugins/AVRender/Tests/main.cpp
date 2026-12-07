@@ -535,6 +535,11 @@ namespace
 		P.Force.Rain = 0.6;
 		const W::Cell Rain = W::Evaluate(P, D, C, 7.0e5);
 		Check(std::fabs(Rain.Precipitation - 0.6) < 1e-12 && Rain.Coverage >= 0.86, "force: rain sets rain and thick cover");
+		double Wet = 1.0, Snow = 1.0;
+		W::EstimateGround(W::Cell(), Wet, Snow);
+		Check(Wet == 0.0 && Snow == 0.0, "ground: a dry place after a jump is dry (Kanpeki: wet 0.97 27 km from the storm)");
+		W::EstimateGround(Rain, Wet, Snow);
+		Check(Wet > 0.9 && Snow == 0.0, "ground: raining place is wet");
 	}
 
 	void AtlasFillSmoke()

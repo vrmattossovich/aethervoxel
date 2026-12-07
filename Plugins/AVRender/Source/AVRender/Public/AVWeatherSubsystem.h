@@ -137,6 +137,8 @@ private:
 	FVector CloudWindOffset = FVector::ZeroVector;
 	float ForceApplied[4] = {-2.0f, -2.0f, -2.0f, -2.0f}; // rain, storm, dust, radius last applied
 	double ForceAnchoredAt = -1.0e30;
+	AV::DVec3 GroundAnchor;  // where the ground wetness and snow were integrated
+	bool bGroundAnchor = false;
 	FRandomStream Rng{0xF1A5};
 	float FlashTimer = 0.0f;
 	int32 FlashPulses = 0;

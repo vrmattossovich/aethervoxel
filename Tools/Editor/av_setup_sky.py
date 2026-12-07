@@ -240,9 +240,10 @@ if (Hr < 0.0)
     float3 Qs = Q - Dir * dot(Q, Dir) * 0.9;
     float Cell = Fn.Pv(ShapeTex, ShapeTexSampler, Qs / 9000.0 + 0.23, 128.0, 16.0, 8.0).r;
     float Rag = Fn.Pv(ShapeTex, ShapeTexSampler, Qs / 2400.0 + 0.61, 128.0, 16.0, 8.0).r;
-    float Curtain = smoothstep(0.66, 0.8, Cell) * smoothstep(0.35, 0.6, Rag);
+    float Curtain = smoothstep(0.6, 0.76, Cell) * smoothstep(0.3, 0.55, Rag);
     float Fade = lerp(1.0, 0.6, saturate(Below / max(Layer.x, 1.0)));
-    Extinction = ShaftAmt * Curtain * 0.16 * Fade * Layer.w;
+    // Dense enough to read as a solid curtain across 1-2 km (0.16 gave faint streaks on Kanpeki).
+    Extinction = ShaftAmt * Curtain * 0.5 * Fade * Layer.w;
     return float3(0.78, 0.8, 0.84) * Tint.rgb;
 }
 // Far field: a 12.8 km tile repeated across a planet reads as a grid of dots from orbit
