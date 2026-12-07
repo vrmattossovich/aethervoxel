@@ -3,22 +3,34 @@
 // UAVVoxelWorldSubsystem — the WS1 streaming director. Streams the active body's terrain
 // around every IAVStreamingFocus (or the player camera when none is registered).
 //
-// Per frame, game thread (budget AV.Voxel.GameThreadBudgetMs, default 1.5 ms):
-//   1. Follow the active frame. On a handoff (or a new density provider) drop the old body.
-//   2. Drain finished mesh jobs into the mesh cache.
-//   3. Every AV.Voxel.SelectInterval s, launch one background selection: screen-space-error
-//      LOD with hysteresis and a new-chunk budget, 2:1 balance, neighbour rings.
-//   4. Launch mesh jobs (background tasks) for target leaves whose (chunk, ring) mesh is
-//      missing, nearest first, at most AV.Voxel.MaxJobs in flight.
-//   5. When every target leaf is meshed, upload changed chunks into hidden pooled components
-//      (time-sliced), then swap the whole target in one frame. The visible terrain is always
-//      one complete, watertight leaf set: no holes while streaming.
+// Two representations, one visible at a time:
+//   * Voxel terrain (near the ground): the cube-sphere octree of 32^3 Surface Nets chunks.
+//   * Heightfield shell (above AV.Voxel.ShellAltitude x radius): a quadtree of 2D patches,
+//     prepared in the background on the way up and shown until the voxel terrain is ready on
+//     the way down (Pure/AVHeightShell.h).
 //
-// Coordinates: chunks are generated in frame-local metres and placed at
-// FrameLocalToEngine(chunk centre). Origin rebasing moves them with the world.
+// Per frame, game thread (budget AV.Voxel.GameThreadBudgetMs; target 1.5 ms in total):
+//   1. Follow the active frame. On a handoff (or a new density provider) drop the old body.
+//   2. Gather foci (with the camera's view cone for frustum priority) and pick the mode.
+//   3. Drain finished mesh jobs into the mesh caches.
+//   4. Every AV.Voxel.SelectInterval s, launch background selections (octree and/or shell
+//      quadtree): screen-space error, hysteresis, a new-chunk budget, 2:1 balance.
+//   5. Launch mesh jobs for target leaves whose mesh is missing, highest error first.
+//   6. When every target leaf is meshed, a terrain layer (AVTerrainLayer.h) merges changed
+//      clusters on workers, uploads them into hidden pooled components (time-sliced), waits for
+//      near-ground collision, then swaps the whole set in one frame. The visible terrain is
+//      always one complete, watertight leaf set: no holes while streaming.
+//
+// Rendering: merged batches drawn by UAVTerrainMeshComponent's scene proxy (one draw per
+// cluster and palette group instead of one per chunk); AV.Voxel.Renderer 0 falls back to
+// clustered ProceduralMeshComponents.
+//
+// Coordinates: meshes are generated in frame-local metres and placed at
+// FrameLocalToEngine(batch origin). Origin rebasing moves them with the world.
 //
 // Edits are an op log per body (AV::Voxel::EditStore), saved to
-// Saved/AetherVoxel/Deltas/<Body>.avdelta.
+// Saved/AetherVoxel/Deltas/<Body>.avdelta. Chunks with many ops keep a baked grid (a cache,
+// bit-identical to replaying the log) so re-meshing doesn't replay every op.
 
 #pragma once
 
@@ -30,13 +42,16 @@
 #include "Pure/AVVoxelLattice.h"
 #include "Pure/AVVoxelEdits.h"
 #include "Pure/AVVoxelOctree.h"
+#include <unordered_set>
 #include "AVVoxelWorldSubsystem.generated.h"
 
-class UProceduralMeshComponent;
 class UMaterialInterface;
+class FAVTerrainLayer;
+class IAVDensitySource;
 struct FAVVoxelBodyContext;
-struct FAVVoxelMeshResult;
+struct FAVTerrainMesh;
 struct FAVVoxelSelectionResult;
+struct FAVShellSelectionResult;
 
 UENUM(BlueprintType)
 enum class EAVVoxelEditMode : uint8
@@ -57,6 +72,7 @@ public:
 	virtual void OnWorldBeginPlay(UWorld& InWorld) override;
 	virtual void Tick(float DeltaTime) override;
 	virtual TStatId GetStatId() const override;
+	static void AddReferencedObjects(UObject* InThis, FReferenceCollector& Collector);
 
 	static UAVVoxelWorldSubsystem* Get(const UObject* WorldContext);
 
@@ -64,11 +80,11 @@ public:
 
 	/** Apply a sphere edit at an engine-space position (cm). Radius in metres. */
 	UFUNCTION(BlueprintCallable, Category = "AetherVoxel|Voxel")
-	bool EditSphere(FVector EnginePosition, float RadiusMetres, EAVVoxelEditMode Mode, uint8 Material = 1, float SmoothMetres = 0.25f);
+	bool EditSphere(FVector EnginePosition, float RadiusMetres, EAVVoxelEditMode EditMode, uint8 Material = 1, float SmoothMetres = 0.25f);
 
 	/** Apply an oriented box edit. Half extents in metres. */
 	UFUNCTION(BlueprintCallable, Category = "AetherVoxel|Voxel")
-	bool EditBox(FVector EnginePosition, FRotator Rotation, FVector HalfExtentsMetres, EAVVoxelEditMode Mode, uint8 Material = 1, float SmoothMetres = 0.0f);
+	bool EditBox(FVector EnginePosition, FRotator Rotation, FVector HalfExtentsMetres, EAVVoxelEditMode EditMode, uint8 Material = 1, float SmoothMetres = 0.0f);
 
 	/** Apply a raw op (frame-local metres) to the active body. Server/replication entry point. */
 	bool ApplyEditOp(const AV::Voxel::EditOp& Op);
@@ -79,16 +95,21 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "AetherVoxel|Voxel")
 	bool LoadEdits();
 
-	/** Drop every chunk and restream (keeps edits). */
+	/**
+	 * Re-mesh every chunk with the current settings (keeps edits). The terrain on screen, and its
+	 * collision, stays until the re-meshed set swaps in, so nothing under the player disappears.
+	 */
 	UFUNCTION(BlueprintCallable, Category = "AetherVoxel|Voxel")
 	void Restream();
 
 	// --- Introspection -------------------------------------------------------------------------
 
 	FName GetActiveBody() const { return ActiveBody; }
-	int32 GetVisibleChunkCount() const { return Displayed.Num(); }
+	int32 GetVisibleChunkCount() const;
 	int32 GetJobsInFlight() const;
 	int32 GetPendingMeshCount() const { return PendingMeshes; }
+	/** True while the heightfield shell, not the voxel terrain, is what is drawn. */
+	bool IsShellVisible() const { return Mode == ETerrainMode::Shell; }
 	const AV::Voxel::CubeSphereLattice* GetLattice() const;
 
 protected:
@@ -101,13 +122,7 @@ private:
 		uint64 Version = 0;
 		uint64 LastUsedFrame = 0;
 		int64 Bytes = 0;
-		TSharedPtr<const FAVVoxelMeshResult> Mesh;
-	};
-
-	struct FDisplayedChunk
-	{
-		TObjectPtr<UProceduralMeshComponent> Component = nullptr;
-		uint64 Version = 0;
+		TSharedPtr<const FAVTerrainMesh> Mesh;
 	};
 
 	struct FTargetLeaf
@@ -117,27 +132,37 @@ private:
 		uint64 RingHash = 0;
 	};
 
-	enum class ECommitPhase : uint8
+	enum class ETerrainMode : uint8
 	{
-		Idle,
-		Uploading,
+		Voxel,
+		Shell,
 	};
 
 	void FollowActiveFrame();
+	TSharedPtr<FAVVoxelBodyContext> MakeBodyContext(FName Body, IAVDensitySource* Density) const;
+	void RestreamInPlace();
 	void ResetBody();
+	void ConfigureLayers(bool bResetVisibility = true);
+	void UpdateMode();
 	void DrainResults(double Deadline);
 	void MaybeStartSelection(double Now);
 	void AdoptSelection();
 	void ScheduleJobs();
-	void Commit(double Deadline);
+	void MaybeBeginVoxelCommit();
+	void MaybeStartShellSelection(double Now);
+	void AdoptShellSelection();
+	void ScheduleShellJobs();
+	void MaybeBeginShellCommit();
+	void TickLayers(double Deadline);
+	void DropVoxelDisplay();
+	void PublishChunkEvent(const TArray<uint64>& Added, const TArray<uint64>& Removed, bool bReset);
 	void EvictCaches();
 	void InvalidateRegion(const AV::DVec3& Centre, double Radius);
 	void GatherFoci(std::vector<AV::Voxel::StreamingFocus>& Out, double& OutViewScale);
 	void CollectOverlay(TArray<FString>& Lines) const;
+	int32 MaxJobs() const;
+	double ShellAltitude() const;
 
-	UProceduralMeshComponent* AcquireComponent();
-	void ReleaseComponent(UProceduralMeshComponent* Component);
-	void UploadChunk(UProceduralMeshComponent* Component, const FAVVoxelMeshResult& Mesh);
 	UMaterialInterface* GetTerrainMaterial();
 	AV::Voxel::EditStore& EditsFor(FName Body);
 	FString DeltaPath(FName Body) const;
@@ -153,44 +178,74 @@ private:
 	// Edits per body, kept across handoffs.
 	TMap<FName, TSharedPtr<AV::Voxel::EditStore>> EditStores;
 
-	// Leaf sets
-	TUniquePtr<AV::Voxel::VoxelOctree> Committed;
+	// Foci this frame
+	std::vector<AV::Voxel::StreamingFocus> Foci;
+	double ViewScale = 640.0;
+	double FocusAltitude = 0.0;
+	ETerrainMode Mode = ETerrainMode::Voxel;
+	bool bVoxelActive = true;
+	bool bShellActive = false;
+
+	// Voxel leaf sets. Trees are immutable once built and shared with the selection worker.
+	TSharedPtr<const AV::Voxel::VoxelOctree> Committed;
 	TArray<FTargetLeaf> Target;
-	TUniquePtr<AV::Voxel::VoxelOctree> TargetTree;
+	TSharedPtr<const AV::Voxel::VoxelOctree> TargetTree;
+	TSharedPtr<const AV::Voxel::VoxelOctree> CommittingTree;
 	TFuture<TSharedPtr<FAVVoxelSelectionResult>> SelectionFuture;
 	bool bSelectionInFlight = false;
 	double LastSelectionTime = -1e9;
 	bool bSelectSoon = true;
 	float PixelErrorScale = 1.0f; // GPU budget governor
 
-	// Meshes
+	// Voxel meshes
 	TMap<uint64, FCachedMesh> MeshCache;
 	TMap<uint64, uint64> JobsInFlight; // key -> ring hash
-	TSharedPtr<TQueue<TSharedPtr<FAVVoxelMeshResult>, EQueueMode::Mpsc>, ESPMode::ThreadSafe> Results;
+	TSharedPtr<TQueue<TSharedPtr<FAVTerrainMesh>, EQueueMode::Mpsc>, ESPMode::ThreadSafe> Results;
 	TSet<uint64> StaleJobs; // in-flight jobs started before an edit touched them
 	int64 MeshCacheBytes = 0;
 	uint64 NextVersion = 1;
 	int32 PendingMeshes = 0;
 
+	// Per-frame work runs only when its inputs changed (target, meshes, layer state).
+	bool bVoxelScheduleDirty = true;
+	bool bVoxelJobLimitHit = false;
+	bool bVoxelCommitDirty = true;
+	bool bShellScheduleDirty = true;
+	bool bShellJobLimitHit = false;
+	bool bShellCommitDirty = true;
+
+	// Heightfield shell
+	TMap<uint64, FCachedMesh> ShellCache;
+	TSet<uint64> ShellJobs;
+	TArray<uint64> ShellTarget; // highest error first
+	std::unordered_set<uint64_t> ShellInterior;
+	TFuture<TSharedPtr<FAVShellSelectionResult>> ShellSelectionFuture;
+	bool bShellSelectionInFlight = false;
+	double LastShellSelectionTime = -1e9;
+	int64 ShellCacheBytes = 0;
+	int32 ShellPending = 0;
+
 	// Display
-	ECommitPhase Phase = ECommitPhase::Idle;
-	TArray<uint64> UploadQueue;
-	TMap<uint64, FDisplayedChunk> Staged;
-	TMap<uint64, FDisplayedChunk> Displayed;
+	TSharedPtr<FAVTerrainLayer> VoxelLayer;
+	TSharedPtr<FAVTerrainLayer> ShellLayer;
 	UPROPERTY() TObjectPtr<AActor> BodyActor;
-	UPROPERTY() TArray<TObjectPtr<UProceduralMeshComponent>> Pool;
 	UPROPERTY() TObjectPtr<UMaterialInterface> TerrainMaterial;
 
 	// Stats
 	uint64 FrameCounter = 0;
 	double SmoothedGameThreadMs = 0.0;
-	int64 VisibleTriangles = 0;
-	int64 VisibleGpuBytes = 0;
+	double PeakGameThreadMs = 0.0;
 	int32 CommitsDone = 0;
+	int32 ModeSwitches = 0;
 	FDelegateHandle OverlayHandle;
 	FAVEventHandle HandoffHandle;
 	FAVEventHandle ServiceHandle;
 	bool bResetRequested = false;
+	bool bRestreamRequested = false;
+
+	// Game-thread time per Tick section (smoothed ms), for the overlay.
+	enum ESection : uint8 { SecFrame, SecFoci, SecDrain, SecSelect, SecSchedule, SecCommit, SecLayers, SecEvict, SecCount };
+	double SectionMs[SecCount] = {};
 	FVector LastCameraEngine = FVector::ZeroVector;
 	double LastCameraTime = -1.0;
 };
