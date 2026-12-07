@@ -84,8 +84,9 @@ by world XY, which only works on a flat world. `M_AVClouds` works in planet-rela
   than dark grey. Above the layer, rays march 30 km with 1.5× samples, which removes limb streaks.
 * **Rain shafts**: on worlds that can rain (`Precipitation` > 0) the traced layer reaches down to
   sea level while the cloud base stays at `CloudBase` (passed in `MPC_AVSky.CloudLayer`). Below
-  the base the material draws grey shafts under cells that rain at high cover: the shape noise is
-  stretched about 8x along local up and thins to 55% at the ground. Cells that do not rain exit
+  the base the material draws rain curtains under cells that rain at high cover: narrow (1-2 km)
+  cores over about a fifth of the raining area, stretched ~10x along local up, thinning to 60% at
+  the ground. Cells that do not rain exit
   after one atlas sample. `AV.Clouds.RainShafts 0` restores the plain layer.
 * **Tracing**: the start distance grows with altitude to the horizon distance
   `√(h² + 2Rh)` plus 200 km (350–4,000 km), so the clouds are seen across the disc from orbit.
