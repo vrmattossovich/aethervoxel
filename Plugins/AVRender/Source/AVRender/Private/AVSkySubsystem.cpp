@@ -1,6 +1,7 @@
 // Copyright AetherVoxel. All rights reserved.
 
 #include "AVSkySubsystem.h"
+#include "Algo/Sort.h"
 #include "AVRenderSettings.h"
 #include "AVWeatherSubsystem.h"
 
@@ -514,6 +515,23 @@ void UAVSkySubsystem::UpdateSunAndNight(const FVector& CamEngine, double& OutDay
 	if (N->CastShadows != bNightShadows)
 	{
 		N->SetCastShadows(bNightShadows);
+	}
+
+	// Forward shading, translucency, water and volumetric fog use a single directional light. With
+	// equal priorities UE warns that lights are competing whenever two are visible (Kanpeki, warp at
+	// dusk), so rank them by intensity each frame: the brightest visible light wins.
+	UDirectionalLightComponent* Ranked[3] = {Sun.Get(), N, NightFill.Get()};
+	auto Weight = [](const UDirectionalLightComponent* L) { return L && L->IsVisible() ? L->Intensity : -1.0f; };
+	Algo::Sort(Ranked, [&](const UDirectionalLightComponent* A, const UDirectionalLightComponent* B) { return Weight(A) > Weight(B); });
+	for (int32 I = 0; I < 3; ++I)
+	{
+		UDirectionalLightComponent* L = Ranked[I];
+		const int32 Priority = 3 - I;
+		if (L && L->ForwardShadingPriority != Priority)
+		{
+			L->ForwardShadingPriority = Priority;
+			L->MarkRenderStateDirty();
+		}
 	}
 }
 

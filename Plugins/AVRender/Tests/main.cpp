@@ -512,6 +512,31 @@ namespace
 		Check(GroundVert < 1e-9, "gusts: no vertical wind at the ground");
 	}
 
+	void ForceZone()
+	{
+		W::WorldParams P = TemperateParams();
+		const DVec3 D = LatDir(-35.0, 120.0);
+		W::Climate C;
+		const W::Cell Natural = W::Evaluate(P, D, C, 7.0e5);
+		P.Force.Dir = D;
+		P.Force.RadiusM = 20000.0;
+		P.Force.Storm = 1.0;
+		const W::Cell Forced = W::Evaluate(P, D, C, 7.0e5);
+		Check(Forced.Storm == 1.0 && Forced.Coverage >= 0.99 && Forced.Precipitation >= 0.85, "force: storm brings full cover and rain (Kanpeki: cover stayed 0.20)");
+		// Rain-shaft gate in M_AVClouds: smoothstep(0.08, 0.35, rain) * smoothstep(0.55, 0.75, cover).
+		Check(Forced.Precipitation > 0.35 && Forced.Coverage > 0.75, "force: storm passes the rain-shaft gate");
+		const DVec3 Far = (D + AV::Cross(DVec3{0, 0, 1}, D).Normalized() * (30000.0 / P.Radius)).Normalized();
+		const W::Cell Outside = W::Evaluate(P, Far, C, 7.0e5);
+		P.Force = W::WorldParams::ForceZone();
+		const W::Cell OutsideNatural = W::Evaluate(P, Far, C, 7.0e5);
+		Check(Outside.Coverage == OutsideNatural.Coverage && Outside.Storm == OutsideNatural.Storm, "force: no effect beyond the radius");
+		Check(W::Evaluate(P, D, C, 7.0e5).Coverage == Natural.Coverage, "force: inactive zone changes nothing");
+		P.Force.Dir = D;
+		P.Force.Rain = 0.6;
+		const W::Cell Rain = W::Evaluate(P, D, C, 7.0e5);
+		Check(std::fabs(Rain.Precipitation - 0.6) < 1e-12 && Rain.Coverage >= 0.86, "force: rain sets rain and thick cover");
+	}
+
 	void AtlasFillSmoke()
 	{
 		W::Atlas A;
@@ -550,6 +575,7 @@ int main()
 		{"WindBandsAndIntegrators", WindBandsAndIntegrators},
 		{"WindProfileAloft", WindProfileAloft},
 		{"WindGustsAndStorms", WindGustsAndStorms},
+		{"ForceZone", ForceZone},
 		{"AtlasFillSmoke", AtlasFillSmoke},
 	};
 	for (const auto& T : Tests)

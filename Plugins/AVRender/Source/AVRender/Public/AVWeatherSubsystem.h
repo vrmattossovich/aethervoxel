@@ -101,6 +101,7 @@ private:
 	bool CameraFrameLocal(AV::DVec3& Out, FVector* OutEngine = nullptr) const;
 	void CollectOverlay(TArray<FString>& Lines) const;
 	void ResolveBaseEnvironment();
+	void UpdateForceZone(const AV::DVec3& CameraDir);
 
 	// Body
 	FName ActiveBody;
@@ -134,6 +135,7 @@ private:
 	double NextLocalRealSeconds = 0.0;
 	double NextCoverCheckSeconds = 0.0;
 	FVector CloudWindOffset = FVector::ZeroVector;
+	float ForceApplied[4] = {-2.0f, -2.0f, -2.0f, -2.0f}; // rain, storm, dust, radius last applied
 	FRandomStream Rng{0xF1A5};
 	float FlashTimer = 0.0f;
 	int32 FlashPulses = 0;

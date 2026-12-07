@@ -180,6 +180,18 @@ namespace AV::Render::Weather
 		double CloudTop = 9500.0;      // m, taken as the tropopause (jet level)
 		double ScaleHeight = 8500.0;   // m, wind decays above the tropopause
 		bool bHasAtmosphere = true;
+
+		/**
+		 * Debug override (AV.Weather.Force*): a disc of forced weather around Dir, so the atlas (the
+		 * clouds and rain shafts), the camera effects and the wind all agree. Values < 0 are off.
+		 */
+		struct ForceZone
+		{
+			DVec3 Dir{0, 0, 1};
+			double RadiusM = 20000.0;
+			double Rain = -1.0, Storm = -1.0, Dust = -1.0;
+			bool Active() const { return Rain >= 0.0 || Storm >= 0.0 || Dust >= 0.0; }
+		} Force;
 	};
 
 	/** Static climate under one direction (cached per texel from IAVPlanetSurface). */
@@ -272,7 +284,7 @@ namespace AV::Render::Weather
 		OutWNew = Smooth(A);
 	}
 
-	inline Cell Evaluate(const WorldParams& P, const DVec3& Dir, const Climate& C, double T)
+	inline Cell EvaluateNatural(const WorldParams& P, const DVec3& Dir, const Climate& C, double T)
 	{
 		Cell Out;
 		if (!P.bHasAtmosphere)
@@ -327,6 +339,50 @@ namespace AV::Render::Weather
 		const double Gust = 1.0 + 1.5 * Out.Storm + 1.2 * Out.Dust;
 		Out.WindEast = ZonalWind(Lat, P.WindSpeed) * 0.45 * Gust; // surface wind ~ 45% of cloud level
 		Out.WindNorth = (Syn - 0.5) * P.WindSpeed * 0.6 * Gust;
+		return Out;
+	}
+
+	/** Blend a cell toward the debug force zone (smooth edge over the outer 40% of the radius). */
+	inline void ApplyForce(const WorldParams& P, const DVec3& Dir, Cell& Out)
+	{
+		const WorldParams::ForceZone& F = P.Force;
+		if (!F.Active())
+		{
+			return;
+		}
+		const double CosA = Dot(Dir, F.Dir);
+		const double Dist = std::acos(CosA > 1.0 ? 1.0 : (CosA < -1.0 ? -1.0 : CosA)) * P.Radius;
+		const double Wt = 1.0 - SmoothStep(0.6 * F.RadiusM, F.RadiusM, Dist);
+		if (Wt <= 0.0)
+		{
+			return;
+		}
+		auto Toward = [Wt](double X, double Target) { return X + (Target - X) * Wt; };
+		if (F.Storm >= 0.0)
+		{
+			const double S = Saturate(F.Storm);
+			Out.Storm = Toward(Out.Storm, S);
+			Out.Convection = Toward(Out.Convection, std::fmax(Out.Convection, S));
+			Out.Coverage = Toward(Out.Coverage, std::fmax(Out.Coverage, 0.7 + 0.3 * S));
+			Out.Precipitation = Toward(Out.Precipitation, std::fmax(Out.Precipitation, 0.85 * S));
+		}
+		if (F.Rain >= 0.0)
+		{
+			const double R = Saturate(F.Rain);
+			Out.Precipitation = Toward(Out.Precipitation, R);
+			Out.Coverage = Toward(Out.Coverage, std::fmax(Out.Coverage, R > 0.0 ? 0.65 + 0.35 * R : 0.0));
+		}
+		if (F.Dust >= 0.0)
+		{
+			Out.Dust = Toward(Out.Dust, Saturate(F.Dust));
+		}
+	}
+
+	/** The weather in one place at one time (the natural field plus any debug force zone). */
+	inline Cell Evaluate(const WorldParams& P, const DVec3& Dir, const Climate& C, double T)
+	{
+		Cell Out = EvaluateNatural(P, Dir, C, T);
+		ApplyForce(P, Dir, Out);
 		return Out;
 	}
 

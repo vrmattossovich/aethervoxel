@@ -43,6 +43,10 @@ static TAutoConsoleVariable<bool> CVarLightning(TEXT("AV.Weather.Lightning"), tr
 static TAutoConsoleVariable<float> CVarForceRain(TEXT("AV.Weather.ForceRain"), -1.0f,
 	TEXT("Debug: force precipitation at the camera to this 0..1 value (-1 = off). Snow below freezing."));
 static TAutoConsoleVariable<float> CVarForceDust(TEXT("AV.Weather.ForceDust"), -1.0f, TEXT("Debug: force dust at the camera (-1 = off)."));
+static TAutoConsoleVariable<float> CVarForceRadius(TEXT("AV.Weather.ForceRadiusKm"), 20.0f,
+	TEXT("Debug: radius of the forced-weather zone. It is anchored where the camera was when a Force value changed, so you can fly out and look at it."));
+static TAutoConsoleVariable<float> CVarCloudWarpCap(TEXT("AV.Clouds.MaxVisualWarp"), 8.0f,
+	TEXT("Cloud noise drifts at most this many times real-time speed during time warp (faster drift defeats temporal reprojection: grainy, blocky clouds)."));
 static TAutoConsoleVariable<float> CVarForceStorm(TEXT("AV.Weather.ForceStorm"), -1.0f, TEXT("Debug: force storm activity at the camera (-1 = off)."));
 
 namespace
@@ -225,6 +229,7 @@ void UAVWeatherSubsystem::ResetBody()
 
 	Params = W::WorldParams();
 	Params.bHasAtmosphere = bHasAtmosphere;
+	ForceApplied[0] = ForceApplied[1] = ForceApplied[2] = ForceApplied[3] = -2.0f; // re-anchor on the new body
 	if (S)
 	{
 		// FName hashes differ between runs; the body name string does not.
@@ -512,6 +517,35 @@ void UAVWeatherSubsystem::Tick(float DeltaTime)
 	UpdatePrecipitationVisuals(DeltaTime);
 }
 
+void UAVWeatherSubsystem::UpdateForceZone(const AV::DVec3& CameraDir)
+{
+	const float Rain = CVarForceRain.GetValueOnGameThread();
+	const float Storm = CVarForceStorm.GetValueOnGameThread();
+	const float Dust = CVarForceDust.GetValueOnGameThread();
+	const float Radius = FMath::Max(1.0f, CVarForceRadius.GetValueOnGameThread()) * 1000.0f;
+	W::WorldParams::ForceZone& F = Params.Force;
+	const bool bChanged = Rain != ForceApplied[0] || Storm != ForceApplied[1] || Dust != ForceApplied[2] || Radius != ForceApplied[3];
+	if (!bChanged)
+	{
+		return;
+	}
+	ForceApplied[0] = Rain;
+	ForceApplied[1] = Storm;
+	ForceApplied[2] = Dust;
+	ForceApplied[3] = Radius;
+	F.Rain = Rain;
+	F.Storm = Storm;
+	F.Dust = Dust;
+	F.RadiusM = Radius;
+	F.Dir = CameraDir;
+	NextAtlasRealSeconds = 0.0; // show it in the clouds now, not at the next scheduled atlas
+	if (F.Active())
+	{
+		UE_LOG(LogAetherVoxel, Log, TEXT("AVRender: forced weather (rain %.2f storm %.2f dust %.2f) within %.0f km of the camera."),
+			Rain, Storm, Dust, Radius / 1000.0f);
+	}
+}
+
 void UAVWeatherSubsystem::UpdateLocal(double UniversalTime, double GameDt, float RealDt)
 {
 	AV::DVec3 Cam;
@@ -524,21 +558,8 @@ void UAVWeatherSubsystem::UpdateLocal(double UniversalTime, double GameDt, float
 	}
 	const AV::DVec3 Dir = Cam.Normalized();
 	const W::Climate C = ClimateAt(Dir);
-	W::Cell Cell = W::Evaluate(Params, Dir, C, UniversalTime);
-	if (CVarForceRain.GetValueOnGameThread() >= 0.0f)
-	{
-		Cell.Precipitation = FMath::Clamp(CVarForceRain.GetValueOnGameThread(), 0.0f, 1.0f);
-		Cell.Coverage = FMath::Max(Cell.Coverage, 0.85);
-	}
-	if (CVarForceDust.GetValueOnGameThread() >= 0.0f)
-	{
-		Cell.Dust = FMath::Clamp(CVarForceDust.GetValueOnGameThread(), 0.0f, 1.0f);
-	}
-	if (CVarForceStorm.GetValueOnGameThread() >= 0.0f)
-	{
-		Cell.Storm = FMath::Clamp(CVarForceStorm.GetValueOnGameThread(), 0.0f, 1.0f);
-		Cell.Convection = FMath::Max(Cell.Convection, Cell.Storm);
-	}
+	UpdateForceZone(Dir);
+	const W::Cell Cell = W::Evaluate(Params, Dir, C, UniversalTime);
 	Local.Cell = Cell;
 
 	// Under cover: below the ground (caves, overhangs streamed as terrain) or under water.
@@ -570,7 +591,10 @@ void UAVWeatherSubsystem::UpdateLocal(double UniversalTime, double GameDt, float
 	const AV::DVec3 North = AV::Cross(Dir, East);
 	const AV::DVec3 WindM = East * Cell.WindEast + North * Cell.WindNorth;
 	Local.WindEngine = FVector(WindM.X, WindM.Y, WindM.Z) * AV::MetresToUU;
-	const AV::DVec3 Drift = WindM * (GameDt / 0.45); // cloud level ~2.2x the surface wind
+	// Cloud level is ~2.2x the surface wind. Under time warp the drift is capped: clouds moving
+	// kilometres per frame defeat the cloud renderer's temporal reprojection (Kanpeki, warp 600).
+	const double VisualDt = FMath::Min(GameDt, double(RealDt) * FMath::Max(1.0f, CVarCloudWarpCap.GetValueOnGameThread()));
+	const AV::DVec3 Drift = WindM * (VisualDt / 0.45);
 	CloudWindOffset = FVector(W::WrapPeriodic(CloudWindOffset.X + Drift.X, CloudNoisePeriod),
 		W::WrapPeriodic(CloudWindOffset.Y + Drift.Y, CloudNoisePeriod),
 		W::WrapPeriodic(CloudWindOffset.Z + Drift.Z, CloudNoisePeriod));

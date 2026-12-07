@@ -127,8 +127,10 @@ nothing to save, time warp just works, and every client agrees:
     and deterministic.
   * `AV.Weather.Wind` scales it; 0 gives calm air.
 * **Wind on foliage**: `MPC_AVSky.Wind` carries the surface wind at the camera (engine axes, m/s;
-  w = gustiness from storm and dust). The vegetation placeholder material sways by world position
-  offset, growing with height above the pivot (H²) and capped at 25 m/s. HISM components stop
+  w = gustiness from storm and dust). The vegetation placeholder material bends each plant
+  downwind by a tilt of `0.006 × speed × (1 + 3e^(−h/3 m))` rad with a quadratic profile, so a 10 m
+  tree's top leans ~35 cm at 5 m/s and grass bends further for its size. The plant height comes
+  from its world bounds, because instances are scaled placeholders. Speed is capped at 30 m/s. HISM components stop
   evaluating WPO past `AV.Vegetation.WindDistance` (60 m), so distant forests cost nothing.
   Megascans meshes bound by `av_bind_vegetation.py` keep their own wind unless they read `Wind`.
 * **Terrain**: `M_AVTerrain` darkens and glosses wet ground (puddles on flats) and whitens
@@ -180,7 +182,9 @@ log and on screen. Run it at the spawn, at 2 km and from orbit.
 | `AV.Weather.AtlasSeconds` | 2 | real seconds between atlas rebuilds (at most 120 game s apart) |
 | `AV.Weather.Wind` | 1 | scale of the weather wind given to aircraft, player and audio |
 | `AV.Weather.Precipitation` / `AV.Weather.Lightning` | 1 / 1 | effects |
-| `AV.Weather.ForceRain` / `ForceDust` / `ForceStorm` | −1 | debug overrides at the camera |
+| `AV.Weather.ForceRain` / `ForceDust` / `ForceStorm` | −1 | debug: forced weather in a zone anchored where the camera was when the value changed; the clouds, shafts, effects and wind all see it |
+| `AV.Weather.ForceRadiusKm` | 20 | radius of that zone (fly out of it to see its rain shafts) |
+| `AV.Clouds.MaxVisualWarp` | 8 | cloud noise drifts at most this many times real speed under time warp |
 | `AV.Render.Benchmark [frames]` | | GPU A/B of clouds, stars and rain |
 
 Overlay (`AV.Debug.Overlay`): `sky` (local time, sun elevation, night light, cloud layer),
@@ -193,6 +197,9 @@ Overlay (`AV.Debug.Overlay`): `sky` (local time, sun elevation, night light, clo
    and `M_AVPrecipitation`.
 2. Re-run `Tools/Editor/av_setup_environment.py` so `M_AVTerrain` picks up wetness and snow.
 3. Play. Missing VolumetricCloud and night-light actors are spawned at runtime (transient).
+
+Directional lights are ranked by intensity every frame (`ForwardShadingPriority` 3/2/1), so the
+sun, night light and night fill never compete for forward shading, translucency and fog.
 
 ## Known limits and follow-ups
 

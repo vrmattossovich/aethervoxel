@@ -549,7 +549,14 @@ def build_vegetation_placeholder():
         op = node(mat, unreal.MaterialExpressionObjectPositionWS, -900, 500)
         t = node(mat, unreal.MaterialExpressionTime, -900, 600)
         wind = av_mpc.collection_param(MEL, mat, mpc, "Wind", -900, 700)
-        sway = custom(mat, -500, 500, "AV foliage sway", FOLIAGE_SWAY_HLSL, ["LocalPos", "Obj", "T", "Wind"], F3)
+        sway = custom(mat, -500, 500, "AV foliage sway", FOLIAGE_SWAY_HLSL, ["LocalPos", "Obj", "T", "Wind", "Bounds"], F3)
+        try:
+            bounds = node(mat, unreal.MaterialExpressionObjectBounds, -900, 800)
+        except Exception as e:  # older engines: assume a 10 m plant
+            warn("ObjectBounds node unavailable (%s); sway assumes 10 m plants" % e)
+            bounds = node(mat, unreal.MaterialExpressionConstant3Vector, -900, 800,
+                          constant=unreal.LinearColor(1000.0, 1000.0, 1000.0, 0.0))
+        link(bounds, "", sway, "Bounds")
         link(lp, "", sway, "LocalPos")
         link(op, "", sway, "Obj")
         link(t, "", sway, "T")
@@ -562,12 +569,21 @@ def build_vegetation_placeholder():
 
 # Engine placeholder shapes are 100 cm tall around their pivot (z -50..50).
 FOLIAGE_SWAY_HLSL = r"""
-float H = saturate((LocalPos.z + 50.0) / 100.0);
-float Speed = length(Wind.xyz);
-float3 Dir = Speed > 0.01 ? Wind.xyz / Speed : float3(0, 0, 0);
+// Engine placeholder shapes are 100 cm tall around their pivot (local z -50..50); instances are
+// scaled, so the plant's real height comes from its world bounds (Kanpeki: the first version
+// moved a 10 m tree by ~10 cm at 5 m/s, invisible).
+float Frac = saturate((LocalPos.z + 50.0) / 100.0);
+float Height = max(max(Bounds.x, Bounds.y), Bounds.z);
+float Z = Frac * Height;                         // cm above the base
+float Speed = min(length(Wind.xyz), 30.0);
+float3 Dir = Speed > 0.01 ? Wind.xyz / max(length(Wind.xyz), 0.01) : float3(0, 0, 0);
 float Phase = dot(Obj, float3(0.0013, 0.0017, 0.0011));
-float Osc = 0.65 + 0.35 * sin(T * (1.1 + Speed * 0.08) + Phase) + 0.15 * Wind.w * sin(T * 4.3 + Phase * 3.0);
-return Dir * min(Speed, 25.0) * Osc * (1.0 + Wind.w) * H * H * 3.0;
+// Tilt grows with wind; short plants (grass, shrubs) bend further than trunks.
+float Tilt = Speed * 0.006 * (1.0 + 3.0 * exp(-Z / 300.0));
+float Osc = 0.6 + 0.4 * sin(T * (0.9 + Speed * 0.06) + Phase) * (1.0 + Wind.w);
+float Bend = Tilt * Z * Frac * Osc;              // quadratic profile: the base stays put
+float Flutter = Speed * 0.15 * Frac * sin(T * 7.0 + Phase * 5.0 + Z * 0.01) * (0.5 + Wind.w);
+return Dir * (Bend + Flutter);
 """
 
 
