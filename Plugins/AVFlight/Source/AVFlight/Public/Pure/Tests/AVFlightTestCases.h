@@ -16,6 +16,7 @@
 #include "Pure/Tests/AVCoreTestCases.h" // AV::Tests::Reporter
 
 #include <cmath>
+#include <cstdio>
 #include <cstring>
 
 namespace AV::Tests::Flight
@@ -568,6 +569,135 @@ namespace AV::Tests::Flight
 		R.True("Ground ray: misses when the ray is too short", !G.Raycast(Start, {0.0, 0.0, -1.0}, 0.5, H));
 	}
 
+	// --- Vacuum drive and the climb to orbit (WS6) ---------------------------------------------
+
+	struct OrbitShape
+	{
+		double Apoapsis = 0.0, Periapsis = 0.0; // altitudes, m (apoapsis < 0 when unbound)
+		double RadialSpeed = 0.0;
+	};
+
+	/** Two-body shape from a non-rotating frame state (tests keep W.Spin zero). */
+	inline OrbitShape ShapeOf(const World& W, const State& St)
+	{
+		OrbitShape O;
+		const double Mu = W.Model.SurfaceGravity * W.Model.Radius * W.Model.Radius;
+		const double R = St.Position.Length();
+		const double V2 = St.Velocity.LengthSquared();
+		const double H = Cross(St.Position, St.Velocity).Length();
+		const double Energy = 0.5 * V2 - Mu / R;
+		const double E = std::sqrt(std::fmax(0.0, 1.0 + 2.0 * Energy * H * H / (Mu * Mu)));
+		const double P = H * H / Mu;
+		O.Periapsis = P / (1.0 + E) - W.Model.Radius;
+		O.Apoapsis = E < 1.0 ? P / (1.0 - E) - W.Model.Radius : -1.0;
+		O.RadialSpeed = Dot(St.Velocity, St.Position) / R;
+		return O;
+	}
+
+	inline void VacuumDrive(Reporter& R)
+	{
+		const AircraftSpec S = MakeLightSportSpec();
+		BodyEnvironmentModel Moon;
+		Moon.Radius = 150000.0;
+		Moon.SurfaceGravity = 1.62;
+		Moon.SeaLevelDensity = 0.0;
+		World W(Moon);
+		State St = MakeInFlight(S, W, 5000.0, 100.0);
+		Controls C; C.Throttle = 1.0; C.bGearDown = false; C.bDrive = true;
+		Run(S, W, C, St, 3.0);
+		R.True("Drive: full thrust in vacuum after spool-up", St.Air.Thrust > 0.95 * S.Drive.MaxThrust);
+		const double V0 = St.Velocity.Length();
+		Run(S, W, C, St, 1.0);
+		const double Accel = St.Velocity.Length() - V0;
+		R.True("Drive: accelerates the ship along the nose (~25 m/s2)", Accel > 22.0 && Accel < 27.0);
+		C.bDrive = false;
+		Run(S, W, C, St, 8.0);
+		R.Near("Drive: off means no thrust in vacuum", St.Air.Thrust, 1.0);
+		R.True("Drive: an airframe without one has none", MakeLightSportSpec().Drive.MaxThrust > 0.0 && AircraftSpec().Drive.MaxThrust == 0.0);
+		R.True("Drive: wave drag is capped for the drive airframe",
+			DragCoefficient(S, 0.0, 0.0, 0.0, 6.0) < S.Aero.CD0 + S.Aero.WaveDragMax + 0.01);
+	}
+
+	struct AscentResult
+	{
+		bool bOrbit = false;
+		bool bCrashed = false;
+		double Time = 0.0;
+		double MaxPitchDeg = 0.0;
+		OrbitShape Shape;
+	};
+
+	/**
+	 * Runway to orbit on the drive: Assist law, pitch program to 75 deg, gravity turn to the
+	 * horizontal by 100 km, coast to apoapsis, circularise. What a player does by hand.
+	 */
+	inline AscentResult FlyToOrbit(const AircraftSpec& S, const World& W, double TargetAltitude)
+	{
+		AscentResult Out;
+		State St = MakeOnGround(S, W);
+		Controls C; C.Assist = AssistMode::Assist; C.FlapStage = 1; C.bGearDown = true; C.Throttle = 1.0; C.bDrive = true;
+		int Phase = 0; // 0 ascent, 1 coast, 2 circularise
+		for (int I = 0; I < 120 * 1200; ++I)
+		{
+			const double Alt = W.Agl(St.Position);
+			const HorizonAttitude Hz = ComputeHorizon(St.Position, St.Orientation);
+			const OrbitShape O = ShapeOf(W, St);
+			Out.MaxPitchDeg = std::fmax(Out.MaxPitchDeg, Hz.Pitch * RadToDeg);
+			double PitchTarget = 0.0;
+			if (Phase == 0)
+			{
+				if (Alt > 30.0) { C.bGearDown = false; C.FlapStage = 0; }
+				const double Steep = 75.0 * DegToRad;
+				PitchTarget = St.Air.TrueAirspeed < 60.0 ? 8.0 * DegToRad
+					: (Alt < 15000.0 ? Steep : Steep + (10.0 * DegToRad - Steep) * Clamp((Alt - 15000.0) / 85000.0, 0.0, 1.0));
+				if (O.Apoapsis > TargetAltitude) { Phase = 1; C.Throttle = 0.0; }
+			}
+			else if (Phase == 1)
+			{
+				C.Throttle = 0.0;
+				if (O.RadialSpeed < 15.0 && Alt > 0.8 * TargetAltitude) { Phase = 2; }
+			}
+			else
+			{
+				// Hold the nose on the horizon and add speed until the periapsis clears the air.
+				PitchTarget = Clamp(-O.RadialSpeed * 0.002, -0.2, 0.2);
+				C.Throttle = O.Periapsis > TargetAltitude - 30000.0 ? 0.0 : 1.0;
+				if (C.Throttle == 0.0 && St.DriveSpool < 0.01)
+				{
+					Out.bOrbit = true;
+					Out.Shape = O;
+					Out.Time = St.Time;
+					break;
+				}
+			}
+			C.Pitch = Clamp(2.0 * (PitchTarget - Hz.Pitch), -1.0, 1.0);
+			C.Roll = 0.0;
+			Step(S, C, W.At(St.Position), &W.Ground, Dt, St);
+			if (St.Phase == FlightPhase::Crashed)
+			{
+				Out.bCrashed = true;
+				break;
+			}
+		}
+		return Out;
+	}
+
+	inline void ClimbToOrbitWithDrive(Reporter& R)
+	{
+		const AircraftSpec S = MakeLightSportSpec();
+		World W;
+		const AscentResult A = FlyToOrbit(S, W, 180000.0);
+#ifdef AV_FLIGHT_TESTS_VERBOSE
+		std::printf("  ascent: %.0f s to orbit, Pe %.0f km, Ap %.0f km, max pitch %.0f deg\n", A.Time, A.Shape.Periapsis / 1000.0,
+			A.Shape.Apoapsis / 1000.0, A.MaxPitchDeg);
+#endif
+		R.True("Ascent: no crash on the way up", !A.bCrashed);
+		R.True("Ascent: reaches a closed orbit within 20 min", A.bOrbit && A.Time < 1200.0);
+		R.True("Ascent: periapsis above the atmosphere (139 km)", A.Shape.Periapsis > 140000.0);
+		R.True("Ascent: apoapsis near the target (< 260 km)", A.Shape.Apoapsis > 0.0 && A.Shape.Apoapsis < 260000.0);
+		R.True("Ascent: Assist lets the drive climb steeply (> 60 deg)", A.MaxPitchDeg > 60.0);
+	}
+
 	inline void RunAll(Reporter& R)
 	{
 		LiftCurve(R);
@@ -585,5 +715,7 @@ namespace AV::Tests::Flight
 		InheritedExitVelocity(R);
 		Deterministic(R);
 		SphereGroundPrecision(R);
+		VacuumDrive(R);
+		ClimbToOrbitWithDrive(R);
 	}
 } // namespace AV::Tests::Flight
