@@ -623,4 +623,7 @@ namespace AV::PlanetGen::Presets
 	/** Seeds the WS0 test system uses for its bodies, so the preset planets replace the stubs 1:1. */
 	constexpr uint64_t HomePlanetSeed = 0xAE7E4u;
 	constexpr uint64_t MoonSeed = 0x4D00Eu;
+	// WS6 star system (AVOrbital): the two outer worlds.
+	constexpr uint64_t DuneWorldSeed = 0xD07E5u;
+	constexpr uint64_t CloudGiantSeed = 0xC10D6u;
 } // namespace AV::PlanetGen::Presets

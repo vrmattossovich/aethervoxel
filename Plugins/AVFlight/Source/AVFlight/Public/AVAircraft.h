@@ -18,6 +18,8 @@
 //   G gear   T flaps   I engine   X assist mode   P parking brake   L landing light   O canopy
 //   Mouse look   C recentre view   V cockpit/chase camera   LMB use the cockpit control under the view
 //   F hold to leave (on the ground, slow) or hold longer to eject (in flight)
+//   K vacuum drive   J cruise drive   N next nav target   U autopilot to the target
+//   . / , time warp up / down   (orbital keys go to IAVOrbitalNavigation, AVOrbital)
 //   Gamepad: left stick pitch/roll, shoulders rudder, triggers throttle, right stick look, A gear
 
 #pragma once
@@ -28,6 +30,7 @@
 #include "Contracts/AVCockpitBus.h"
 #include "Contracts/AVInteractable.h"
 #include "Contracts/AVListenerContextProvider.h"
+#include "Contracts/AVOrbitalTravel.h"
 #include "Contracts/AVStreamingFocus.h"
 #include "AVCockpitControlComponent.h"
 #include "AVAircraft.generated.h"
@@ -51,7 +54,8 @@ class AVFLIGHT_API AAVAircraft : public APawn,
 	public IAVCockpitBus,
 	public IAVStreamingFocus,
 	public IAVListenerContextProvider,
-	public IAVInteractable
+	public IAVInteractable,
+	public IAVOrbitalVehicle
 {
 	GENERATED_BODY()
 
@@ -79,6 +83,12 @@ public:
 	virtual FText GetInteractionPrompt_Implementation(AActor* Interactor) const override;
 	virtual float GetHoldDuration_Implementation() const override { return 0.0f; }
 	virtual void Interact_Implementation(AActor* Interactor, EAVInteractionPhase Phase) override;
+
+	virtual bool GetOrbitalKinematics(FAVVehicleKinematics& Out) const override;
+	virtual void SetOrbitalKinematics(const FAVVehicleKinematics& In) override;
+	virtual void SetExternalControl(EAVExternalControl Mode) override;
+	virtual EAVExternalControl GetExternalControl() const override;
+	virtual FAVVehicleStatus GetVehicleStatus() const override;
 
 	// --- Gameplay API (input, Blueprints, cockpit controls) ------------------------------------
 
@@ -130,6 +140,12 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "AetherVoxel|Flight|Input") TObjectPtr<UInputAction> RecenterAction = nullptr;
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "AetherVoxel|Flight|Input") TObjectPtr<UInputAction> ExitAction = nullptr;
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "AetherVoxel|Flight|Input") TObjectPtr<UInputAction> ClickAction = nullptr;
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "AetherVoxel|Flight|Input") TObjectPtr<UInputAction> DriveAction = nullptr;
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "AetherVoxel|Flight|Input") TObjectPtr<UInputAction> CruiseAction = nullptr;
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "AetherVoxel|Flight|Input") TObjectPtr<UInputAction> NavTargetAction = nullptr;
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "AetherVoxel|Flight|Input") TObjectPtr<UInputAction> AutopilotAction = nullptr;
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "AetherVoxel|Flight|Input") TObjectPtr<UInputAction> WarpUpAction = nullptr;
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "AetherVoxel|Flight|Input") TObjectPtr<UInputAction> WarpDownAction = nullptr;
 
 	/** Throttle change per second while the throttle input is held. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "AetherVoxel|Flight") float ThrottleRate = 0.6f;
@@ -231,6 +247,13 @@ private:
 	void OnExitStarted(const FInputActionValue& V);
 	void OnExitCompleted(const FInputActionValue& V);
 	void OnClick(const FInputActionValue& V);
+	void OnDrive(const FInputActionValue& V);
+	void OnCruise(const FInputActionValue& V);
+	void OnNavTarget(const FInputActionValue& V);
+	void OnAutopilot(const FInputActionValue& V);
+	void OnWarpUp(const FInputActionValue& V);
+	void OnWarpDown(const FInputActionValue& V);
+	IAVOrbitalNavigation* GetNavigation() const;
 
 	FAVCockpitState CockpitState;
 

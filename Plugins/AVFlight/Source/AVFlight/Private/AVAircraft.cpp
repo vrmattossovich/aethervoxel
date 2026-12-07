@@ -375,6 +375,12 @@ void AAVAircraft::BuildDefaultInput()
 	MakeAction(RecenterAction, TEXT("IA_FlightRecenter"), EInputActionValueType::Boolean);
 	MakeAction(ExitAction, TEXT("IA_FlightExit"), EInputActionValueType::Boolean);
 	MakeAction(ClickAction, TEXT("IA_FlightClick"), EInputActionValueType::Boolean);
+	MakeAction(DriveAction, TEXT("IA_FlightDrive"), EInputActionValueType::Boolean);
+	MakeAction(CruiseAction, TEXT("IA_FlightCruise"), EInputActionValueType::Boolean);
+	MakeAction(NavTargetAction, TEXT("IA_FlightNavTarget"), EInputActionValueType::Boolean);
+	MakeAction(AutopilotAction, TEXT("IA_FlightAutopilot"), EInputActionValueType::Boolean);
+	MakeAction(WarpUpAction, TEXT("IA_FlightWarpUp"), EInputActionValueType::Boolean);
+	MakeAction(WarpDownAction, TEXT("IA_FlightWarpDown"), EInputActionValueType::Boolean);
 
 	if (FlightMappingContext)
 	{
@@ -428,6 +434,12 @@ void AAVAircraft::BuildDefaultInput()
 	Map(ExitAction, EKeys::Gamepad_FaceButton_Top);
 	Map(ClickAction, EKeys::LeftMouseButton);
 	Map(ClickAction, EKeys::Gamepad_FaceButton_Right);
+	Map(DriveAction, EKeys::K);
+	Map(CruiseAction, EKeys::J);
+	Map(NavTargetAction, EKeys::N);
+	Map(AutopilotAction, EKeys::U);
+	Map(WarpUpAction, EKeys::Period);
+	Map(WarpDownAction, EKeys::Comma);
 	FlightMappingContext = IMC;
 }
 
@@ -474,6 +486,12 @@ void AAVAircraft::SetupPlayerInputComponent(UInputComponent* PlayerInputComponen
 	Press(CameraAction, &AAVAircraft::OnCamera);
 	Press(RecenterAction, &AAVAircraft::OnRecenter);
 	Press(ClickAction, &AAVAircraft::OnClick);
+	Press(DriveAction, &AAVAircraft::OnDrive);
+	Press(CruiseAction, &AAVAircraft::OnCruise);
+	Press(NavTargetAction, &AAVAircraft::OnNavTarget);
+	Press(AutopilotAction, &AAVAircraft::OnAutopilot);
+	Press(WarpUpAction, &AAVAircraft::OnWarpUp);
+	Press(WarpDownAction, &AAVAircraft::OnWarpDown);
 	if (ExitAction)
 	{
 		Input->BindAction(ExitAction, ETriggerEvent::Started, this, &AAVAircraft::OnExitStarted);
@@ -544,6 +562,126 @@ void AAVAircraft::OnClick(const FInputActionValue& V)
 }
 
 // --- Possession and services --------------------------------------------------------------------
+
+// --- Orbital travel (WS6) --------------------------------------------------------------------------
+
+IAVOrbitalNavigation* AAVAircraft::GetNavigation() const
+{
+	const UAVServiceRegistry* Registry = UAVServiceRegistry::Get(this);
+	return Registry ? Registry->Get<IAVOrbitalNavigation>() : nullptr;
+}
+
+void AAVAircraft::OnDrive(const FInputActionValue& V)
+{
+	AV::Flight::Controls& C = FlightMovement->GetControls();
+	if (FlightMovement->GetPureSpec().Drive.MaxThrust <= 0.0)
+	{
+		UE_LOG(LogAVFlight, Log, TEXT("%s has no vacuum drive."), *GetName());
+		return;
+	}
+	C.bDrive = !C.bDrive;
+	UE_LOG(LogAVFlight, Log, TEXT("Vacuum drive %s."), C.bDrive ? TEXT("armed") : TEXT("off"));
+}
+
+void AAVAircraft::OnCruise(const FInputActionValue& V)
+{
+	if (IAVOrbitalNavigation* Nav = GetNavigation()) { Nav->ToggleCruise(); }
+}
+
+void AAVAircraft::OnNavTarget(const FInputActionValue& V)
+{
+	if (IAVOrbitalNavigation* Nav = GetNavigation()) { Nav->CycleNavTarget(); }
+}
+
+void AAVAircraft::OnAutopilot(const FInputActionValue& V)
+{
+	IAVOrbitalNavigation* Nav = GetNavigation();
+	if (!Nav)
+	{
+		return;
+	}
+	const FAVOrbitalState& O = Nav->GetOrbitalState();
+	const bool bActive = O.bCruise || (!O.AutopilotStatus.IsEmpty() && !O.AutopilotStatus.StartsWith(TEXT("Off"))
+		&& !O.AutopilotStatus.StartsWith(TEXT("Done")) && !O.AutopilotStatus.StartsWith(TEXT("Failed"))
+		&& !O.AutopilotStatus.StartsWith(TEXT("Arrived")) && !O.AutopilotStatus.StartsWith(TEXT("Stopped")));
+	if (bActive)
+	{
+		Nav->StopAutopilot();
+	}
+	else if (!O.NavTarget.IsNone())
+	{
+		Nav->StartAutopilot(O.NavTarget, 0.0);
+	}
+	else
+	{
+		UE_LOG(LogAVFlight, Log, TEXT("Autopilot: pick a target first (N)."));
+	}
+}
+
+void AAVAircraft::OnWarpUp(const FInputActionValue& V)
+{
+	if (IAVOrbitalNavigation* Nav = GetNavigation()) { Nav->StepWarp(1); }
+}
+
+void AAVAircraft::OnWarpDown(const FInputActionValue& V)
+{
+	if (IAVOrbitalNavigation* Nav = GetNavigation()) { Nav->StepWarp(-1); }
+}
+
+bool AAVAircraft::GetOrbitalKinematics(FAVVehicleKinematics& Out) const
+{
+	if (!FlightMovement)
+	{
+		return false;
+	}
+	const AV::Flight::State& St = FlightMovement->GetState();
+	Out.Position = St.Position;
+	Out.Velocity = St.Velocity;
+	Out.Orientation = St.Orientation;
+	Out.AngularVelocity = St.AngularVelocity;
+	return true;
+}
+
+void AAVAircraft::SetOrbitalKinematics(const FAVVehicleKinematics& In)
+{
+	if (FlightMovement)
+	{
+		FlightMovement->SetSimKinematics(In.Position, In.Velocity, In.Orientation, In.AngularVelocity);
+	}
+}
+
+void AAVAircraft::SetExternalControl(EAVExternalControl Mode)
+{
+	if (FlightMovement)
+	{
+		FlightMovement->SetExternalControl(Mode);
+	}
+}
+
+EAVExternalControl AAVAircraft::GetExternalControl() const
+{
+	return FlightMovement ? FlightMovement->GetExternalControl() : EAVExternalControl::None;
+}
+
+FAVVehicleStatus AAVAircraft::GetVehicleStatus() const
+{
+	FAVVehicleStatus Out;
+	if (!FlightMovement)
+	{
+		return Out;
+	}
+	const AV::Flight::State& St = FlightMovement->GetState();
+	const AV::Flight::AircraftSpec& S = FlightMovement->GetPureSpec();
+	const AV::Flight::Controls& C = FlightMovement->GetControls();
+	Out.bPiloted = Occupant.IsValid();
+	Out.bGrounded = St.WheelsOnGround > 0 || St.bHullContact || St.Phase == AV::Flight::FlightPhase::Parked;
+	Out.bCrashed = St.Phase == AV::Flight::FlightPhase::Crashed;
+	Out.bThrusting = St.DriveSpool > 0.02 || (St.Air.Density > 1e-6 && St.EngineSpool > 0.05);
+	Out.Throttle01 = C.Throttle;
+	Out.MaxVacuumAccel = S.Drive.MaxThrust > 0.0 ? S.Drive.MaxThrust / St.Mass(S) : 0.0;
+	Out.NoseRadius = 0.6;
+	return Out;
+}
 
 void AAVAircraft::PossessedBy(AController* NewController)
 {
@@ -995,6 +1133,22 @@ void AAVAircraft::UpdateInstruments()
 	if (!C.bEngineOn) { Warn.Add(TEXT("ENGINE OFF (I)")); }
 	if (C.bParkingBrake) { Warn.Add(TEXT("PARK BRAKE")); }
 	if (St.Air.RcsAuthority > 0.5 && St.Phase == AV::Flight::FlightPhase::Airborne) { Warn.Add(TEXT("RCS")); }
+	if (C.bDrive) { Warn.Add(St.DriveSpool > 0.02 ? FString::Printf(TEXT("DRIVE %.0f%%"), St.DriveSpool * 100.0) : FString(TEXT("DRIVE ARMED"))); }
+	if (const IAVOrbitalNavigation* Nav = GetNavigation())
+	{
+		const FAVOrbitalState& O = Nav->GetOrbitalState();
+		if (O.bRadioBlackout) { Warn.Add(TEXT("BLACKOUT")); }
+		else if (O.HeatFlux > 20000.0) { Warn.Add(FString::Printf(TEXT("HEAT %.0f kW"), O.HeatFlux / 1000.0)); }
+		if (O.bCruise) { Warn.Add(FString::Printf(TEXT("CRUISE %.3g km/s"), O.CruiseSpeed / 1000.0)); }
+		if (O.Warp > 1.0 || O.RequestedWarp > 1.0) { Warn.Add(FString::Printf(TEXT("WARP %gx%s"), O.Warp, O.bOnRails ? TEXT(" RAILS") : TEXT(""))); }
+		if (!O.NavTarget.IsNone()) { Warn.Add(FString::Printf(TEXT("NAV %s"), *O.NavTarget.ToString())); }
+		if (!O.bInAtmosphere && !O.BodyId.IsNone() && St.Phase == AV::Flight::FlightPhase::Airborne)
+		{
+			Warn.Add(O.bClosedOrbit
+				? FString::Printf(TEXT("AP %.0f km PE %.0f km"), O.ApoapsisAltitude / 1000.0, O.PeriapsisAltitude / 1000.0)
+				: FString::Printf(TEXT("ESCAPE PE %.0f km"), O.PeriapsisAltitude / 1000.0));
+		}
+	}
 	if (const UAVCockpitControlComponent* F = FocusedControl.Get())
 	{
 		Warn.Add(FString::Printf(TEXT("[LMB] %s"), *UAVCockpitControlComponent::DescribeControl(F->Control).ToString()));

@@ -17,6 +17,10 @@
 //   3. AV::Flight::Step; then a swept sphere along the step catches obstacles the short contact
 //      rays could tunnel past at speed (trees, cliffs) and turns them into a crash.
 //
+// External control (WS6, IAVOrbitalVehicle through AAVAircraft): on Rails the step is skipped and
+// AVOrbital writes the state each frame; in Cruise the vehicle still flies its attitude (RCS, pilot
+// stick) but AVOrbital owns translation, so position and velocity are restored after the step.
+//
 // UMovementComponent::Velocity always holds the engine-space velocity (cm/s), which is what
 // UAVFrameAnchorComponent reads and writes during SOI handoffs.
 
@@ -25,6 +29,7 @@
 #include "CoreMinimal.h"
 #include "GameFramework/MovementComponent.h"
 #include "AVCoreTypes.h"
+#include "Contracts/AVOrbitalTravel.h"
 #include "Events/AVEventBus.h"
 #include "Pure/AVFlightModel.h"
 #include "AVFlightMovementComponent.generated.h"
@@ -58,6 +63,15 @@ public:
 
 	/** Wake a parked aircraft (boarding, being hit). */
 	void Unpark();
+
+	/**
+	 * Teleport the simulation to a frame-local state and place the actor there now (orbital
+	 * rails, cruise, autopilot burns, debug placement). Wakes a parked aircraft; keeps a crash.
+	 */
+	void SetSimKinematics(const AV::DVec3& Position, const AV::DVec3& InVelocity, const AV::DQuat& Orientation, const AV::DVec3& AngularVelocity);
+
+	void SetExternalControl(EAVExternalControl Mode) { ExternalControl = Mode; }
+	EAVExternalControl GetExternalControl() const { return ExternalControl; }
 
 	/** Clear a crash and stand the aircraft upright at its current place (debug / respawn). */
 	UFUNCTION(BlueprintCallable, Category = "AetherVoxel|Flight")
@@ -117,6 +131,7 @@ private:
 	bool bPiloted = false;
 	float RestSeconds = 0.0f;
 	bool bInitialised = false;
+	EAVExternalControl ExternalControl = EAVExternalControl::None;
 
 	FDelegateHandle StepHandle;
 	FAVEventHandle HandoffHandle;

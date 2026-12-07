@@ -677,14 +677,13 @@ void UAVOrbitalSubsystem::UpdateWarp(double T)
 		return;
 	}
 	const double Fd = FMath::Clamp(LastRealDelta * 2.0, 1.0 / 120.0, 0.25);
-	const bool bThrottle = F.Status.MaxVacuumAccel > 0.0 && F.Status.Throttle01 > 0.02 && !Autopilot.IsActive();
 	AV::Orbital::WarpDecision D = AV::Orbital::DecideWarp(*System, F.Body, F.Bci, T, RequestedWarp, Fd, F.Vehicle != nullptr,
-		F.Status.bThrusting || bThrottle, F.Status.bGrounded || F.Status.bCrashed);
+		F.Status.bThrusting, F.Status.bGrounded || F.Status.bCrashed);
 	if (D.Warp < RequestedWarp)
 	{
 		if (!F.Vehicle) { WarpLimitReason = TEXT("on foot: physics warp only"); }
 		else if (F.Status.bGrounded) { WarpLimitReason = TEXT("on the ground"); }
-		else if (F.Status.bThrusting || bThrottle) { WarpLimitReason = TEXT("throttle up"); }
+		else if (F.Status.bThrusting) { WarpLimitReason = TEXT("drive thrusting"); }
 		else if (D.LimitedBy != AV::Orbital::PatchEnd::Horizon) { WarpLimitReason = FString::Printf(TEXT("%hs ahead"), AV::Orbital::PatchEndName(D.LimitedBy)); }
 		else { WarpLimitReason = TEXT("below the safe altitude"); }
 	}

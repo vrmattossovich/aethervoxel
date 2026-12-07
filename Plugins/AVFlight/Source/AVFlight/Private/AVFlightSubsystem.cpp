@@ -5,6 +5,7 @@
 #include "AVFlightModule.h"
 #include "AVFlightMovementComponent.h"
 #include "Contracts/AVEnvironmentQuery.h"
+#include "Contracts/AVInteractable.h"
 #include "Services/AVServiceRegistry.h"
 #include "Engine/Engine.h"
 #include "Engine/World.h"
@@ -47,6 +48,29 @@ static FAutoConsoleCommandWithWorld GAVFlightRepairCmd(
 				Aircraft->Repair();
 			}
 		}
+	}));
+
+static FAutoConsoleCommandWithWorld GAVFlightBoardCmd(
+	TEXT("AV.Flight.Board"),
+	TEXT("Board the nearest aircraft from wherever the player stands (tests, soak runs)."),
+	FConsoleCommandWithWorldDelegate::CreateLambda([](UWorld* World)
+	{
+		UAVFlightSubsystem* Flight = UAVFlightSubsystem::Get(World);
+		AAVAircraft* Aircraft = Flight ? Flight->FindNearestAircraft() : nullptr;
+		APlayerController* PC = World ? World->GetFirstPlayerController() : nullptr;
+		APawn* Pawn = PC ? PC->GetPawn() : nullptr;
+		if (!Aircraft || !Pawn || Pawn == Aircraft)
+		{
+			UE_LOG(LogAVFlight, Warning, TEXT("AV.Flight.Board: needs a walking player and an aircraft (AV.Flight.Spawn)."));
+			return;
+		}
+		if (!IAVInteractable::Execute_CanInteract(Aircraft, Pawn))
+		{
+			UE_LOG(LogAVFlight, Warning, TEXT("AV.Flight.Board: %s cannot be boarded now."), *Aircraft->GetName());
+			return;
+		}
+		IAVInteractable::Execute_Interact(Aircraft, Pawn, EAVInteractionPhase::Pressed);
+		UE_LOG(LogAVFlight, Log, TEXT("AV.Flight.Board: %s %s."), *Aircraft->GetName(), Aircraft->IsOccupied() ? TEXT("boarded") : TEXT("refused"));
 	}));
 
 UAVFlightSubsystem* UAVFlightSubsystem::Get(const UObject* WorldContext)
