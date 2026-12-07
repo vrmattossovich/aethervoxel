@@ -11,6 +11,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <fstream>
 #include <string>
 #include <vector>
 
@@ -42,25 +43,28 @@ namespace
 		}
 	};
 
-	void Put16(std::FILE* F, uint16_t V) { std::fputc(V & 0xFF, F); std::fputc(V >> 8, F); }
-	void Put32(std::FILE* F, uint32_t V) { Put16(F, static_cast<uint16_t>(V & 0xFFFF)); Put16(F, static_cast<uint16_t>(V >> 16)); }
+	void Put16(std::ofstream& F, uint16_t V)
+	{
+		const char B[2] = {static_cast<char>(V & 0xFF), static_cast<char>(V >> 8)};
+		F.write(B, 2);
+	}
+	void Put32(std::ofstream& F, uint32_t V) { Put16(F, static_cast<uint16_t>(V & 0xFFFF)); Put16(F, static_cast<uint16_t>(V >> 16)); }
 
 	bool WriteWav(const std::string& Path, const std::vector<float>& Interleaved, int Channels, int Rate)
 	{
-		std::FILE* F = std::fopen(Path.c_str(), "wb");
+		std::ofstream F(Path, std::ios::binary);
 		if (!F) return false;
 		const uint32_t Bytes = static_cast<uint32_t>(Interleaved.size() * 2);
-		std::fwrite("RIFF", 1, 4, F); Put32(F, 36 + Bytes); std::fwrite("WAVEfmt ", 1, 8, F);
+		F.write("RIFF", 4); Put32(F, 36 + Bytes); F.write("WAVEfmt ", 8);
 		Put32(F, 16); Put16(F, 1); Put16(F, static_cast<uint16_t>(Channels)); Put32(F, static_cast<uint32_t>(Rate));
 		Put32(F, static_cast<uint32_t>(Rate * Channels * 2)); Put16(F, static_cast<uint16_t>(Channels * 2)); Put16(F, 16);
-		std::fwrite("data", 1, 4, F); Put32(F, Bytes);
+		F.write("data", 4); Put32(F, Bytes);
 		for (float V : Interleaved)
 		{
 			const float C = V > 1.0f ? 1.0f : (V < -1.0f ? -1.0f : V);
 			Put16(F, static_cast<uint16_t>(static_cast<int16_t>(C * 32767.0f)));
 		}
-		std::fclose(F);
-		return true;
+		return static_cast<bool>(F);
 	}
 
 	int Render(const std::string& Dir, double Seconds)
