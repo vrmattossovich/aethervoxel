@@ -736,10 +736,10 @@ void UAVSkySubsystem::UpdateParameters(const FVector& CamEngine, double BottomRa
 	I->SetVectorParameterValue(TEXT("StarParams"), FLinearColor(StarVis, CVarStarBrightness.GetValueOnGameThread(), Airmass,
 		L ? float(L->Cell.Coverage) : 0.0f));
 	I->SetVectorParameterValue(TEXT("Weather"), L ? FLinearColor(L->Wetness, L->SnowCover, FMath::Max(L->Rain, L->Snow), L->Dust) : FLinearColor::Transparent);
-	// Kanpeki: at night a full-strength flash lit the whole scene to pale daylight (the real-time sky
-	// light captures the glowing clouds) and swung eye adaptation. Scale it with the daylight the
-	// exposure is adapted to: strong against a day sky, a fraction at night.
-	I->SetScalarParameterValue(TEXT("Lightning"), L ? L->Flash * FMath::Lerp(0.12f, 1.0f, LastDaylight) : 0.0f);
+	// Lightning glow as a luminance: a flashing cloud reaches about 3% of what the sun would light a
+	// white surface to (illuminance / pi). Bright against a night sky, a faint pulse by day.
+	const float SunLux = SunBaseIntensity > 0.0f ? SunBaseIntensity : 10.0f;
+	I->SetScalarParameterValue(TEXT("Lightning"), L ? L->Flash * SunLux * 0.03f / PI : 0.0f);
 }
 
 // --- Commands ----------------------------------------------------------------------------------

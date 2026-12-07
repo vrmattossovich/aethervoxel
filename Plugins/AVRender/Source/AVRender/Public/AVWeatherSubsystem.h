@@ -136,6 +136,7 @@ private:
 	double NextCoverCheckSeconds = 0.0;
 	FVector CloudWindOffset = FVector::ZeroVector;
 	float ForceApplied[4] = {-2.0f, -2.0f, -2.0f, -2.0f}; // rain, storm, dust, radius last applied
+	double ForceAnchoredAt = -1.0e30;
 	FRandomStream Rng{0xF1A5};
 	float FlashTimer = 0.0f;
 	int32 FlashPulses = 0;

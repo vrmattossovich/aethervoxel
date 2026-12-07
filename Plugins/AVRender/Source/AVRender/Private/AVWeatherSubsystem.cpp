@@ -525,10 +525,25 @@ void UAVWeatherSubsystem::UpdateForceZone(const AV::DVec3& CameraDir)
 	const float Radius = FMath::Max(1.0f, CVarForceRadius.GetValueOnGameThread()) * 1000.0f;
 	W::WorldParams::ForceZone& F = Params.Force;
 	const bool bChanged = Rain != ForceApplied[0] || Storm != ForceApplied[1] || Dust != ForceApplied[2] || Radius != ForceApplied[3];
+	// Startup commands run before the player is placed on the planet: a pawn exists on frame 1 but
+	// is moved to the spawn later (Kanpeki: the zone ended up 536 km away). While the anchor is young
+	// (10 s), a jump of the camera far outside the zone re-anchors it at the new position.
+	const double Now = FPlatformTime::Seconds();
+	const bool bYoung = F.Active() && Now - ForceAnchoredAt < 10.0;
+	const double CosA = AV::Dot(CameraDir, F.Dir);
+	const bool bJumped = bYoung && FMath::Acos(FMath::Clamp(CosA, -1.0, 1.0)) * Params.Radius > 2.0 * F.RadiusM;
+	if (bJumped)
+	{
+		F.Dir = CameraDir;
+		NextAtlasRealSeconds = 0.0;
+		UE_LOG(LogAetherVoxel, Log, TEXT("AVRender: forced weather re-anchored at the player (it moved after the zone was set)."));
+		return;
+	}
 	if (!bChanged)
 	{
 		return;
 	}
+	ForceAnchoredAt = Now;
 	ForceApplied[0] = Rain;
 	ForceApplied[1] = Storm;
 	ForceApplied[2] = Dust;
@@ -541,7 +556,7 @@ void UAVWeatherSubsystem::UpdateForceZone(const AV::DVec3& CameraDir)
 	NextAtlasRealSeconds = 0.0; // show it in the clouds now, not at the next scheduled atlas
 	if (F.Active())
 	{
-		UE_LOG(LogAetherVoxel, Log, TEXT("AVRender: forced weather (rain %.2f storm %.2f dust %.2f) within %.0f km of the camera."),
+		UE_LOG(LogAetherVoxel, Log, TEXT("AVRender: forced weather (rain %.2f storm %.2f dust %.2f) within %.0f km of the player."),
 			Rain, Storm, Dust, Radius / 1000.0f);
 	}
 }

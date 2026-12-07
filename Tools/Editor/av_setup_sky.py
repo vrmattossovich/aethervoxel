@@ -233,14 +233,16 @@ if (Hr < 0.0)
         return Tint.rgb;
     }
     float Below = -Hr * Layer.y;
-    // Curtains: narrow (~1-2 km) rain cores covering about a fifth of the raining area, streaked
-    // along local up. A uniform shaft under a 20 km storm read as one grey band on Kanpeki;
-    // separate, brighter curtains with clear air between them read as rain.
-    float3 Qs = Q - Dir * dot(Q, Dir) * 0.9; // features ~10x longer vertically
-    float Col = Fn.Pv(ShapeTex, ShapeTexSampler, Qs / 3200.0 + 0.61, 128.0, 16.0, 8.0).r;
-    float Curtain = smoothstep(0.6, 0.78, Col);
+    // Curtains: a few rain cores per storm, each 1-2 km wide. Looking across a 20 km storm the
+    // line of sight crosses many cores, so they must be sparse (~5% of the raining area) or they
+    // merge into one grey band (Kanpeki, rounds 4-5). A coarse cell mask picks the cores, a finer
+    // field gives each one ragged edges, both stretched ~10x along local up.
+    float3 Qs = Q - Dir * dot(Q, Dir) * 0.9;
+    float Cell = Fn.Pv(ShapeTex, ShapeTexSampler, Qs / 9000.0 + 0.23, 128.0, 16.0, 8.0).r;
+    float Rag = Fn.Pv(ShapeTex, ShapeTexSampler, Qs / 2400.0 + 0.61, 128.0, 16.0, 8.0).r;
+    float Curtain = smoothstep(0.66, 0.8, Cell) * smoothstep(0.35, 0.6, Rag);
     float Fade = lerp(1.0, 0.6, saturate(Below / max(Layer.x, 1.0)));
-    Extinction = ShaftAmt * Curtain * 0.11 * Fade * Layer.w;
+    Extinction = ShaftAmt * Curtain * 0.16 * Fade * Layer.w;
     return float3(0.78, 0.8, 0.84) * Tint.rgb;
 }
 // Far field: a 12.8 km tile repeated across a planet reads as a grid of dots from orbit
@@ -266,7 +268,10 @@ D *= lerp(0.8, 1.2, Conv) * (1.0 + 0.2 * Rain); // rain clouds are denser, so da
 // Kanpeki. Real overcast still passes ~10-30% of daylight, so thin solid decks.
 D *= lerp(1.0, 0.45, smoothstep(0.8, 1.0, Cover));
 Extinction = D * Layer.w;
-Emissive = Flash * D * smoothstep(0.3, 0.7, Conv) * float3(0.8, 0.85, 1.0) * 12.0; // 40 blew eye adaptation
+// Flash is a luminance (AVRender: a fraction of the sun's illuminance). Emission scales with the
+// extinction, so a thick cloud glows at about that luminance; without it emission integrated over
+// kilometres of cloud and lit the whole scene like day through the real-time sky light (Kanpeki).
+Emissive = Flash * D * Layer.w * smoothstep(0.3, 0.7, Conv) * float3(0.8, 0.85, 1.0);
 return Tint.rgb * lerp(0.97, 0.85, Rain);
 """
 
