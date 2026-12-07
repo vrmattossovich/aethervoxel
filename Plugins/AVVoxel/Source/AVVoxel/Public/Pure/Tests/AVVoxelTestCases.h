@@ -19,6 +19,8 @@
 #include "Pure/AVVoxelEdits.h"
 #include "Pure/AVVoxelOctree.h"
 #include "Pure/AVSurfaceNets.h"
+#include "Pure/AVTerrainClusters.h"
+#include "Pure/AVHeightShell.h"
 
 #include <chrono>
 #include <cstdio>
@@ -594,6 +596,293 @@ namespace AV::Voxel::Tests
 		R.True(Buf, Ms < 6.0);
 	}
 
+	// --- Streaming and rendering follow-up (clusters, frustum priority, edit baking, shell) -------
+
+	inline void Clusters(Reporter& R)
+	{
+		const CubeSphereLattice L(500000.0);
+		const ChunkKey K{2, 0, 1000, 2001, 3002};
+		const uint64_t C = ClusterOf(K.Pack(), 2, L.RootLod);
+		bool bSiblings = true;
+		for (int32_t DX = 0; DX < 4; ++DX)
+			for (int32_t DY = 0; DY < 4; ++DY)
+				bSiblings &= ClusterOf(ChunkKey{2, 0, 1000 - (1000 % 4) + DX, 2001 - (2001 % 4) + DY, 3002}.Pack(), 2, L.RootLod) == C;
+		R.True("Clusters: the 4 x 4 chunks under one grand-parent share a cluster", bSiblings);
+		R.True("Clusters: the next block over is another cluster", ClusterOf(ChunkKey{2, 0, 1004, 2001, 3002}.Pack(), 2, L.RootLod) != C);
+		R.True("Clusters: a coarser chunk in the same area is another cluster", ClusterOf(K.Parent().Pack(), 2, L.RootLod) != C);
+		const ChunkKey N = ClusterNode(C, 2, L.RootLod);
+		R.True("Clusters: the cluster node is the chunk's grand-parent", N == K.Parent().Parent() && ClusterLod(C) == 0);
+		const ChunkKey Root{0, uint8_t(L.RootLod), 1, 1, 0};
+		R.True("Clusters: levels clamp at the root", ClusterNode(ClusterOf(Root.Pack(), 2, L.RootLod), 2, L.RootLod) == Root);
+		R.True("Clusters: 0 levels is one chunk per cluster", ClusterOf(K.Pack(), 0, L.RootLod) == K.Pack());
+
+		// Palettes: 12 chunks over 11 distinct ids.
+		std::vector<TerrainPalette> In;
+		const uint8_t Sets[12][4] = {{1, 2, 3, 0}, {2, 3, 0, 0}, {4, 5, 6, 7}, {1, 8, 0, 0}, {9, 10, 11, 0}, {2, 0, 0, 0},
+			{1, 2, 3, 4}, {5, 6, 0, 0}, {11, 1, 0, 0}, {3, 0, 0, 0}, {7, 8, 9, 10}, {6, 0, 0, 0}};
+		for (const auto& S : Sets)
+		{
+			TerrainPalette P;
+			for (uint8_t Id : S)
+				if (Id) P.Ids[P.Count++] = Id;
+			In.push_back(P);
+		}
+		std::vector<PaletteGroup> G, G2;
+		GroupPalettes(In, G);
+		GroupPalettes(In, G2);
+		std::vector<int32_t> Seen(In.size(), 0);
+		bool bFits = true, bRemap = true;
+		for (const PaletteGroup& Gr : G)
+		{
+			bFits &= Gr.Palette.Count <= TerrainPaletteSize;
+			for (int32_t M : Gr.Members)
+			{
+				++Seen[size_t(M)];
+				int32_t Map[TerrainPaletteSize];
+				Gr.Palette.Remap(In[size_t(M)], Map);
+				for (int32_t I = 0; I < In[size_t(M)].Count; ++I)
+					bRemap &= Gr.Palette.Ids[Map[I]] == In[size_t(M)].Ids[I];
+			}
+		}
+		bool bOnce = true;
+		for (int32_t V : Seen) bOnce &= V == 1;
+		bool bSame = G.size() == G2.size();
+		for (size_t I = 0; bSame && I < G.size(); ++I) bSame &= G[I].Members == G2[I].Members;
+		R.True("Palettes: every group fits in 8 slots", bFits);
+		R.True("Palettes: every chunk is in exactly one group", bOnce);
+		R.True("Palettes: remapped slots name the same material ids", bRemap);
+		R.True("Palettes: grouping is deterministic, 11 ids need 2 groups", bSame && G.size() == 2);
+
+		std::vector<std::pair<uint64_t, uint64_t>> A = {{1, 10}, {2, 20}, {3, 30}}, B = {{3, 30}, {1, 10}, {2, 20}}, D = {{1, 10}, {2, 21}, {3, 30}};
+		R.True("Clusters: signature ignores order and sees a new mesh version", ClusterSignature(A) == ClusterSignature(B) && ClusterSignature(A) != ClusterSignature(D));
+	}
+
+	inline void FrustumPriority(Reporter& R)
+	{
+		const CubeSphereLattice L(500000.0);
+		SelectionSettings S;
+		S.ShellMin = 500000.0 - 2.0;
+		S.ShellMax = 500000.0 + 2.0;
+		S.MaxNewNodes = 1 << 30;
+		StreamingFocus F;
+		const DVec3 Up = DVec3{0.3, 0.2, 1.0}.Normalized();
+		F.Position = Up * 500002.0;
+		StreamingFocus V = F;
+		// Look along the surface, 90 degree cone, everything else at a quarter of the detail.
+		V.ViewDir = DVec3{Up.Y, -Up.X, 0.0}.Normalized();
+		V.ViewHalfAngle = 0.25 * Pi + 0.1;
+		V.OffscreenScale = 0.5;
+		VoxelOctree Empty(&L), Omni(&L), Cone(&L);
+		auto Never = [](const ChunkKey&) { return false; };
+		const SelectionStats SO = Omni.Select(Empty, {F}, S, Never);
+		const SelectionStats SC = Cone.Select(Empty, {V}, S, Never);
+		const ChunkKey Under = L.ChunkAtWorld(F.Position * (1.0 - 1e-5), 0);
+		char Buf[200];
+		std::snprintf(Buf, sizeof(Buf), "Frustum: off-screen detail x0.5 cuts the leaf set (%d -> %d leaves)", SO.Leaves, SC.Leaves);
+		R.True(Buf, SC.Leaves < SO.Leaves * 0.8);
+		R.True("Frustum: the chunk under the focus stays at LOD 0", Cone.IsLeaf(Under) || Cone.IsLeaf(L.ChunkAtWorld(F.Position, 0)));
+		R.True("Frustum: the cone-limited leaf set is still 2:1 balanced", Cone.IsBalanced());
+		DVec3 C;
+		double Rad;
+		const ChunkKey Ahead = L.ChunkAtWorld((F.Position + V.ViewDir * 2000.0).Normalized() * 500000.0, 3);
+		L.Bounds(Ahead, C, Rad);
+		R.True("Frustum: error in view is unchanged", FocusError(C, Rad, 1.0, {F}, 540.0) == FocusError(C, Rad, 1.0, {V}, 540.0));
+		const ChunkKey Behind = L.ChunkAtWorld((F.Position - V.ViewDir * 2000.0).Normalized() * 500000.0, 3);
+		L.Bounds(Behind, C, Rad);
+		R.Near("Frustum: error behind the camera is scaled", std::fabs(FocusError(C, Rad, 1.0, {V}, 540.0) / FocusError(C, Rad, 1.0, {F}, 540.0) - 0.5), 1e-12);
+	}
+
+	inline void EditBaking(Reporter& R)
+	{
+		const CubeSphereLattice L(120.0, 1.0, 1);
+		const SphereDensityFunction D = SmallSphere(120.0, 0.5);
+		EditStore Edits(&L, 1);
+		const DVec3 Site = DVec3{0.1, 0.2, 1.0}.Normalized() * 120.0;
+		for (int32_t I = 0; I < 24; ++I)
+		{
+			EditOp Op;
+			Op.Mode = (I % 3 == 2) ? EditMode::Add : EditMode::Subtract;
+			Op.Shape = (I % 4 == 3) ? EditShape::Box : EditShape::Sphere;
+			Op.Material = uint8_t(3 + I % 5);
+			Op.Smooth = (I % 2) ? 0.4f : 0.0f;
+			Op.Centre = Site + DVec3{std::sin(I * 1.7) * 3.0, std::cos(I * 1.3) * 3.0, std::sin(I * 0.7) * 1.5};
+			Op.Rotation = DQuat::FromAxisAngle({0.3, 1, 0.2}, 0.1 * I);
+			Op.Extent = {1.5 + 0.1 * I, 1.0, 1.2};
+			Edits.Add(Op);
+		}
+		SelectionSettings S;
+		double Rmin = 0.0, Rmax = 0.0;
+		Edits.GetRadialBounds(Rmin, Rmax);
+		S.ShellMin = (std::min)(119.0, Rmin);
+		S.ShellMax = (std::max)(121.0, Rmax);
+		S.ViewScale = 40.0;
+		S.MaxNewNodes = 1 << 30;
+		StreamingFocus F;
+		F.Position = Site * 1.03;
+		VoxelOctree Empty(&L), Tree(&L);
+		Tree.Select(Empty, {F}, S, [](const ChunkKey&) { return false; });
+
+		std::vector<ChunkMesh> Plain;
+		MeshAll(L, Tree, D, &Edits, Plain);
+
+		// Re-mesh every other chunk from a bake of its first ops (through the codec), applying
+		// only the rest on top.
+		SurfaceNetsMesher Mesher;
+		std::vector<uint64_t> Keys(Tree.LeafSet().begin(), Tree.LeafSet().end());
+		std::sort(Keys.begin(), Keys.end());
+		std::vector<ChunkMesh> Mixed(Keys.size());
+		int32_t Baked = 0;
+		bool bSeqOk = true;
+		for (size_t I = 0; I < Keys.size(); ++I)
+		{
+			MeshRequest Req;
+			Req.Lattice = &L;
+			Req.Key = ChunkKey::Unpack(Keys[I]);
+			Req.Ring = Tree.BuildRing(Req.Key);
+			Req.Density = &D;
+			std::vector<EditOp> Ops;
+			Edits.Gather(Req.Key, Ops);
+			Req.Ops = &Ops;
+			std::vector<FieldValue> Bake, Decoded;
+			if (I % 2 == 0 && Ops.size() >= 4)
+			{
+				std::vector<EditOp> First(Ops.begin(), Ops.begin() + std::ptrdiff_t(Ops.size() / 2));
+				MeshRequest BakeReq = Req;
+				BakeReq.Ops = &First;
+				uint64_t Seq = 0;
+				BakeReq.OutBakedGrid = &Bake;
+				BakeReq.OutBakedSeq = &Seq;
+				ChunkMesh Scratch;
+				Mesher.Mesh(BakeReq, Scratch);
+				bSeqOk &= Seq == First.back().Seq;
+				std::vector<uint8_t> Bytes;
+				BakedCodec::Encode(Bake, Bytes);
+				bSeqOk &= BakedCodec::Decode(Bytes, Bake.size(), Decoded);
+				Req.BakedGrid = &Decoded;
+				Req.BakedSeq = Seq;
+				++Baked;
+			}
+			Mesher.Mesh(Req, Mixed[I]);
+		}
+		bool bSame = Plain.size() == Mixed.size();
+		for (size_t I = 0; bSame && I < Plain.size(); ++I)
+		{
+			bSame &= Plain[I].Indices == Mixed[I].Indices && Plain[I].Positions.size() == Mixed[I].Positions.size() && Plain[I].Materials == Mixed[I].Materials;
+			for (size_t J = 0; bSame && J < Plain[I].Positions.size(); ++J)
+			{
+				bSame &= BitEqual(Plain[I].Positions[J], Mixed[I].Positions[J]);
+			}
+		}
+		char Buf[200];
+		std::snprintf(Buf, sizeof(Buf), "Baking: %d baked chunks (half their ops baked, codec round trip) mesh bit-identically", Baked);
+		R.True(Buf, bSame && Baked > 0 && bSeqOk);
+		ReportClosed(R, "Baking: baked + unbaked neighbours", Weld(Mixed), false);
+	}
+
+	inline void HeightShell(Reporter& R)
+	{
+		// Whole small planet at one patch LOD: closed, outward, on the surface.
+		const CubeSphereLattice L(200.0, 1.0, 1);
+		SphereDensityFunction D = SmallSphere(200.0, 0.0);
+		ShellSettings S;
+		S.ShellMin = 190.0;
+		S.ShellMax = 210.0;
+		HeightShellBuilder B;
+		const int32_t Lod = (std::max)(L.RootLod - 1, 0);
+		std::vector<ChunkMesh> Surf;
+		double MaxErr = 0.0;
+		bool bOrigin = true;
+		const int64_t PerFace = L.FaceCells / L.ChunkSize(Lod);
+		for (int32_t F = 0; F < 6; ++F)
+		{
+			for (int32_t X = 0; X < PerFace; ++X)
+			{
+				for (int32_t Y = 0; Y < PerFace; ++Y)
+				{
+					ShellPatchMesh P;
+					B.Build(L, D, S, HeightShellBuilder::PatchKey(F, Lod, X, Y), P);
+					ChunkMesh M;
+					M.Positions.assign(P.Positions.begin(), P.Positions.begin() + P.SurfaceVertices);
+					// Surface triangles only (the skirts are deliberately open).
+					M.Indices.assign(P.Indices.begin(), P.Indices.begin() + std::ptrdiff_t(HeightShellBuilder::Cells * HeightShellBuilder::Cells * 6));
+					for (const DVec3& Q : M.Positions)
+					{
+						MaxErr = (std::max)(MaxErr, std::fabs(Q.Length() - 200.0));
+					}
+					bOrigin &= std::fabs(P.Origin.Length() - 200.0) < 1e-6 && P.Positions.size() == size_t(33 * 33 + 4 * 33);
+					Surf.push_back(std::move(M));
+				}
+			}
+		}
+		R.Near("Shell: vertices lie on the sphere (linear bracket + Newton step)", MaxErr, 1e-3);
+		R.True("Shell: patch origin and vertex count", bOrigin);
+		ReportClosed(R, "Shell: uniform patches over the whole planet", Weld(Surf), true);
+
+		// Skirts face away from their patch, below the surface.
+		ShellPatchMesh P;
+		B.Build(L, D, S, HeightShellBuilder::PatchKey(4, Lod, 0, 0), P);
+		bool bSkirtOk = true;
+		const size_t SurfTris = size_t(HeightShellBuilder::Cells * HeightShellBuilder::Cells * 2);
+		for (size_t T = SurfTris; T < P.Indices.size() / 3; ++T)
+		{
+			const DVec3& A = P.Positions[P.Indices[3 * T]];
+			const DVec3 N = HeightShellBuilder::Cross(P.Positions[P.Indices[3 * T + 1]] - A, P.Positions[P.Indices[3 * T + 2]] - A);
+			const DVec3 Mid = (A + P.Positions[P.Indices[3 * T + 1]] + P.Positions[P.Indices[3 * T + 2]]) / 3.0;
+			const DVec3 Rad = Mid.Normalized();
+			const DVec3 Away = (Mid - P.Origin) - Rad * AV::Dot(Mid - P.Origin, Rad);
+			bSkirtOk &= AV::Dot(N, Away) > 0.0;
+		}
+		R.True("Shell: every skirt triangle faces away from its patch", bSkirtOk && P.Indices.size() / 3 == SurfTris + 4 * 32 * 2);
+
+		char ShellBuf[200];
+		// Quadtree on the 500 km planet: fine under the focus, bounded, deterministic, hysteresis.
+		const CubeSphereLattice Big(500000.0);
+		ShellSelectSettings Q;
+		Q.ShellMin = 495000.0;
+		Q.ShellMax = 505000.0;
+		Q.MinLod = 6;
+		ShellQuadtree Tree(&Big);
+		StreamingFocus F;
+		F.Position = DVec3{0.3, -0.2, 1.0}.Normalized() * 560000.0; // 60 km up
+		std::vector<uint64_t> Leaves, Leaves2, Leaves3;
+		std::unordered_set<uint64_t> Interior, Interior2, Interior3, None;
+		Tree.Select(None, {F}, Q, Leaves, Interior);
+		Tree.Select(None, {F}, Q, Leaves2, Interior2);
+		Tree.Select(Interior, {F}, Q, Leaves3, Interior3);
+		const ChunkKey First = ChunkKey::Unpack(Leaves.front());
+		int32_t NadirLod = -1;
+		for (int32_t Lv = 0; Lv <= Big.RootLod && NadirLod < 0; ++Lv)
+		{
+			ChunkKey C = Big.ChunkAtWorld(F.Position, Lv);
+			C.Z = 0;
+			if (std::find(Leaves.begin(), Leaves.end(), C.Pack()) != Leaves.end())
+			{
+				NadirLod = Lv;
+			}
+		}
+		std::snprintf(ShellBuf, 200, "Shell: 60 km up -> %zu patches, LOD %d under the focus (bounded by %d)", Leaves.size(), NadirLod, Q.MaxPatches);
+		R.True(ShellBuf, Leaves.size() > 50 && Leaves.size() <= size_t(Q.MaxPatches) && NadirLod >= Q.MinLod && NadirLod <= 9);
+		R.True("Shell: quadtree selection is deterministic and stable under hysteresis", Leaves == Leaves2 && Leaves == Leaves3);
+
+		// Timing: one patch of the 500 km planet (budget comparable to a voxel chunk).
+		SphereDensityFunction BigD;
+		BigD.Model.Radius = 500000.0;
+		BigD.Model.BumpAmplitude = 30.0;
+		BigD.Model.BumpCellSize = 400.0;
+		ShellSettings BS;
+		BS.ShellMin = 499900.0;
+		BS.ShellMax = 500100.0;
+		const auto T0 = std::chrono::steady_clock::now();
+		ShellPatchMesh BP;
+		for (int32_t I = 0; I < 10; ++I)
+		{
+			B.Build(Big, BigD, BS, First, BP);
+		}
+		const double Ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - T0).count() / 10.0;
+		std::snprintf(ShellBuf, 200, "Shell: one patch, stub density, %.2f ms, %d samples (< 6 ms on shared CI runners)", Ms, BP.RawSamples);
+		R.True(ShellBuf, Ms < 6.0);
+	}
+
 	inline void RunAll(Reporter& R)
 	{
 		LatticeResolution(R);
@@ -607,5 +896,9 @@ namespace AV::Voxel::Tests
 		EditsClosedAndPersistent(R);
 		RandomisedClosed(R);
 		DeterminismAndCache(R);
+		Clusters(R);
+		FrustumPriority(R);
+		EditBaking(R);
+		HeightShell(R);
 	}
 } // namespace AV::Voxel::Tests

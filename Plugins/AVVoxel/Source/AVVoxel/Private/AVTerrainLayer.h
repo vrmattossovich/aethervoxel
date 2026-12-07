@@ -1,0 +1,253 @@
+// Copyright AetherVoxel. All rights reserved.
+//
+// FAVTerrainLayer — turns a complete set of chunk (or shell patch) meshes into visible merged
+// batches, with the same "whole set swaps in one frame" guarantee the voxel director had with
+// one component per chunk.
+//
+// Commit pipeline (one commit at a time):
+//   1. BeginCommit(target): a worker task groups the target's meshes into clusters
+//      (Pure/AVTerrainClusters.h) and diffs them against what is displayed. A cluster whose
+//      (chunk, mesh version) signature matches the displayed one is kept as is; every other
+//      cluster is merged on its own worker task into one batch per palette group. The game
+//      thread only hands the target over.
+//   2. Uploading: batches go into hidden pooled components, time-sliced on the game thread.
+//      With the custom proxy that is a pointer hand-off; the GPU copy runs on the render thread.
+//   3. Collision: batches at or below CollisionMaxLod wait (bounded) for their async cook, so
+//      the ground under the player never disappears for a frame.
+//   4. Swap: in one frame, show the staged batches and release the replaced ones.
+//
+// Meshes are captured as shared pointers at BeginCommit, so an edit during a commit can't tear
+// it: the commit finishes with what it started with and the next one picks up the edit.
+//
+// Configure may run while batches are displayed (AV.Voxel.Restream with new settings): the
+// displayed batches stay, with their collision, until the next swap replaces them. Components
+// of a renderer type that is no longer selected are destroyed when released, not pooled.
+
+#pragma once
+
+#include "CoreMinimal.h"
+#include "Pure/AVMath.h"
+#include "Tasks/Task.h"
+#include "UObject/ObjectPtr.h"
+#include "UObject/UObjectGlobals.h"
+#include "UObject/WeakObjectPtrTemplates.h"
+
+#include <vector>
+
+class AActor;
+class UMaterialInterface;
+class UPrimitiveComponent;
+class UProceduralMeshComponent;
+class UAVTerrainMeshComponent;
+struct FAVTerrainBatch;
+struct FAVVoxelBodyContext;
+
+/** One finished chunk or shell patch mesh in Unreal layout, relative to its origin. */
+struct FAVTerrainMesh
+{
+	TSharedPtr<FAVVoxelBodyContext> Context;
+	uint64 Key = 0;
+	uint64 RingHash = 0;
+	int32 Lod = 0;
+	bool bShell = false;
+	AV::DVec3 Origin;             // frame-local metres
+	double InfluenceRadius = 0.0; // bounding radius incl. the mesher's read margin
+	TArray<FVector3f> Vertices;   // cm, relative to Origin
+	TArray<FVector3f> Normals;
+	TArray<FColor> Colors;        // palette weights 0-3
+	TArray<FVector2f> UV0;        // palette weights 4-5
+	TArray<FVector2f> UV1;        // palette weights 6-7
+	TArray<uint32> Triangles;     // Unreal front-face order
+	uint8 Palette[8] = {};
+	int32 PaletteCount = 0;
+	double MeshMs = 0.0;
+	int32 SeamPolygons = 0;
+	int32 MissingCells = 0;
+
+	int64 Bytes() const
+	{
+		return Vertices.GetAllocatedSize() + Normals.GetAllocatedSize() + Colors.GetAllocatedSize() + UV0.GetAllocatedSize() + UV1.GetAllocatedSize()
+			+ Triangles.GetAllocatedSize() + int64(sizeof(*this));
+	}
+};
+
+namespace AVTerrain
+{
+	/** Terrain materials one primitive can show at once (custom primitive data 0-7). */
+	constexpr int32 PaletteSize = 8;
+	/** Texture coordinates wrap at this period (m): every terrain texture tile size divides it. */
+	constexpr double TextureWrapMetres = 1024.0;
+
+	/**
+	 * Pure mesher output -> Unreal layout: positions relative to Origin in cm, per-chunk palette
+	 * and per-vertex palette weights, winding flipped for Unreal's front faces when bFlip.
+	 */
+	void BuildMesh(const std::vector<AV::DVec3>& Positions, const std::vector<float>& Normals, const std::vector<uint8_t>& Materials,
+		const std::vector<uint32_t>& Indices, const AV::DVec3& Origin, bool bFlip, FAVTerrainMesh& Out);
+
+	/** Merge a cluster's meshes (sorted by key, non-empty) into one batch per palette group. */
+	TArray<TSharedPtr<const FAVTerrainBatch>> MergeCluster(const TArray<TSharedPtr<const FAVTerrainMesh>>& Members);
+}
+
+enum class EAVTerrainRenderer : uint8
+{
+	ProcMesh = 0, // clustered ProceduralMeshComponent (fallback)
+	Proxy = 1,    // UAVTerrainMeshComponent + FAVTerrainSceneProxy
+};
+
+struct FAVTerrainLayerSettings
+{
+	int32 ClusterLevels = 2;
+	int32 RootLod = 0;
+	EAVTerrainRenderer Renderer = EAVTerrainRenderer::Proxy;
+	bool bStaticDrawPath = false;
+	int32 CollisionMaxLod = -1; // batches at or below get collision; -1 none
+	int32 ShadowMaxLod = -1;    // batches above don't cast shadows; -1 all cast
+	bool bRayTracing = true;
+	double CollisionWaitSeconds = 0.75;
+};
+
+struct FAVTerrainCommitItem
+{
+	uint64 Key = 0;
+	uint64 Version = 0;
+	TSharedPtr<const FAVTerrainMesh> Mesh;
+};
+
+/** Chunks that appeared (non-empty) and disappeared in a swap, for FAVTerrainChunksChangedEvent. */
+struct FAVTerrainChunkDiff
+{
+	TArray<uint64> Added;
+	TArray<uint64> Removed;
+};
+
+class FAVTerrainLayer
+{
+public:
+	explicit FAVTerrainLayer(const TCHAR* InName) : Name(InName) {}
+	~FAVTerrainLayer();
+
+	/**
+	 * Owner actor, material and settings. Aborts a commit in progress; what is displayed stays
+	 * until the next swap (which then uses the new settings).
+	 */
+	void Configure(AActor* InOwner, UMaterialInterface* InMaterial, const FAVTerrainLayerSettings& InSettings);
+	const FAVTerrainLayerSettings& GetSettings() const { return Settings; }
+
+	bool IsIdle() const { return Phase == EPhase::Idle; }
+	bool HasDisplayed() const { return !DisplayedChunks->IsEmpty(); }
+
+	/** True if Target differs from what is displayed (set or any mesh version). */
+	bool NeedsCommit(const TArray<FAVTerrainCommitItem>& Target) const;
+
+	void BeginCommit(TArray<FAVTerrainCommitItem>&& Target);
+
+	/**
+	 * Advance the commit. ToEngine maps frame-local metres to engine space. Returns true in the
+	 * frame the new set became visible, with the chunk diff.
+	 */
+	bool Tick(double Deadline, TFunctionRef<FVector(const AV::DVec3&)> ToEngine, FAVTerrainChunkDiff& OutDiff);
+
+	/** Show or hide everything displayed (and what later swaps in). */
+	void SetVisible(bool bInVisible);
+	bool IsVisible() const { return bVisible; }
+
+	/** Drop every component and the commit in progress. OutRemoved lists the non-empty chunks. */
+	void ReleaseAll(TArray<uint64>* OutRemoved = nullptr);
+
+	void AddReferencedObjects(FReferenceCollector& Collector);
+
+	// Stats
+	int32 NumBatches() const { return DisplayedBatchCount; }
+	int32 NumChunks() const { return DisplayedChunks->Num(); }
+	int64 VisibleTriangles() const { return DisplayedTriangles; }
+	int64 VisibleGpuBytes() const { return DisplayedGpuBytes; }
+	int32 LastMergedClusters() const { return StatMergedClusters; }
+	int32 LastKeptClusters() const { return StatKeptClusters; }
+	int32 Commits() const { return StatCommits; }
+	int32 CollisionTimeouts() const { return StatCollisionTimeouts; }
+	const TCHAR* PhaseName() const;
+
+private:
+	enum class EPhase : uint8
+	{
+		Idle,
+		Planning,
+		Merging,
+		Uploading,
+		WaitingCollision,
+	};
+
+	struct FCluster
+	{
+		uint64 Signature = 0;
+		TArray<TObjectPtr<UPrimitiveComponent>> Components;
+		TArray<TSharedPtr<const FAVTerrainBatch>> Batches;
+	};
+
+	struct FStaged
+	{
+		uint64 Id = 0;
+		uint64 Signature = 0;
+		UE::Tasks::TTask<TArray<TSharedPtr<const FAVTerrainBatch>>> Merge;
+		bool bHasMerge = false;
+		FCluster Cluster;
+		int32 NextUpload = 0;
+	};
+
+	struct FChunkState
+	{
+		uint64 Version = 0;
+		bool bNonEmpty = false;
+	};
+	using FChunkMap = TMap<uint64, FChunkState>;
+
+	/** What the planning task works out for a commit (off the game thread). */
+	struct FPlan
+	{
+		TArray<FStaged> Staged; // merge tasks already launched
+		TSet<uint64> TargetClusters;
+		TSharedPtr<const FChunkMap> TargetChunks;
+		FAVTerrainChunkDiff Diff;
+		int32 Kept = 0;
+		int32 Merged = 0;
+	};
+
+	static TSharedPtr<FPlan> MakePlan(TArray<FAVTerrainCommitItem>&& Target, const TMap<uint64, uint64>& DisplayedSignatures,
+		const TSharedPtr<const FChunkMap>& Shown, int32 ClusterLevels, int32 RootLod);
+
+	UPrimitiveComponent* Acquire();
+	void Release(UPrimitiveComponent* C);
+	void Upload(UPrimitiveComponent* C, const TSharedPtr<const FAVTerrainBatch>& Batch, TFunctionRef<FVector(const AV::DVec3&)> ToEngine);
+	bool IsCollisionPending(UPrimitiveComponent* C) const;
+	bool WantsCollision(int32 Lod) const { return Settings.CollisionMaxLod >= 0 && Lod <= Settings.CollisionMaxLod; }
+	void Swap(FAVTerrainChunkDiff& OutDiff);
+	void AbortCommit();
+
+	const TCHAR* Name;
+	FAVTerrainLayerSettings Settings;
+	TWeakObjectPtr<AActor> Owner;
+	TObjectPtr<UMaterialInterface> Material = nullptr;
+	bool bVisible = true;
+
+	EPhase Phase = EPhase::Idle;
+	UE::Tasks::TTask<TSharedPtr<FPlan>> PlanTask;
+	bool bHasPlanTask = false;
+	TArray<FStaged> Staged;
+	TSet<uint64> TargetClusters;
+	TSharedPtr<const FChunkMap> TargetChunks;
+	FAVTerrainChunkDiff PendingDiff;
+	double CollisionDeadline = 0.0;
+
+	TMap<uint64, FCluster> Displayed;
+	TSharedPtr<const FChunkMap> DisplayedChunks = MakeShared<FChunkMap>();
+	TArray<TObjectPtr<UPrimitiveComponent>> Pool;
+
+	int32 DisplayedBatchCount = 0;
+	int64 DisplayedTriangles = 0;
+	int64 DisplayedGpuBytes = 0;
+	int32 StatMergedClusters = 0;
+	int32 StatKeptClusters = 0;
+	int32 StatCommits = 0;
+	int32 StatCollisionTimeouts = 0;
+};
