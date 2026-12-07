@@ -110,6 +110,22 @@ nothing to save, time warp just works, and every client agrees:
   strikes are Poisson events while a storm is overhead: a flash on the clouds plus
   `FAVLightningEvent`, so AVAudio can schedule thunder at distance / 343 m/s.
 * **Haze**: rain and dust thicken and tint the SkyAtmosphere Mie layer around the camera.
+* **Wind in the air** (`IAVEnvironmentQuery::Wind`, used by AVFlight, later AVAudio): the weather
+  subsystem registers above the AVCore stub and forwards gravity, air and altitude to it, then adds
+  `Weather::WindAt`, about 1.2 µs a query:
+  * Mean wind: the cell's 10 m wind follows a log law through the boundary layer
+    (`clamp(0.4 × CloudBase, 150, 1000)` m; z0 0.03 m on land, 0.0002 m on water). A thermal-wind
+    jet (2× the zonal circulation) grows from there to the cloud top, then decays above it. On
+    TemperateHome that means about 25 m/s westerlies at 10 km and 30° latitude, and easterlies over
+    the equator. CloudGiant gets jets of hundreds of m/s.
+  * Gusts: frozen value-noise turbulence in the planet frame (150 m and 50 m scales) that drifts
+    slowly in time, with σ = (0.10 + 0.25 × gustiness) × the mean wind, highest in the boundary layer.
+    Vertical gusts are halved and vanish at the ground.
+  * Storm cells: updraft cores in the cloud (up to ~12 m/s × storm) and rain-cooled downdrafts below
+    the base (up to ~8 m/s), on a 3 km pattern.
+  * All of it is continuous in space and time (under 0.2 m/s change per 120 Hz flight step, tested)
+    and deterministic.
+  * `AV.Weather.Wind` scales it; 0 gives calm air.
 * **Wind on foliage**: `MPC_AVSky.Wind` carries the surface wind at the camera (engine axes, m/s;
   w = gustiness from storm and dust). The vegetation placeholder material sways by world position
   offset, growing with height above the pivot (H²) and capped at 25 m/s. HISM components stop
@@ -162,6 +178,7 @@ log and on screen. Run it at the spawn, at 2 km and from orbit.
 | `AV.Vegetation.WindDistance` | 60 | metres past which foliage WPO (wind sway) is skipped |
 | `AV.Weather.Enable` | 1 | weather model, atlas, effects |
 | `AV.Weather.AtlasSeconds` | 2 | real seconds between atlas rebuilds (at most 120 game s apart) |
+| `AV.Weather.Wind` | 1 | scale of the weather wind given to aircraft, player and audio |
 | `AV.Weather.Precipitation` / `AV.Weather.Lightning` | 1 / 1 | effects |
 | `AV.Weather.ForceRain` / `ForceDust` / `ForceStorm` | −1 | debug overrides at the camera |
 | `AV.Render.Benchmark [frames]` | | GPU A/B of clouds, stars and rain |
@@ -190,5 +207,6 @@ Overlay (`AV.Debug.Overlay`): `sky` (local time, sun elevation, night light, clo
 * Forests are not visible from orbit yet: HISM vegetation streams out past LOD 4, and the far
   terrain material has no canopy tint. The fix is a vegetation-density channel in the AVVoxel vertex
   data (or the height shell) that the terrain material darkens with; it waits on WS1's PR 10.
-* `IAVEnvironmentQuery::Wind` is still the stub's zero: AVFlight should also read `IAVWeatherQuery`
-  (or the environment stub should forward it) when flight lands.
+* Wind is sampled at one point per query; AVFlight samples at the centre of mass, so there is no
+  wing-to-wing gradient (fine for the 50 m+ gust scales). Terrain does not steer the wind yet
+  (no ridge lift or lee rotors), and the altitude is above the mean radius, not the ground.

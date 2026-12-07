@@ -398,6 +398,120 @@ namespace
 		Check(W::LightningRate(0.2) == 0.0 && W::LightningRate(1.0) > 0.3, "lightning: only in real storms");
 	}
 
+	DVec3 LatDir(double LatDeg, double LonDeg)
+	{
+		const double La = LatDeg * 3.14159265358979 / 180.0, Lo = LonDeg * 3.14159265358979 / 180.0;
+		return {std::cos(La) * std::cos(Lo), std::cos(La) * std::sin(Lo), std::sin(La)};
+	}
+
+	void WindProfileAloft()
+	{
+		const W::WorldParams P = TemperateParams();
+		W::Cell C;
+		C.WindEast = 4.0;
+		C.WindNorth = -2.0;
+		const DVec3 D = LatDir(30.0, 10.0);
+		const DVec3 At10 = W::MeanWind(P, D, C, false, 10.0);
+		const DVec3 East = AV::Cross(DVec3{0, 0, 1}, D).Normalized();
+		const DVec3 North = AV::Cross(D, East);
+		const DVec3 Want = East * 4.0 + North * -2.0;
+		Check((At10 - Want).LengthSquared() < 1e-18, "wind: 10 m equals the cell's surface wind");
+		bool bMono = true, bTangent = true;
+		double Prev = 0.0;
+		for (double Z = 2.0; Z <= W::BoundaryLayerTop(P); Z *= 1.5)
+		{
+			const DVec3 V = W::MeanWind(P, D, C, false, Z);
+			const double S = std::sqrt(V.LengthSquared());
+			bMono = bMono && S >= Prev;
+			bTangent = bTangent && std::fabs(AV::Dot(V, D)) < 1e-9;
+			Prev = S;
+		}
+		Check(bMono, "wind: grows with height in the boundary layer");
+		Check(bTangent, "wind: mean wind is horizontal");
+		const double SeaRatio = std::sqrt(W::MeanWind(P, D, C, true, 2.0).LengthSquared() / W::MeanWind(P, D, C, false, 2.0).LengthSquared());
+		Check(SeaRatio > 1.1, "wind: smoother sea surface keeps more wind near the water");
+		// 30 degrees is in the westerlies: the jet at the tropopause blows east, well above the surface.
+		const DVec3 Jet = W::MeanWind(P, D, C, false, P.CloudTop);
+		Check(AV::Dot(Jet, East) > 20.0, "wind: westerly jet near the tropopause");
+		const DVec3 High = W::MeanWind(P, D, C, false, P.CloudTop + 5.0 * P.ScaleHeight);
+		Check(High.LengthSquared() < 0.05 * Jet.LengthSquared(), "wind: decays above the tropopause");
+		// Continuous across the boundary-layer top and the tropopause.
+		for (double H : {W::BoundaryLayerTop(P), P.CloudTop})
+		{
+			const DVec3 A = W::MeanWind(P, D, C, false, H - 0.01), B = W::MeanWind(P, D, C, false, H + 0.01);
+			Check((A - B).LengthSquared() < 1e-3, "wind: continuous at layer boundaries");
+		}
+		// The equator gets easterlies aloft; a pole has a finite, defined wind.
+		Check(AV::Dot(W::MeanWind(P, LatDir(0.0, 0.0), W::Cell(), false, P.CloudTop), DVec3{0, 1, 0}) < -5.0, "wind: equatorial easterlies aloft");
+		const DVec3 Pole = W::MeanWind(P, DVec3{0, 0, 1}, C, false, 500.0);
+		Check(std::isfinite(Pole.X) && std::isfinite(Pole.Y) && std::isfinite(Pole.Z), "wind: defined at the pole");
+		W::WorldParams Airless = P;
+		Airless.bHasAtmosphere = false;
+		Check(W::WindAt(Airless, D * P.Radius, C, false, 100.0, 1.0, 50.0).Total().LengthSquared() == 0.0, "wind: none without an atmosphere");
+	}
+
+	void WindGustsAndStorms()
+	{
+		const W::WorldParams P = TemperateParams();
+		W::Cell Calm;
+		Calm.WindEast = 6.0;
+		W::Cell Storm = Calm;
+		Storm.Storm = 0.9;
+		const DVec3 D = LatDir(20.0, 40.0);
+		const DVec3 Base = D * (P.Radius + 200.0);
+		const DVec3 East = AV::Cross(DVec3{0, 0, 1}, D).Normalized();
+		auto Stats = [&](const W::Cell& C, double Gust, double& Std, double& MaxJump)
+		{
+			double Sum = 0.0, Sum2 = 0.0;
+			MaxJump = 0.0;
+			int N = 0;
+			for (int I = 0; I < 2000; ++I)
+			{
+				const DVec3 Pos = Base + East * (double(I) * 37.0);
+				const double T = 1.0e6 + double(I) * 3.1;
+				const DVec3 G = W::WindAt(P, Pos, C, false, 200.0, Gust, T).Turbulence;
+				const DVec3 G2 = W::WindAt(P, Pos, C, false, 200.0, Gust, T + 1.0 / 120.0).Turbulence;
+				MaxJump = std::fmax(MaxJump, std::sqrt((G2 - G).LengthSquared()));
+				const double X = AV::Dot(G, East);
+				Sum += X;
+				Sum2 += X * X;
+				++N;
+			}
+			Std = std::sqrt(Sum2 / N - (Sum / N) * (Sum / N));
+		};
+		double CalmStd = 0.0, CalmJump = 0.0, StormStd = 0.0, StormJump = 0.0;
+		Stats(Calm, 0.15, CalmStd, CalmJump);
+		Stats(Storm, 0.8, StormStd, StormJump);
+		const double Mean = std::sqrt(W::MeanWind(P, D, Calm, false, 200.0).LengthSquared());
+		const double Sigma = (0.10 + 0.25 * 0.15) * Mean;
+		std::printf("  gust std calm %.2f (sigma %.2f), storm %.2f m/s; max 1/120 s step %.3f / %.3f\n", CalmStd, Sigma, StormStd, CalmJump, StormJump);
+		Check(CalmStd > 0.7 * Sigma && CalmStd < 1.4 * Sigma, "gusts: calm intensity near the design sigma");
+		Check(StormStd > 2.0 * CalmStd, "gusts: storms are much gustier");
+		Check(CalmJump < 0.1 && StormJump < 0.5, "gusts: continuous at the 120 Hz flight step");
+		// Determinism (bitwise).
+		const W::WindSample A = W::WindAt(P, Base, Storm, false, 200.0, 0.8, 12345.6);
+		const W::WindSample B = W::WindAt(P, Base, Storm, false, 200.0, 0.8, 12345.6);
+		Check(A.Total().X == B.Total().X && A.Total().Y == B.Total().Y && A.Total().Z == B.Total().Z, "gusts: deterministic");
+		// Storm convection: both updrafts (in cloud) and downdrafts (below the base), bounded; calm air
+		// has only weak vertical gusts, and none at the ground.
+		double Up = 0.0, Down = 0.0, CalmVert = 0.0, GroundVert = 0.0;
+		for (int I = 0; I < 3000; ++I)
+		{
+			const DVec3 Dir = LatDir(20.0 + double(I % 60) * 0.02, 40.0 + double(I / 60) * 0.02);
+			const double InCloud = AV::Dot(W::WindAt(P, Dir * P.Radius, Storm, false, 4000.0, 0.8, 500.0).Turbulence, Dir);
+			const double BelowBase = AV::Dot(W::WindAt(P, Dir * P.Radius, Storm, false, 800.0, 0.8, 500.0).Turbulence, Dir);
+			Up = std::fmax(Up, InCloud);
+			Down = std::fmin(Down, BelowBase);
+			CalmVert = std::fmax(CalmVert, std::fabs(AV::Dot(W::WindAt(P, Dir * P.Radius, Calm, false, 800.0, 0.15, 500.0).Turbulence, Dir)));
+			GroundVert = std::fmax(GroundVert, std::fabs(AV::Dot(W::WindAt(P, Dir * P.Radius, Storm, false, 0.0, 0.8, 500.0).Turbulence, Dir)));
+		}
+		std::printf("  storm updraft max %.1f, downdraft min %.1f, calm vertical %.2f, ground %.2f m/s\n", Up, Down, CalmVert, GroundVert);
+		Check(Up > 5.0 && Up < 25.0, "storms: updraft cores in the cloud");
+		Check(Down < -3.0 && Down > -20.0, "storms: downdrafts below the base");
+		Check(CalmVert < 3.5, "gusts: calm air has weak vertical gusts (max of 3000)");
+		Check(GroundVert < 1e-9, "gusts: no vertical wind at the ground");
+	}
+
 	void AtlasFillSmoke()
 	{
 		W::Atlas A;
@@ -434,6 +548,8 @@ int main()
 		{"WeatherIsContinuousInTime", WeatherIsContinuousInTime},
 		{"WeatherWorldPersonality", WeatherWorldPersonality},
 		{"WindBandsAndIntegrators", WindBandsAndIntegrators},
+		{"WindProfileAloft", WindProfileAloft},
+		{"WindGustsAndStorms", WindGustsAndStorms},
 		{"AtlasFillSmoke", AtlasFillSmoke},
 	};
 	for (const auto& T : Tests)

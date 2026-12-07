@@ -35,6 +35,8 @@ static TAutoConsoleVariable<bool> CVarWeatherEnable(TEXT("AV.Weather.Enable"), t
 	TEXT("Planetary weather: cloud atlas, rain/snow/dust, wetness, lightning."));
 static TAutoConsoleVariable<float> CVarAtlasSeconds(TEXT("AV.Weather.AtlasSeconds"), 2.0f,
 	TEXT("Real seconds between weather atlas rebuilds (sooner under time warp: at most 120 game seconds apart)."));
+static TAutoConsoleVariable<float> CVarEnvWind(TEXT("AV.Weather.Wind"), 1.0f,
+	TEXT("Scale of the weather wind handed to IAVEnvironmentQuery users (aircraft, player, audio); 0 = calm."));
 static TAutoConsoleVariable<bool> CVarPrecipVisuals(TEXT("AV.Weather.Precipitation"), true,
 	TEXT("Draw rain, snow and blowing dust around the camera."));
 static TAutoConsoleVariable<bool> CVarLightning(TEXT("AV.Weather.Lightning"), true, TEXT("Lightning flashes and FAVLightningEvent."));
@@ -111,6 +113,10 @@ void UAVWeatherSubsystem::OnWorldBeginPlay(UWorld& InWorld)
 			{
 				bBodyDirty = true;
 			}
+			else if (E.Interface == UAVEnvironmentQuery::StaticClass())
+			{
+				ResolveBaseEnvironment();
+			}
 		});
 	}
 	if (UAVDebugSubsystem* Debug = InWorld.GetSubsystem<UAVDebugSubsystem>())
@@ -120,6 +126,26 @@ void UAVWeatherSubsystem::OnWorldBeginPlay(UWorld& InWorld)
 	if (UAVServiceRegistry* Registry = UAVServiceRegistry::Get(this))
 	{
 		Registry->Register<IAVWeatherQuery>(this, NAME_None, 0);
+		Registry->Register<IAVEnvironmentQuery>(this, NAME_None, AV::DefaultServicePriority);
+	}
+	ResolveBaseEnvironment();
+}
+
+void UAVWeatherSubsystem::ResolveBaseEnvironment()
+{
+	BaseEnvironment.Reset();
+	if (const UAVServiceRegistry* Registry = UAVServiceRegistry::Get(this))
+	{
+		TArray<UObject*> All;
+		Registry->GetAllRaw(UAVEnvironmentQuery::StaticClass(), All);
+		for (UObject* O : All) // highest priority first; skip ourselves
+		{
+			if (O && O != this)
+			{
+				BaseEnvironment = O;
+				break;
+			}
+		}
 	}
 }
 
@@ -138,6 +164,7 @@ void UAVWeatherSubsystem::Deinitialize()
 	if (UAVServiceRegistry* Registry = UAVServiceRegistry::Get(this))
 	{
 		Registry->Unregister<IAVWeatherQuery>(this, NAME_None);
+		Registry->Unregister<IAVEnvironmentQuery>(this, NAME_None);
 	}
 	if (UAVEventBus* Bus = UAVEventBus::Get(this))
 	{
@@ -208,6 +235,9 @@ void UAVWeatherSubsystem::ResetBody()
 		Params.Storminess = Atmosphere.Storminess;
 		Params.DustStorms = Atmosphere.DustStorms;
 		Params.WindSpeed = Atmosphere.WindSpeed;
+		Params.CloudBase = FMath::Max(0.0, Atmosphere.CloudBase);
+		Params.CloudTop = Params.CloudBase + FMath::Max(500.0, Atmosphere.CloudThickness);
+		Params.ScaleHeight = FMath::Max(1000.0, Atmosphere.ScaleHeight);
 		StartClimate();
 	}
 	UE_LOG(LogAetherVoxel, Log, TEXT("AVRender: weather for %s: %s (cover %.2f, rain x%.2f, storms %.2f, dust %.2f, wind %.0f m/s)."),
@@ -336,6 +366,46 @@ void UAVWeatherSubsystem::UploadAtlas(const TArray<uint8>& Rgba)
 }
 
 // --- Query -------------------------------------------------------------------------------------
+
+FAVEnvironmentSample UAVWeatherSubsystem::QueryEnvironment(const FVector& EnginePosition) const
+{
+	FAVEnvironmentSample Out;
+	const IAVEnvironmentQuery* Base = Cast<IAVEnvironmentQuery>(BaseEnvironment.Get());
+	if (Base)
+	{
+		Out = Base->QueryEnvironment(EnginePosition);
+	}
+	const float Scale = CVarEnvWind.GetValueOnAnyThread();
+	if (!IsInGameThread() || !bHasAtmosphere || Scale <= 0.0f || !CVarWeatherEnable.GetValueOnAnyThread())
+	{
+		return Out;
+	}
+	if (!Out.BodyId.IsNone() && Out.BodyId != ActiveBody)
+	{
+		return Out; // a sample in another body's frame (mid-handoff)
+	}
+	const UAVFrameSubsystem* Frames = UAVFrameSubsystem::Get(this);
+	const UAVUniversalClockSubsystem* Clock = UAVUniversalClockSubsystem::Get(this);
+	if (!Frames || !Clock)
+	{
+		return Out;
+	}
+	const AV::DVec3 P = Frames->EngineToFrameLocal(EnginePosition);
+	if (P.LengthSquared() < 1.0)
+	{
+		return Out;
+	}
+	const AV::DVec3 Dir = P.Normalized();
+	const double T = Clock->GetUniversalTime();
+	const W::Climate C = ClimateAt(Dir);
+	const W::Cell Cell = W::Evaluate(Params, Dir, C, T);
+	const double Gust = FMath::Clamp(0.15 + Cell.Storm * 0.7 + Cell.Dust * 0.5, 0.0, 1.0);
+	const double Altitude = Base ? Out.Altitude : FMath::Sqrt(P.LengthSquared()) - Params.Radius;
+	const AV::DVec3 Wind = W::WindAt(Params, P, Cell, C.bWater, Altitude, Gust, T).Total() * double(Scale);
+	// Frame-local axes are engine axes (the frame subsystem only translates).
+	Out.Wind += FVector(Wind.X, Wind.Y, Wind.Z) * AV::MetresToUU;
+	return Out;
+}
 
 FAVWeatherSample UAVWeatherSubsystem::QueryWeather(const FVector& EnginePosition) const
 {
@@ -646,6 +716,18 @@ void UAVWeatherSubsystem::CollectOverlay(TArray<FString>& Lines) const
 	Lines.Add(FString::Printf(TEXT("weather   cover %.2f conv %.2f %s %.2f dust %.2f storm %.2f wind %.1f m/s  wet %.2f snowcover %.2f%s"),
 		C.Coverage, C.Convection, Local.Snow > Local.Rain ? TEXT("snow") : TEXT("rain"), FMath::Max(Local.Rain, Local.Snow), Local.Dust,
 		C.Storm, Local.WindEngine.Size() / AV::MetresToUU, Local.Wetness, Local.SnowCover, Local.bUnderCover ? TEXT("  (under cover)") : TEXT("")));
+	{
+		FVector CamEngine;
+		AV::DVec3 CamLocal;
+		if (CameraFrameLocal(CamLocal, &CamEngine))
+		{
+			const FAVEnvironmentSample Env = QueryEnvironment(CamEngine);
+			const FVector Up = FVector(CamLocal.X, CamLocal.Y, CamLocal.Z).GetSafeNormal();
+			const FVector Wm = Env.Wind / AV::MetresToUU;
+			Lines.Add(FString::Printf(TEXT("weather   air at camera: wind %.1f m/s (vertical %+.1f) at %.0f m"),
+				Wm.Size(), FVector::DotProduct(Wm, Up), Env.Altitude));
+		}
+	}
 	Lines.Add(FString::Printf(TEXT("weather   atlas %dx%d built %d (last %.0f ms, climate %.0f ms%s)  strikes %d"),
 		3 * (FaceSize + 2), 2 * (FaceSize + 2), AtlasesBuilt, LastAtlasMs, ClimateMs, bClimateInFlight ? TEXT(", computing") : TEXT(""), Strikes));
 }

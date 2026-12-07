@@ -20,6 +20,7 @@
 
 #include "CoreMinimal.h"
 #include "Subsystems/WorldSubsystem.h"
+#include "Contracts/AVEnvironmentQuery.h"
 #include "Contracts/AVPlanetSurface.h"
 #include "Contracts/AVWeatherQuery.h"
 #include "Events/AVEventBus.h"
@@ -47,7 +48,7 @@ struct FAVLocalWeather
 };
 
 UCLASS()
-class AVRENDER_API UAVWeatherSubsystem final : public UTickableWorldSubsystem, public IAVWeatherQuery
+class AVRENDER_API UAVWeatherSubsystem final : public UTickableWorldSubsystem, public IAVWeatherQuery, public IAVEnvironmentQuery
 {
 	GENERATED_BODY()
 
@@ -60,6 +61,13 @@ public:
 
 	// IAVWeatherQuery
 	virtual FAVWeatherSample QueryWeather(const FVector& EnginePosition) const override;
+
+	/**
+	 * IAVEnvironmentQuery, registered above the AVCore stub: forwards to the next provider (gravity,
+	 * air, altitude) and adds the weather wind (altitude profile, gusts, storm drafts). Game thread
+	 * only for the wind; other threads get the base sample unchanged. Does not allocate.
+	 */
+	virtual FAVEnvironmentSample QueryEnvironment(const FVector& EnginePosition) const override;
 
 	/** Current weather atlas for the cloud material (null until the first one is built). */
 	UTexture2D* GetWeatherTexture() const { return WeatherTexture; }
@@ -92,6 +100,7 @@ private:
 	AV::Render::Weather::Climate ClimateAt(const AV::DVec3& Dir) const;
 	bool CameraFrameLocal(AV::DVec3& Out, FVector* OutEngine = nullptr) const;
 	void CollectOverlay(TArray<FString>& Lines) const;
+	void ResolveBaseEnvironment();
 
 	// Body
 	FName ActiveBody;
@@ -100,6 +109,8 @@ private:
 	FAVAtmosphereInfo Atmosphere;
 	AV::Render::Weather::WorldParams Params;
 	TWeakObjectPtr<UObject> SurfaceObject;
+	/** The environment provider below this one (the body model), cached so queries never allocate. */
+	TWeakObjectPtr<UObject> BaseEnvironment;
 	const IAVPlanetSurface* GetSurface() const { return Cast<IAVPlanetSurface>(SurfaceObject.Get()); }
 
 	// Climate and atlas jobs (results are shared pointers handed back by the tasks)

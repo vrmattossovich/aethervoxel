@@ -176,6 +176,9 @@ namespace AV::Render::Weather
 		double DustStorms = 0.0;
 		double WindSpeed = 12.0;       // m/s
 		double EpochSeconds = 6.0 * 3600.0;
+		double CloudBase = 1500.0;     // m, also sets the boundary-layer depth
+		double CloudTop = 9500.0;      // m, taken as the tropopause (jet level)
+		double ScaleHeight = 8500.0;   // m, wind decays above the tropopause
 		bool bHasAtmosphere = true;
 	};
 
@@ -349,6 +352,129 @@ namespace AV::Render::Weather
 		return 3.0 / Ext; // Koschmieder: V = 3.0 / extinction
 	}
 
+	/** Wrap a growing offset (wind drift for the cloud material) into a period of the noise tiles. */
+	inline double WrapPeriodic(double X, double Period)
+	{
+		const double M = std::fmod(X, Period);
+		return M < 0.0 ? M + Period : M;
+	}
+
+	// --- Wind at a point (flight, player, audio) -------------------------------------------------
+	//
+	// The cell's wind is the 10 m surface wind. Above it:
+	//   * boundary layer (to Hbl = clamp(0.4 * CloudBase, 150, 1000) m): log law
+	//     u(z) = u10 * ln(z / z0) / ln(10 / z0), z0 = 0.03 m on land, 0.0002 m on water;
+	//   * free troposphere (Hbl .. CloudTop): a thermal-wind jet grows linearly toward the
+	//     tropopause, 2x the zonal circulation (westerlies at mid latitudes, easterlies at the equator);
+	//   * above the tropopause the jet decays with e-fold 0.6 * ScaleHeight.
+	// Gusts are frozen value-noise turbulence in the planet frame (150 m and 50 m scales) that
+	// drifts slowly in time, so a parked aircraft feels gusts and a fast one flies through them.
+	// Intensity is (0.10 + 0.25 gustiness) of the local mean wind, more in the boundary layer.
+	// Storm cells add updraft cores inside the cloud and downdrafts below the base, on a 3 km pattern.
+
+	struct WindSample
+	{
+		DVec3 Mean;       // frame-local m/s, tangent to the surface
+		DVec3 Turbulence; // frame-local m/s (gusts, updrafts and downdrafts)
+		DVec3 Total() const { return Mean + Turbulence; }
+	};
+
+	inline double BoundaryLayerTop(const WorldParams& P)
+	{
+		const double H = 0.4 * P.CloudBase;
+		return H < 150.0 ? 150.0 : (H > 1000.0 ? 1000.0 : H);
+	}
+
+	/** Log-law factor relative to the 10 m wind (1 at 10 m). */
+	inline double LogProfile(double HeightM, bool bWater)
+	{
+		const double Z0 = bWater ? 0.0002 : 0.03;
+		const double Z = HeightM < 1.0 ? 1.0 : HeightM;
+		return std::log(Z / Z0) / std::log(10.0 / Z0);
+	}
+
+	/** Mean wind at altitude (m above the mean radius), frame-local m/s. */
+	inline DVec3 MeanWind(const WorldParams& P, const DVec3& Dir, const Cell& C, bool bWater, double AltitudeM)
+	{
+		if (!P.bHasAtmosphere)
+		{
+			return {};
+		}
+		const DVec3 Up = Dir.Normalized();
+		DVec3 East = Cross(DVec3{0, 0, 1}, Up);
+		if (East.LengthSquared() < 1e-12)
+		{
+			East = DVec3{1, 0, 0}; // pole: any tangent
+		}
+		East = East.Normalized();
+		const DVec3 North = Cross(Up, East);
+		const DVec3 Surface = East * C.WindEast + North * C.WindNorth;
+		const double Hbl = BoundaryLayerTop(P);
+		const double Top = P.CloudTop > Hbl + 1000.0 ? P.CloudTop : Hbl + 1000.0;
+		if (AltitudeM <= Hbl)
+		{
+			return Surface * LogProfile(AltitudeM, bWater);
+		}
+		const double Lat = std::asin(Up.Z < -1.0 ? -1.0 : (Up.Z > 1.0 ? 1.0 : Up.Z));
+		const double Jet = 2.0 * ZonalWind(Lat, P.WindSpeed);
+		const double Rise = AltitudeM < Top ? (AltitudeM - Hbl) / (Top - Hbl) : std::exp(-(AltitudeM - Top) / (0.6 * P.ScaleHeight));
+		const double Low = AltitudeM < Top ? 1.0 : Rise; // the boundary-layer wind decays aloft too
+		return Surface * (LogProfile(Hbl, bWater) * Low) + East * (Jet * Rise);
+	}
+
+	/** Centred value noise, unit-ish standard deviation. */
+	inline double SignedNoise(uint64_t Seed, const DVec3& P) { return (ValueNoise(Seed, P) - 0.5) * 5.8; } // 3D quintic value noise has std ~0.17
+
+	/**
+	 * Mean wind plus turbulence at a frame-local position (metres) and universal time T. Continuous
+	 * in position and time; a pure function of its inputs.
+	 */
+	inline WindSample WindAt(const WorldParams& P, const DVec3& PosM, const Cell& C, bool bWater, double AltitudeM, double Gustiness, double T)
+	{
+		WindSample Out;
+		if (!P.bHasAtmosphere || PosM.LengthSquared() < 1.0)
+		{
+			return Out;
+		}
+		const DVec3 Up = PosM.Normalized();
+		Out.Mean = MeanWind(P, Up, C, bWater, AltitudeM);
+		const double Hbl = BoundaryLayerTop(P);
+		const double Speed = std::sqrt(Out.Mean.LengthSquared());
+		const double InBl = AltitudeM <= Hbl ? 1.0 : 0.3 + 0.7 * std::exp(-(AltitudeM - Hbl) / Hbl);
+		const double Sigma = (0.10 + 0.25 * Gustiness) * InBl * (Speed > 2.0 ? Speed : 2.0) + C.Storm * 2.5;
+		// Slow drift through a fourth "dimension" keeps gusts alive for a parked aircraft.
+		const double Drift = WrapPeriodic(T * 0.35, 4096.0);
+		const uint64_t S = P.Seed ^ 0x6057ull;
+		DVec3 G;
+		for (int Axis = 0; Axis < 3; ++Axis)
+		{
+			const uint64_t SA = S + uint64_t(Axis) * 0x1F1Full;
+			const DVec3 Q1 = PosM / 150.0 + DVec3{Drift, 0.37 * Drift, 0.0};
+			const DVec3 Q2 = PosM / 50.0 + DVec3{0.0, 1.9 * Drift, 1.3 * Drift};
+			const double N = 0.85 * SignedNoise(SA, Q1) + 0.5 * SignedNoise(SA + 7, Q2);
+			(Axis == 0 ? G.X : (Axis == 1 ? G.Y : G.Z)) = N * Sigma;
+		}
+		// Vertical gusts are weaker, and vanish at the ground.
+		const double Vg = Dot(G, Up);
+		const double GroundDamp = AltitudeM <= 0.0 ? 0.0 : (AltitudeM >= 60.0 ? 1.0 : AltitudeM / 60.0);
+		G = G - Up * (Vg * (1.0 - 0.5 * GroundDamp));
+		// Storm convection: updraft cores in the cloud, rain-cooled downdrafts below the base.
+		double W = 0.0;
+		if (C.Storm > 0.0)
+		{
+			const double Cn = ValueNoise(S + 101, PosM / 3000.0 + DVec3{0.0, 0.0, WrapPeriodic(T / 900.0, 4096.0)});
+			const double Core = SmoothStep(0.55, 0.8, Cn);
+			const double Shaft = 1.0 - SmoothStep(0.2, 0.45, Cn);
+			const double Base = P.CloudBase > 300.0 ? P.CloudBase : 300.0;
+			const double Top = P.CloudTop > Base + 1000.0 ? P.CloudTop : Base + 1000.0;
+			const double InCloud = AltitudeM <= 0.3 * Base || AltitudeM >= Top ? 0.0 : std::sin(3.14159265358979 * (AltitudeM - 0.3 * Base) / (Top - 0.3 * Base));
+			const double Below = AltitudeM >= Top ? 0.0 : (AltitudeM <= 0.0 ? 0.0 : (AltitudeM < 300.0 ? AltitudeM / 300.0 : 1.0));
+			W = C.Storm * (12.0 * Core * InCloud - 8.0 * Shaft * Below);
+		}
+		Out.Turbulence = G + Up * W;
+		return Out;
+	}
+
 	/**
 	 * Ground wetness, 0..1: rain wets at up to ~1/(4 min) at full intensity; it dries over ~20
 	 * minutes at 20 C, slower in the cold and faster in heat (game time, so warp speeds it up).
@@ -366,13 +492,6 @@ namespace AV::Render::Weather
 		const double Accum = Snow / 900.0;
 		const double Melt = TemperatureC > 0.0 ? TemperatureC / 18000.0 : 0.0;
 		return Saturate(S + (Accum - Melt) * Dt);
-	}
-
-	/** Wrap a growing offset (wind drift for the cloud material) into a period of the noise tiles. */
-	inline double WrapPeriodic(double X, double Period)
-	{
-		const double M = std::fmod(X, Period);
-		return M < 0.0 ? M + Period : M;
 	}
 
 	/**
