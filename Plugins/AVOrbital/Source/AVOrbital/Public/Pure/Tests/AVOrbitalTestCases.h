@@ -249,8 +249,8 @@ namespace AV::Tests::Orbital
 		}
 		PredictOptions NoAir;
 		NoAir.bStopAtAtmosphere = false;
-		const std::vector<ConicPatch> Pi = PredictTrajectory(S, Home, Hop, 0.0, NoAir);
-		R.True("hop without air: impact event", !Pi.empty() && Pi[0].EndReason == PatchEnd::Impact);
+		const std::vector<ConicPatch> NoAirPatches = PredictTrajectory(S, Home, Hop, 0.0, NoAir);
+		R.True("hop without air: impact event", !NoAirPatches.empty() && NoAirPatches[0].EndReason == PatchEnd::Impact);
 
 		// A stable low orbit with a moon around: no event within a day.
 		const KinematicState Leo = CircularOrbitState(H.Mu, R0, {1, 0, 0}, {0, 1, 0});
