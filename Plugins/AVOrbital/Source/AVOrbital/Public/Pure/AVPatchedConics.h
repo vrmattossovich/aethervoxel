@@ -70,6 +70,9 @@ namespace AV::Orbital
 		bool bStopAtAtmosphere = true;
 		/** Planners only need the osculating orbit of the last patch: skip its event search. */
 		bool bSkipLastPatchSearch = false;
+		/** SOI hysteresis, as AV.Frames.SoiHysteresis: leave at (1+h) SOI, enter at (1-h) SOI. Matching
+		 *  the game's value makes predicted handoffs land where the frame subsystem really hands off. */
+		double SoiHysteresis = 0.01;
 	};
 
 	/** Floor radius used for events around Body. */
@@ -103,18 +106,18 @@ namespace AV::Orbital
 			double ClosingBound = 0.0; // m/s, upper bound on how fast any distance can shrink
 		};
 
-		inline EventProbe Probe(const StarSystem& Sys, int Body, const std::vector<int>& Kids, const KinematicState& S, double T, double Floor)
+		inline EventProbe Probe(const StarSystem& Sys, int Body, const std::vector<int>& Kids, const KinematicState& S, double T, double Floor, double H)
 		{
 			EventProbe P;
 			const double R = S.Position.Length();
 			const double V = S.Velocity.Length();
-			P.Exit = Sys.SoiOf(Body) - R;
+			P.Exit = Sys.SoiOf(Body) * (1.0 + H) - R;
 			P.Floor = R - Floor;
 			P.ClosingBound = V;
 			for (int K : Kids)
 			{
 				const KinematicState C = Sys.StateInParent(K, T);
-				const double D = (S.Position - C.Position).Length() - Sys.Body(K).SoiRadius;
+				const double D = (S.Position - C.Position).Length() - Sys.Body(K).SoiRadius * (1.0 - H);
 				const double Vc = (S.Velocity - C.Velocity).Length();
 				if (Vc > P.ClosingBound) { P.ClosingBound = Vc; }
 				if (D < P.Child)
@@ -151,7 +154,8 @@ namespace AV::Orbital
 			PatchEnd FloorKind;
 			const double Floor = FloorRadius(Sys, B, Opt.bStopAtAtmosphere, FloorKind);
 			const std::vector<int> Kids = Sys.Children(B);
-			const double Soi = Sys.SoiOf(B);
+			const double Soi = Sys.SoiOf(B) * (1.0 + Opt.SoiHysteresis);
+			const double EntryScale = 1.0 - Opt.SoiHysteresis;
 
 			auto At = [&](double T) { return Propagate(S0, Mu, T - TStart); };
 
@@ -192,7 +196,7 @@ namespace AV::Orbital
 
 			double T = TStart;
 			KinematicState S = S0;
-			Detail::EventProbe Pr = Detail::Probe(Sys, B, Kids, S, T, Floor);
+			Detail::EventProbe Pr = Detail::Probe(Sys, B, Kids, S, T, Floor, Opt.SoiHysteresis);
 			P.ClosestApproach = S.Position.Length();
 			P.ClosestApproachTime = T;
 			PatchEnd Reason = PatchEnd::Horizon;
@@ -209,7 +213,7 @@ namespace AV::Orbital
 				if (T + Dt > TEnd) { Dt = TEnd - T; }
 				const double TN = T + Dt;
 				const KinematicState SN = At(TN);
-				const Detail::EventProbe PN = Detail::Probe(Sys, B, Kids, SN, TN, Floor);
+				const Detail::EventProbe PN = Detail::Probe(Sys, B, Kids, SN, TN, Floor, Opt.SoiHysteresis);
 				const double RN = SN.Position.Length();
 				if (RN < P.ClosestApproach)
 				{
@@ -247,7 +251,7 @@ namespace AV::Orbital
 				if (PN.Child <= 0.0 && PN.ChildIndex >= 0)
 				{
 					const int K = PN.ChildIndex;
-					Refine([&](double Tm) { return (At(Tm).Position - Sys.StateInParent(K, Tm).Position).Length() - Sys.Body(K).SoiRadius; },
+					Refine([&](double Tm) { return (At(Tm).Position - Sys.StateInParent(K, Tm).Position).Length() - Sys.Body(K).SoiRadius * EntryScale; },
 						PatchEnd::SoiEntry, K);
 				}
 				if (bCrossed)
