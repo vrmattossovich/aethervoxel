@@ -63,6 +63,8 @@ private:
 	FLinearColor DustTint = FLinearColor(0.75f, 0.55f, 0.35f);
 	float SmoothedHaze = 0.0f;
 	float AppliedHaze = 0.0f;
+	float SmoothedAbsorb = 0.0f;
+	float AppliedAbsorb = 0.0f;
 
 	FDelegateHandle OverlayHandle;
 	FAVEventHandle HandoffHandle;

@@ -726,6 +726,8 @@ void UAVWeatherSubsystem::UpdatePrecipitationVisuals(float RealDt)
 	PrecipMID->SetScalarParameterValue(TEXT("FallSpeed"), FMath::Sqrt(Fall * Fall + float(WindM.SizeSquared())));
 	PrecipMID->SetScalarParameterValue(TEXT("WindSpeed"), float(FVector2D(WindLocal.X, WindLocal.Y).Size()));
 	PrecipMID->SetVectorParameterValue(TEXT("DustColor"), Atmosphere.DustColor);
+	// Translucent lighting is not shadowed by the volumetric clouds: dim the streaks under overcast.
+	PrecipMID->SetScalarParameterValue(TEXT("Shade"), float(FMath::Lerp(1.0, 0.3, FMath::SmoothStep(0.6, 1.0, Local.Cell.Coverage))));
 	(void)RealDt;
 }
 
@@ -750,6 +752,18 @@ void UAVWeatherSubsystem::CollectOverlay(TArray<FString>& Lines) const
 			const FVector Wm = Env.Wind / AV::MetresToUU;
 			Lines.Add(FString::Printf(TEXT("weather   air at camera: wind %.1f m/s (vertical %+.1f) at %.0f m"),
 				Wm.Size(), FVector::DotProduct(Wm, Up), Env.Altitude));
+			if (Params.Force.Active())
+			{
+				// Where the forced zone is, so it can be found and watched from outside.
+				const AV::DVec3 Dir = CamLocal.Normalized();
+				const AV::DVec3 East = AV::Cross(AV::DVec3{0, 0, 1}, Dir).Normalized();
+				const AV::DVec3 North = AV::Cross(Dir, East);
+				const AV::DVec3 To = Params.Force.Dir - Dir * AV::Dot(Params.Force.Dir, Dir);
+				const double DistKm = FMath::Acos(FMath::Clamp(AV::Dot(Dir, Params.Force.Dir), -1.0, 1.0)) * Params.Radius / 1000.0;
+				const double Bearing = FMath::RadiansToDegrees(FMath::Atan2(AV::Dot(To, East), AV::Dot(To, North)));
+				Lines.Add(FString::Printf(TEXT("weather   forced zone: centre %.1f km away, bearing %03.0f deg, radius %.0f km"),
+					DistKm, Bearing < 0.0 ? Bearing + 360.0 : Bearing, Params.Force.RadiusM / 1000.0));
+			}
 		}
 	}
 	Lines.Add(FString::Printf(TEXT("weather   atlas %dx%d built %d (last %.0f ms, climate %.0f ms%s)  strikes %d"),

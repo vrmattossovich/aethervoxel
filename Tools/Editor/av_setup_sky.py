@@ -236,7 +236,8 @@ if (Hr < 0.0)
     float3 Qs = Q - Dir * dot(Q, Dir) * 0.88; // features ~8x longer vertically
     float Col = Fn.Pv(ShapeTex, ShapeTexSampler, Qs / 6400.0 + 0.61, 128.0, 16.0, 8.0).r;
     float Fade = lerp(1.0, 0.55, saturate(Below / max(Layer.x, 1.0)));
-    Extinction = ShaftAmt * smoothstep(0.42, 0.72, Col) * 0.14 * Fade * Layer.w;
+    // Patchy and thinner than the deck (Kanpeki: at 0.14 the shafts merged into one dark wall).
+    Extinction = ShaftAmt * smoothstep(0.5, 0.78, Col) * 0.06 * Fade * Layer.w;
     return float3(0.62, 0.64, 0.68) * Tint.rgb;
 }
 // Far field: a 12.8 km tile repeated across a planet reads as a grid of dots from orbit
@@ -257,9 +258,12 @@ float3 Dn = Fn.Pv(DetailTex, DetailTexSampler, Q / 1600.0 + float3(0.0, 0.0, H *
 float Fbm = Dn.r * 0.625 + Dn.g * 0.25 + Dn.b * 0.125;
 float Ero = lerp(Fbm, 1.0 - Fbm, saturate(H * 4.0)) * 0.35 * (1.0 - Far); // wispy bases, billowy tops
 float D = saturate((Base - Ero) / (1.0 - Ero));
-D *= lerp(0.8, 1.4, Conv) * (1.0 + 0.5 * Rain); // rain clouds are denser, so darker underneath
+D *= lerp(0.8, 1.2, Conv) * (1.0 + 0.2 * Rain); // rain clouds are denser, so darker underneath
+// A full overcast deck is many kilometres deep; at full density it went near-black at noon on
+// Kanpeki. Real overcast still passes ~10-30% of daylight, so thin solid decks.
+D *= lerp(1.0, 0.45, smoothstep(0.8, 1.0, Cover));
 Extinction = D * Layer.w;
-Emissive = Flash * D * smoothstep(0.3, 0.7, Conv) * float3(0.8, 0.85, 1.0) * 40.0;
+Emissive = Flash * D * smoothstep(0.3, 0.7, Conv) * float3(0.8, 0.85, 1.0) * 12.0; // 40 blew eye adaptation
 return Tint.rgb * lerp(0.97, 0.85, Rain);
 """
 
@@ -423,16 +427,17 @@ float Scale = 1.0 + Ring * 0.9; // farther rings use bigger cells: even density 
 float EndFade = 1.0 - smoothstep(0.55, 1.0, abs(P.y) / (1.5 * UV1.y));
 
 // Rain: streak columns falling at their own speeds.
-float Cw = 0.08 * Scale;
+// Kanpeki: 8 cm columns read as huge white bars at 4 m. Drops blur to ~1-2 cm streaks.
+float Cw = 0.045 * Scale;
 float Col = floor(P.x / Cw);
 uint Hr = Fn.Hash(int2(int(Col), int(Ring) * 977));
 float H1 = Fn.Unit(Hr), H2 = Fn.Unit(Hr * 1664525u + 1013904223u);
-float Len = (0.4 + 0.5 * H2) * Scale;
+float Len = (0.25 + 0.35 * H2) * Scale;
 float Vv = P.y + T * Fall * (0.85 + 0.3 * H1) + H1 * 37.0;
 float Fy = frac(Vv / (Len * 3.0));
 float Streak = smoothstep(0.0, 0.04, Fy) * (1.0 - smoothstep(0.24, 0.33, Fy));
-Streak *= 1.0 - smoothstep(0.1, 0.3, abs(frac(P.x / Cw) - 0.5) * 2.0);
-float RainA = Streak * step(H2, saturate(Rain * 1.3)) * 0.4;
+Streak *= 1.0 - smoothstep(0.05, 0.16, abs(frac(P.x / Cw) - 0.5) * 2.0);
+float RainA = Streak * step(H2, saturate(Rain * 1.3)) * 0.22;
 
 // Snow: flakes in cells, drifting and wobbling.
 float Cs = 0.28 * Scale;
@@ -452,7 +457,8 @@ float DustA = Dust * saturate(0.25 + 0.75 * N) * 0.55;
 
 Opacity = saturate(RainA + SnowA + DustA) * EndFade;
 float Wt = max(RainA + SnowA + DustA, 1e-4);
-return (float3(0.62, 0.66, 0.70) * RainA + float3(0.95, 0.96, 0.98) * SnowA + DustC.rgb * DustA) / Wt;
+// Translucency lighting ignores cloud shadows, so AVRender passes Shade (dimmer under overcast).
+return Shade * (float3(0.36, 0.38, 0.41) * RainA + float3(0.95, 0.96, 0.98) * SnowA + DustC.rgb * DustA) / Wt;
 """
 
 
@@ -467,7 +473,7 @@ def build_precipitation():
     t = node(mat, unreal.MaterialExpressionTime, -1300, 40)
     ins = {"UV0": uv0, "UV1": uv1, "T": t}
     y = 160
-    for n, d in (("Rain", 0.0), ("Snow", 0.0), ("Dust", 0.0), ("Fall", 9.0), ("Wind", 0.0)):
+    for n, d in (("Rain", 0.0), ("Snow", 0.0), ("Dust", 0.0), ("Fall", 9.0), ("Wind", 0.0), ("Shade", 1.0)):
         p = {"Fall": "FallSpeed", "Wind": "WindSpeed"}.get(n, n)
         ins[n] = node(mat, unreal.MaterialExpressionScalarParameter, -1300, y, parameter_name=p, default_value=d)
         y += 100

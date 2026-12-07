@@ -276,16 +276,24 @@ void UAVAtmosphereSubsystem::ApplyHaze(float DeltaTime)
 	// Koschmieder-ish: heavy rain cuts visibility ~20x, a dust storm ~100x at the camera. The
 	// Mie layer is planet-wide, so this is a local look, applied smoothly.
 	const float Precip = FMath::Max(L.Rain, L.Snow * 2.0f);
-	const float TargetHaze = 4.0f * Precip + 40.0f * L.Dust * L.Dust + 1.5f * float(FMath::Max(0.0, L.Cell.Coverage - 0.7));
+	// Rain haze is mostly absorbing grey, not bright scattering: the SkyAtmosphere's in-scatter is lit
+	// by the unshadowed sun, so scattering-heavy haze washed storm ground out to pale green on
+	// Kanpeki (x4.8) under a near-black sky. Overcast adds absorption only, which dims the haze.
+	const float Overcast = FMath::SmoothStep(0.7f, 1.0f, float(L.Cell.Coverage));
+	const float TargetHaze = 1.2f * Precip + 40.0f * L.Dust * L.Dust;
+	const float TargetAbsorb = 3.0f * Precip + 4.0f * Overcast;
 	SmoothedHaze += (TargetHaze - SmoothedHaze) * (1.0f - FMath::Exp(-DeltaTime / 2.0f));
-	if (FMath::Abs(SmoothedHaze - AppliedHaze) < 0.02f * FMath::Max(1.0f, AppliedHaze))
+	SmoothedAbsorb += (TargetAbsorb - SmoothedAbsorb) * (1.0f - FMath::Exp(-DeltaTime / 2.0f));
+	if (FMath::Abs(SmoothedHaze - AppliedHaze) < 0.02f * FMath::Max(1.0f, AppliedHaze)
+		&& FMath::Abs(SmoothedAbsorb - AppliedAbsorb) < 0.02f * FMath::Max(1.0f, AppliedAbsorb))
 	{
 		return;
 	}
 	AppliedHaze = SmoothedHaze;
+	AppliedAbsorb = SmoothedAbsorb;
 	const float DustShare = FMath::Clamp(40.0f * L.Dust * L.Dust / FMath::Max(SmoothedHaze, 1e-3f), 0.0f, 1.0f);
 	S->SetMieScatteringScale(BaseMieScale * (1.0f + SmoothedHaze));
-	S->SetMieAbsorptionScale(BaseMieAbsorption * (1.0f + SmoothedHaze * (0.3f + 2.0f * DustShare)));
+	S->SetMieAbsorptionScale(BaseMieAbsorption * (1.0f + SmoothedHaze * 2.0f * DustShare) + BaseMieScale * SmoothedAbsorb);
 	S->SetMieScattering(FMath::Lerp(FLinearColor::White, DustTint, DustShare));
 	S->SetMieAbsorption(FMath::Lerp(FLinearColor::White, FLinearColor::White - DustTint * 0.6f, DustShare));
 }

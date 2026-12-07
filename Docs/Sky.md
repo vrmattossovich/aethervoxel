@@ -109,7 +109,12 @@ nothing to save, time warp just works, and every client agrees:
   the ground or under water). Ground wetness and snow cover integrate in game time. Lightning
   strikes are Poisson events while a storm is overhead: a flash on the clouds plus
   `FAVLightningEvent`, so AVAudio can schedule thunder at distance / 343 m/s.
-* **Haze**: rain and dust thicken and tint the SkyAtmosphere Mie layer around the camera.
+* **Haze**: rain and dust thicken and tint the SkyAtmosphere Mie layer around the camera. Rain
+  and overcast add mostly absorption (grey, dim haze): the atmosphere's in-scatter is lit by the
+  unshadowed sun, so scattering haze would wash storm ground out to a bright pale veil.
+* **Storm look**: full-cover decks are thinned to 45% density (real overcast passes 10-30% of
+  daylight), and rain streaks are 1-2 cm, translucent and dimmed by a `Shade` parameter under
+  overcast, because translucency lighting ignores cloud shadows.
 * **Wind in the air** (`IAVEnvironmentQuery::Wind`, used by AVFlight, later AVAudio): the weather
   subsystem registers above the AVCore stub and forwards gravity, air and altitude to it, then adds
   `Weather::WindAt`, about 1.2 µs a query:
@@ -198,8 +203,10 @@ Overlay (`AV.Debug.Overlay`): `sky` (local time, sun elevation, night light, clo
 2. Re-run `Tools/Editor/av_setup_environment.py` so `M_AVTerrain` picks up wetness and snow.
 3. Play. Missing VolumetricCloud and night-light actors are spawned at runtime (transient).
 
-Directional lights are ranked by intensity every frame (`ForwardShadingPriority` 3/2/1), so the
-sun, night light and night fill never compete for forward shading, translucency and fog.
+The brightest visible directional light gets `ForwardShadingPriority` 1 and the others 0, so the
+sun, night light and night fill never compete for forward shading, translucency and fog. The
+leader only changes when another light is 1.5x brighter, because a priority change recreates the
+light's render proxy.
 
 ## Known limits and follow-ups
 

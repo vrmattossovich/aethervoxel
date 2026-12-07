@@ -1,7 +1,6 @@
 // Copyright AetherVoxel. All rights reserved.
 
 #include "AVSkySubsystem.h"
-#include "Algo/Sort.h"
 #include "AVRenderSettings.h"
 #include "AVWeatherSubsystem.h"
 
@@ -517,16 +516,25 @@ void UAVSkySubsystem::UpdateSunAndNight(const FVector& CamEngine, double& OutDay
 		N->SetCastShadows(bNightShadows);
 	}
 
-	// Forward shading, translucency, water and volumetric fog use a single directional light. With
-	// equal priorities UE warns that lights are competing whenever two are visible (Kanpeki, warp at
-	// dusk), so rank them by intensity each frame: the brightest visible light wins.
-	UDirectionalLightComponent* Ranked[3] = {Sun.Get(), N, NightFill.Get()};
+	// Forward shading, translucency, water and volumetric fog use a single directional light; UE warns
+	// that lights are competing when two visible lights share the highest ForwardShadingPriority.
+	// The brightest visible light gets priority 1 and the rest 0. Changing a priority recreates the
+	// light's render proxy, so the leader only changes when another light is 1.5x brighter
+	// (hysteresis): flipping every frame at dusk under warp is a suspect for Kanpeki's black frame.
+	UDirectionalLightComponent* Lights[3] = {Sun.Get(), N, NightFill.Get()};
 	auto Weight = [](const UDirectionalLightComponent* L) { return L && L->IsVisible() ? L->Intensity : -1.0f; };
-	Algo::Sort(Ranked, [&](const UDirectionalLightComponent* A, const UDirectionalLightComponent* B) { return Weight(A) > Weight(B); });
-	for (int32 I = 0; I < 3; ++I)
+	UDirectionalLightComponent* Leader = ForwardLeader.Get();
+	for (UDirectionalLightComponent* L : Lights)
 	{
-		UDirectionalLightComponent* L = Ranked[I];
-		const int32 Priority = 3 - I;
+		if (L && (!Leader || Weight(Leader) < 0.0f || Weight(L) > 1.5f * Weight(Leader)))
+		{
+			Leader = L;
+		}
+	}
+	ForwardLeader = Leader;
+	for (UDirectionalLightComponent* L : Lights)
+	{
+		const int32 Priority = L == Leader ? 1 : 0;
 		if (L && L->ForwardShadingPriority != Priority)
 		{
 			L->ForwardShadingPriority = Priority;
