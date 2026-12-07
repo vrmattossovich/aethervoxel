@@ -1,0 +1,1043 @@
+// Copyright AetherVoxel. All rights reserved.
+
+#include "AVAircraft.h"
+#include "AVAircraftSpec.h"
+#include "AVFlightModule.h"
+#include "AVFlightMovementComponent.h"
+#include "AVFlightStats.h"
+#include "AVCoreConversions.h"
+#include "Contracts/AVPlanetSurface.h"
+#include "Contracts/AVSeatOccupant.h"
+#include "Debug/AVDebugSubsystem.h"
+#include "Events/AVCoreEvents.h"
+#include "Events/AVEventBus.h"
+#include "Frames/AVFrameAnchorComponent.h"
+#include "Frames/AVFrameSubsystem.h"
+#include "Services/AVServiceRegistry.h"
+#include "Time/AVUniversalClockSubsystem.h"
+
+#include "Camera/CameraComponent.h"
+#include "Components/BoxComponent.h"
+#include "Components/SpotLightComponent.h"
+#include "Components/StaticMeshComponent.h"
+#include "Components/TextRenderComponent.h"
+#include "Engine/CollisionProfile.h"
+#include "Engine/LocalPlayer.h"
+#include "Engine/StaticMesh.h"
+#include "Engine/World.h"
+#include "EnhancedInputComponent.h"
+#include "EnhancedInputSubsystems.h"
+#include "GameFramework/PlayerController.h"
+#include "GameFramework/SpringArmComponent.h"
+#include "InputAction.h"
+#include "InputMappingContext.h"
+#include "InputModifiers.h"
+#include "InputCoreTypes.h"
+#include "Materials/MaterialInstanceDynamic.h"
+#include "Materials/MaterialInterface.h"
+#include "UObject/ConstructorHelpers.h"
+
+#define LOCTEXT_NAMESPACE "AVFlight"
+
+namespace
+{
+	constexpr float UUPerMetre = 100.0f; // metres -> UU
+
+	const TCHAR* AssistName(AV::Flight::AssistMode Mode)
+	{
+		switch (Mode)
+		{
+		case AV::Flight::AssistMode::Direct: return TEXT("DIRECT");
+		case AV::Flight::AssistMode::Stability: return TEXT("STAB");
+		default: return TEXT("ASSIST");
+		}
+	}
+
+	const TCHAR* PhaseName(AV::Flight::FlightPhase Phase)
+	{
+		switch (Phase)
+		{
+		case AV::Flight::FlightPhase::Parked: return TEXT("parked");
+		case AV::Flight::FlightPhase::Grounded: return TEXT("ground");
+		case AV::Flight::FlightPhase::Airborne: return TEXT("airborne");
+		default: return TEXT("CRASHED");
+		}
+	}
+}
+
+// --- Construction --------------------------------------------------------------------------------
+
+AAVAircraft::AAVAircraft(const FObjectInitializer& ObjectInitializer)
+	: Super(ObjectInitializer)
+{
+	PrimaryActorTick.bCanEverTick = true;
+	PrimaryActorTick.TickGroup = TG_PrePhysics;
+	AutoPossessPlayer = EAutoReceiveInput::Disabled;
+	AutoPossessAI = EAutoPossessAI::Disabled;
+	bFindCameraComponentWhenViewTarget = true;
+
+	static ConstructorHelpers::FObjectFinder<UStaticMesh> CubeF(TEXT("/Engine/BasicShapes/Cube.Cube"));
+	static ConstructorHelpers::FObjectFinder<UStaticMesh> CylinderF(TEXT("/Engine/BasicShapes/Cylinder.Cylinder"));
+	static ConstructorHelpers::FObjectFinder<UStaticMesh> SphereF(TEXT("/Engine/BasicShapes/Sphere.Sphere"));
+	UStaticMesh* Cube = CubeF.Object;
+	UStaticMesh* Cylinder = CylinderF.Object;
+	UStaticMesh* Sphere = SphereF.Object;
+
+	Hull = CreateDefaultSubobject<UBoxComponent>(TEXT("Hull"));
+	Hull->SetBoxExtent(FVector(2.9f * UUPerMetre, 0.65f * UUPerMetre, 0.7f * UUPerMetre));
+	Hull->SetCollisionProfileName(UCollisionProfile::BlockAllDynamic_ProfileName);
+	Hull->SetMobility(EComponentMobility::Movable);
+	Hull->SetHiddenInGame(true);
+	Hull->SetCanEverAffectNavigation(false);
+	RootComponent = Hull;
+
+	FrameAnchor = CreateDefaultSubobject<UAVFrameAnchorComponent>(TEXT("FrameAnchor"));
+	FlightMovement = CreateDefaultSubobject<UAVFlightMovementComponent>(TEXT("FlightMovement"));
+	FlightMovement->SetUpdatedComponent(Hull);
+
+	// Airframe (metres, body axes, origin = centre of mass; matches AV::Flight::MakeLightSportSpec).
+	const FRotator AlongX(90.0f, 0.0f, 0.0f); // cylinder axis Z -> X
+	// Fuselage in three pieces around an open cockpit: the engine cowling ahead of the panel, a tub
+	// whose sills stay below the panel (so the pilot sees every gauge), and the rear section.
+	Fuselage = MakePart(TEXT("Fuselage"), Cylinder, Hull, FVector(1.95, 0, 0), AlongX, FVector(1.25, 1.25, 1.3));
+	MakePart(TEXT("CockpitTub"), Cube, Hull, FVector(0.45, 0, -0.21), FRotator::ZeroRotator, FVector(1.7, 1.25, 0.83));
+	MakePart(TEXT("CockpitSillL"), Cube, Hull, FVector(0.45, -0.6, 0.33), FRotator::ZeroRotator, FVector(1.7, 0.05, 0.25), false);
+	MakePart(TEXT("CockpitSillR"), Cube, Hull, FVector(0.45, 0.6, 0.33), FRotator::ZeroRotator, FVector(1.7, 0.05, 0.25), false);
+	MakePart(TEXT("RearFuselage"), Cylinder, Hull, FVector(-1.05, 0, 0), AlongX, FVector(1.25, 1.25, 1.3));
+	TailBoom = MakePart(TEXT("TailBoom"), Cylinder, Hull, FVector(-3.2, 0, 0.12), AlongX, FVector(0.62, 0.62, 3.5));
+	Wing = MakePart(TEXT("Wing"), Cube, Hull, FVector(-0.375, 0, -0.35), FRotator::ZeroRotator, FVector(1.5, 11.0, 0.14));
+	Stabilizer = MakePart(TEXT("Stabilizer"), Cube, Hull, FVector(-4.35, 0, 0.15), FRotator::ZeroRotator, FVector(0.8, 3.6, 0.08));
+	Fin = MakePart(TEXT("Fin"), Cube, Hull, FVector(-4.3, 0, 0.95), FRotator::ZeroRotator, FVector(0.9, 0.08, 1.4));
+	Spinner = MakePart(TEXT("Spinner"), Sphere, Hull, FVector(2.65, 0, 0), FRotator::ZeroRotator, FVector(0.6, 0.45, 0.45), false);
+	Propeller = MakePart(TEXT("Propeller"), Cube, Hull, FVector(2.95, 0, 0), FRotator::ZeroRotator, FVector(0.05, 1.8, 0.14), false);
+
+	ElevatorHinge = MakeHinge(TEXT("ElevatorHinge"), Hull, FVector(-4.75, 0, 0.15));
+	MakePart(TEXT("Elevator"), Cube, ElevatorHinge, FVector(-0.15, 0, 0), FRotator::ZeroRotator, FVector(0.3, 3.6, 0.06), false);
+	RudderHinge = MakeHinge(TEXT("RudderHinge"), Hull, FVector(-4.75, 0, 0.95));
+	MakePart(TEXT("Rudder"), Cube, RudderHinge, FVector(-0.17, 0, 0), FRotator::ZeroRotator, FVector(0.35, 0.06, 1.4), false);
+	AileronHingeL = MakeHinge(TEXT("AileronHingeL"), Hull, FVector(-1.125, -4.1, -0.35));
+	MakePart(TEXT("AileronL"), Cube, AileronHingeL, FVector(-0.17, 0, 0), FRotator::ZeroRotator, FVector(0.35, 2.4, 0.06), false);
+	AileronHingeR = MakeHinge(TEXT("AileronHingeR"), Hull, FVector(-1.125, 4.1, -0.35));
+	MakePart(TEXT("AileronR"), Cube, AileronHingeR, FVector(-0.17, 0, 0), FRotator::ZeroRotator, FVector(0.35, 2.4, 0.06), false);
+	FlapHingeL = MakeHinge(TEXT("FlapHingeL"), Hull, FVector(-1.125, -1.85, -0.35));
+	MakePart(TEXT("FlapL"), Cube, FlapHingeL, FVector(-0.17, 0, 0), FRotator::ZeroRotator, FVector(0.35, 2.0, 0.06), false);
+	FlapHingeR = MakeHinge(TEXT("FlapHingeR"), Hull, FVector(-1.125, 1.85, -0.35));
+	MakePart(TEXT("FlapR"), Cube, FlapHingeR, FVector(-0.17, 0, 0), FRotator::ZeroRotator, FVector(0.35, 2.0, 0.06), false);
+
+	// Canopy hinged at its rear edge: opening lifts the front.
+	CanopyHinge = MakeHinge(TEXT("CanopyHinge"), Hull, FVector(-0.4, 0, 0.6));
+	Canopy = MakePart(TEXT("Canopy"), Sphere, CanopyHinge, FVector(0.9, 0, 0.0), FRotator::ZeroRotator, FVector(1.7, 1.2, 0.8), false);
+	Canopy->SetCastShadow(false);
+
+	// Landing gear: one strut + wheel per gear leg of the default spec (nose, left main, right main).
+	const AV::Flight::AircraftSpec Default = AV::Flight::MakeLightSportSpec();
+	int32 Leg = 0;
+	for (int32 I = 0; I < Default.NumContacts && Leg < 3; ++I)
+	{
+		const AV::Flight::ContactSpec& C = Default.Contacts[I];
+		if (C.Kind != AV::Flight::ContactKind::Gear)
+		{
+			continue;
+		}
+		const FVector A(C.Attach.X, C.Attach.Y, C.Attach.Z);
+		UStaticMeshComponent* Strut = MakePart(*FString::Printf(TEXT("GearStrut%d"), Leg), Cylinder, Hull, A, FRotator::ZeroRotator, FVector(0.08, 0.08, 0.5), false);
+		UStaticMeshComponent* Wheel = MakePart(*FString::Printf(TEXT("GearWheel%d"), Leg), Cylinder, Hull, A, FRotator(0.0f, 0.0f, 90.0f),
+			FVector(C.WheelRadius * 2.0, C.WheelRadius * 2.0, 0.16), false);
+		GearStruts.Add(Strut);
+		GearWheels.Add(Wheel);
+		++Leg;
+	}
+
+	// Cockpit: seat, head + camera, panel, gauges, controls.
+	Seat = CreateDefaultSubobject<USceneComponent>(TEXT("Seat"));
+	Seat->SetupAttachment(Hull);
+	Seat->SetRelativeLocation(FVector(0.3f * UUPerMetre, 0.0f, 0.25f * UUPerMetre));
+	PilotSeatMesh = MakePart(TEXT("PilotSeatMesh"), Cube, Hull, FVector(-0.05, 0, 0.15), FRotator(-12.0f, 0.0f, 0.0f), FVector(0.12, 0.5, 0.75), false);
+
+	Head = CreateDefaultSubobject<USceneComponent>(TEXT("Head"));
+	Head->SetupAttachment(Hull);
+	Head->SetRelativeLocation(FVector(0.45f * UUPerMetre, 0.0f, 0.82f * UUPerMetre));
+	PilotCamera = CreateDefaultSubobject<UCameraComponent>(TEXT("PilotCamera"));
+	PilotCamera->SetupAttachment(Head);
+	PilotCamera->SetFieldOfView(85.0f);
+	PilotCamera->bUsePawnControlRotation = false;
+
+	ChaseArm = CreateDefaultSubobject<USpringArmComponent>(TEXT("ChaseArm"));
+	ChaseArm->SetupAttachment(Hull);
+	ChaseArm->TargetArmLength = 14.0f * UUPerMetre;
+	ChaseArm->SocketOffset = FVector(0.0f, 0.0f, 3.0f * UUPerMetre);
+	ChaseArm->bDoCollisionTest = false;
+	ChaseArm->bEnableCameraLag = true;
+	ChaseArm->CameraLagSpeed = 8.0f;
+	ChaseArm->bEnableCameraRotationLag = true;
+	ChaseArm->CameraRotationLagSpeed = 5.0f;
+	ChaseArm->bUsePawnControlRotation = false;
+	ChaseCamera = CreateDefaultSubobject<UCameraComponent>(TEXT("ChaseCamera"));
+	ChaseCamera->SetupAttachment(ChaseArm, USpringArmComponent::SocketName);
+	ChaseCamera->SetFieldOfView(80.0f);
+	ChaseCamera->SetAutoActivate(false);
+
+	Panel = MakePart(TEXT("Panel"), Cube, Hull, FVector(1.22, 0, 0.53), FRotator::ZeroRotator, FVector(0.06, 1.0, 0.34), false);
+	HorizonBar = MakePart(TEXT("HorizonBar"), Cube, Hull, FVector(1.17, 0, 0.6), FRotator::ZeroRotator, FVector(0.005, 0.16, 0.006), false);
+	HorizonBar->SetCastShadow(false);
+	GaugesLeft = MakeText(TEXT("GaugesLeft"), FVector(1.185, -0.44, 0.685), 2.4f);
+	GaugesRight = MakeText(TEXT("GaugesRight"), FVector(1.185, 0.12, 0.685), 2.4f);
+	Annunciator = MakeText(TEXT("Annunciator"), FVector(1.185, -0.30, 0.50), 2.6f);
+
+	MakeControl(TEXT("CtlGear"), EAVCockpitControl::GearLever, FVector(1.175, -0.38, 0.415), Cube);
+	MakeControl(TEXT("CtlFlaps"), EAVCockpitControl::FlapLever, FVector(1.175, -0.30, 0.415), Cube);
+	MakeControl(TEXT("CtlEngine"), EAVCockpitControl::EngineMaster, FVector(1.175, -0.18, 0.415), Cube);
+	MakeControl(TEXT("CtlAssist"), EAVCockpitControl::AssistMode, FVector(1.175, -0.08, 0.415), Cube);
+	MakeControl(TEXT("CtlPark"), EAVCockpitControl::ParkingBrake, FVector(1.175, 0.18, 0.415), Cube);
+	MakeControl(TEXT("CtlLight"), EAVCockpitControl::LandingLight, FVector(1.175, 0.28, 0.415), Cube);
+	MakeControl(TEXT("CtlCanopy"), EAVCockpitControl::Canopy, FVector(1.175, 0.38, 0.415), Cube);
+
+	LandingLight = CreateDefaultSubobject<USpotLightComponent>(TEXT("LandingLight"));
+	LandingLight->SetupAttachment(Hull);
+	LandingLight->SetRelativeLocation(FVector(2.3f * UUPerMetre, 0.0f, -0.35f * UUPerMetre));
+	LandingLight->SetRelativeRotation(FRotator(-6.0f, 0.0f, 0.0f));
+	LandingLight->SetIntensity(60000.0f);
+	LandingLight->SetAttenuationRadius(400.0f * UUPerMetre);
+	LandingLight->SetOuterConeAngle(20.0f);
+	LandingLight->SetInnerConeAngle(10.0f);
+	LandingLight->SetVisibility(false);
+}
+
+UStaticMeshComponent* AAVAircraft::MakePart(FName Name, UStaticMesh* Mesh, USceneComponent* Parent, const FVector& LocM,
+	const FRotator& Rot, const FVector& SizeM, bool bCollides)
+{
+	UStaticMeshComponent* C = CreateDefaultSubobject<UStaticMeshComponent>(Name);
+	C->SetupAttachment(Parent);
+	C->SetMobility(EComponentMobility::Movable);
+	if (Mesh)
+	{
+		C->SetStaticMesh(Mesh);
+	}
+	// Basic shapes are 1 m cubes/cylinders/spheres, so the scale is the size in metres.
+	C->SetRelativeLocation(LocM * UUPerMetre);
+	C->SetRelativeRotation(Rot);
+	C->SetRelativeScale3D(SizeM);
+	C->SetCanEverAffectNavigation(false);
+	if (bCollides)
+	{
+		C->SetCollisionProfileName(UCollisionProfile::BlockAllDynamic_ProfileName);
+	}
+	else
+	{
+		C->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+	}
+	return C;
+}
+
+USceneComponent* AAVAircraft::MakeHinge(FName Name, USceneComponent* Parent, const FVector& LocM)
+{
+	USceneComponent* H = CreateDefaultSubobject<USceneComponent>(Name);
+	H->SetupAttachment(Parent);
+	H->SetRelativeLocation(LocM * UUPerMetre);
+	return H;
+}
+
+UAVCockpitControlComponent* AAVAircraft::MakeControl(FName Name, EAVCockpitControl Control, const FVector& LocM, UStaticMesh* Mesh)
+{
+	UAVCockpitControlComponent* C = CreateDefaultSubobject<UAVCockpitControlComponent>(Name);
+	C->SetupAttachment(Hull);
+	C->SetMobility(EComponentMobility::Movable);
+	C->SetStaticMesh(Mesh);
+	C->SetRelativeLocation(LocM * UUPerMetre);
+	C->SetRelativeScale3D(FVector(0.03, 0.045, 0.045));
+	C->Control = Control;
+	CockpitControls.Add(C);
+	return C;
+}
+
+UTextRenderComponent* AAVAircraft::MakeText(FName Name, const FVector& LocM, float SizeCm)
+{
+	UTextRenderComponent* T = CreateDefaultSubobject<UTextRenderComponent>(Name);
+	T->SetupAttachment(Hull);
+	T->SetRelativeLocation(LocM * UUPerMetre);
+	T->SetRelativeRotation(FRotator(0.0f, 180.0f, 0.0f)); // readable from the seat (facing -X)
+	T->SetWorldSize(SizeCm);
+	T->SetHorizontalAlignment(EHTA_Left);
+	T->SetVerticalAlignment(EVRTA_TextTop);
+	T->SetTextRenderColor(FColor(120, 255, 170));
+	T->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+	T->SetCastShadow(false);
+	return T;
+}
+
+// --- Lifecycle -----------------------------------------------------------------------------------
+
+void AAVAircraft::PostInitializeComponents()
+{
+	Super::PostInitializeComponents();
+	FlightMovement->ApplySpec(Spec);
+	const UWorld* World = GetWorld();
+	if (World && World->IsGameWorld())
+	{
+		BuildDefaultInput();
+	}
+}
+
+void AAVAircraft::BeginPlay()
+{
+	Super::BeginPlay();
+	ApplyColours();
+	PilotCamera->SetActive(true);
+	ChaseCamera->SetActive(false);
+	SteppedHandle = FlightMovement->OnStepped.AddUObject(this, &AAVAircraft::OnFlightStepped);
+	if (UAVDebugSubsystem* Debug = GetWorld()->GetSubsystem<UAVDebugSubsystem>())
+	{
+		OverlayHandle = Debug->OnCollectOverlayLines.AddUObject(this, &AAVAircraft::CollectOverlay);
+	}
+	FlightMovement->GetControls().bEngineOn = false;
+	FlightMovement->GetControls().Throttle = 0.0;
+	UpdateCockpitState();
+	UpdateInstruments();
+}
+
+void AAVAircraft::EndPlay(const EEndPlayReason::Type Reason)
+{
+	UnregisterServices();
+	FlightMovement->OnStepped.Remove(SteppedHandle);
+	if (UAVDebugSubsystem* Debug = GetWorld() ? GetWorld()->GetSubsystem<UAVDebugSubsystem>() : nullptr)
+	{
+		Debug->OnCollectOverlayLines.Remove(OverlayHandle);
+	}
+	Super::EndPlay(Reason);
+}
+
+void AAVAircraft::ApplyColours()
+{
+	UMaterialInterface* Base = LoadObject<UMaterialInterface>(nullptr, TEXT("/Engine/BasicShapes/BasicShapeMaterial.BasicShapeMaterial"));
+	if (!Base)
+	{
+		return;
+	}
+	auto Paint = [Base](UStaticMeshComponent* C, const FLinearColor& Colour)
+	{
+		if (C)
+		{
+			if (UMaterialInstanceDynamic* MID = C->CreateDynamicMaterialInstance(0, Base))
+			{
+				MID->SetVectorParameterValue(TEXT("Color"), Colour);
+			}
+		}
+	};
+	const FLinearColor White(0.82f, 0.83f, 0.8f), Grey(0.55f, 0.57f, 0.6f), Accent(0.9f, 0.32f, 0.04f), Dark(0.03f, 0.03f, 0.035f);
+	TArray<UStaticMeshComponent*> Meshes;
+	GetComponents<UStaticMeshComponent>(Meshes);
+	for (UStaticMeshComponent* C : Meshes)
+	{
+		if (Cast<UAVCockpitControlComponent>(C))
+		{
+			Paint(C, FLinearColor(0.6f, 0.08f, 0.05f));
+			continue;
+		}
+		const FString N = C->GetName();
+		FLinearColor Colour = Grey;
+		if (N == TEXT("Fuselage") || N == TEXT("TailBoom") || N == TEXT("Wing") || N == TEXT("CockpitTub") || N == TEXT("RearFuselage")) { Colour = White; }
+		else if (N == TEXT("Fin") || N == TEXT("Stabilizer") || N == TEXT("Rudder") || N == TEXT("Elevator") || N == TEXT("Spinner")) { Colour = Accent; }
+		else if (N == TEXT("Canopy")) { Colour = FLinearColor(0.02f, 0.05f, 0.08f); }
+		else if (N == TEXT("Propeller") || N.StartsWith(TEXT("GearWheel")) || N == TEXT("Panel")) { Colour = Dark; }
+		else if (N.StartsWith(TEXT("CockpitSill"))) { Colour = FLinearColor(0.15f, 0.15f, 0.16f); }
+		else if (N == TEXT("PilotSeatMesh")) { Colour = FLinearColor(0.12f, 0.07f, 0.04f); }
+		else if (N == TEXT("HorizonBar")) { Colour = FLinearColor(1.0f, 0.9f, 0.3f); }
+		Paint(C, Colour);
+	}
+}
+
+// --- Input ---------------------------------------------------------------------------------------
+
+void AAVAircraft::BuildDefaultInput()
+{
+	auto MakeAction = [this](TObjectPtr<UInputAction>& Slot, const TCHAR* Name, EInputActionValueType Type)
+	{
+		if (!Slot)
+		{
+			Slot = NewObject<UInputAction>(this, Name);
+			Slot->ValueType = Type;
+		}
+	};
+	MakeAction(PitchAction, TEXT("IA_FlightPitch"), EInputActionValueType::Axis1D);
+	MakeAction(RollAction, TEXT("IA_FlightRoll"), EInputActionValueType::Axis1D);
+	MakeAction(YawAction, TEXT("IA_FlightYaw"), EInputActionValueType::Axis1D);
+	MakeAction(ThrottleAction, TEXT("IA_FlightThrottle"), EInputActionValueType::Axis1D);
+	MakeAction(BrakeAction, TEXT("IA_FlightBrake"), EInputActionValueType::Boolean);
+	MakeAction(LookAction, TEXT("IA_FlightLook"), EInputActionValueType::Axis2D);
+	MakeAction(GearAction, TEXT("IA_FlightGear"), EInputActionValueType::Boolean);
+	MakeAction(FlapsAction, TEXT("IA_FlightFlaps"), EInputActionValueType::Boolean);
+	MakeAction(EngineAction, TEXT("IA_FlightEngine"), EInputActionValueType::Boolean);
+	MakeAction(AssistAction, TEXT("IA_FlightAssist"), EInputActionValueType::Boolean);
+	MakeAction(ParkingBrakeAction, TEXT("IA_FlightParkingBrake"), EInputActionValueType::Boolean);
+	MakeAction(LightAction, TEXT("IA_FlightLight"), EInputActionValueType::Boolean);
+	MakeAction(CanopyAction, TEXT("IA_FlightCanopy"), EInputActionValueType::Boolean);
+	MakeAction(CameraAction, TEXT("IA_FlightCamera"), EInputActionValueType::Boolean);
+	MakeAction(RecenterAction, TEXT("IA_FlightRecenter"), EInputActionValueType::Boolean);
+	MakeAction(ExitAction, TEXT("IA_FlightExit"), EInputActionValueType::Boolean);
+	MakeAction(ClickAction, TEXT("IA_FlightClick"), EInputActionValueType::Boolean);
+
+	if (FlightMappingContext)
+	{
+		return; // designer mapping: keys are theirs
+	}
+	UInputMappingContext* IMC = NewObject<UInputMappingContext>(this, TEXT("IMC_FlightDefault"));
+	auto Map = [IMC](UInputAction* Action, const FKey& Key, bool bNegate = false)
+	{
+		FEnhancedActionKeyMapping& Mapping = IMC->MapKey(Action, Key);
+		if (Key.IsAnalog() && !Key.IsMouseButton() && Key != EKeys::Mouse2D)
+		{
+			// Stick and trigger drift must not read as input (Assist would hold a bank or yaw).
+			Mapping.Modifiers.Add(NewObject<UInputModifierDeadZone>(IMC));
+		}
+		if (bNegate)
+		{
+			Mapping.Modifiers.Add(NewObject<UInputModifierNegate>(IMC));
+		}
+	};
+	Map(PitchAction, EKeys::S);
+	Map(PitchAction, EKeys::W, true);
+	Map(PitchAction, EKeys::Gamepad_LeftY, true);
+	Map(RollAction, EKeys::D);
+	Map(RollAction, EKeys::A, true);
+	Map(RollAction, EKeys::Gamepad_LeftX);
+	Map(YawAction, EKeys::E);
+	Map(YawAction, EKeys::Q, true);
+	Map(YawAction, EKeys::Gamepad_RightShoulder);
+	Map(YawAction, EKeys::Gamepad_LeftShoulder, true);
+	Map(ThrottleAction, EKeys::LeftShift);
+	Map(ThrottleAction, EKeys::LeftControl, true);
+	Map(ThrottleAction, EKeys::Gamepad_RightTriggerAxis);
+	Map(ThrottleAction, EKeys::Gamepad_LeftTriggerAxis, true);
+	Map(BrakeAction, EKeys::B);
+	Map(BrakeAction, EKeys::Gamepad_FaceButton_Left);
+	Map(LookAction, EKeys::Mouse2D);
+	Map(LookAction, EKeys::Gamepad_Right2D);
+	Map(GearAction, EKeys::G);
+	Map(GearAction, EKeys::Gamepad_FaceButton_Bottom);
+	Map(FlapsAction, EKeys::T);
+	Map(EngineAction, EKeys::I);
+	Map(AssistAction, EKeys::X);
+	Map(ParkingBrakeAction, EKeys::P);
+	Map(LightAction, EKeys::L);
+	Map(CanopyAction, EKeys::O);
+	Map(CameraAction, EKeys::V);
+	Map(CameraAction, EKeys::Gamepad_Special_Right);
+	Map(RecenterAction, EKeys::C);
+	Map(RecenterAction, EKeys::Gamepad_RightThumbstick);
+	Map(ExitAction, EKeys::F);
+	Map(ExitAction, EKeys::Gamepad_FaceButton_Top);
+	Map(ClickAction, EKeys::LeftMouseButton);
+	Map(ClickAction, EKeys::Gamepad_FaceButton_Right);
+	FlightMappingContext = IMC;
+}
+
+void AAVAircraft::SetupPlayerInputComponent(UInputComponent* PlayerInputComponent)
+{
+	Super::SetupPlayerInputComponent(PlayerInputComponent);
+	UEnhancedInputComponent* Input = Cast<UEnhancedInputComponent>(PlayerInputComponent);
+	if (!Input)
+	{
+		UE_LOG(LogAVFlight, Warning, TEXT("%s: no EnhancedInputComponent; flight input is unavailable."), *GetName());
+		return;
+	}
+	auto Axis = [this, Input](UInputAction* Action, void (AAVAircraft::*Fn)(const FInputActionValue&))
+	{
+		if (Action)
+		{
+			Input->BindAction(Action, ETriggerEvent::Triggered, this, Fn);
+			Input->BindAction(Action, ETriggerEvent::Completed, this, Fn);
+		}
+	};
+	auto Press = [this, Input](UInputAction* Action, void (AAVAircraft::*Fn)(const FInputActionValue&))
+	{
+		if (Action)
+		{
+			Input->BindAction(Action, ETriggerEvent::Started, this, Fn);
+		}
+	};
+	Axis(PitchAction, &AAVAircraft::OnPitch);
+	Axis(RollAction, &AAVAircraft::OnRoll);
+	Axis(YawAction, &AAVAircraft::OnYaw);
+	Axis(ThrottleAction, &AAVAircraft::OnThrottle);
+	Axis(BrakeAction, &AAVAircraft::OnBrake);
+	if (LookAction)
+	{
+		Input->BindAction(LookAction, ETriggerEvent::Triggered, this, &AAVAircraft::OnLook);
+	}
+	Press(GearAction, &AAVAircraft::OnGear);
+	Press(FlapsAction, &AAVAircraft::OnFlaps);
+	Press(EngineAction, &AAVAircraft::OnEngine);
+	Press(AssistAction, &AAVAircraft::OnAssist);
+	Press(ParkingBrakeAction, &AAVAircraft::OnParkingBrake);
+	Press(LightAction, &AAVAircraft::OnLight);
+	Press(CanopyAction, &AAVAircraft::OnCanopy);
+	Press(CameraAction, &AAVAircraft::OnCamera);
+	Press(RecenterAction, &AAVAircraft::OnRecenter);
+	Press(ClickAction, &AAVAircraft::OnClick);
+	if (ExitAction)
+	{
+		Input->BindAction(ExitAction, ETriggerEvent::Started, this, &AAVAircraft::OnExitStarted);
+		Input->BindAction(ExitAction, ETriggerEvent::Completed, this, &AAVAircraft::OnExitCompleted);
+		Input->BindAction(ExitAction, ETriggerEvent::Canceled, this, &AAVAircraft::OnExitCompleted);
+	}
+}
+
+void AAVAircraft::PawnClientRestart()
+{
+	Super::PawnClientRestart();
+	const APlayerController* PC = Cast<APlayerController>(Controller);
+	if (PC && FlightMappingContext)
+	{
+		if (UEnhancedInputLocalPlayerSubsystem* Input = ULocalPlayer::GetSubsystem<UEnhancedInputLocalPlayerSubsystem>(PC->GetLocalPlayer()))
+		{
+			Input->AddMappingContext(FlightMappingContext, 10); // above the on-foot context
+		}
+	}
+}
+
+void AAVAircraft::OnPitch(const FInputActionValue& V) { PitchInput = FMath::Clamp(V.Get<float>(), -1.0f, 1.0f); }
+void AAVAircraft::OnRoll(const FInputActionValue& V) { RollInput = FMath::Clamp(V.Get<float>(), -1.0f, 1.0f); }
+void AAVAircraft::OnYaw(const FInputActionValue& V) { YawInput = FMath::Clamp(V.Get<float>(), -1.0f, 1.0f); }
+void AAVAircraft::OnThrottle(const FInputActionValue& V) { ThrottleInput = FMath::Clamp(V.Get<float>(), -1.0f, 1.0f); }
+void AAVAircraft::OnBrake(const FInputActionValue& V) { BrakeInput = V.Get<bool>() ? 1.0f : 0.0f; }
+
+void AAVAircraft::OnLook(const FInputActionValue& V)
+{
+	const FVector2D L = V.Get<FVector2D>();
+	HeadYaw = FMath::Clamp(HeadYaw + static_cast<float>(L.X) * LookSensitivity, -150.0f, 150.0f);
+	HeadPitch = FMath::Clamp(HeadPitch + static_cast<float>(L.Y) * LookSensitivity, -70.0f, 80.0f);
+}
+
+void AAVAircraft::OnCamera(const FInputActionValue& V)
+{
+	bChaseCamera = !bChaseCamera;
+	PilotCamera->SetActive(!bChaseCamera);
+	ChaseCamera->SetActive(bChaseCamera);
+	HeadYaw = 0.0f;
+	HeadPitch = RestHeadPitch;
+}
+
+void AAVAircraft::OnRecenter(const FInputActionValue& V)
+{
+	HeadYaw = 0.0f;
+	HeadPitch = RestHeadPitch;
+}
+
+void AAVAircraft::OnExitStarted(const FInputActionValue& V)
+{
+	bExitHeld = true;
+	ExitHeldSeconds = 0.0f;
+}
+
+void AAVAircraft::OnExitCompleted(const FInputActionValue& V)
+{
+	bExitHeld = false;
+	ExitHeldSeconds = 0.0f;
+}
+
+void AAVAircraft::OnClick(const FInputActionValue& V)
+{
+	if (UAVCockpitControlComponent* C = FocusedControl.Get())
+	{
+		IAVInteractable::Execute_Interact(C, this, EAVInteractionPhase::Pressed);
+	}
+}
+
+// --- Possession and services --------------------------------------------------------------------
+
+void AAVAircraft::PossessedBy(AController* NewController)
+{
+	Super::PossessedBy(NewController);
+	if (!NewController || !NewController->IsPlayerController())
+	{
+		return;
+	}
+	FrameAnchor->bIsFocus = true;
+	FlightMovement->SetPiloted(true);
+	RegisterServices();
+	HeadYaw = 0.0f;
+	HeadPitch = RestHeadPitch;
+	PitchInput = RollInput = YawInput = ThrottleInput = BrakeInput = 0.0f;
+	if (bAutoStartOnBoard && !IsCrashed())
+	{
+		FlightMovement->GetControls().bEngineOn = true;
+		bCanopyWantsOpen = false;
+	}
+}
+
+void AAVAircraft::UnPossessed()
+{
+	if (const APlayerController* PC = Cast<APlayerController>(Controller))
+	{
+		if (UEnhancedInputLocalPlayerSubsystem* Input = ULocalPlayer::GetSubsystem<UEnhancedInputLocalPlayerSubsystem>(PC->GetLocalPlayer()))
+		{
+			if (FlightMappingContext)
+			{
+				Input->RemoveMappingContext(FlightMappingContext);
+			}
+		}
+	}
+	UnregisterServices();
+	FrameAnchor->bIsFocus = false;
+	FlightMovement->SetPiloted(false);
+	PitchInput = RollInput = YawInput = ThrottleInput = BrakeInput = 0.0f;
+	bExitHeld = false;
+	FocusedControl.Reset();
+	Super::UnPossessed();
+}
+
+void AAVAircraft::RegisterServices()
+{
+	if (bServicesRegistered)
+	{
+		return;
+	}
+	if (UAVServiceRegistry* Registry = UAVServiceRegistry::Get(this))
+	{
+		Registry->Register<IAVStreamingFocus>(this, StreamingFocusKey);
+		Registry->Register<IAVListenerContextProvider>(this);
+		Registry->Register<IAVCockpitBus>(this);
+		bServicesRegistered = true;
+	}
+}
+
+void AAVAircraft::UnregisterServices()
+{
+	if (!bServicesRegistered)
+	{
+		return;
+	}
+	if (UAVServiceRegistry* Registry = UAVServiceRegistry::Get(this))
+	{
+		Registry->Unregister<IAVStreamingFocus>(this, StreamingFocusKey);
+		Registry->Unregister<IAVListenerContextProvider>(this);
+		Registry->Unregister<IAVCockpitBus>(this);
+	}
+	bServicesRegistered = false;
+}
+
+FAVStreamingFocusInfo AAVAircraft::GetStreamingFocus() const
+{
+	FAVStreamingFocusInfo Focus;
+	Focus.EnginePosition = GetActorLocation();
+	Focus.Velocity = FlightMovement->Velocity;
+	Focus.LookAheadSeconds = 3.0f;
+	Focus.Priority = 1.5f;
+	Focus.bNeedsCollision = true;
+	return Focus;
+}
+
+FAVListenerContext AAVAircraft::GetListenerContext() const
+{
+	FAVListenerContext Context;
+	Context.Space = bChaseCamera ? EAVAcousticSpace::OpenAir : EAVAcousticSpace::Cockpit;
+	Context.CabinSeal01 = bChaseCamera ? 0.0f : CockpitState.CabinSeal01;
+	Context.ExternalAirDensity = static_cast<float>(FlightMovement->GetEnvironment().AirDensity);
+	Context.Velocity = FlightMovement->Velocity;
+	Context.bRadioBlackout = CockpitState.Heating01 > 0.8f;
+	return Context;
+}
+
+// --- Boarding and leaving ------------------------------------------------------------------------
+
+bool AAVAircraft::IsCrashed() const
+{
+	return FlightMovement->GetState().Phase == AV::Flight::FlightPhase::Crashed;
+}
+
+bool AAVAircraft::CanInteract_Implementation(AActor* Interactor) const
+{
+	const IAVSeatOccupant* Occ = Cast<IAVSeatOccupant>(Interactor);
+	if (Occupant.IsValid() || !Occ || Interactor == this)
+	{
+		return false;
+	}
+	FAVSeatRequest Request;
+	Request.AttachTo = Seat;
+	Request.PossessPawn = const_cast<AAVAircraft*>(this);
+	return Occ->CanEnterSeat(Request);
+}
+
+FText AAVAircraft::GetInteractionPrompt_Implementation(AActor* Interactor) const
+{
+	return IsCrashed() ? LOCTEXT("BoardWreck", "Climb into the wreck") : LOCTEXT("Board", "Board aircraft");
+}
+
+void AAVAircraft::Interact_Implementation(AActor* Interactor, EAVInteractionPhase Phase)
+{
+	if (Phase != EAVInteractionPhase::Pressed || Occupant.IsValid())
+	{
+		return;
+	}
+	IAVSeatOccupant* Occ = Cast<IAVSeatOccupant>(Interactor);
+	if (!Occ)
+	{
+		return;
+	}
+	FAVSeatRequest Request;
+	Request.AttachTo = Seat;
+	Request.PossessPawn = this;
+	Request.SeatId = TEXT("Pilot");
+	Request.BlendSeconds = 0.6f;
+	Request.AcousticSpace = EAVAcousticSpace::Cockpit;
+	Request.CabinSeal01 = 1.0f - CanopyOpen01;
+	Occupant = Interactor; // before EnterSeat: it possesses us synchronously
+	FlightMovement->Unpark();
+	if (!Occ->EnterSeat(Request))
+	{
+		Occupant.Reset();
+	}
+}
+
+FTransform AAVAircraft::MakeExitTransform(const FVector& OffsetM) const
+{
+	const FTransform Body = GetActorTransform();
+	FVector Up = -FlightMovement->GetEnvironment().Gravity.GetSafeNormal();
+	if (Up.IsNearlyZero())
+	{
+		Up = Body.GetUnitAxis(EAxis::Z);
+	}
+	FVector Fwd = FVector::VectorPlaneProject(Body.GetUnitAxis(EAxis::X), Up).GetSafeNormal();
+	if (Fwd.IsNearlyZero())
+	{
+		Fwd = FVector::VectorPlaneProject(Body.GetUnitAxis(EAxis::Z), Up).GetSafeNormal();
+	}
+	return FTransform(FRotationMatrix::MakeFromXZ(Fwd, Up).ToQuat(), Body.TransformPosition(OffsetM * UUPerMetre));
+}
+
+bool AAVAircraft::ExitAircraft(bool bEject)
+{
+	AActor* OccupantActor = Occupant.Get();
+	IAVSeatOccupant* Occ = Cast<IAVSeatOccupant>(OccupantActor);
+	if (!Occ)
+	{
+		Occupant.Reset();
+		return false;
+	}
+	const FVector OffsetM = bEject ? EjectOffset : ExitOffset;
+	const FTransform Exit = MakeExitTransform(OffsetM);
+	const AV::DVec3 Offset{OffsetM.X, OffsetM.Y, OffsetM.Z};
+	FVector Inherited = AV::ToUU(AV::Flight::PointVelocity(FlightMovement->GetState(), Offset));
+	if (bEject)
+	{
+		Inherited += GetActorUpVector() * (EjectSpeed * UUPerMetre);
+	}
+	bCanopyWantsOpen = true;
+	if (bEject)
+	{
+		CanopyOpen01 = 1.0f;
+	}
+	FlightMovement->GetControls().Throttle = bEject ? FlightMovement->GetControls().Throttle : 0.0;
+	if (!bEject)
+	{
+		Throttle = 0.0f;
+	}
+	Occupant.Reset(); // ExitSeat hands the controller back synchronously (our UnPossessed runs)
+	if (!Occ->ExitSeat(Exit, Inherited))
+	{
+		Occupant = OccupantActor;
+		return false;
+	}
+	UE_LOG(LogAVFlight, Log, TEXT("%s: pilot %s at %.1f m/s"), *GetName(), bEject ? TEXT("ejected") : TEXT("stepped out"), Inherited.Size() / UUPerMetre);
+	return true;
+}
+
+void AAVAircraft::UpdateExitHold(float DeltaSeconds)
+{
+	if (!bExitHeld || !Occupant.IsValid())
+	{
+		return;
+	}
+	ExitHeldSeconds += DeltaSeconds;
+	const AV::Flight::State& St = FlightMovement->GetState();
+	const bool bStepOut = IsCrashed() || ((St.WheelsOnGround > 0 || St.bHullContact) && St.Velocity.Length() < MaxStepOutSpeed);
+	if (ExitHeldSeconds >= (bStepOut ? ExitHoldSeconds : EjectHoldSeconds))
+	{
+		bExitHeld = false;
+		ExitAircraft(!bStepOut);
+	}
+}
+
+// --- Cockpit controls ----------------------------------------------------------------------------
+
+bool AAVAircraft::IsCockpitControlUsable(const AActor* Interactor) const
+{
+	return Interactor && (Interactor == this || Interactor == Occupant.Get());
+}
+
+void AAVAircraft::OperateCockpitControl(EAVCockpitControl Control)
+{
+	AV::Flight::Controls& C = FlightMovement->GetControls();
+	switch (Control)
+	{
+	case EAVCockpitControl::GearLever: C.bGearDown = !C.bGearDown; break;
+	case EAVCockpitControl::FlapLever: C.FlapStage = (C.FlapStage + 1) % 3; break;
+	case EAVCockpitControl::EngineMaster: C.bEngineOn = !C.bEngineOn; break;
+	case EAVCockpitControl::AssistMode:
+		C.Assist = C.Assist == AV::Flight::AssistMode::Assist ? AV::Flight::AssistMode::Direct
+			: (C.Assist == AV::Flight::AssistMode::Direct ? AV::Flight::AssistMode::Stability : AV::Flight::AssistMode::Assist);
+		break;
+	case EAVCockpitControl::ParkingBrake: C.bParkingBrake = !C.bParkingBrake; break;
+	case EAVCockpitControl::Canopy: bCanopyWantsOpen = !bCanopyWantsOpen; break;
+	case EAVCockpitControl::LandingLight:
+		bLandingLight = !bLandingLight;
+		LandingLight->SetVisibility(bLandingLight);
+		break;
+	default: break;
+	}
+	FlightMovement->Unpark();
+}
+
+void AAVAircraft::UpdateCockpitFocus()
+{
+	FocusedControl.Reset();
+	if (!Occupant.IsValid() || bChaseCamera)
+	{
+		return;
+	}
+	const FVector Start = PilotCamera->GetComponentLocation();
+	const FVector End = Start + PilotCamera->GetForwardVector() * (1.6f * UUPerMetre);
+	FCollisionQueryParams Params(SCENE_QUERY_STAT(AVCockpitFocus), false);
+	float Best = TNumericLimits<float>::Max();
+	for (UAVCockpitControlComponent* C : CockpitControls)
+	{
+		FHitResult Hit;
+		// Slightly fat: test the centre ray and accept controls within 2.5 cm of it.
+		const FVector Closest = FMath::ClosestPointOnSegment(C->GetComponentLocation(), Start, End);
+		const float Miss = static_cast<float>(FVector::Dist(Closest, C->GetComponentLocation()));
+		if (C->LineTraceComponent(Hit, Start, End, Params) || Miss < 2.5f)
+		{
+			const float D = static_cast<float>(FVector::Dist(Start, Closest));
+			if (D < Best)
+			{
+				Best = D;
+				FocusedControl = C;
+			}
+		}
+	}
+}
+
+// --- Per step: cockpit bus -------------------------------------------------------------------------
+
+void AAVAircraft::OnFlightStepped(double StepSeconds)
+{
+	UpdateCockpitState();
+	if (UAVEventBus* Bus = UAVEventBus::Get(this))
+	{
+		FAVCockpitStateEvent Event;
+		Event.VehicleId = GetFName();
+		Event.State = CockpitState;
+		Bus->Publish(Event);
+	}
+}
+
+void AAVAircraft::UpdateCockpitState()
+{
+	const AV::Flight::State& St = FlightMovement->GetState();
+	const AV::Flight::AircraftSpec& S = FlightMovement->GetPureSpec();
+	const AV::Flight::Controls& C = FlightMovement->GetControls();
+	const AV::DVec3 Up = St.Position.Normalized();
+	const double R = St.Position.Length();
+
+	double SeaLevel = R - FlightMovement->GetEnvironment().Altitude;
+	if (const UAVFrameSubsystem* Frames = UAVFrameSubsystem::Get(this))
+	{
+		const UAVServiceRegistry* Registry = UAVServiceRegistry::Get(this);
+		if (const IAVPlanetSurface* Surface = Registry ? Registry->Get<IAVPlanetSurface>(Frames->GetActiveFrameId()) : nullptr)
+		{
+			double Sea = 0.0;
+			SeaLevel = Surface->GetSeaLevelRadius(Sea) ? Sea : Surface->GetMeanRadius();
+		}
+	}
+
+	if (const UAVUniversalClockSubsystem* Clock = UAVUniversalClockSubsystem::Get(this))
+	{
+		CockpitState.UniversalTime = Clock->GetUniversalTime();
+	}
+	CockpitState.TrueAirspeed = St.Air.TrueAirspeed;
+	CockpitState.GroundSpeed = St.Velocity.Length();
+	CockpitState.AltitudeASL = R - SeaLevel;
+	const double Ground = FlightMovement->GetGroundDistance();
+	const double Rest = AV::Flight::RestingHeight(S, 9.81);
+	CockpitState.AltitudeAGL = Ground < 1.0e8 ? FMath::Max(0.0, Ground - Rest) : CockpitState.AltitudeASL;
+	CockpitState.VerticalSpeed = AV::Dot(St.Velocity, Up);
+	const AV::Flight::HorizonAttitude H = AV::Flight::ComputeHorizon(St.Position, St.Orientation);
+	CockpitState.HorizonAttitude = FRotator(H.Pitch * AV::Flight::RadToDeg, H.Heading * AV::Flight::RadToDeg, H.Roll * AV::Flight::RadToDeg);
+	CockpitState.AngleOfAttack = static_cast<float>(St.Air.Alpha);
+	CockpitState.LoadFactorG = static_cast<float>(St.Air.SpecificForceBody.Z / AV::Flight::StandardGravity);
+	CockpitState.Throttle01 = static_cast<float>(C.Throttle);
+	CockpitState.Fuel01 = S.FuelCapacity > 0.0 ? static_cast<float>(St.Fuel / S.FuelCapacity) : 0.0f;
+	CockpitState.bGearDown = St.GearExtension > 0.99;
+	CockpitState.bStallWarning = AV::Flight::StallWarning(S, St);
+	CockpitState.CabinSeal01 = 1.0f - CanopyOpen01;
+	const double V = St.Air.TrueAirspeed;
+	CockpitState.Heating01 = static_cast<float>(FMath::Clamp(FMath::Sqrt(FMath::Max(0.0, St.Air.Density) / 1.225) * FMath::Pow(V / 2000.0, 3.0), 0.0, 1.0));
+}
+
+// --- Per frame -------------------------------------------------------------------------------------
+
+void AAVAircraft::Tick(float DeltaSeconds)
+{
+	Super::Tick(DeltaSeconds);
+	AV_SCOPE_CYCLE(STAT_AV_FlightAircraftTick, AetherVoxel_FlightAircraftTick);
+
+	AV::Flight::Controls& C = FlightMovement->GetControls();
+	if (Occupant.IsValid())
+	{
+		Throttle = FMath::Clamp(Throttle + ThrottleInput * ThrottleRate * DeltaSeconds, 0.0f, 1.0f);
+		C.Pitch = PitchInput;
+		C.Roll = RollInput;
+		C.Yaw = YawInput;
+		C.Brake = BrakeInput;
+		C.Throttle = Throttle;
+		if (Throttle > 0.05f || FMath::Abs(PitchInput) + FMath::Abs(RollInput) + FMath::Abs(YawInput) > 0.0f)
+		{
+			FlightMovement->Unpark();
+		}
+	}
+	else
+	{
+		C.Pitch = C.Roll = C.Yaw = 0.0;
+		C.Brake = FlightMovement->GetState().Phase == AV::Flight::FlightPhase::Airborne ? 0.0 : 1.0;
+	}
+
+	UpdateExitHold(DeltaSeconds);
+	UpdateVisuals(DeltaSeconds);
+	UpdateCockpitFocus();
+
+	InstrumentTimer += DeltaSeconds;
+	if (InstrumentTimer >= 1.0f / 15.0f)
+	{
+		InstrumentTimer = 0.0f;
+		UpdateInstruments();
+	}
+}
+
+void AAVAircraft::UpdateVisuals(float DeltaSeconds)
+{
+	const AV::Flight::State& St = FlightMovement->GetState();
+	const AV::Flight::AircraftSpec& S = FlightMovement->GetPureSpec();
+
+	// Head and chase camera.
+	Head->SetRelativeRotation(FRotator(HeadPitch, HeadYaw, 0.0f));
+	ChaseArm->SetRelativeRotation(FRotator(-8.0f + HeadPitch * 0.5f, HeadYaw, 0.0f));
+
+	// Control surfaces (see the header of AVFlightModel.h for the sign conventions).
+	const float El = static_cast<float>(St.Elevator * S.Aero.MaxElevator * AV::Flight::RadToDeg);
+	const float Ai = static_cast<float>(St.Aileron * S.Aero.MaxAileron * AV::Flight::RadToDeg);
+	const float Ru = static_cast<float>(St.Rudder * S.Aero.MaxRudder * AV::Flight::RadToDeg);
+	const float Fl = static_cast<float>(St.FlapExtension * 30.0);
+	ElevatorHinge->SetRelativeRotation(FRotator(-El, 0.0f, 0.0f));
+	RudderHinge->SetRelativeRotation(FRotator(0.0f, -Ru, 0.0f));
+	AileronHingeR->SetRelativeRotation(FRotator(-Ai, 0.0f, 0.0f));
+	AileronHingeL->SetRelativeRotation(FRotator(Ai, 0.0f, 0.0f));
+	FlapHingeL->SetRelativeRotation(FRotator(Fl, 0.0f, 0.0f));
+	FlapHingeR->SetRelativeRotation(FRotator(Fl, 0.0f, 0.0f));
+
+	// Propeller.
+	PropAngle = FMath::Fmod(PropAngle + static_cast<float>(St.EngineSpool) * 1900.0f * DeltaSeconds + (St.EngineSpool > 0.01 ? 400.0f * DeltaSeconds : 0.0f), 360.0f);
+	Propeller->SetRelativeRotation(FRotator(0.0f, 0.0f, PropAngle));
+
+	// Canopy.
+	CanopyOpen01 = FMath::FInterpConstantTo(CanopyOpen01, bCanopyWantsOpen ? 1.0f : 0.0f, DeltaSeconds, 0.7f);
+	CanopyHinge->SetRelativeRotation(FRotator(55.0f * CanopyOpen01, 0.0f, 0.0f));
+
+	// Gear: wheels follow their strut compression; retracting folds them into the airframe.
+	int32 Leg = 0;
+	for (int32 I = 0; I < S.NumContacts && Leg < GearWheels.Num(); ++I)
+	{
+		const AV::Flight::ContactSpec& CS = S.Contacts[I];
+		if (CS.Kind != AV::Flight::ContactKind::Gear)
+		{
+			continue;
+		}
+		const double Ext = St.GearExtension;
+		const double Travel = (CS.Length - CS.WheelRadius - St.Contacts[I].Compression) * Ext;
+		const AV::DVec3 Wheel = CS.Attach + CS.Dir * Travel;
+		const FVector WheelUU(Wheel.X * UUPerMetre, Wheel.Y * UUPerMetre, Wheel.Z * UUPerMetre);
+		const FVector AttachUU(CS.Attach.X * UUPerMetre, CS.Attach.Y * UUPerMetre, CS.Attach.Z * UUPerMetre);
+		GearWheels[Leg]->SetRelativeLocation(WheelUU);
+		GearWheels[Leg]->SetRelativeRotation(FRotator(0.0f, static_cast<float>(St.Contacts[I].SteerAngle * AV::Flight::RadToDeg), 90.0f));
+		GearStruts[Leg]->SetRelativeLocation((WheelUU + AttachUU) * 0.5f);
+		GearStruts[Leg]->SetRelativeScale3D(FVector(0.08, 0.08, FMath::Max(0.01, Travel)));
+		const bool bVisible = Ext > 0.05;
+		GearWheels[Leg]->SetVisibility(bVisible);
+		GearStruts[Leg]->SetVisibility(bVisible);
+		++Leg;
+	}
+
+	// Attitude bar: the horizon as the pilot sees it, counter-rotated against bank, lowered by pitch.
+	const FRotator Att = CockpitState.HorizonAttitude;
+	HorizonBar->SetRelativeLocation(FVector(1.17f * UUPerMetre, 0.0f, 0.6f * UUPerMetre - FMath::Clamp(static_cast<float>(Att.Pitch) * 0.2f, -5.0f, 5.0f)));
+	HorizonBar->SetRelativeRotation(FRotator(0.0f, 0.0f, -static_cast<float>(Att.Roll)));
+}
+
+void AAVAircraft::UpdateInstruments()
+{
+	const AV::Flight::State& St = FlightMovement->GetState();
+	const AV::Flight::Controls& C = FlightMovement->GetControls();
+	const FAVCockpitState& CS = CockpitState;
+
+	const FString Gear = CS.bGearDown ? TEXT("DOWN") : (St.GearExtension < 0.01 ? TEXT("UP") : TEXT("TRANSIT"));
+	GaugesLeft->SetText(FText::FromString(FString::Printf(
+		TEXT("SPD %4.0f km/h<br>ALT %6.0f m<br>AGL %5.0f m<br>V/S %+5.1f m/s<br>HDG %03.0f"),
+		CS.TrueAirspeed * 3.6, CS.AltitudeASL, CS.AltitudeAGL, CS.VerticalSpeed, CS.HorizonAttitude.Yaw)));
+	GaugesRight->SetText(FText::FromString(FString::Printf(
+		TEXT("THR %3.0f%%<br>FUEL %3.0f%%<br>AOA %4.1f  G %3.1f<br>GEAR %s  FLAP %d<br>%s"),
+		CS.Throttle01 * 100.0f, CS.Fuel01 * 100.0f, CS.AngleOfAttack * AV::Flight::RadToDeg, CS.LoadFactorG,
+		*Gear, C.FlapStage, AssistName(C.Assist))));
+
+	TArray<FString> Warn;
+	if (IsCrashed()) { Warn.Add(TEXT("DAMAGED - hold F to leave")); }
+	if (CS.bStallWarning) { Warn.Add(TEXT("STALL")); }
+	if (!C.bEngineOn) { Warn.Add(TEXT("ENGINE OFF (I)")); }
+	if (C.bParkingBrake) { Warn.Add(TEXT("PARK BRAKE")); }
+	if (St.Air.RcsAuthority > 0.5 && St.Phase == AV::Flight::FlightPhase::Airborne) { Warn.Add(TEXT("RCS")); }
+	if (const UAVCockpitControlComponent* F = FocusedControl.Get())
+	{
+		Warn.Add(FString::Printf(TEXT("[LMB] %s"), *UAVCockpitControlComponent::DescribeControl(F->Control).ToString()));
+	}
+	Annunciator->SetText(FText::FromString(FString::Join(Warn, TEXT("  "))));
+	Annunciator->SetTextRenderColor(CS.bStallWarning || IsCrashed() ? FColor(255, 60, 40) : FColor(255, 200, 60));
+
+	for (UAVCockpitControlComponent* Ctl : CockpitControls)
+	{
+		switch (Ctl->Control)
+		{
+		case EAVCockpitControl::GearLever: Ctl->SetVisualState(C.bGearDown, C.bGearDown ? 0.0f : 1.0f); break;
+		case EAVCockpitControl::FlapLever: Ctl->SetVisualState(C.FlapStage > 0, 1.0f - C.FlapStage * 0.5f); break;
+		case EAVCockpitControl::EngineMaster: Ctl->SetVisualState(C.bEngineOn, C.bEngineOn ? 1.0f : 0.0f); break;
+		case EAVCockpitControl::AssistMode: Ctl->SetVisualState(C.Assist == AV::Flight::AssistMode::Assist, static_cast<float>(C.Assist) * 0.5f); break;
+		case EAVCockpitControl::ParkingBrake: Ctl->SetVisualState(!C.bParkingBrake, C.bParkingBrake ? 0.0f : 1.0f); break;
+		case EAVCockpitControl::Canopy: Ctl->SetVisualState(!bCanopyWantsOpen, bCanopyWantsOpen ? 1.0f : 0.0f); break;
+		case EAVCockpitControl::LandingLight: Ctl->SetVisualState(bLandingLight, bLandingLight ? 1.0f : 0.0f); break;
+		default: break;
+		}
+	}
+}
+
+void AAVAircraft::Repair()
+{
+	FlightMovement->Repair();
+	FlightMovement->GetControls().bEngineOn = Occupant.IsValid();
+}
+
+void AAVAircraft::CollectOverlay(TArray<FString>& Lines) const
+{
+	const AV::Flight::State& St = FlightMovement->GetState();
+	const FAVCockpitState& CS = CockpitState;
+	Lines.Add(FString::Printf(TEXT("Flight %s: %s%s  TAS %.1f m/s  ALT %.0f  AGL %.0f m  V/S %+.1f  AoA %.1f  %.1fg  thr %.0f%%  fuel %.0f%%  %s%s"),
+		*GetName(), PhaseName(St.Phase), Occupant.IsValid() ? TEXT(" (piloted)") : TEXT(""),
+		CS.TrueAirspeed, CS.AltitudeASL, CS.AltitudeAGL, CS.VerticalSpeed, CS.AngleOfAttack * AV::Flight::RadToDeg, CS.LoadFactorG,
+		CS.Throttle01 * 100.0f, CS.Fuel01 * 100.0f, AssistName(FlightMovement->GetControls().Assist),
+		FlightMovement->IsUsingAnalyticGround() ? TEXT("  [analytic ground]") : TEXT("")));
+	// "wheels 0, off 0.1 s" during a take-off roll is a bounce over a bump, not a lift-off.
+	const FString Contact = St.WheelsOnGround > 0 || St.bHullContact
+		? FString::Printf(TEXT("wheels %d%s"), St.WheelsOnGround, St.bHullContact ? TEXT(" +hull") : TEXT(""))
+		: FString::Printf(TEXT("wheels 0, off %.1f s"), St.AirborneTime);
+	Lines.Add(FString::Printf(TEXT("  rho %.3f kg/m3  Vs %.1f m/s  %s  gear %.0f%%  flaps %.0f%%  RCS %.0f%%"),
+		St.Air.Density, St.Air.StallSpeed < 1e6 ? St.Air.StallSpeed : 0.0, *Contact, St.GearExtension * 100.0,
+		St.FlapExtension * 100.0, St.Air.RcsAuthority * 100.0));
+}
+
+#undef LOCTEXT_NAMESPACE

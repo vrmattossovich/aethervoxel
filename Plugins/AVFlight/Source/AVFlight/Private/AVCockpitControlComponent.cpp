@@ -1,0 +1,76 @@
+// Copyright AetherVoxel. All rights reserved.
+
+#include "AVCockpitControlComponent.h"
+#include "AVAircraft.h"
+#include "Materials/MaterialInstanceDynamic.h"
+
+#define LOCTEXT_NAMESPACE "AVFlight"
+
+UAVCockpitControlComponent::UAVCockpitControlComponent()
+{
+	SetCollisionEnabled(ECollisionEnabled::QueryOnly);
+	SetCollisionResponseToAllChannels(ECR_Ignore);
+	SetCollisionResponseToChannel(ECC_Visibility, ECR_Block);
+	SetGenerateOverlapEvents(false);
+	CastShadow = false;
+}
+
+AAVAircraft* UAVCockpitControlComponent::GetAircraft() const
+{
+	return Cast<AAVAircraft>(GetOwner());
+}
+
+FText UAVCockpitControlComponent::DescribeControl(EAVCockpitControl InControl)
+{
+	switch (InControl)
+	{
+	case EAVCockpitControl::GearLever: return LOCTEXT("Gear", "Landing gear");
+	case EAVCockpitControl::FlapLever: return LOCTEXT("Flaps", "Flaps");
+	case EAVCockpitControl::EngineMaster: return LOCTEXT("Engine", "Engine master");
+	case EAVCockpitControl::AssistMode: return LOCTEXT("Assist", "Flight assist mode");
+	case EAVCockpitControl::ParkingBrake: return LOCTEXT("Park", "Parking brake");
+	case EAVCockpitControl::Canopy: return LOCTEXT("Canopy", "Canopy");
+	case EAVCockpitControl::LandingLight: return LOCTEXT("Light", "Landing light");
+	default: return FText::GetEmpty();
+	}
+}
+
+bool UAVCockpitControlComponent::CanInteract_Implementation(AActor* Interactor) const
+{
+	const AAVAircraft* Aircraft = GetAircraft();
+	return Aircraft && Aircraft->IsCockpitControlUsable(Interactor);
+}
+
+FText UAVCockpitControlComponent::GetInteractionPrompt_Implementation(AActor* Interactor) const
+{
+	return DescribeControl(Control);
+}
+
+void UAVCockpitControlComponent::Interact_Implementation(AActor* Interactor, EAVInteractionPhase Phase)
+{
+	if (Phase != EAVInteractionPhase::Pressed)
+	{
+		return;
+	}
+	if (AAVAircraft* Aircraft = GetAircraft())
+	{
+		Aircraft->OperateCockpitControl(Control);
+	}
+}
+
+void UAVCockpitControlComponent::SetVisualState(bool bActive, float Travel01)
+{
+	if (!bRestCaptured)
+	{
+		RestLocation = GetRelativeLocation();
+		bRestCaptured = true;
+	}
+	// Levers and switches move 3 cm along the panel's up axis between their two ends.
+	SetRelativeLocation(RestLocation + FVector(0.0, 0.0, (FMath::Clamp(Travel01, 0.0f, 1.0f) - 0.5f) * 3.0f));
+	if (UMaterialInstanceDynamic* MID = Cast<UMaterialInstanceDynamic>(GetMaterial(0)))
+	{
+		MID->SetVectorParameterValue(TEXT("Color"), bActive ? FLinearColor(0.1f, 0.9f, 0.2f) : FLinearColor(0.6f, 0.08f, 0.05f));
+	}
+}
+
+#undef LOCTEXT_NAMESPACE

@@ -1,0 +1,54 @@
+// Copyright AetherVoxel. All rights reserved.
+//
+// UAVCockpitControlComponent — one clickable control in the cockpit (gear lever, flap lever,
+// engine master, ...). It is a small mesh on the panel and an IAVInteractable, so the pilot's
+// view trace (AAVAircraft) and anything else that uses interactables can operate it. Its
+// visual state (lever up/down, lit/unlit) is refreshed by the aircraft from the flight state.
+
+#pragma once
+
+#include "CoreMinimal.h"
+#include "Components/StaticMeshComponent.h"
+#include "Contracts/AVInteractable.h"
+#include "AVCockpitControlComponent.generated.h"
+
+class AAVAircraft;
+
+UENUM(BlueprintType)
+enum class EAVCockpitControl : uint8
+{
+	GearLever,
+	FlapLever,
+	EngineMaster,
+	AssistMode,
+	ParkingBrake,
+	Canopy,
+	LandingLight,
+};
+
+UCLASS(ClassGroup = (AetherVoxel), meta = (BlueprintSpawnableComponent))
+class AVFLIGHT_API UAVCockpitControlComponent : public UStaticMeshComponent, public IAVInteractable
+{
+	GENERATED_BODY()
+
+public:
+	UAVCockpitControlComponent();
+
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "AetherVoxel|Cockpit")
+	EAVCockpitControl Control = EAVCockpitControl::GearLever;
+
+	/** Show the control as on/active (lever down, switch lit). */
+	void SetVisualState(bool bActive, float Travel01);
+
+	virtual bool CanInteract_Implementation(AActor* Interactor) const override;
+	virtual FText GetInteractionPrompt_Implementation(AActor* Interactor) const override;
+	virtual float GetHoldDuration_Implementation() const override { return 0.0f; }
+	virtual void Interact_Implementation(AActor* Interactor, EAVInteractionPhase Phase) override;
+
+	static FText DescribeControl(EAVCockpitControl Control);
+
+private:
+	AAVAircraft* GetAircraft() const;
+	FVector RestLocation = FVector::ZeroVector;
+	bool bRestCaptured = false;
+};
