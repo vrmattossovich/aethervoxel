@@ -91,7 +91,8 @@ namespace AV::Flight
 		double Length = 0.8;
 		double WheelRadius = 0.25;         // visual only; part of Length
 		double Stiffness = 40000.0;        // N/m
-		double Damping = 5000.0;           // N·s/m
+		double Damping = 5000.0;           // N·s/m, compressing
+		double ReboundDampingScale = 2.5;  // extension damping = Damping x this (oleo struts meter rebound harder)
 		double MaxCompression = 0.3;       // m; beyond this the strut bottoms out (much stiffer)
 		double RollingFriction = 0.02;     // μ, gear only
 		double BrakeFriction = 0.7;        // μ at full brake, gear only
@@ -107,6 +108,7 @@ namespace AV::Flight
 		double CLalpha = 5.0;
 		double Alpha0 = -3.0 * DegToRad;   // zero-lift angle of the body X axis (camber + incidence)
 		double AlphaStall = 15.0 * DegToRad;
+		double StallWarningMargin = 2.0 * DegToRad; // warning sounds this far below the stall angle
 		double StallBlendWidth = 2.0 * DegToRad;
 		double CD0 = 0.028;
 		double OswaldEfficiency = 0.8;
@@ -182,6 +184,13 @@ namespace AV::Flight
 		double PitchDownLimit = 25.0 * DegToRad;
 		double DrivePitchUpLimit = 80.0 * DegToRad; // with the drive on, the law allows a steep climb
 		double AttitudeGain = 1.0;                 // 1/s: pitch-rate cap per radian of margin
+		// Rotation law (Assist, weight on wheels): a held pull raises the nose only until the wing
+		// reaches its lift-off angle or the tail nears the ground, so the aircraft flies off at a
+		// safe margin above stall instead of being dragged into the air near Vs.
+		double RotationPitchLimit = 10.0 * DegToRad; // horizon pitch: tail-strike protection
+		double RotationAlphaMargin = 1.0 * DegToRad; // lift off this far below the in-flight AoA limit
+		double RotationGain = 3.0;                  // elevator per radian of remaining room (x schedule)
+		double RotationDamp = 1.0;                  // elevator per rad/s of pitch rate (x schedule)
 	};
 
 	struct AircraftSpec
@@ -425,6 +434,7 @@ namespace AV::Flight
 		ContactState Contacts[MaxContacts];
 		int WheelsOnGround = 0;
 		bool bHullContact = false;
+		double AirborneTime = 0.0;  // s since the last wheel or hull contact (0 while touching)
 		FlightPhase Phase = FlightPhase::Grounded;
 		AirData Air;
 		double Time = 0.0;          // s simulated
@@ -618,9 +628,21 @@ namespace AV::Flight
 		{
 			if (bOnGround)
 			{
-				// Direct law with the integrators tracking, so lift-off hands over without a bump.
+				// Direct law, except that nose-up elevator is capped by the room left to the lift-off
+				// angle of attack and to the tail-strike attitude (minus a pitch-rate damper), so
+				// a held pull rotates to the lift-off attitude and waits there for flying speed.
+				// The integrators track the output, so lift-off hands over without a bump.
 				Out = {C.Pitch, C.Roll, C.Yaw};
-				PitchI = Clamp(C.Pitch, -1.0, 1.0);
+				const double LiftoffAlpha = A.AlphaStall - F.AlphaLimitMargin - F.RotationAlphaMargin;
+				const double AlphaRoom = Air.TrueAirspeed > 5.0 ? LiftoffAlpha - Air.Alpha : F.RotationPitchLimit;
+				const double PitchRoom = F.RotationPitchLimit - PitchAngle;
+				const double Room = AlphaRoom < PitchRoom ? AlphaRoom : PitchRoom;
+				const double UpCap = (F.RotationGain * Room - F.RotationDamp * Q) * Sched;
+				if (Out.Elevator > UpCap)
+				{
+					Out.Elevator = UpCap;
+				}
+				PitchI = Clamp(Out.Elevator, -1.0, 1.0);
 				RollI = 0.0;
 				break;
 			}
@@ -895,7 +917,10 @@ namespace AV::Flight
 						bCrash = true; // strut bottomed out hard: gear collapse
 					}
 				}
-				double Normal = Spring - CS.Damping * Vn;
+				// Vn > 0: the strut is extending. Oleo struts meter rebound harder than compression,
+				// so a bump at speed does not throw the aircraft into the air.
+				const double Damp = CS.Damping * (Vn > 0.0 ? CS.ReboundDampingScale : 1.0);
+				double Normal = Spring - Damp * Vn;
 				if (Normal < 0.0) { Normal = 0.0; }
 
 				DVec3 F = N * Normal;
@@ -938,6 +963,7 @@ namespace AV::Flight
 		}
 		St.WheelsOnGround = Wheels;
 		St.bHullContact = bHull;
+		St.AirborneTime = (Wheels > 0 || bHull) ? 0.0 : St.AirborneTime + Dt;
 
 		// 8. Integrate.
 		const DVec3 ForceFrame = Q.Rotate(ForceBody) + ContactForce;
@@ -985,6 +1011,17 @@ namespace AV::Flight
 	}
 
 	/** At rest on its wheels: safe to freeze (no pilot) without drifting or sinking. */
+	/**
+	 * Stall warning, as an AoA vane drives it: airborne and within StallWarningMargin of the stall
+	 * angle. Deliberately not speed-based: below 1.1 Vs at low load the wing is still far from
+	 * stalling, and on the wheels the warning is inhibited (it would sound during every rotation).
+	 */
+	inline bool StallWarning(const AircraftSpec& S, const State& St)
+	{
+		return St.Phase == FlightPhase::Airborne && St.Air.TrueAirspeed > 5.0
+			&& St.Air.Alpha > S.Aero.AlphaStall - S.Aero.StallWarningMargin;
+	}
+
 	inline bool IsAtRest(const State& St, double SpeedTolerance = 0.08, double SpinTolerance = 0.02)
 	{
 		return St.WheelsOnGround >= 3 && !St.bHullContact && St.Velocity.Length() < SpeedTolerance

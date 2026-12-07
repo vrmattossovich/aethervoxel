@@ -195,4 +195,68 @@ namespace AV::Voxel
 			return I == Count;
 		}
 	};
+
+	/**
+	 * Run-length codec for baked grids (FieldValue: float distance after edits + materials).
+	 * Format: repeated [varint run length][float bits LE][Material][Secondary][Blend]. Exact:
+	 * the float's bits round-trip, which edit baking relies on.
+	 */
+	struct BakedCodec
+	{
+		static bool Same(const FieldValue& A, const FieldValue& B)
+		{
+			return std::memcmp(&A.Distance, &B.Distance, sizeof(float)) == 0 && A.Material == B.Material && A.Secondary == B.Secondary && A.Blend == B.Blend;
+		}
+
+		static void Encode(const std::vector<FieldValue>& Grid, std::vector<uint8_t>& Out)
+		{
+			Out.clear();
+			size_t I = 0;
+			while (I < Grid.size())
+			{
+				size_t J = I + 1;
+				while (J < Grid.size() && Same(Grid[J], Grid[I]))
+				{
+					++J;
+				}
+				GridCodec::PutVarint(Out, uint32_t(J - I));
+				uint32_t Bits;
+				std::memcpy(&Bits, &Grid[I].Distance, sizeof(Bits));
+				for (int32_t B = 0; B < 4; ++B)
+				{
+					Out.push_back(uint8_t(Bits >> (8 * B)));
+				}
+				Out.push_back(Grid[I].Material);
+				Out.push_back(Grid[I].Secondary);
+				Out.push_back(Grid[I].Blend);
+				I = J;
+			}
+		}
+
+		static bool Decode(const std::vector<uint8_t>& In, size_t Count, std::vector<FieldValue>& Grid)
+		{
+			Grid.resize(Count);
+			const uint8_t* P = In.data();
+			const uint8_t* End = P + In.size();
+			size_t I = 0;
+			while (P < End)
+			{
+				uint32_t Run = 0;
+				if (!GridCodec::GetVarint(P, End, Run) || End - P < 7 || I + Run > Count)
+				{
+					return false;
+				}
+				const uint32_t Bits = uint32_t(P[0]) | uint32_t(P[1]) << 8 | uint32_t(P[2]) << 16 | uint32_t(P[3]) << 24;
+				FieldValue V;
+				std::memcpy(&V.Distance, &Bits, sizeof(Bits));
+				V.Material = P[4];
+				V.Secondary = P[5];
+				V.Blend = P[6];
+				P += 7;
+				std::fill(Grid.begin() + std::ptrdiff_t(I), Grid.begin() + std::ptrdiff_t(I + Run), V);
+				I += Run;
+			}
+			return I == Count;
+		}
+	};
 } // namespace AV::Voxel

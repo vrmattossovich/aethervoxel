@@ -1006,9 +1006,7 @@ void AAVAircraft::UpdateCockpitState()
 	CockpitState.Throttle01 = static_cast<float>(C.Throttle);
 	CockpitState.Fuel01 = S.FuelCapacity > 0.0 ? static_cast<float>(St.Fuel / S.FuelCapacity) : 0.0f;
 	CockpitState.bGearDown = St.GearExtension > 0.99;
-	const bool bAirborne = St.Phase == AV::Flight::FlightPhase::Airborne;
-	CockpitState.bStallWarning = bAirborne && St.Air.TrueAirspeed > 5.0
-		&& (St.Air.Alpha > S.Aero.AlphaStall - 2.0 * AV::Flight::DegToRad || St.Air.TrueAirspeed < 1.1 * St.Air.StallSpeed);
+	CockpitState.bStallWarning = AV::Flight::StallWarning(S, St);
 	CockpitState.CabinSeal01 = 1.0f - CanopyOpen01;
 	const double V = St.Air.TrueAirspeed;
 	CockpitState.Heating01 = static_cast<float>(FMath::Clamp(FMath::Sqrt(FMath::Max(0.0, St.Air.Density) / 1.225) * FMath::Pow(V / 2000.0, 3.0), 0.0, 1.0));
@@ -1187,8 +1185,12 @@ void AAVAircraft::CollectOverlay(TArray<FString>& Lines) const
 		CS.TrueAirspeed, CS.AltitudeASL, CS.AltitudeAGL, CS.VerticalSpeed, CS.AngleOfAttack * AV::Flight::RadToDeg, CS.LoadFactorG,
 		CS.Throttle01 * 100.0f, CS.Fuel01 * 100.0f, AssistName(FlightMovement->GetControls().Assist),
 		FlightMovement->IsUsingAnalyticGround() ? TEXT("  [analytic ground]") : TEXT("")));
-	Lines.Add(FString::Printf(TEXT("  rho %.3f kg/m3  Vs %.1f m/s  wheels %d  gear %.0f%%  flaps %.0f%%  RCS %.0f%%"),
-		St.Air.Density, St.Air.StallSpeed < 1e6 ? St.Air.StallSpeed : 0.0, St.WheelsOnGround, St.GearExtension * 100.0,
+	// "wheels 0, off 0.1 s" during a take-off roll is a bounce over a bump, not a lift-off.
+	const FString Contact = St.WheelsOnGround > 0 || St.bHullContact
+		? FString::Printf(TEXT("wheels %d%s"), St.WheelsOnGround, St.bHullContact ? TEXT(" +hull") : TEXT(""))
+		: FString::Printf(TEXT("wheels 0, off %.1f s"), St.AirborneTime);
+	Lines.Add(FString::Printf(TEXT("  rho %.3f kg/m3  Vs %.1f m/s  %s  gear %.0f%%  flaps %.0f%%  RCS %.0f%%"),
+		St.Air.Density, St.Air.StallSpeed < 1e6 ? St.Air.StallSpeed : 0.0, *Contact, St.GearExtension * 100.0,
 		St.FlapExtension * 100.0, St.Air.RcsAuthority * 100.0));
 }
 

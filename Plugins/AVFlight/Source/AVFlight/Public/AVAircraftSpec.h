@@ -36,6 +36,8 @@ struct AVFLIGHT_API FAVContactPoint
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Contact", meta = (ClampMin = "0")) double WheelRadius = 0.25;
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Contact", meta = (ClampMin = "1")) double Stiffness = 40000.0;
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Contact", meta = (ClampMin = "0")) double Damping = 5000.0;
+	/** Extension (rebound) damping as a multiple of Damping: oleo struts meter rebound harder. */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Contact", meta = (ClampMin = "0")) double ReboundDampingScale = 2.5;
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Contact", meta = (ClampMin = "0")) double MaxCompression = 0.3;
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Contact", meta = (ClampMin = "0")) double RollingFriction = 0.02;
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Contact", meta = (ClampMin = "0")) double BrakeFriction = 0.7;
