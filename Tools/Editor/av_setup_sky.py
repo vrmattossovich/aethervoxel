@@ -233,12 +233,15 @@ if (Hr < 0.0)
         return Tint.rgb;
     }
     float Below = -Hr * Layer.y;
-    float3 Qs = Q - Dir * dot(Q, Dir) * 0.88; // features ~8x longer vertically
-    float Col = Fn.Pv(ShapeTex, ShapeTexSampler, Qs / 6400.0 + 0.61, 128.0, 16.0, 8.0).r;
-    float Fade = lerp(1.0, 0.55, saturate(Below / max(Layer.x, 1.0)));
-    // Patchy and thinner than the deck (Kanpeki: at 0.14 the shafts merged into one dark wall).
-    Extinction = ShaftAmt * smoothstep(0.5, 0.78, Col) * 0.06 * Fade * Layer.w;
-    return float3(0.62, 0.64, 0.68) * Tint.rgb;
+    // Curtains: narrow (~1-2 km) rain cores covering about a fifth of the raining area, streaked
+    // along local up. A uniform shaft under a 20 km storm read as one grey band on Kanpeki;
+    // separate, brighter curtains with clear air between them read as rain.
+    float3 Qs = Q - Dir * dot(Q, Dir) * 0.9; // features ~10x longer vertically
+    float Col = Fn.Pv(ShapeTex, ShapeTexSampler, Qs / 3200.0 + 0.61, 128.0, 16.0, 8.0).r;
+    float Curtain = smoothstep(0.6, 0.78, Col);
+    float Fade = lerp(1.0, 0.6, saturate(Below / max(Layer.x, 1.0)));
+    Extinction = ShaftAmt * Curtain * 0.11 * Fade * Layer.w;
+    return float3(0.78, 0.8, 0.84) * Tint.rgb;
 }
 // Far field: a 12.8 km tile repeated across a planet reads as a grid of dots from orbit
 // (Kanpeki, 487 km). Past ~30 km the shape blends toward a 51.2 km octave, detail erosion fades

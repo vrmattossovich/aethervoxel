@@ -102,6 +102,11 @@ namespace
 			{
 				Sky->SetLocalTime(Args.Num() > 0 ? FCString::Atod(*Args[0]) : 12.0);
 			}
+			else
+			{
+				UE_LOG(LogAetherVoxel, Warning, TEXT("AVRender: AV.Sky.SetTime ignored: world %s has no sky subsystem (run it in the game viewport console)."),
+					World ? *World->GetName() : TEXT("(none)"));
+			}
 		}));
 
 	FAutoConsoleCommandWithWorldAndArgs GWarpCmd(TEXT("AV.Sky.Warp"),
@@ -396,6 +401,7 @@ void UAVSkySubsystem::Tick(float DeltaTime)
 	UpdateStars(Cam, Daylight);
 	UpdateSkyLight(Cam);
 	UpdatePostProcess(Daylight);
+	LastDaylight = float(Daylight);
 	UpdateParameters(Cam, BottomR);
 }
 
@@ -730,7 +736,10 @@ void UAVSkySubsystem::UpdateParameters(const FVector& CamEngine, double BottomRa
 	I->SetVectorParameterValue(TEXT("StarParams"), FLinearColor(StarVis, CVarStarBrightness.GetValueOnGameThread(), Airmass,
 		L ? float(L->Cell.Coverage) : 0.0f));
 	I->SetVectorParameterValue(TEXT("Weather"), L ? FLinearColor(L->Wetness, L->SnowCover, FMath::Max(L->Rain, L->Snow), L->Dust) : FLinearColor::Transparent);
-	I->SetScalarParameterValue(TEXT("Lightning"), L ? L->Flash : 0.0f);
+	// Kanpeki: at night a full-strength flash lit the whole scene to pale daylight (the real-time sky
+	// light captures the glowing clouds) and swung eye adaptation. Scale it with the daylight the
+	// exposure is adapted to: strong against a day sky, a fraction at night.
+	I->SetScalarParameterValue(TEXT("Lightning"), L ? L->Flash * FMath::Lerp(0.12f, 1.0f, LastDaylight) : 0.0f);
 }
 
 // --- Commands ----------------------------------------------------------------------------------
@@ -743,6 +752,8 @@ void UAVSkySubsystem::SetLocalTime(double Hours)
 	FVector Cam;
 	if (!Clock || !Frames || !CameraEngine(World, Cam))
 	{
+		UE_LOG(LogAetherVoxel, Warning, TEXT("AVRender: AV.Sky.SetTime ignored (%s)."),
+			!Clock ? TEXT("no universal clock") : (!Frames ? TEXT("no frame subsystem") : TEXT("no player camera in this world")));
 		return;
 	}
 	const AV::FrameState& State = Frames->GetActiveFrameState();

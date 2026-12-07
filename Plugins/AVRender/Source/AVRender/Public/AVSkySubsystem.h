@@ -88,7 +88,8 @@ private:
 	UPROPERTY(Transient) TObjectPtr<APostProcessVolume> PostVolume = nullptr;
 	UPROPERTY(Transient) TObjectPtr<APostProcessVolume> StarVolume = nullptr;
 	TWeakObjectPtr<UDirectionalLightComponent> NightFill;
-	TWeakObjectPtr<UDirectionalLightComponent> ForwardLeader; // highest ForwardShadingPriority
+	TWeakObjectPtr<UDirectionalLightComponent> ForwardLeader;
+	float LastDaylight = 1.0f; // highest ForwardShadingPriority
 	UPROPERTY(Transient) TObjectPtr<UMaterialInstanceDynamic> CloudMID = nullptr;
 	UPROPERTY(Transient) TObjectPtr<UMaterialParameterCollection> Parameters = nullptr;
 	UPROPERTY(Transient) TObjectPtr<UTexture> BoundWeatherTexture = nullptr;

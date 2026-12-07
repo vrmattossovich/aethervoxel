@@ -558,7 +558,13 @@ void UAVWeatherSubsystem::UpdateLocal(double UniversalTime, double GameDt, float
 	}
 	const AV::DVec3 Dir = Cam.Normalized();
 	const W::Climate C = ClimateAt(Dir);
-	UpdateForceZone(Dir);
+	// Anchor forced weather only once a pawn exists: from startup commands the camera manager sits
+	// at its default spot before the player spawns (Kanpeki: the zone ended up 510 km away).
+	const APlayerController* PC = GetWorld() ? GetWorld()->GetFirstPlayerController() : nullptr;
+	if (PC && PC->GetPawn())
+	{
+		UpdateForceZone(Dir);
+	}
 	const W::Cell Cell = W::Evaluate(Params, Dir, C, UniversalTime);
 	Local.Cell = Cell;
 

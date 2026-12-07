@@ -187,7 +187,7 @@ log and on screen. Run it at the spawn, at 2 km and from orbit.
 | `AV.Weather.AtlasSeconds` | 2 | real seconds between atlas rebuilds (at most 120 game s apart) |
 | `AV.Weather.Wind` | 1 | scale of the weather wind given to aircraft, player and audio |
 | `AV.Weather.Precipitation` / `AV.Weather.Lightning` | 1 / 1 | effects |
-| `AV.Weather.ForceRain` / `ForceDust` / `ForceStorm` | −1 | debug: forced weather in a zone anchored where the camera was when the value changed; the clouds, shafts, effects and wind all see it |
+| `AV.Weather.ForceRain` / `ForceDust` / `ForceStorm` | −1 | debug: forced weather in a zone anchored where the player was when the value changed (waits for the pawn, so startup commands work); the clouds, shafts, effects and wind all see it |
 | `AV.Weather.ForceRadiusKm` | 20 | radius of that zone (fly out of it to see its rain shafts) |
 | `AV.Clouds.MaxVisualWarp` | 8 | cloud noise drifts at most this many times real speed under time warp |
 | `AV.Render.Benchmark [frames]` | | GPU A/B of clouds, stars and rain |
