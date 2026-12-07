@@ -29,6 +29,7 @@
 
 #include "CoreMinimal.h"
 #include "Subsystems/WorldSubsystem.h"
+#include "AVCoreTypes.h"
 #include "Contracts/AVRadioControl.h"
 #include "Events/AVEventBus.h"
 #include "Pure/AVAcoustics.h"

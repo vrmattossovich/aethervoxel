@@ -563,13 +563,13 @@ namespace AV::AudioTests
 		R.True("airflow: none in vacuum", AirflowLoudness(0.0, 3000.0) == 0.0);
 
 		EngineVoice Idle(TestRate), Full(TestRate);
-		EngineParams PI;
-		PI.Rpm01 = 0.3f;
-		PI.Throttle01 = 0.0f;
+		EngineParams PIdle;
+		PIdle.Rpm01 = 0.3f;
+		PIdle.Throttle01 = 0.0f;
 		EngineParams PF;
 		PF.Rpm01 = 1.0f;
 		PF.Throttle01 = 1.0f;
-		Idle.SetParams(PI);
+		Idle.SetParams(PIdle);
 		Full.SetParams(PF);
 		const std::vector<float> XI = RenderMono(Idle, 1.5), XF = RenderMono(Full, 1.5);
 		R.True("engine: full power louder than idle", Rms(XF, 24000) > 2.0 * Rms(XI, 24000));
