@@ -240,16 +240,18 @@ if (Hr < 0.0)
     float3 Qs = Q - Dir * dot(Q, Dir) * 0.9;
     float Cell = Fn.Pv(ShapeTex, ShapeTexSampler, Qs / 9000.0 + 0.23, 128.0, 16.0, 8.0).r;
     float Rag = Fn.Pv(ShapeTex, ShapeTexSampler, Qs / 2400.0 + 0.61, 128.0, 16.0, 8.0).r;
-    float Curtain = smoothstep(0.6, 0.76, Cell) * smoothstep(0.3, 0.55, Rag);
-    float Fade = lerp(1.0, 0.6, saturate(Below / max(Layer.x, 1.0)));
-    // Dense enough to read as a solid curtain across 1-2 km (0.16 gave faint streaks on Kanpeki).
-    Extinction = ShaftAmt * Curtain * 0.5 * Fade * Layer.w;
-    // Under the deck the sun is shadowed by the cloud above, so lit only by the dim sky light the
-    // curtains vanished into the dark base (Kanpeki, rounds 4-7). Rain scatters the diffuse daylight
-    // around it; RainGlow is that luminance, emitted in proportion to extinction so a thick curtain
-    // reads as a pale grey wall against the shadowed base and the darker ground.
-    Emissive = Extinction * RainGlow * float3(0.86, 0.88, 0.92);
-    return float3(0.78, 0.8, 0.84) * Tint.rgb;
+    // Soft edges: wide ramps on both fields (narrow ramps cut rectangular slabs, Kanpeki round 8).
+    float Curtain = smoothstep(0.52, 0.86, Cell) * smoothstep(0.2, 0.7, Rag);
+    Curtain *= Curtain;                                      // thin, wispy margins; dense cores
+    float Fade = lerp(1.0, 0.5, saturate(Below / max(Layer.x, 1.0)));
+    // Top: the curtain grows out of the base over ~500 m instead of starting at a flat line.
+    float Top = smoothstep(0.0, 500.0, Below + 250.0 * (Rag - 0.5));
+    Extinction = ShaftAmt * Curtain * 0.3 * Fade * (0.35 + 0.65 * Top) * Layer.w;
+    // Under the deck the sun is shadowed by the cloud above; rain scatters the diffuse daylight.
+    // RainGlow is that luminance, emitted in proportion to extinction and faded in below the base,
+    // kept to mid grey so curtains stay darker than the cloud base (round 8 read near-white).
+    Emissive = Extinction * RainGlow * Top * float3(0.5, 0.52, 0.56);
+    return float3(0.55, 0.57, 0.6) * Tint.rgb;
 }
 // Far field: a 12.8 km tile repeated across a planet reads as a grid of dots from orbit
 // (Kanpeki, 487 km). Past ~30 km the shape blends toward a 51.2 km octave, detail erosion fades
