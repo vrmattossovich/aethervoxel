@@ -157,6 +157,7 @@ private:
 
 	bool bBuilt = false;
 	bool bDescriptionsApplied = false;
+	bool bFallbacksChecked = false;
 	FDelegateHandle FixedStepHandle;
 	FDelegateHandle ClockHandle;
 	FDelegateHandle OverlayHandle;
