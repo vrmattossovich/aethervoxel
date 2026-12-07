@@ -351,7 +351,24 @@ namespace AV::Orbital
 
 		// Bracket: F is increasing, F(0) = -sqrt(mu) dt.
 		double Lo = 0.0, Hi = 0.0;
-		double Guess = Alpha > 1e-15 ? SqrtMu * Alpha * Dt : SqrtMu * Dt / Rm0;
+		double Guess = SqrtMu * Dt / Rm0;
+		if (Alpha > 1e-15)
+		{
+			Guess = SqrtMu * Alpha * Dt;
+		}
+		else if (Alpha < -1e-15)
+		{
+			// Vallado's hyperbolic start: chi ~ sign(dt) sqrt(-a) ln(...). Newton from the linear guess
+			// would crawl down the exponential branch one sqrt(-a) per step.
+			const double A = 1.0 / Alpha;
+			const double Sg = Dt > 0.0 ? 1.0 : -1.0;
+			const double Num = -2.0 * Mu * Alpha * Dt;
+			const double Den = Dot(R0, V0) + Sg * std::sqrt(-Mu * A) * (1.0 - Rm0 * Alpha);
+			if (Num / Den > 0.0)
+			{
+				Guess = Sg * std::sqrt(-A) * std::log(Num / Den);
+			}
+		}
 		if (Dt > 0.0)
 		{
 			Hi = Guess > 0.0 ? Guess : 1.0;
@@ -373,16 +390,18 @@ namespace AV::Orbital
 			}
 		}
 		double Chi = ClampD(Guess, Lo, Hi);
-		for (int I = 0; I < 100; ++I)
+		double PrevAbsF = Infinity;
+		for (int I = 0; I < 200; ++I)
 		{
 			double D;
 			const double Fv = F(Chi, D);
 			if (Fv < 0.0) { Lo = Chi; } else { Hi = Chi; }
 			double Next = Chi - Fv / D;
-			if (!(Next > Lo && Next < Hi))
+			if (!(Next > Lo && Next < Hi) || std::fabs(Fv) > 0.5 * PrevAbsF)
 			{
-				Next = 0.5 * (Lo + Hi); // Newton left the bracket: bisect
+				Next = 0.5 * (Lo + Hi); // Newton left the bracket or is crawling: bisect
 			}
+			PrevAbsF = std::fabs(Fv);
 			const double Step = std::fabs(Next - Chi);
 			Chi = Next;
 			if (Step <= 1e-13 * (std::fabs(Chi) + 1e-6) || Hi - Lo <= 1e-15 * (std::fabs(Chi) + 1e-6))
