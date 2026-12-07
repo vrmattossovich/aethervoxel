@@ -3,25 +3,43 @@
 // UAVFlightSubsystem — puts an aircraft next to the player so there is always something to fly.
 //
 // Voxel terrain streams in after BeginPlay and the player is moved to the planet's recommended
-// start, so the aircraft cannot be placed in the level. Instead, once the local player's pawn has
-// stood still for a moment with terrain collision under it, the subsystem searches rings from
-// 25 m to 180 m around it, eight headings per spot, for flat ground where the airframe fits and
-// a 120 m take-off run ahead is free of trees, rocks and terrain (box overlaps against
-// WorldStatic/WorldDynamic, which includes vegetation collision). The first fully clear site
-// wins; otherwise the one with the longest clear run.
+// start, so the aircraft cannot be placed in the level. Once the local player's pawn has stood
+// still for a moment, the subsystem looks for a place to take off from.
+//
+// How a site is found (Pure/AVFlightSpawnPlanner.h has the maths)
+//   1. The flight model flies a take-off in this body's gravity and air: the ground roll and the
+//      distance to clear 15 m. That sets how long the clear run must be (home: ~280 m of
+//      rollable ground, ~350 m free of obstacles; thin air asks for more).
+//   2. On a worker thread, IAVPlanetSurface::ScatterVegetation lists every tree, shrub, rock,
+//      cactus and crystal around the player out to 600 m plus the run (128 m tiles at LOD 2, so
+//      grass is skipped). Collision is not used for this: vegetation and terrain only have
+//      collision in the finest chunks, so a collision search called far sites clear because
+//      their trees had not streamed in yet (Kanpeki round 2).
+//   3. The planner walks rings outwards from 25 m, 72 headings per spot, and keeps sites whose
+//      corridor (wingspan + margin) is free and whose ground (IAVPlanetSurface::QuerySurface,
+//      LOD 0) is dry and gentle for the whole roll. Nearest first.
+//   4. If nothing within 600 m, the search widens to 1.5 km; then it accepts a run that only
+//      covers the ground roll; then it falls back to the old collision search.
+//   5. Back on the game thread the chosen site is checked against collision where it exists
+//      (exact ground height, the airframe fits) and the aircraft is placed with take-off flaps.
 //
 //   AV.Flight.AutoSpawn 0/1      spawn automatically (default 1)
 //   AV.Flight.AircraftClass      class path to spawn (default /Game/AVFlight/BP_AVAircraft, else AAVAircraft)
 //   AV.Flight.Spawn              (re)spawn next to the player now
 //   AV.Flight.Repair             clear a crash, refuel and stand the nearest aircraft upright
+//   AV.Debug.Overlay 1           shows where the aircraft is from the player
 
 #pragma once
 
 #include "CoreMinimal.h"
 #include "Subsystems/WorldSubsystem.h"
+#include "Events/AVEventBus.h"
+#include "Tasks/Task.h"
 #include "AVFlightSubsystem.generated.h"
 
 class AAVAircraft;
+class APawn;
+struct FAVSpawnPlanJob;
 
 UCLASS()
 class AVFLIGHT_API UAVFlightSubsystem final : public UTickableWorldSubsystem
@@ -29,10 +47,17 @@ class AVFLIGHT_API UAVFlightSubsystem final : public UTickableWorldSubsystem
 	GENERATED_BODY()
 
 public:
+	virtual void Initialize(FSubsystemCollectionBase& Collection) override;
+	virtual void OnWorldBeginPlay(UWorld& InWorld) override;
+	virtual void Deinitialize() override;
 	virtual void Tick(float DeltaTime) override;
 	virtual TStatId GetStatId() const override;
 
-	/** Spawn (or move) the aircraft next to the local player's pawn. False if no good spot yet. */
+	/**
+	 * Spawn (or move) the aircraft next to the local player's pawn. On a planet with surface
+	 * data this starts a background search and places the aircraft when it finishes (true =
+	 * started); without it, searches collision at once (true = placed).
+	 */
 	UFUNCTION(BlueprintCallable, Category = "AetherVoxel|Flight")
 	bool SpawnNearPlayer();
 
@@ -49,9 +74,21 @@ protected:
 
 private:
 	UClass* ResolveAircraftClass() const;
-	bool FindSpot(const APawn& Pawn, FVector& OutLocation, FQuat& OutRotation) const;
+	/** Collision-only search (worlds without IAVPlanetSurface, and the last fallback). */
+	bool FindSpotByCollision(const APawn& Pawn, FVector& OutLocation, FQuat& OutRotation) const;
+	bool StartPlan(const APawn& Pawn);
+	void FinishPlan();
+	void CancelPlan();
+	bool PlaceAircraft(const FVector& Location, const FQuat& Rotation, const FString& Why);
+	void CollectOverlay(TArray<FString>& Lines) const;
 
 	TWeakObjectPtr<AAVAircraft> Spawned;
+	TSharedPtr<FAVSpawnPlanJob, ESPMode::ThreadSafe> PlanJob;
+	UE::Tasks::FTask PlanTask;
+	FString SpawnNote;
+	FDelegateHandle OverlayHandle;
+	FAVEventHandle ServiceHandle;
+	FAVEventHandle HandoffHandle;
 	bool bAutoSpawnDone = false;
 	float StillSeconds = 0.0f;
 	float RetrySeconds = 0.0f;

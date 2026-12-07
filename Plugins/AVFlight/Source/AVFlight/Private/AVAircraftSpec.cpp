@@ -20,6 +20,7 @@ FAVContactPoint FAVContactPoint::FromPure(const AV::Flight::ContactSpec& C)
 	P.WheelRadius = C.WheelRadius;
 	P.Stiffness = C.Stiffness;
 	P.Damping = C.Damping;
+	P.ReboundDampingScale = C.ReboundDampingScale;
 	P.MaxCompression = C.MaxCompression;
 	P.RollingFriction = C.RollingFriction;
 	P.BrakeFriction = C.BrakeFriction;
@@ -40,6 +41,7 @@ AV::Flight::ContactSpec FAVContactPoint::ToPure() const
 	C.WheelRadius = WheelRadius;
 	C.Stiffness = Stiffness;
 	C.Damping = Damping;
+	C.ReboundDampingScale = ReboundDampingScale;
 	C.MaxCompression = MaxCompression;
 	C.RollingFriction = RollingFriction;
 	C.BrakeFriction = BrakeFriction;

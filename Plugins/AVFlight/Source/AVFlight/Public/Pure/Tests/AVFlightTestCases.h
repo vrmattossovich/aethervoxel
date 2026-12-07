@@ -11,12 +11,15 @@
 #pragma once
 
 #include "Pure/AVFlightModel.h"
+#include "Pure/AVFlightSpawnPlanner.h"
 #include "Pure/AVEnvironmentModel.h"
 #include "Pure/AVFrames.h"
 #include "Pure/Tests/AVCoreTestCases.h" // AV::Tests::Reporter
 
 #include <cmath>
+#include <cstdio>
 #include <cstring>
+#include <vector>
 
 namespace AV::Tests::Flight
 {
@@ -426,6 +429,149 @@ namespace AV::Tests::Flight
 		R.True("Takeoff: but needs a longer ground roll than home", TT.RollDistance > T.RollDistance * 1.3);
 	}
 
+	struct RotationResult
+	{
+		double LiftoffSpeed = 0.0;
+		double StallSpeed = 0.0;   // 1 g, at lift-off flaps
+		double MaxGroundAlpha = 0.0;
+		double MaxPitch = 0.0;
+		double AglAfter = 0.0;
+		bool bWarned = false;
+		bool bHull = false;
+		bool bCrashed = false;
+	};
+
+	/**
+	 * A player's take-off in Assist: full throttle, and either full back stick from brake release
+	 * or a 1.5 s yank at 100 km/h then hands off (Kanpeki round 2: lift-off near Vs, stall warning).
+	 */
+	inline RotationResult FlyPlayerTakeoff(int FlapStage, bool bHoldFromStart, double Seconds = 40.0)
+	{
+		const AircraftSpec S = MakeLightSportSpec();
+		World W;
+		State St = MakeOnGround(S, W);
+		Controls C; C.Throttle = 1.0; C.FlapStage = FlapStage; C.Assist = AssistMode::Assist;
+		RotationResult Out;
+		double PullAt = -1.0;
+		const int N = static_cast<int>(Seconds / Dt);
+		for (int I = 0; I < N; ++I)
+		{
+			if (bHoldFromStart)
+			{
+				C.Pitch = 1.0;
+			}
+			else
+			{
+				if (PullAt < 0.0 && St.Air.TrueAirspeed > 100.0 / 3.6) { PullAt = St.Time; }
+				C.Pitch = (PullAt >= 0.0 && St.Time - PullAt < 1.5) ? 1.0 : 0.0;
+			}
+			Step(S, C, W.At(St.Position), &W.Ground, Dt, St);
+			Out.bHull = Out.bHull || St.bHullContact;
+			Out.bWarned = Out.bWarned || StallWarning(S, St);
+			Out.MaxPitch = std::fmax(Out.MaxPitch, ComputeHorizon(St.Position, St.Orientation).Pitch);
+			if (St.HasWeightOnWheels() && St.Air.TrueAirspeed > 5.0)
+			{
+				Out.MaxGroundAlpha = std::fmax(Out.MaxGroundAlpha, St.Air.Alpha);
+			}
+			if (Out.LiftoffSpeed == 0.0 && St.AirborneTime > 0.5)
+			{
+				Out.LiftoffSpeed = St.Air.TrueAirspeed;
+				Out.StallSpeed = St.Air.StallSpeed;
+			}
+		}
+		Out.AglAfter = W.Agl(St.Position);
+		Out.bCrashed = St.Phase == FlightPhase::Crashed;
+		return Out;
+	}
+
+	inline void RotationProtection(Reporter& R)
+	{
+		const AircraftSpec S = MakeLightSportSpec();
+		const double LiftoffAlpha = S.Aero.AlphaStall - S.Fbw.AlphaLimitMargin - S.Fbw.RotationAlphaMargin;
+		for (int Flaps = 0; Flaps < 2; ++Flaps)
+		{
+			const char* Tag = Flaps == 0 ? "clean" : "flaps 1";
+			const RotationResult Hold = FlyPlayerTakeoff(Flaps, true);
+			char Name[160];
+			std::snprintf(Name, sizeof(Name), "Rotation (%s, stick held back): flies off above 1.1 Vs", Tag);
+			R.True(Name, Hold.LiftoffSpeed > 1.1 * Hold.StallSpeed);
+			std::snprintf(Name, sizeof(Name), "Rotation (%s, stick held back): no tail strike, no stall warning", Tag);
+			R.True(Name, !Hold.bHull && !Hold.bWarned && !Hold.bCrashed);
+			std::snprintf(Name, sizeof(Name), "Rotation (%s, stick held back): wing AoA on the wheels stays at the lift-off angle", Tag);
+			R.True(Name, Hold.MaxGroundAlpha < LiftoffAlpha + 1.0 * DegToRad);
+			std::snprintf(Name, sizeof(Name), "Rotation (%s, stick held back): climbs out above 100 m AGL", Tag);
+			R.True(Name, Hold.AglAfter > 100.0);
+
+			const RotationResult Yank = FlyPlayerTakeoff(Flaps, false);
+			std::snprintf(Name, sizeof(Name), "Rotation (%s, 1.5 s yank at 100 km/h): no tail strike, no stall warning", Tag);
+			R.True(Name, !Yank.bHull && !Yank.bWarned && !Yank.bCrashed);
+			std::snprintf(Name, sizeof(Name), "Rotation (%s, 1.5 s yank at 100 km/h): pitch never past the tail-strike limit", Tag);
+			R.True(Name, Yank.MaxPitch < S.Fbw.RotationPitchLimit + 2.0 * DegToRad);
+		}
+
+		// The warning is an AoA vane: silent on the wheels, sounds near the stall angle in the air.
+		State St = MakeOnGround(S, World());
+		St.Air.TrueAirspeed = 25.0;
+		St.Air.Alpha = S.Aero.AlphaStall;
+		R.True("Stall warning: inhibited on the wheels", !StallWarning(S, St));
+		St.Phase = FlightPhase::Airborne;
+		R.True("Stall warning: sounds 1 deg below the stall angle in flight", [&] { St.Air.Alpha = S.Aero.AlphaStall - 1.0 * DegToRad; return StallWarning(S, St); }());
+		R.True("Stall warning: silent at 1.05 Vs with a healthy AoA", [&] { St.Air.Alpha = 8.0 * DegToRad; St.Air.StallSpeed = 24.0; return !StallWarning(S, St); }());
+	}
+
+	/** Sinusoidal bumps on the sphere along the direction of travel (north from the equator). */
+	struct BumpyGround final : IGroundQuery
+	{
+		double Radius = 500000.0, Amplitude = 0.25, Wavelength = 15.0;
+
+		double Phase(const DVec3& U) const { return 2.0 * Pi * std::atan2(U.Z, U.X) * Radius / Wavelength; }
+
+		bool Raycast(const DVec3& Start, const DVec3& D, double Length, GroundHit& Out) const override
+		{
+			const DVec3 U = Start.Normalized();
+			const SphereGround Local(Radius + Amplitude * std::sin(Phase(U)));
+			if (!Local.Raycast(Start, D, Length, Out))
+			{
+				return false;
+			}
+			const double Slope = Amplitude * 2.0 * Pi / Wavelength * std::cos(Phase(U));
+			const DVec3 North{-U.Z, 0.0, U.X};
+			Out.Normal = (U - North * Slope).Normalized();
+			return true;
+		}
+	};
+
+	/** Seconds off the wheels during a full-throttle roll to Vs over 0.25 m bumps. */
+	inline double BounceTime(double ReboundScale)
+	{
+		AircraftSpec S = MakeLightSportSpec();
+		for (int I = 0; I < S.NumContacts; ++I)
+		{
+			S.Contacts[I].ReboundDampingScale = ReboundScale;
+		}
+		World W;
+		BumpyGround G;
+		G.Radius = W.Model.Radius;
+		State St = MakeOnGround(S, W);
+		St.Position = St.Position + St.Position.Normalized() * G.Amplitude;
+		Controls C; C.Throttle = 1.0; C.FlapStage = 1; C.Assist = AssistMode::Assist;
+		double Off = 0.0;
+		while ((St.Time < 1.0 || St.Air.TrueAirspeed < St.Air.StallSpeed) && St.Time < 60.0)
+		{
+			Step(S, C, W.At(St.Position), &G, Dt, St);
+			Off += St.WheelsOnGround == 0 ? Dt : 0.0;
+		}
+		return St.Phase == FlightPhase::Crashed ? 1e9 : Off;
+	}
+
+	inline void RoughFieldRoll(Reporter& R)
+	{
+		const double Symmetric = BounceTime(1.0);
+		const double Oleo = BounceTime(MakeLightSportSpec().Contacts[0].ReboundDampingScale);
+		R.True("Rough field: the roll over 0.25 m bumps does not crash", Oleo < 1e8 && Symmetric < 1e8);
+		R.True("Rough field: rebound damping cuts time bounced off the wheels by 15 %+", Oleo < 0.85 * Symmetric);
+	}
+
 	struct LandingResult
 	{
 		bool bTouchedDown = false;
@@ -568,6 +714,131 @@ namespace AV::Tests::Flight
 		R.True("Ground ray: misses when the ray is too short", !G.Raycast(Start, {0.0, 0.0, -1.0}, 0.5, H));
 	}
 
+	// --- Spawn planner -----------------------------------------------------------------------
+
+	/** A forest: one tree per ~80 m² on a jittered 9 m grid, minus an optional clearing strip. */
+	struct ForestScene
+	{
+		std::vector<Spawn::Obstacle> Trees;
+		double StripX = 300.0, StripY = 250.0, StripHeading = 61.0 * DegToRad, StripLength = 450.0, StripHalfWidth = 20.0;
+
+		bool InStrip(double X, double Y) const
+		{
+			const double Dx = std::sin(StripHeading), Dy = std::cos(StripHeading);
+			const double Along = (X - StripX) * Dx + (Y - StripY) * Dy;
+			const double Across = -(X - StripX) * Dy + (Y - StripY) * Dx;
+			return std::fabs(Along) <= StripLength * 0.5 && std::fabs(Across) <= StripHalfWidth;
+		}
+
+		explicit ForestScene(bool bClearing, double HalfExtent = 1000.0)
+		{
+			uint64_t Seed = 0x9E3779B97F4A7C15ull;
+			auto Next = [&Seed]
+			{
+				Seed = Seed * 6364136223846793005ull + 1442695040888963407ull;
+				return static_cast<double>(Seed >> 11) * (1.0 / 9007199254740992.0);
+			};
+			for (double Y = -HalfExtent; Y <= HalfExtent; Y += 9.0)
+			{
+				for (double X = -HalfExtent; X <= HalfExtent; X += 9.0)
+				{
+					Spawn::Obstacle T;
+					T.X = X + (Next() - 0.5) * 7.0;
+					T.Y = Y + (Next() - 0.5) * 7.0;
+					T.Radius = 1.5 + Next();
+					if (!(bClearing && InStrip(T.X, T.Y)) && T.X * T.X + T.Y * T.Y > 9.0)
+					{
+						Trees.push_back(T);
+					}
+				}
+			}
+		}
+
+		/** Exact (not rastered) check: no tree footprint within HalfWidth of the corridor segment. */
+		bool CorridorClear(const Spawn::Site& S, double HalfWidth, double Behind, double Length) const
+		{
+			const double Dx = std::sin(S.Heading), Dy = std::cos(S.Heading);
+			for (const Spawn::Obstacle& T : Trees)
+			{
+				double Along = (T.X - S.X) * Dx + (T.Y - S.Y) * Dy;
+				Along = Along < -Behind ? -Behind : (Along > Length ? Length : Along);
+				const double Px = S.X + Dx * Along - T.X, Py = S.Y + Dy * Along - T.Y;
+				if (std::sqrt(Px * Px + Py * Py) - T.Radius < HalfWidth)
+				{
+					return false;
+				}
+			}
+			return true;
+		}
+	};
+
+	inline void SpawnPlanner(Reporter& R)
+	{
+		using namespace AV::Flight::Spawn;
+		ClearanceMap One;
+		One.Reset(50.0);
+		One.AddObstacle({10.0, 0.0, 2.0});
+		R.Near("Spawn map: clearance 8 m from a 2 m tree 10 m away (m)", std::fabs(One.Clearance(0.0, 0.0) - 8.0), One.GetCell());
+		R.True("Spawn map: inside a tree the clearance is 0", One.Clearance(10.0, 0.5) == 0.0);
+		R.True("Spawn map: outside the map counts as blocked", One.Clearance(80.0, 0.0) == 0.0);
+
+		const PlannerSpec Spec;
+		auto Flat = [](double, double, GroundPoint& G) { G.bValid = true; G.Height = 0.0; G.SlopeDegrees = 1.0; };
+
+		ForestScene Forest(true);
+		ClearanceMap Map;
+		Map.Reset(Spec.MaxDistance + Spec.ClearRun + 20.0);
+		for (const Obstacle& T : Forest.Trees) { Map.AddObstacle(T); }
+		std::vector<Site> Sites;
+		PlanStats Stats;
+		Plan(Map, Spec, 0.0, Flat, Sites, &Stats);
+		R.True("Spawn plan (forest with a clearing): finds a site", !Sites.empty());
+		bool bAllClear = !Sites.empty(), bAllInStrip = !Sites.empty();
+		for (const Site& S : Sites)
+		{
+			bAllClear = bAllClear && Forest.CorridorClear(S, Spec.HalfWidth, Spec.Behind, Spec.ClearRun);
+			bAllInStrip = bAllInStrip && Forest.InStrip(S.X, S.Y);
+		}
+		R.True("Spawn plan (forest with a clearing): every corridor misses every tree by the half span + margin", bAllClear);
+		R.True("Spawn plan (forest with a clearing): the sites are in the clearing", bAllInStrip);
+		const double Off = Sites.empty() ? Pi : std::remainder(Sites[0].Heading - Forest.StripHeading, Pi);
+		R.Near("Spawn plan (forest with a clearing): heading runs along the clearing (deg)", std::fabs(Off) * RadToDeg, 12.0);
+
+		ForestScene Dense(false);
+		ClearanceMap DenseMap;
+		DenseMap.Reset(Spec.MaxDistance + Spec.ClearRun + 20.0);
+		for (const Obstacle& T : Dense.Trees) { DenseMap.AddObstacle(T); }
+		std::vector<Site> None;
+		Plan(DenseMap, Spec, 0.0, Flat, None);
+		R.True("Spawn plan (unbroken forest): no site rather than one among trees", None.empty());
+
+		std::vector<Site> Wet;
+		auto Lake = [&Forest](double X, double Y, GroundPoint& G) { G.bValid = true; G.bWater = Forest.InStrip(X, Y); };
+		Plan(Map, Spec, 0.0, Lake, Wet);
+		R.True("Spawn plan: a clearing that is a lake is no runway", Wet.empty());
+
+		std::vector<Site> Hill;
+		auto Slope = [](double X, double, GroundPoint& G) { G.bValid = true; G.Height = 0.2 * X; G.SlopeDegrees = 11.3; };
+		Plan(Map, Spec, 0.0, Slope, Hill);
+		R.True("Spawn plan: a 20 % hillside is no runway", Hill.empty());
+
+		std::vector<Site> Open;
+		ClearanceMap Empty;
+		Empty.Reset(Spec.MaxDistance + Spec.ClearRun + 20.0);
+		Plan(Empty, Spec, 0.0, Flat, Open);
+		R.True("Spawn plan (open meadow): the first site is 25 m dead ahead, facing away",
+			!Open.empty() && std::fabs(Open[0].Distance - Spec.MinDistance) < 1e-9 && std::fabs(Open[0].X) < 1e-9 && std::fabs(Open[0].Heading) < 1e-9);
+
+		const AircraftSpec S = MakeLightSportSpec();
+		const TakeoffEstimate Home = EstimateTakeoff(S, 9.81, 1.225, 288.15);
+		R.True("Spawn take-off estimate (home): flies, roll 100..400 m", Home.bFlies && Home.GroundRoll > 100.0 && Home.GroundRoll < 400.0);
+		R.True("Spawn take-off estimate (home): 15 m obstacle cleared within the default corridor", Home.Over15m > Home.GroundRoll && Home.Over15m < Spec.ClearRun && Home.GroundRoll < Spec.GroundRun);
+		const TakeoffEstimate Thin = EstimateTakeoff(S, 8.0, 0.6, 288.15);
+		R.True("Spawn take-off estimate (thin air): needs a longer field", Thin.bFlies && Thin.GroundRoll > 1.3 * Home.GroundRoll);
+		const TakeoffEstimate Vacuum = EstimateTakeoff(S, 1.6, 0.0, 200.0);
+		R.True("Spawn take-off estimate (airless moon): does not fly off a runway", !Vacuum.bFlies);
+	}
+
 	inline void RunAll(Reporter& R)
 	{
 		LiftCurve(R);
@@ -580,10 +851,13 @@ namespace AV::Tests::Flight
 		AssistHoldsAttitudeAndProtectsAoA(R);
 		SettlesOnGear(R);
 		TakeoffOnHomePlanet(R);
+		RotationProtection(R);
+		RoughFieldRoll(R);
 		LandingOnHomePlanet(R);
 		HardImpactCrashes(R);
 		InheritedExitVelocity(R);
 		Deterministic(R);
 		SphereGroundPrecision(R);
+		SpawnPlanner(R);
 	}
 } // namespace AV::Tests::Flight
