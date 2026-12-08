@@ -75,7 +75,7 @@ for physical reasons.
 * **World radios.** Add a `UAVRadioComponent` to any actor and tick `bWorldRadio`. It becomes a
   boxy 3D speaker heard through the air: silent in vacuum, muffled from a sealed cockpit.
 * **Controls.**
-  * Keys: R power, `.` / `,` next and previous channel, `=` / `-` volume. Gamepad: D-pad up for
+  * Keys: R power, `]` / `[` next and previous channel (`,` `.` are time warp), `=` / `-` volume. Gamepad: D-pad up for
     power, D-pad left and right for channels.
   * Console: `AV.Radio.Power`, `AV.Radio.Channel N`, `AV.Radio.Next`, `AV.Radio.Prev`, `AV.Radio.Volume`.
   * Channel, volume and power are saved in GameUserSettings.
