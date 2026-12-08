@@ -42,6 +42,7 @@ class UStaticMeshComponent;
 class UStaticMesh;
 class UTextRenderComponent;
 class USpotLightComponent;
+class UPointLightComponent;
 class UInputAction;
 class UInputMappingContext;
 struct FInputActionValue;
@@ -177,6 +178,8 @@ protected:
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AetherVoxel|Flight") TObjectPtr<USpringArmComponent> ChaseArm;
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AetherVoxel|Flight") TObjectPtr<UCameraComponent> ChaseCamera;
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AetherVoxel|Flight") TObjectPtr<USpotLightComponent> LandingLight;
+	/** Dim panel flood light, on while piloted: gauges stay readable at night and on an orbit's night side. */
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AetherVoxel|Flight") TObjectPtr<UPointLightComponent> PanelLight;
 
 	// Placeholder airframe (engine basic shapes; swap meshes in a Blueprint subclass).
 	UPROPERTY(VisibleAnywhere, Category = "AetherVoxel|Flight|Airframe") TObjectPtr<UStaticMeshComponent> Fuselage;

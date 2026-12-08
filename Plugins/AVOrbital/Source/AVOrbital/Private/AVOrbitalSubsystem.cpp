@@ -1167,6 +1167,7 @@ void UAVOrbitalSubsystem::UpdateSoak(double T)
 	const bool bFocus = ReadFocus(F);
 	auto Leg = [&](const TCHAR* What, bool bOk)
 	{
+		UpdateReadout(T); // the leg may just have moved the vehicle (PlaceInOrbit): log where it is now
 		const FString Line = FString::Printf(TEXT("%s %s after %.1f s real, t=%.2f d, at %s alt %s e %.4f"), bOk ? TEXT("ok  ") : TEXT("FAIL"), What,
 			Now - SoakStepStart, T / 86400.0, *Readout.BodyId.ToString(), *FormatDistance(Readout.Altitude), Readout.Eccentricity);
 		UE_LOG(LogAVOrbital, Display, TEXT("AV.Orbital.Soak: %s"), *Line);

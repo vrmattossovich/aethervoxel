@@ -18,6 +18,7 @@
 
 #include "Camera/CameraComponent.h"
 #include "Components/BoxComponent.h"
+#include "Components/PointLightComponent.h"
 #include "Components/SpotLightComponent.h"
 #include "Components/StaticMeshComponent.h"
 #include "Components/TextRenderComponent.h"
@@ -201,6 +202,17 @@ AAVAircraft::AAVAircraft(const FObjectInitializer& ObjectInitializer)
 	LandingLight->SetOuterConeAngle(20.0f);
 	LandingLight->SetInnerConeAngle(10.0f);
 	LandingLight->SetVisibility(false);
+
+	// Between the pilot's head and the panel, short range so nothing outside the cockpit is lit.
+	PanelLight = CreateDefaultSubobject<UPointLightComponent>(TEXT("PanelLight"));
+	PanelLight->SetupAttachment(Hull);
+	PanelLight->SetRelativeLocation(FVector(0.8f * UUPerMetre, 0.0f, 0.95f * UUPerMetre));
+	PanelLight->SetIntensityUnits(ELightUnits::Candelas);
+	PanelLight->SetIntensity(6.0f);
+	PanelLight->SetAttenuationRadius(1.6f * UUPerMetre);
+	PanelLight->SetLightColor(FLinearColor(1.0f, 0.93f, 0.82f));
+	PanelLight->SetCastShadows(false);
+	PanelLight->SetVisibility(false);
 }
 
 UStaticMeshComponent* AAVAircraft::MakePart(FName Name, UStaticMesh* Mesh, USceneComponent* Parent, const FVector& LocM,
@@ -259,7 +271,7 @@ UTextRenderComponent* AAVAircraft::MakeText(FName Name, const FVector& LocM, flo
 	T->SetWorldSize(SizeCm);
 	T->SetHorizontalAlignment(EHTA_Left);
 	T->SetVerticalAlignment(EVRTA_TextTop);
-	T->SetTextRenderColor(FColor(120, 255, 170));
+	T->SetTextRenderColor(FColor(150, 255, 190));
 	T->SetCollisionEnabled(ECollisionEnabled::NoCollision);
 	T->SetCastShadow(false);
 	return T;
@@ -692,6 +704,7 @@ void AAVAircraft::PossessedBy(AController* NewController)
 	}
 	FrameAnchor->bIsFocus = true;
 	FlightMovement->SetPiloted(true);
+	PanelLight->SetVisibility(true);
 	RegisterServices();
 	HeadYaw = 0.0f;
 	HeadPitch = RestHeadPitch;
@@ -718,6 +731,7 @@ void AAVAircraft::UnPossessed()
 	UnregisterServices();
 	FrameAnchor->bIsFocus = false;
 	FlightMovement->SetPiloted(false);
+	PanelLight->SetVisibility(false);
 	PitchInput = RollInput = YawInput = ThrottleInput = BrakeInput = 0.0f;
 	bExitHeld = false;
 	FocusedControl.Reset();
