@@ -20,8 +20,9 @@
 //               Without the assets the engine's BasicShapeMaterial stands in, tinted per section.
 //   Cockpit     pilot seat under the dome, a console with text instruments (flight, hull, outside
 //               air, gas-giant layer and weather), annunciator, clickable controls.
-//   Boarding    IAVInteractable + IAVSeatOccupant handshake, as AAVAircraft; leaving inherits the
-//               hull point's velocity. On a gas giant there is nowhere to step out to: F asks twice.
+//   Boarding    IAVInteractable + IAVSeatOccupant handshake, as AAVAircraft; E works anywhere
+//               under or beside the landed disc (BoardingZone); leaving inherits the hull point's
+//               velocity. On a gas giant there is nowhere to step out to: F asks twice.
 //   Travel      IAVOrbitalVehicle (rails, warp, cruise, autopilot) through AVOrbital.
 //
 // Controls (default Enhanced Input built at runtime):
@@ -43,6 +44,7 @@
 #include "AVCockpitControlComponent.h"
 #include "AVSaucer.generated.h"
 
+class UBoxComponent;
 class UCameraComponent;
 class USpringArmComponent;
 class UStaticMeshComponent;
@@ -170,6 +172,12 @@ public:
 protected:
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AetherVoxel|Saucer") TObjectPtr<UProceduralMeshComponent> HullMesh;
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AetherVoxel|Saucer") TObjectPtr<UAVFrameAnchorComponent> FrameAnchor;
+	/**
+	 * The space around and under the landed disc, answering only Visibility traces: the player's
+	 * interaction trace (2.6 m) otherwise passes under a rim that sits above head height, so E
+	 * would only work pressed against the hull (Kanpeki). Enabled while landed and empty.
+	 */
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AetherVoxel|Saucer") TObjectPtr<UBoxComponent> BoardingZone;
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AetherVoxel|Saucer") TObjectPtr<UAVSaucerMovementComponent> SaucerMovement;
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AetherVoxel|Saucer") TObjectPtr<USceneComponent> Seat;
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AetherVoxel|Saucer") TObjectPtr<USceneComponent> Head;

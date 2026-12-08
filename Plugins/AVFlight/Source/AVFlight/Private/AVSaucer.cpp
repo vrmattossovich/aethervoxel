@@ -18,6 +18,7 @@
 #include "Time/AVUniversalClockSubsystem.h"
 
 #include "Camera/CameraComponent.h"
+#include "Components/BoxComponent.h"
 #include "Components/PointLightComponent.h"
 #include "Components/SpotLightComponent.h"
 #include "Components/StaticMeshComponent.h"
@@ -44,7 +45,8 @@
 
 static TAutoConsoleVariable<int32> CVarSaucerFlipWinding(
 	TEXT("AV.Saucer.FlipWinding"), 0,
-	TEXT("1 = build the generated saucer hull with the opposite triangle winding (if it renders inside-out)."));
+	TEXT("1 = build the generated saucer hull with the opposite triangle winding. Default 0 is Unreal's front face:\n")
+	TEXT("(c - a) x (b - a) points outward (Kanpeki, UE 5.8: the right-handed winding rendered inside-out)."));
 
 /** What the instruments show about the gas-giant layer around the saucer. */
 struct FAVSaucerLayerReadout
@@ -147,6 +149,20 @@ AAVSaucer::AAVSaucer(const FObjectInitializer& ObjectInitializer)
 	RootComponent = HullMesh;
 
 	FrameAnchor = CreateDefaultSubobject<UAVFrameAnchorComponent>(TEXT("FrameAnchor"));
+
+	// Boarding zone: rim to ground, a little wider than the disc. Visibility only, so it never
+	// blocks movement, physics or ground probes (those use object types and other channels).
+	BoardingZone = CreateDefaultSubobject<UBoxComponent>(TEXT("BoardingZone"));
+	BoardingZone->SetupAttachment(HullMesh);
+	BoardingZone->SetBoxExtent(FVector(7.8f, 7.8f, 1.35f) * SaucerUUPerMetre);
+	BoardingZone->SetRelativeLocation(FVector(0.0f, 0.0f, -1.15f) * SaucerUUPerMetre);
+	BoardingZone->SetCollisionEnabled(ECollisionEnabled::QueryOnly);
+	BoardingZone->SetCollisionObjectType(ECC_Pawn);
+	BoardingZone->SetCollisionResponseToAllChannels(ECR_Ignore);
+	BoardingZone->SetCollisionResponseToChannel(ECC_Visibility, ECR_Block);
+	BoardingZone->SetGenerateOverlapEvents(false);
+	BoardingZone->SetCanEverAffectNavigation(false);
+	BoardingZone->SetHiddenInGame(true);
 	SaucerMovement = CreateDefaultSubobject<UAVSaucerMovementComponent>(TEXT("SaucerMovement"));
 	SaucerMovement->SetUpdatedComponent(HullMesh);
 
@@ -288,8 +304,10 @@ UAVCockpitControlComponent* AAVSaucer::MakeControl(FName Name, EAVCockpitControl
 void AAVSaucer::BuildGeometry()
 {
 	namespace HM = AV::Saucer::HullMesh;
-	const bool bRightHanded = CVarSaucerFlipWinding.GetValueOnGameThread() == 0;
-	BuiltWindingSign = bRightHanded ? 1 : -1;
+	// Unreal's front faces wind the other way round from the pure mesh's right-handed convention
+	// ((b - a) x (c - a) outward): verified on Kanpeki, where that build showed the hull inside-out.
+	const bool bRightHanded = CVarSaucerFlipWinding.GetValueOnGameThread() != 0;
+	BuiltWindingSign = bRightHanded ? -1 : 1;
 
 	// Hull: seven sections of revolution.
 	HullMesh->ClearAllMeshSections();
@@ -1159,6 +1177,18 @@ void AAVSaucer::Tick(float DeltaSeconds)
 		if (C.Assist == AV::Saucer::SaucerAssist::Direct)
 		{
 			C.Assist = AV::Saucer::SaucerAssist::Station;
+		}
+	}
+
+	// E boards from anywhere around the landed disc; in flight or occupied the zone is off.
+	{
+		const AV::Saucer::SaucerPhase Phase = SaucerMovement->GetState().Phase;
+		const bool bLanded = Phase == AV::Saucer::SaucerPhase::Parked || Phase == AV::Saucer::SaucerPhase::Grounded
+			|| (Phase == AV::Saucer::SaucerPhase::Destroyed && SaucerMovement->GetState().LegsOnGround + (SaucerMovement->GetState().bHullContact ? 1 : 0) > 0);
+		const ECollisionEnabled::Type Want = (bLanded && !Occupant.IsValid()) ? ECollisionEnabled::QueryOnly : ECollisionEnabled::NoCollision;
+		if (BoardingZone->GetCollisionEnabled() != Want)
+		{
+			BoardingZone->SetCollisionEnabled(Want);
 		}
 	}
 

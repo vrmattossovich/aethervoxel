@@ -377,6 +377,10 @@ bool UAVSaucerSubsystem::Dive(double DepthKm, FName BodyId, bool bShield)
 	{
 		return false;
 	}
+	if (Saucer->IsWrecked())
+	{
+		Saucer->Repair(); // a debug jump: start with a working hull (the dive itself keeps any later damage)
+	}
 	const AV::DVec3 Position = Dir * (Radius - DepthKm * 1000.0);
 	if (!Frames->TeleportFocus(BodyId, Position))
 	{

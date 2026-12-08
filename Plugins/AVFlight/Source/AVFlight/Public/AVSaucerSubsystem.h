@@ -24,7 +24,8 @@
 //                               foot): 5 km above the datum, then 5, 20, 40, 60, 75 km below it
 //                               bare, 85 km shielded, then 100 km bare where the hull must implode.
 //                               Logs PASS/FAIL per step and a summary line.
-//   AV.Saucer.FlipWinding 0/1   rebuild the hull with the other triangle winding
+//   AV.Saucer.FlipWinding 0/1   rebuild the hull with the other triangle winding (0 = Unreal's, verified)
+//   AV.Saucer.Dive repairs a wrecked hull first (a debug jump); damage taken after it stays.
 
 #pragma once
 
