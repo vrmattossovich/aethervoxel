@@ -127,6 +127,23 @@ struct AVCORE_API FAVAtmosphereInfo
 	/** Overall sky colour bias (linear); white = Earth-like Rayleigh blue. */
 	UPROPERTY(BlueprintReadOnly, Category = "AetherVoxel|Atmosphere") FLinearColor SkyTint = FLinearColor::White;
 	UPROPERTY(BlueprintReadOnly, Category = "AetherVoxel|Atmosphere") double CloudCoverage = 0.5;
+
+	// --- Weather personality (archetype data; AVRender's clouds and weather read it) ---------
+
+	/** Cloud layer base and thickness, metres above sea level / the bottom radius. */
+	UPROPERTY(BlueprintReadOnly, Category = "AetherVoxel|Atmosphere") double CloudBase = 1500.0;
+	UPROPERTY(BlueprintReadOnly, Category = "AetherVoxel|Atmosphere") double CloudThickness = 8000.0;
+	/** Cloud albedo colour (linear): white water clouds, tan ammonia, ochre dust-laden. */
+	UPROPERTY(BlueprintReadOnly, Category = "AetherVoxel|Atmosphere") FLinearColor CloudTint = FLinearColor::White;
+	/** Scales rain and snow, 0 = it never precipitates. */
+	UPROPERTY(BlueprintReadOnly, Category = "AetherVoxel|Atmosphere") double Precipitation = 1.0;
+	/** 0..1 how often convective storms (lightning) form where it is moist. */
+	UPROPERTY(BlueprintReadOnly, Category = "AetherVoxel|Atmosphere") double Storminess = 0.35;
+	/** 0..1 how often dust storms form where it is dry. */
+	UPROPERTY(BlueprintReadOnly, Category = "AetherVoxel|Atmosphere") double DustStorms = 0.0;
+	UPROPERTY(BlueprintReadOnly, Category = "AetherVoxel|Atmosphere") FLinearColor DustColor = FLinearColor(0.75f, 0.55f, 0.35f);
+	/** Typical jet wind at cloud level, m/s (zonal bands follow the spin). */
+	UPROPERTY(BlueprintReadOnly, Category = "AetherVoxel|Atmosphere") double WindSpeed = 12.0;
 };
 
 UINTERFACE(MinimalAPI, meta = (CannotImplementInterfaceInBlueprint))

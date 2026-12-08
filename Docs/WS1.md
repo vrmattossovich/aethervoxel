@@ -13,7 +13,11 @@ digging and building, and a game-thread budget of 1.5 ms per frame.
 | Octree: LOD selection, 2:1 balance, neighbour rings | `Public/Pure/AVVoxelOctree.h` | no |
 | Mesher: Surface Nets with adaptive seams | `Public/Pure/AVSurfaceNets.h` | no |
 | Edits: op log, bucket index, persistence | `Public/Pure/AVVoxelEdits.h` | no |
-| Streaming director, components, collision, overlay, save/load | `AVVoxelWorldSubsystem` | yes |
+| Clusters and palette groups (draw merging) | `Public/Pure/AVTerrainClusters.h` | no |
+| Heightfield shell: patch builder and quadtree | `Public/Pure/AVHeightShell.h` | no |
+| Streaming director, mode switch, overlay, save/load | `AVVoxelWorldSubsystem` | yes |
+| Commit pipeline: merge, staged upload, collision wait, swap | `Private/AVTerrainLayer.*` | yes |
+| Terrain component + scene proxy (draw, ray tracing, collision) | `AVTerrainMeshComponent` | yes |
 | Free-flying focus pawn for testing | `AVVoxelDebugPawn` | yes |
 
 The pure layer has no Unreal includes and is tested in CI (`Plugins/AVVoxel/Tests`).
@@ -50,8 +54,10 @@ characteristic 2 on smooth spheres.
 ## Streaming
 
 Per frame on the game thread: drain finished jobs, adopt a finished selection, launch mesh jobs
-(nearest first), upload changed chunks into hidden pooled components (time-sliced), then swap the
-whole new leaf set in one frame. The visible terrain is always one complete, watertight leaf set.
+(highest error first), and when the whole target is meshed, commit it through a terrain layer:
+changed clusters merge on workers, upload into hidden pooled components (time-sliced), wait for
+near-ground collision, then the whole new leaf set swaps in one frame. The visible terrain is always
+one complete, watertight leaf set.
 
 Selection runs on a worker every 0.1 s. Screen-space error = voxel size × pixels per radian /
 distance from the focus' look-ahead capsule; split above `PixelError × 1.25`, merge below
@@ -59,8 +65,91 @@ distance from the focus' look-ahead capsule; split above `PixelError × 1.25`, m
 reached quickly and refinement converges over a few updates. A GPU-budget governor raises the pixel
 error when visible meshes exceed `GpuBudgetMB`.
 
+Game-thread work only runs when its inputs changed: the target walk that launches jobs (~2.6k map
+lookups near the ground) runs after a new selection, a finished mesh, an edit, or a freed job slot;
+the commit check runs after the same events or a finished swap. Clustering, signatures and the chunk
+diff for a commit run on a worker (the layer's "planning" phase), and the selection worker shares the
+committed tree instead of getting a copy. The overlay's "voxel GT ms" line splits the cost by section
+(foci, drain, select, schedule, commit check, layers = upload/swap, evict).
+
+`AV.Voxel.Restream` re-meshes in place: the terrain on screen and its collision stay until the
+re-meshed set swaps in. The previous leaf set seeds the first selection at no budget cost, so the
+first commit is the same detail, rebuilt with the current settings (renderer, static draw path,
+cluster levels, collision LOD). Before, it released every batch at once and the player fell through
+the world (Kanpeki, to -1,960 m).
+
 Foci: every `IAVStreamingFocus` in the registry; with none, the player camera. Handoffs drop the old
 body. Rebasing needs nothing: chunks are actors' components and move with `ApplyWorldOffset`.
+
+## Rendering: merged batches
+
+PR 4's profile on Kanpeki showed ~1,150 terrain chunks, each its own primitive, drawn in the base
+pass and again in every shadow cascade. Draw count, not triangles, was the cost. Chunks are now
+merged into batches:
+
+- **Clusters.** A chunk's cluster is its ancestor `AV.Voxel.ClusterLevels` levels up (default 2, so
+  up to 4 × 4 × 4 same-LOD chunks; 16–32 on a thin shell), kept separate per LOD. A cluster is
+  rebuilt only when one of its own chunks changes (its (chunk, mesh version) signature differs).
+- **Palette groups.** The terrain material reads one 8-slot palette per primitive (custom primitive
+  data 0–7). A cluster's chunks are packed first-fit into groups whose palette union fits in 8 slots
+  and their vertex weights are remapped. Nearly every cluster is one group.
+- **Merging runs on workers.** The game thread only hands a shared pointer to a pooled component.
+- **`UAVTerrainMeshComponent`** draws one batch with its own scene proxy (`FLocalVertexFactory`,
+  32 bytes per vertex, buffers filled in a render command, no game-thread vertex copy). Hardware ray
+  tracing gets one BLAS per batch, built once, as a dynamic instance (the route ProcMesh uses),
+  only while the batch is displayed (`AV.Voxel.RayTracing`). Collision is complex-as-simple,
+  cooked asynchronously from the same batch for LOD ≤ `AV.Voxel.CollisionMaxLod`, and the swap
+  waits for it (at most `AV.Voxel.CollisionWaitMs`) so the ground never vanishes under the player.
+- **Bounds are symmetric** around the component location. The material's Object Position is the
+  bounds centre, so texture coordinates now line up exactly across batch borders. (With ProcMesh
+  the bounds centre was the vertex box centre, not the chunk origin; the fallback path adds two
+  unreferenced vertices to fix the same thing.)
+
+`AV.Voxel.Renderer 0` switches to clustered ProceduralMeshComponents (same merging, GT copies);
+`AV.Voxel.ClusterLevels 0` gives one draw per chunk again. If the proxy ever fails to compile on a
+new engine version, set `AV_VOXEL_WITH_PROXY=0` in `AVVoxel.Build.cs` (`AV_VOXEL_PROXY_RAYTRACING=0`
+keeps the proxy without ray tracing). `AV.Voxel.StaticDrawPath 1` tries static relevance (cached
+mesh draw commands); measure it against the default dynamic path.
+
+## Frustum priority
+
+The camera's view cone (half the frustum diagonal plus `AV.Voxel.ViewConeMarginDeg`, default 20°)
+is attached to foci within 200 m of the camera. A node whose bounding sphere lies fully outside the
+cone counts with its screen-space error × `AV.Voxel.OffscreenDetail` (default 0.5). Off-screen
+terrain refines later and less; mesh jobs run in-view first because they are ordered by error. On
+the 500 km planet 2 m above the ground this cuts the leaf set from 2,652 to 1,605 (CI test). The
+chunk under the player stays at LOD 0 (the focus is inside its bounds). 1 turns it off.
+
+## Heightfield shell (high altitude and orbit)
+
+Above `AV.Voxel.ShellAltitude` × mean radius (default 0.08, at least `AV.Voxel.ShellMinAltitudeKm`
+= 8 km; 40 km on the 500 km planet) the terrain is drawn as a heightfield instead of voxels: no
+radial chunk layers, and at orbital speeds a patch quadtree keeps up where the octree couldn't.
+
+- A patch is a voxel `ChunkKey` with Z = 0: it covers the chunk column (face, lod, x, y) with
+  32 × 32 cells. All grid points are integer lattice points, so neighbouring patches (across cube
+  faces too) share bit-identical vertices; CI welds a whole planet's shell closed.
+- Height per grid direction: one batched `SampleColumns` call over `AV.Voxel.ShellRadialSteps`
+  radii (40) from the generator's max to min radius, the outermost air→solid crossing interpolated,
+  then one Newton step on the SDF. 0.7 ms per patch with the stub density.
+- Cracks between LODs are covered by skirts (6 voxels deep). Selection is screen-space error with
+  hysteresis, finest LOD `AV.Voxel.ShellMinLod` (6), at most `AV.Voxel.ShellMaxPatches` (1,500).
+  60 km above the 500 km planet: ~700 patches, LOD 9 under the camera.
+- Handoff: the shell streams in the background from 0.6 × the handoff altitude. Going up, it
+  replaces the voxel terrain in one frame at 1.15 ×, once ready. Going down, voxels restream below
+  1 × and the shell hides in the frame their first leaf set swaps in. Below 0.4 × its GPU memory
+  is released. Shell patches are not published as terrain chunks (no vegetation up there).
+
+## Edit baking
+
+Edits stay a log: the terrain is still a pure function of (seed, op log). But a mesh job used to
+replay every op touching its chunk on every re-mesh. Once a job would replay `AV.Voxel.BakeOps`
+ops (16) beyond its chunk's last bake, it stores the chunk's own-grid values with those ops applied
+(exact float RLE, `AV.Voxel.BakeCacheMB`), and later jobs replay only newer ops. `ApplyEdit` works
+on the float field value in sequence order, so stopping after op S, storing the float and
+continuing gives the same bits: baked and unbaked chunks still share bit-identical seam vertices
+(CI meshes half the chunks from bakes and welds the result closed). Bakes are a cache, dropped when
+the log changes other than by appending (out-of-order replication, `AV.Voxel.Load`).
 
 ## Edits and persistence
 
@@ -77,7 +166,9 @@ server can replicate. The log is saved to `Saved/AetherVoxel/Deltas/<Body>.avdel
 | Worker sample + mesh, LOD 0 chunk, WS0 stub density | < 2 ms | 1.1 ms (g++ -O2, cloud container) |
 | Mesh only (cached grid) | | 0.6 ms |
 | Leaves around a focus 2 m above the 500 km planet, PixelError 4 | | ~2,600 |
-| Game thread | < 1.5 ms | time-sliced to `AV.Voxel.GameThreadBudgetMs` (unmeasured in editor) |
+| Game thread | < 1.5 ms | 1.31 ms on Kanpeki with per-chunk ProcMesh (PR 4); this PR moves vertex copies off it, to be measured |
+| Terrain draws per pass | | ~1,100 per-chunk primitives (PR 4); now one per cluster and palette group, to be measured |
+| Shell patch, stub density | < 2 ms | 0.7 ms (g++ -O2, cloud container) |
 
 WS2's generator costs 1.8–4.8 ms per LOD 0 chunk through the agreed `SampleColumns` call, which puts
 the real home planet above the 2 ms worker target until its SIMD work lands. Sample grids are cached
@@ -88,8 +179,14 @@ the real home planet above the 2 ms worker target until its SIMD work lands. Sam
 `AV.Voxel.Enable`, `AV.Voxel.PixelError`, `AV.Voxel.Hysteresis`, `AV.Voxel.MaxNewChunks`,
 `AV.Voxel.MaxJobs`, `AV.Voxel.GameThreadBudgetMs`, `AV.Voxel.CollisionMaxLod`, `AV.Voxel.MeshCacheMB`,
 `AV.Voxel.SampleCacheMB`, `AV.Voxel.GpuBudgetMB`, `AV.Voxel.Freeze`, `AV.Voxel.FlipWinding`,
-`AV.Voxel.Material`; commands `AV.Voxel.Dig|Build|Paint [radius] [material]`, `AV.Voxel.Save`,
-`AV.Voxel.Load`, `AV.Voxel.Restream`. Overlay lines with `AV.Debug.Overlay 1`; `stat AetherVoxel`.
+`AV.Voxel.Material`, `AV.Voxel.RayTracing`; rendering `AV.Voxel.Renderer`, `AV.Voxel.ClusterLevels`,
+`AV.Voxel.StaticDrawPath`, `AV.Voxel.ShadowMaxLod`, `AV.Voxel.CollisionWaitMs`; frustum
+`AV.Voxel.OffscreenDetail`, `AV.Voxel.ViewConeMarginDeg`; baking `AV.Voxel.BakeOps`,
+`AV.Voxel.BakeCacheMB`; shell `AV.Voxel.Shell`, `AV.Voxel.ShellAltitude`,
+`AV.Voxel.ShellMinAltitudeKm`, `AV.Voxel.ShellMinLod`, `AV.Voxel.ShellMaxPatches`,
+`AV.Voxel.ShellRadialSteps`, `AV.Voxel.ShellCacheMB`; commands `AV.Voxel.Dig|Build|Paint [radius] [material]`, `AV.Voxel.Save`,
+`AV.Voxel.Load`, `AV.Voxel.Restream`. Overlay lines with `AV.Debug.Overlay 1` (mode, altitude, batches, merged/kept clusters, collision
+timeouts, bakes, shell); `stat AetherVoxel` (includes "Terrain batches (draws per pass)").
 
 ## Try it (editor)
 
@@ -98,11 +195,8 @@ the real home planet above the 2 ms worker target until its SIMD work lands. Sam
 3. Fly: speed scales with altitude (10 m/s near the ground, up to 20 km/s). Watch chunk counts and
    LOD histogram in the overlay. `AV.Voxel.Dig 5` digs where you look; `AV.Voxel.Save` keeps it.
 
-## Not in this PR
+## Still to do
 
-- Heightfield shell above the handoff altitude, and distant bodies as impostors (the moon from the
-  home planet): next WS1 deliverable, with WS3.
-- Custom scene proxy to replace `ProceduralMeshComponent` (one draw call per chunk, fat CPU-side
-  vertices). Fine for the first deliverable, the first thing to profile in editor.
-- Frustum-aware priority (all directions currently stream equally).
-- Baking edit-dense chunks once their op count makes sampling slow.
+- Distant bodies as impostors (the moon seen from the home planet), with WS3.
+- Per-batch distance fields if Lumen ever runs without hardware ray tracing.
+- Geomorphing between shell LODs (skirts hide cracks, but LOD pops are visible up close).

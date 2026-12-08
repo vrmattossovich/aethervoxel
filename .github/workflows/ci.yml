@@ -130,6 +130,56 @@ jobs:
       - name: Test (ocean and lake surfaces)
         run: ctest --test-dir build-render -C Release --output-on-failure
 
+  flight:
+    name: AVFlight pure tests (${{ matrix.os }}, ${{ matrix.cxx }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest, cxx: g++ }
+          - { os: ubuntu-latest, cxx: clang++ }
+          - { os: windows-latest, cxx: msvc }
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure
+        shell: bash
+        run: |
+          if [ "${{ matrix.cxx }}" = "msvc" ]; then
+            cmake -S Plugins/AVFlight/Tests/FlightMathTests -B build-flight
+          else
+            cmake -S Plugins/AVFlight/Tests/FlightMathTests -B build-flight -DCMAKE_CXX_COMPILER=${{ matrix.cxx }} -DCMAKE_BUILD_TYPE=Release
+          fi
+      - name: Build
+        run: cmake --build build-flight --config Release
+      - name: Test (takeoff, landing, stall vs altitude, rotating frame, FBW)
+        run: ctest --test-dir build-flight -C Release --output-on-failure
+
+  orbital:
+    name: AVOrbital pure tests (${{ matrix.os }}, ${{ matrix.cxx }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest, cxx: g++ }
+          - { os: ubuntu-latest, cxx: clang++ }
+          - { os: windows-latest, cxx: msvc }
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure
+        shell: bash
+        run: |
+          if [ "${{ matrix.cxx }}" = "msvc" ]; then
+            cmake -S Plugins/AVOrbital/Tests/OrbitalMathTests -B build-orbital
+          else
+            cmake -S Plugins/AVOrbital/Tests/OrbitalMathTests -B build-orbital -DCMAKE_CXX_COMPILER=${{ matrix.cxx }} -DCMAKE_BUILD_TYPE=Release
+          fi
+      - name: Build
+        run: cmake --build build-orbital --config Release
+      - name: Test (Kepler rails, patched conics, cruise, ground -> moon -> home mission)
+        run: ctest --test-dir build-orbital -C Release --output-on-failure
+
   audio:
     name: AVAudio pure tests (${{ matrix.os }}, ${{ matrix.cxx }})
     runs-on: ${{ matrix.os }}

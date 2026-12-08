@@ -282,6 +282,16 @@ struct AVPLANETGEN_API FAVAtmosphereDef
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Atmosphere") FString Composition = TEXT("N2/O2");
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Atmosphere", meta = (ClampMin = "0", ClampMax = "1")) double CloudCoverage = 0.5;
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Atmosphere") FColor SkyTint = FColor(120, 170, 235);
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Weather", meta = (Units = "m")) double CloudBase = 1500.0;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Weather", meta = (Units = "m")) double CloudThickness = 8000.0;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Weather") FColor CloudTint = FColor(255, 255, 255);
+	/** Scales rain and snow; 0 = it never precipitates. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Weather", meta = (ClampMin = "0", ClampMax = "3")) double Precipitation = 1.0;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Weather", meta = (ClampMin = "0", ClampMax = "1")) double Storminess = 0.35;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Weather", meta = (ClampMin = "0", ClampMax = "1")) double DustStorms = 0.0;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Weather") FColor DustColor = FColor(190, 140, 90);
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Weather", meta = (Units = "MetersPerSecond")) double WindSpeed = 12.0;
 };
 
 USTRUCT(BlueprintType)

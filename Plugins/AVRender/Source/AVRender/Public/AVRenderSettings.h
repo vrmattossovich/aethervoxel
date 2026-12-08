@@ -10,6 +10,8 @@
 #include "AVRenderSettings.generated.h"
 
 class UMaterialInterface;
+class UMaterialParameterCollection;
+class UStaticMesh;
 class UAVVegetationLibrary;
 
 UCLASS(Config = Game, DefaultConfig, meta = (DisplayName = "AetherVoxel Render"))
@@ -35,4 +37,26 @@ public:
 	/** With no mesh bound for a type, show engine primitives (cones for trees, spheres for shrubs and rocks). */
 	UPROPERTY(Config, EditAnywhere, Category = "Vegetation")
 	bool bUsePlaceholderMeshes = true;
+
+	// --- Sky and weather (Tools/Editor/av_setup_sky.py builds these) ---------------------------
+
+	/** Shared sky/weather parameters (planet centre, cloud layer, wind, wetness, stars, lightning). */
+	UPROPERTY(Config, EditAnywhere, Category = "Sky")
+	TSoftObjectPtr<UMaterialParameterCollection> SkyParameters = TSoftObjectPtr<UMaterialParameterCollection>(FSoftObjectPath(TEXT("/Game/AVRender/Materials/MPC_AVSky.MPC_AVSky")));
+
+	/** Volumetric cloud material (Volume domain) that reads the weather atlas on a sphere. */
+	UPROPERTY(Config, EditAnywhere, Category = "Sky")
+	TSoftObjectPtr<UMaterialInterface> CloudMaterial = TSoftObjectPtr<UMaterialInterface>(FSoftObjectPath(TEXT("/Game/AVRender/Materials/M_AVClouds.M_AVClouds")));
+
+	/** Star field: after-tonemapping post-process material on sky pixels (fixed in the System frame). */
+	UPROPERTY(Config, EditAnywhere, Category = "Sky")
+	TSoftObjectPtr<UMaterialInterface> StarMaterial = TSoftObjectPtr<UMaterialInterface>(FSoftObjectPath(TEXT("/Game/AVRender/Materials/M_AVStars.M_AVStars")));
+
+	/** Rain, snow and blowing dust on camera-centred cylinders. */
+	UPROPERTY(Config, EditAnywhere, Category = "Weather")
+	TSoftObjectPtr<UMaterialInterface> PrecipitationMaterial = TSoftObjectPtr<UMaterialInterface>(FSoftObjectPath(TEXT("/Game/AVRender/Materials/M_AVPrecipitation.M_AVPrecipitation")));
+
+	/** Bodies that can light the night (moonlight, or planetshine seen from a moon). The brightest one wins. */
+	UPROPERTY(Config, EditAnywhere, Category = "Sky")
+	TArray<FName> NightLightBodies = {TEXT("Moon"), TEXT("HomePlanet")};
 };

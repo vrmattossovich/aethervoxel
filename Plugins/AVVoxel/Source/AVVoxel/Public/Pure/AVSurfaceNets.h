@@ -84,6 +84,17 @@ namespace AV::Voxel
 		const std::vector<EditOp>* Ops = nullptr; // sorted by Seq, from EditStore::Gather
 		const std::vector<QSample>* CachedGrid = nullptr; // optional: grid from a previous job
 		std::vector<QSample>* OutGrid = nullptr;          // optional: receives the grid to cache
+
+		// Edit baking (a cache, never a change of the terrain's definition). A baked grid holds
+		// this chunk's own-LOD in-face lattice values with every op of Seq <= BakedSeq already
+		// applied, so a job applies only the newer ops to them. ApplyEdit works on the float
+		// FieldValue in Seq order, so stopping after op S, storing the float and continuing
+		// later gives the same bits as applying every op at once: baked and unbaked chunks
+		// still share bit-identical seam vertices.
+		const std::vector<FieldValue>* BakedGrid = nullptr; // GridCount values, or null
+		uint64_t BakedSeq = 0;
+		std::vector<FieldValue>* OutBakedGrid = nullptr; // optional: receives a new bake (all Ops applied)
+		uint64_t* OutBakedSeq = nullptr;                 // ... and the highest Seq it contains
 	};
 
 	class SurfaceNetsMesher
@@ -103,6 +114,10 @@ namespace AV::Voxel
 			Out.Origin = L->World(K.Face, double(K.MinA() + K.SizeLod0() / 2), double(K.MinB() + K.SizeLod0() / 2), double(K.MinC() + K.SizeLod0() / 2));
 
 			FillGrid(Req, Out);
+			if (Req.OutBakedGrid)
+			{
+				Bake(*Req.OutBakedGrid, Req.OutBakedSeq);
+			}
 
 			// Empty-chunk early out: no sign change anywhere on the chunk's closed lattice.
 			bool bAnySolid = false, bAnyAir = false;
@@ -179,6 +194,15 @@ namespace AV::Voxel
 			OwnCellVertex.resize(size_t(ChunkCells) * ChunkCells * ChunkCells);
 			bCoarserAround = Ring.HasCoarserNeighbour(Lod);
 			bHasOps = Ops && !Ops->empty();
+			Baked = (Req.BakedGrid && Req.BakedGrid->size() == size_t(GridCount)) ? Req.BakedGrid : nullptr;
+			OwnOpsBegin = 0;
+			if (Baked && bHasOps)
+			{
+				while (OwnOpsBegin < Ops->size() && (*Ops)[OwnOpsBegin].Seq <= Req.BakedSeq)
+				{
+					++OwnOpsBegin;
+				}
+			}
 			RawCache.clear();
 			ForeignCellVertex.clear();
 			for (int32_t I = 0; I < 9; ++I)
@@ -282,7 +306,7 @@ namespace AV::Voxel
 			QSample Q;
 			if (bFromGrid)
 			{
-				Q = Grid[size_t(GridIndex(GX, GY, GZ))];
+				return OwnValue(GX, GY, GZ, Face, A, B, C);
 			}
 			else
 			{
@@ -313,6 +337,50 @@ namespace AV::Voxel
 				}
 			}
 			return V;
+		}
+
+		/**
+		 * Value of an in-face lattice point of this chunk's own grid (own LOD), edits applied:
+		 * the baked value plus the ops newer than the bake, or the base value plus every op.
+		 */
+		FieldValue OwnValue(int32_t GX, int32_t GY, int32_t GZ, int32_t Face, int64_t A, int64_t B, int64_t C) const
+		{
+			const size_t I = size_t(GridIndex(GX, GY, GZ));
+			FieldValue V = Baked ? (*Baked)[I] : Dequantize(Grid[I], VoxelSizeOwn);
+			const size_t Begin = Baked ? OwnOpsBegin : 0;
+			if (bHasOps && Begin < Ops->size())
+			{
+				const DVec3 P = L->World(Face, double(A), double(B), double(C));
+				for (size_t K = Begin; K < Ops->size(); ++K)
+				{
+					ApplyEdit((*Ops)[K], P, L->Unit, VoxelSizeOwn, V);
+				}
+			}
+			return V;
+		}
+
+		/** Every in-face own-grid value with all ops applied (out-of-face entries are unused). */
+		void Bake(std::vector<FieldValue>& Out, uint64_t* OutSeq) const
+		{
+			Out.assign(size_t(GridCount), FieldValue{});
+			for (int32_t Z = -1; Z <= ChunkCells + 1; ++Z)
+			{
+				for (int32_t Y = -1; Y <= ChunkCells + 1; ++Y)
+				{
+					for (int32_t X = -1; X <= ChunkCells + 1; ++X)
+					{
+						const int64_t A = ExtA(X), B = ExtB(Y);
+						if (InFace(A, B))
+						{
+							Out[size_t(GridIndex(X, Y, Z))] = OwnValue(X, Y, Z, Key.Face, A, B, ExtC(Z));
+						}
+					}
+				}
+			}
+			if (OutSeq)
+			{
+				*OutSeq = (Ops && !Ops->empty()) ? Ops->back().Seq : 0;
+			}
 		}
 
 		/** Ring LOD of the region containing K-local cell (CX, CY, CZ). */
@@ -479,15 +547,7 @@ namespace AV::Voxel
 					(!bCoarserAround || (X > 0 && X < ChunkCells && Y > 0 && Y < ChunkCells && Z > 0 && Z < ChunkCells)))
 				{
 					// Fast path: the value comes from this chunk's own grid at its own LOD.
-					M.Value = Dequantize(Grid[size_t(GridIndex(X, Y, Z))], VoxelSizeOwn);
-					if (bHasOps)
-					{
-						const DVec3 P = L->World(Key.Face, double(EA), double(EB), double(ExtC(Z)));
-						for (const EditOp& Op : *Ops)
-						{
-							ApplyEdit(Op, P, L->Unit, VoxelSizeOwn, M.Value);
-						}
-					}
+					M.Value = OwnValue(X, Y, Z, Key.Face, EA, EB, ExtC(Z));
 				}
 				else
 				{
@@ -873,6 +933,8 @@ namespace AV::Voxel
 		uint32_t Gen = 0;
 		bool bCoarserAround = false;
 		bool bHasOps = false;
+		const std::vector<FieldValue>* Baked = nullptr;
+		size_t OwnOpsBegin = 0;
 		double VoxelSizeOwn = 1.0;
 		std::unordered_map<uint64_t, int32_t> ForeignCellVertex;
 		FaceFold FoldCache[9];

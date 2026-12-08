@@ -16,6 +16,7 @@
 #include "../AVEnvironmentModel.h"
 #include "../AVDensity.h"
 #include "../AVHash.h"
+#include "../AVSolar.h"
 
 #include <cmath>
 #include <cstdint>
@@ -259,6 +260,67 @@ namespace AV::Tests
 		R.True("Determinism: HashLattice golden", HashLattice(1234, -5, 7, 1ll << 40) == 0xCD4E0E77B7A593FFull);
 	}
 
+	/** Day/night from the frames alone: hour angle, elevation, solar day, time-to-hour. */
+	inline void SolarTime(Reporter& R)
+	{
+		const double R0 = 5.0e5;
+		const double Period = 12.0 * 3600.0;
+		const double AU = 1.495978707e11;
+		const BodySpin Spin{Period, 0.0, DQuat::Identity()};
+		const DVec3 P{R0, 0.0, 0.0};
+
+		// Body parked at +X (no orbit motion): the point facing +X faces away from the star.
+		{
+			const KinematicState Parked{{AU, 0.0, 0.0}, {}};
+			const FrameState F0 = MakeBodyFrame(Parked, Spin, 0.0);
+			const DVec3 S0 = Solar::StarDirectionLocal(F0, P);
+			R.Near("Solar: midnight elevation -90 deg", std::fabs(Solar::Elevation(P, S0) + Pi / 2.0), 1e-6);
+			const double H0 = Solar::LocalSolarHours(P, S0);
+			R.Near("Solar: midnight is 0h", std::fmin(H0, 24.0 - H0), 1e-6);
+
+			const FrameState F1 = MakeBodyFrame(Parked, Spin, Period / 4.0);
+			const DVec3 S1 = Solar::StarDirectionLocal(F1, P);
+			// Parallax: the point is R0 off the body centre, so the star is R0/AU (3e-6 rad) off the ideal.
+			R.Near("Solar: quarter turn later is sunrise (6h)", std::fabs(Solar::LocalSolarHours(P, S1) - 6.0), 1e-4);
+			R.Near("Solar: sunrise on the horizon", std::fabs(Solar::Elevation(P, S1)), 1e-5);
+
+			const FrameState F2 = MakeBodyFrame(Parked, Spin, Period / 2.0);
+			const DVec3 S2 = Solar::StarDirectionLocal(F2, P);
+			R.Near("Solar: noon overhead at the equator", std::fabs(Solar::Elevation(P, S2) - Pi / 2.0), 1e-6);
+			R.Near("Solar: noon is 12h", std::fabs(Solar::LocalSolarHours(P, S2) - 12.0), 1e-6);
+
+			// Latitude must not skew the hour: a 50 deg N point at the same longitude.
+			const double Lat = 50.0 * Pi / 180.0;
+			const DVec3 PN{R0 * std::cos(Lat), 0.0, R0 * std::sin(Lat)};
+			R.Near("Solar: hour independent of latitude", std::fabs(Solar::LocalSolarHours(PN, S1) - 6.0), 1e-4);
+			R.Near("Solar: noon elevation at 50N is 40 deg", std::fabs(Solar::Elevation(PN, S2) - (Pi / 2.0 - Lat)), 1e-6);
+		}
+
+		// Orbiting body: the solar day is longer than the sidereal day by the orbital motion.
+		{
+			const double StarMass = 1.989e30;
+			const CircularOrbit Orbit{{0, 0, 0}, AU, CircularOrbitPeriod(AU, StarMass), 0.0};
+			const FrameState F = MakeBodyFrame(Orbit.At(1000.0), Spin, 1000.0);
+			const double Day = Solar::SolarDaySeconds(F);
+			const double Expected = 1.0 / (1.0 / Period - 1.0 / Orbit.Period);
+			R.Near("Solar: solar day from spin and orbit (s)", std::fabs(Day - Expected), 1e-3);
+
+			const double T0 = 5000.0;
+			const FrameState A = MakeBodyFrame(Orbit.At(T0), Spin, T0);
+			const double H = Solar::LocalSolarHours(P, Solar::StarDirectionLocal(A, P));
+			const double Wait = Solar::SecondsUntilLocalTime(H, 15.25, Day);
+			const FrameState B = MakeBodyFrame(Orbit.At(T0 + Wait), Spin, T0 + Wait);
+			const double HB = Solar::LocalSolarHours(P, Solar::StarDirectionLocal(B, P));
+			R.Near("Solar: SecondsUntilLocalTime lands on the hour (h)", std::fabs(HB - 15.25), 1e-4);
+			R.True("Solar: wait is under one solar day", Wait >= 0.0 && Wait < Day);
+		}
+
+		R.Near("Solar: full phase", std::fabs(Solar::IlluminatedFraction({1, 0, 0}, {1, 0, 0}) - 1.0), 1e-12);
+		R.Near("Solar: new phase", std::fabs(Solar::IlluminatedFraction({1, 0, 0}, {-1, 0, 0})), 1e-12);
+		R.Near("Solar: daylight 1 at +10 deg", std::fabs(Solar::DaylightFactor(10.0 * Pi / 180.0) - 1.0), 1e-12);
+		R.Near("Solar: daylight 0 at -10 deg", Solar::DaylightFactor(-10.0 * Pi / 180.0), 1e-12);
+	}
+
 	inline void RunAll(Reporter& R)
 	{
 		UniverseAccumulation(R);
@@ -273,5 +335,6 @@ namespace AV::Tests
 		ClockFixedStep(R);
 		EnvironmentModel(R);
 		DensityStubAndDeterminism(R);
+		SolarTime(R);
 	}
 } // namespace AV::Tests

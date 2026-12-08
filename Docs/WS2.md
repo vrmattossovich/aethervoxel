@@ -153,3 +153,16 @@ Body-wide facts as one immutable `FAVPlanetDescriptionInfo`, registered per body
 It does not repeat what other contracts own: ground, water, vegetation and the sky's look stay on
 `IAVPlanetSurface`; gravity, air and wind at a point stay on `IAVEnvironmentQuery`; material ids
 stay in `AVTerrainMaterials.h`. Automation test: `AetherVoxel.PlanetGen.Description`.
+
+## Update 2026-12-06: distant chunks
+
+Profiling the real chunk set around the spawn (22k leaves, AVVoxel mesher + this generator) showed
+the slowest chunks were the distant ones (LOD 11-13, 1-4 km voxels) at 9-14 ms, 85% of it terrain
+math: the macro lattice is capped at 1/8 of the shortest macro wavelength (27 m on TemperateHome),
+so a kilometre-voxel ground node bilinearly interpolated four freshly evaluated macro nodes.
+`MacroAt` now evaluates the macro fields exactly at the ground node once the macro spacing is
+below two voxels (`DirectMacro`, LOD 5 and up for every preset). Golden hashes (LOD 0 and 3) are
+unchanged; a test keeps direct evaluation out of LODs 0-3.
+
+400 chunks around the spawn, one thread: mean 7.2 -> 4.0 ms, p95 14.2 -> 6.2 ms, worst 26 -> 8 ms;
+LOD 11 chunks 13.9 -> 5.2 ms. Seam (single-sample) calls are 6% of density time, not a bottleneck.

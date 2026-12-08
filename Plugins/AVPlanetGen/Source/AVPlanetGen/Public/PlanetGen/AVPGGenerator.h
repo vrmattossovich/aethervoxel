@@ -674,6 +674,9 @@ namespace AV::PlanetGen
 			return S < MacroLimit ? S : MacroLimit;
 		}
 
+		/** True when MacroAt evaluates the macro fields at the ground node instead of a coarser lattice. */
+		bool DirectMacro(int32_t Lod) const { return MacroSpacing(Lod) < 2.0 * VoxelSize(Lod); }
+
 		/** Cave-lattice spacing at an LOD: 4 voxels, capped at 1/8 of the shortest tunnel wavelength. */
 		double CaveSpacing(int32_t Lod) const
 		{
@@ -980,6 +983,15 @@ namespace AV::PlanetGen
 
 		MacroInfo MacroAt(const DVec3& Dir, int32_t Lod, SampleContext* Ctx) const
 		{
+			// Coarse LODs: once the macro lattice would be finer than two ground nodes, bilinear
+			// interpolation costs four macro evaluations per ground node and buys nothing (the
+			// ground lattice is already coarser than the macro features it would resolve).
+			// Evaluate the fields exactly at the ground node instead. With the presets this starts
+			// at 16 m voxels (LOD 5): above every LOD the golden hashes pin (0 and 3).
+			if (DirectMacro(Lod))
+			{
+				return EvalMacroNode(Dir, Lod);
+			}
 			const int64_t N = CubeSphere::Resolution(Radius, MacroSpacing(Lod));
 			const LatticeCell Cell = Locate(Dir, N, LodSalt(Lod));
 			MacroInfo Out;

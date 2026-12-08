@@ -1,0 +1,436 @@
+// Copyright AetherVoxel. All rights reserved.
+
+#include "AVTerrainMeshComponent.h"
+
+#include "Engine/CollisionProfile.h"
+#include "Engine/World.h"
+#include "Materials/Material.h"
+#include "Materials/MaterialInterface.h"
+#include "MaterialDomain.h"
+#include "Misc/EngineVersionComparison.h"
+#include "PhysicsEngine/BodySetup.h"
+#include "PrimitiveSceneProxy.h"
+#include "PrimitiveViewRelevance.h"
+#include "SceneInterface.h"
+
+#if AV_VOXEL_WITH_PROXY
+#include "DynamicMeshBuilder.h"
+#include "LocalVertexFactory.h"
+#include "MeshBatch.h"
+#include "RenderResource.h"
+#include "RenderingThread.h"
+#include "SceneManagement.h"
+#include "StaticMeshResources.h"
+#if RHI_RAYTRACING && AV_VOXEL_PROXY_RAYTRACING
+#include "RayTracingGeometry.h"
+#include "RayTracingInstance.h"
+#endif
+#endif
+
+#if AV_VOXEL_WITH_PROXY
+
+/**
+ * Scene proxy for one terrain batch. Dynamic relevance by default (the path
+ * ProceduralMeshComponent uses); AV.Voxel.StaticDrawPath 1 switches to static relevance, which
+ * caches mesh draw commands (less render-thread work per draw) — measure both on Kanpeki.
+ */
+class FAVTerrainSceneProxy final : public FPrimitiveSceneProxy
+{
+public:
+	FAVTerrainSceneProxy(UAVTerrainMeshComponent* Component, TSharedPtr<const FAVTerrainBatch> InBatch, bool bInStaticPath)
+		: FPrimitiveSceneProxy(Component)
+		, VertexFactory(GetScene().GetFeatureLevel(), "FAVTerrainSceneProxy")
+#if UE_VERSION_OLDER_THAN(5, 7, 0)
+		, MaterialRelevance(Component->GetMaterialRelevance(GetScene().GetFeatureLevel()))
+#else
+		, MaterialRelevance(Component->GetMaterialRelevance(GetFeatureLevelShaderPlatform_Checked(GetScene().GetFeatureLevel())))
+#endif
+		, bStaticPath(bInStaticPath)
+	{
+		Material = Component->GetMaterial(0);
+		if (!Material)
+		{
+			Material = UMaterial::GetDefaultMaterial(MD_Surface);
+		}
+		NumVertices = InBatch.IsValid() ? InBatch->Positions.Num() : 0;
+		NumIndices = InBatch.IsValid() ? InBatch->Indices.Num() : 0;
+		bHasDeformableMesh = false; // static geometry: virtual shadow map pages stay cached
+		EnableGPUSceneSupportFlags();
+
+		if (NumVertices > 0 && NumIndices > 0)
+		{
+			// The copy into GPU buffers happens on the render thread; this command runs before the
+			// command that adds the primitive to the scene, so the buffers are ready when it draws.
+			ENQUEUE_RENDER_COMMAND(AVTerrainProxyInit)(
+				[this, Data = MoveTemp(InBatch)](FRHICommandListImmediate& RHICmdList)
+				{
+					InitResources(RHICmdList, *Data);
+				});
+		}
+	}
+
+	virtual ~FAVTerrainSceneProxy() override
+	{
+		VertexBuffers.PositionVertexBuffer.ReleaseResource();
+		VertexBuffers.StaticMeshVertexBuffer.ReleaseResource();
+		VertexBuffers.ColorVertexBuffer.ReleaseResource();
+		IndexBuffer.ReleaseResource();
+		VertexFactory.ReleaseResource();
+#if RHI_RAYTRACING && AV_VOXEL_PROXY_RAYTRACING
+		RayTracingGeometry.ReleaseResource();
+#endif
+	}
+
+	virtual SIZE_T GetTypeHash() const override
+	{
+		static size_t UniquePointer;
+		return reinterpret_cast<size_t>(&UniquePointer);
+	}
+
+	virtual uint32 GetMemoryFootprint() const override { return sizeof(*this) + GetAllocatedSize(); }
+
+	virtual bool CanBeOccluded() const override { return !MaterialRelevance.bDisableDepthTest; }
+
+	virtual FPrimitiveViewRelevance GetViewRelevance(const FSceneView* View) const override
+	{
+		FPrimitiveViewRelevance Result;
+		Result.bDrawRelevance = IsShown(View) && bReady;
+		Result.bShadowRelevance = IsShadowCast(View);
+		Result.bStaticRelevance = bStaticPath;
+		Result.bDynamicRelevance = !bStaticPath;
+		Result.bRenderInMainPass = ShouldRenderInMainPass();
+		Result.bUsesLightingChannels = GetLightingChannelMask() != GetDefaultLightingChannelMask();
+		Result.bRenderCustomDepth = ShouldRenderCustomDepth();
+		Result.bTranslucentSelfShadow = bCastVolumetricTranslucentShadow;
+		MaterialRelevance.SetPrimitiveViewRelevance(Result);
+		Result.bVelocityRelevance = DrawsVelocity() && Result.bOpaque && Result.bRenderInMainPass;
+		return Result;
+	}
+
+	virtual void DrawStaticElements(FStaticPrimitiveDrawInterface* PDI) override
+	{
+		if (!bStaticPath || !bReady)
+		{
+			return;
+		}
+		FMeshBatch Mesh;
+		SetupMeshBatch(Mesh);
+		PDI->DrawMesh(Mesh, FLT_MAX);
+	}
+
+	virtual void GetDynamicMeshElements(const TArray<const FSceneView*>& Views, const FSceneViewFamily& ViewFamily, uint32 VisibilityMap,
+		FMeshElementCollector& Collector) const override
+	{
+		if (bStaticPath || !bReady)
+		{
+			return;
+		}
+		for (int32 ViewIndex = 0; ViewIndex < Views.Num(); ++ViewIndex)
+		{
+			if (VisibilityMap & (1u << ViewIndex))
+			{
+				FMeshBatch& Mesh = Collector.AllocateMesh();
+				SetupMeshBatch(Mesh);
+				Collector.AddMesh(ViewIndex, Mesh);
+			}
+		}
+	}
+
+#if RHI_RAYTRACING && AV_VOXEL_PROXY_RAYTRACING
+	virtual bool IsRayTracingRelevant() const override { return true; }
+	virtual bool HasRayTracingRepresentation() const override { return true; }
+
+#if UE_VERSION_OLDER_THAN(5, 5, 0)
+	virtual void GetDynamicRayTracingInstances(FRayTracingMaterialGatheringContext& Context, TArray<FRayTracingInstance>& OutRayTracingInstances) override
+	{
+		FRayTracingInstance Instance;
+		if (BuildRayTracingInstance(Instance))
+		{
+			OutRayTracingInstances.Add(MoveTemp(Instance));
+		}
+	}
+#else
+	virtual void GetDynamicRayTracingInstances(FRayTracingInstanceCollector& Collector) override
+	{
+		FRayTracingInstance Instance;
+		if (!BuildRayTracingInstance(Instance))
+		{
+			return;
+		}
+#if UE_VERSION_OLDER_THAN(5, 7, 0)
+		Collector.AddRayTracingInstance(MoveTemp(Instance));
+#else
+		const TConstArrayView<const FSceneView*> Views = Collector.GetViews();
+		const uint32 VisibilityMap = Collector.GetVisibilityMap();
+		for (int32 ViewIndex = 0; ViewIndex < Views.Num(); ++ViewIndex)
+		{
+			if (VisibilityMap & (1u << ViewIndex))
+			{
+				Collector.AddRayTracingInstance(ViewIndex, Instance);
+			}
+		}
+#endif
+	}
+#endif
+#endif // RHI_RAYTRACING
+
+private:
+	void InitResources(FRHICommandListBase& RHICmdList, const FAVTerrainBatch& B)
+	{
+		FPositionVertexBuffer& Positions = VertexBuffers.PositionVertexBuffer;
+		FStaticMeshVertexBuffer& Tangents = VertexBuffers.StaticMeshVertexBuffer;
+		FColorVertexBuffer& Colors = VertexBuffers.ColorVertexBuffer;
+		// No CPU copies: the batch (shared with the mesh cache) is the CPU copy.
+		Positions.Init(uint32(NumVertices), false);
+		Tangents.Init(uint32(NumVertices), 2, false);
+		Colors.Init(uint32(NumVertices), false);
+		for (int32 I = 0; I < NumVertices; ++I)
+		{
+			Positions.VertexPosition(I) = B.Positions[I];
+			const FVector3f N = B.Normals[I];
+			// The terrain material builds its own (triplanar) tangent frame; any orthonormal
+			// frame around the normal will do.
+			FVector3f T = FMath::Abs(N.Z) < 0.9f ? FVector3f::CrossProduct(FVector3f::UnitZ(), N) : FVector3f::CrossProduct(FVector3f::UnitX(), N);
+			T.Normalize();
+			Tangents.SetVertexTangents(I, T, FVector3f::CrossProduct(N, T), N);
+			Tangents.SetVertexUV(I, 0, B.UV0[I]);
+			Tangents.SetVertexUV(I, 1, B.UV1[I]);
+			Colors.VertexColor(I) = B.Colors[I];
+		}
+		Positions.InitResource(RHICmdList);
+		Tangents.InitResource(RHICmdList);
+		Colors.InitResource(RHICmdList);
+
+		FLocalVertexFactory::FDataType Data;
+		Positions.BindPositionVertexBuffer(&VertexFactory, Data);
+		Tangents.BindTangentVertexBuffer(&VertexFactory, Data);
+		Tangents.BindPackedTexCoordVertexBuffer(&VertexFactory, Data);
+		Tangents.BindLightMapVertexBuffer(&VertexFactory, Data, 0);
+		Colors.BindColorVertexBuffer(&VertexFactory, Data);
+		VertexFactory.SetData(RHICmdList, Data);
+		VertexFactory.InitResource(RHICmdList);
+
+		IndexBuffer.Indices = B.Indices;
+		IndexBuffer.InitResource(RHICmdList);
+
+#if RHI_RAYTRACING && AV_VOXEL_PROXY_RAYTRACING
+		if (IsRayTracingEnabled())
+		{
+			FRayTracingGeometryInitializer Initializer;
+			Initializer.DebugName = FName(TEXT("AVTerrainBatch"));
+			Initializer.IndexBuffer = IndexBuffer.IndexBufferRHI;
+			Initializer.TotalPrimitiveCount = uint32(NumIndices / 3);
+			Initializer.GeometryType = RTGT_Triangles;
+			Initializer.bFastBuild = true;
+			Initializer.bAllowUpdate = false;
+			FRayTracingGeometrySegment Segment;
+			Segment.VertexBuffer = Positions.VertexBufferRHI;
+			Segment.NumPrimitives = Initializer.TotalPrimitiveCount;
+			Segment.MaxVertices = uint32(NumVertices);
+			Initializer.Segments.Add(Segment);
+			RayTracingGeometry.SetInitializer(Initializer);
+			RayTracingGeometry.InitResource(RHICmdList);
+			bRayTracingReady = true;
+		}
+#endif
+		bReady = true;
+	}
+
+	void SetupMeshBatch(FMeshBatch& Mesh) const
+	{
+		Mesh.VertexFactory = &VertexFactory;
+		Mesh.MaterialRenderProxy = Material->GetRenderProxy();
+		Mesh.ReverseCulling = IsLocalToWorldDeterminantNegative();
+		Mesh.Type = PT_TriangleList;
+		Mesh.DepthPriorityGroup = SDPG_World;
+		Mesh.bCanApplyViewModeOverrides = true;
+		Mesh.LODIndex = 0;
+		FMeshBatchElement& E = Mesh.Elements[0];
+		E.IndexBuffer = &IndexBuffer;
+		E.FirstIndex = 0;
+		E.NumPrimitives = uint32(NumIndices / 3);
+		E.MinVertexIndex = 0;
+		E.MaxVertexIndex = uint32(NumVertices - 1);
+	}
+
+#if RHI_RAYTRACING && AV_VOXEL_PROXY_RAYTRACING
+	bool BuildRayTracingInstance(FRayTracingInstance& Instance) const
+	{
+		if (!bRayTracingReady || !IsVisibleInRayTracing())
+		{
+			return false;
+		}
+		Instance.Geometry = &RayTracingGeometry;
+		Instance.InstanceTransforms.Add(GetLocalToWorld());
+		FMeshBatch Mesh;
+		SetupMeshBatch(Mesh);
+		Mesh.SegmentIndex = 0;
+		Mesh.bCanApplyViewModeOverrides = false;
+		Mesh.CastRayTracedShadow = CastsDynamicShadow();
+		Instance.Materials.Add(Mesh);
+		return true;
+	}
+#endif
+
+	UMaterialInterface* Material = nullptr;
+	FStaticMeshVertexBuffers VertexBuffers;
+	FDynamicMeshIndexBuffer32 IndexBuffer;
+	FLocalVertexFactory VertexFactory;
+	FMaterialRelevance MaterialRelevance;
+	int32 NumVertices = 0;
+	int32 NumIndices = 0;
+	bool bStaticPath = false;
+	bool bReady = false; // written once on the render thread, read on the render thread
+#if RHI_RAYTRACING && AV_VOXEL_PROXY_RAYTRACING
+	FRayTracingGeometry RayTracingGeometry;
+	bool bRayTracingReady = false;
+#endif
+};
+
+#endif // AV_VOXEL_WITH_PROXY
+
+// --- Component -------------------------------------------------------------------------------------
+
+UAVTerrainMeshComponent::UAVTerrainMeshComponent(const FObjectInitializer& ObjectInitializer)
+	: Super(ObjectInitializer)
+{
+	PrimaryComponentTick.bCanEverTick = false;
+	BodyInstance.SetCollisionProfileNameDeferred(UCollisionProfile::BlockAll_ProfileName);
+	SetGenerateOverlapEvents(false);
+	bCanEverAffectNavigation = false;
+}
+
+void UAVTerrainMeshComponent::SetBatch(TSharedPtr<const FAVTerrainBatch> InBatch, bool bCollision, bool bStaticDrawPath)
+{
+	Batch = MoveTemp(InBatch);
+	bStaticPath = bStaticDrawPath;
+	bWantsCollision = bCollision && Batch.IsValid() && Batch->Indices.Num() > 0;
+	UpdateBounds();
+	MarkRenderStateDirty();
+	if (bWantsCollision)
+	{
+		UpdateCollision();
+	}
+	else if (BodySetup)
+	{
+		for (UBodySetup* Old : AsyncBodySetupQueue)
+		{
+			Old->AbortPhysicsMeshAsyncCreation();
+		}
+		AsyncBodySetupQueue.Empty();
+		BodySetup = nullptr;
+		bCollisionPending = false;
+		RecreatePhysicsState();
+	}
+}
+
+void UAVTerrainMeshComponent::ClearBatch()
+{
+	SetBatch(nullptr, false, bStaticPath);
+}
+
+FPrimitiveSceneProxy* UAVTerrainMeshComponent::CreateSceneProxy()
+{
+#if AV_VOXEL_WITH_PROXY
+	if (!Batch.IsValid() || Batch->Indices.IsEmpty())
+	{
+		return nullptr;
+	}
+	return new FAVTerrainSceneProxy(this, Batch, bStaticPath);
+#else
+	return nullptr;
+#endif
+}
+
+FBoxSphereBounds UAVTerrainMeshComponent::CalcBounds(const FTransform& LocalToWorld) const
+{
+	const FVector E = Batch.IsValid() ? FVector(Batch->HalfExtent) : FVector(1.0);
+	return FBoxSphereBounds(FBox(-E, E)).TransformBy(LocalToWorld);
+}
+
+UBodySetup* UAVTerrainMeshComponent::GetBodySetup()
+{
+	return BodySetup;
+}
+
+bool UAVTerrainMeshComponent::ContainsPhysicsTriMeshData(bool InUseAllTriData) const
+{
+	return bWantsCollision && Batch.IsValid() && Batch->Indices.Num() >= 3;
+}
+
+bool UAVTerrainMeshComponent::GetPhysicsTriMeshData(FTriMeshCollisionData* CollisionData, bool InUseAllTriData)
+{
+	if (!ContainsPhysicsTriMeshData(InUseAllTriData))
+	{
+		return false;
+	}
+	CollisionData->Vertices = Batch->Positions;
+	const int32 NumTris = Batch->Indices.Num() / 3;
+	CollisionData->Indices.SetNumUninitialized(NumTris);
+	CollisionData->MaterialIndices.SetNumZeroed(NumTris);
+	for (int32 T = 0; T < NumTris; ++T)
+	{
+		FTriIndices& Tri = CollisionData->Indices[T];
+		Tri.v0 = int32(Batch->Indices[3 * T]);
+		Tri.v1 = int32(Batch->Indices[3 * T + 1]);
+		Tri.v2 = int32(Batch->Indices[3 * T + 2]);
+	}
+	CollisionData->bFlipNormals = true; // same convention as ProceduralMeshComponent
+	CollisionData->bDeformableMesh = false;
+	CollisionData->bFastCook = true;
+	return true;
+}
+
+UBodySetup* UAVTerrainMeshComponent::CreateBodySetupHelper()
+{
+	UBodySetup* NewBodySetup = NewObject<UBodySetup>(this, NAME_None, IsTemplate() ? RF_Public | RF_ArchetypeObject : RF_NoFlags);
+	NewBodySetup->BodySetupGuid = FGuid::NewGuid();
+	NewBodySetup->bGenerateMirroredCollision = false;
+	NewBodySetup->bDoubleSidedGeometry = true;
+	NewBodySetup->CollisionTraceFlag = CTF_UseComplexAsSimple;
+	return NewBodySetup;
+}
+
+void UAVTerrainMeshComponent::UpdateCollision()
+{
+	const UWorld* World = GetWorld();
+	const bool bAsync = World && World->IsGameWorld();
+	bCollisionPending = true;
+	if (bAsync)
+	{
+		for (UBodySetup* Old : AsyncBodySetupQueue)
+		{
+			Old->AbortPhysicsMeshAsyncCreation();
+		}
+		UBodySetup* NewSetup = CreateBodySetupHelper();
+		AsyncBodySetupQueue.Add(NewSetup);
+		NewSetup->CreatePhysicsMeshesAsync(FOnAsyncPhysicsCookFinished::CreateUObject(this, &UAVTerrainMeshComponent::FinishPhysicsAsyncCook, NewSetup));
+	}
+	else
+	{
+		AsyncBodySetupQueue.Empty();
+		BodySetup = CreateBodySetupHelper();
+		BodySetup->bHasCookedCollisionData = true;
+		BodySetup->InvalidatePhysicsData();
+		BodySetup->CreatePhysicsMeshes();
+		bCollisionPending = false;
+		RecreatePhysicsState();
+	}
+}
+
+void UAVTerrainMeshComponent::FinishPhysicsAsyncCook(bool bSuccess, UBodySetup* FinishedBodySetup)
+{
+	int32 FoundIndex = INDEX_NONE;
+	if (!AsyncBodySetupQueue.Find(FinishedBodySetup, FoundIndex))
+	{
+		return; // superseded or aborted
+	}
+	if (bSuccess)
+	{
+		BodySetup = FinishedBodySetup;
+		RecreatePhysicsState();
+	}
+	// Drop this setup and every older one; newer ones are still cooking.
+	AsyncBodySetupQueue.RemoveAt(0, FoundIndex + 1);
+	bCollisionPending = !AsyncBodySetupQueue.IsEmpty();
+}

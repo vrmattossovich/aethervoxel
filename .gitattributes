@@ -6,3 +6,5 @@
 *.png filter=lfs diff=lfs merge=lfs -text
 *.exr filter=lfs diff=lfs merge=lfs -text
 *.fbx filter=lfs diff=lfs merge=lfs -text
+# Small baked inputs that editor scripts import (no LFS: plain clones and CI need them).
+Tools/Editor/Sky/*.png -filter -diff -merge binary
