@@ -670,6 +670,16 @@ FAVRadioState UAVAudioSubsystem::GetRadioState() const
 	return S;
 }
 
+FString UAVAudioSubsystem::GetRadioChannelName(int32 Channel) const
+{
+	return UAVRadioComponent::GetChannelName(Channel);
+}
+
+FString UAVAudioSubsystem::GetRadioChannelTagline(int32 Channel) const
+{
+	return UAVRadioComponent::GetChannelTagline(Channel);
+}
+
 void UAVAudioSubsystem::SetRadioPower(bool bOn)
 {
 	if (Radio)

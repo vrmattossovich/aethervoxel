@@ -3,6 +3,8 @@
 #include "AVInteractionComponent.h"
 #include "AVPlayerStats.h"
 #include "Contracts/AVInteractable.h"
+#include "Events/AVCoreEvents.h"
+#include "Events/AVEventBus.h"
 #include "Camera/CameraComponent.h"
 #include "Components/PrimitiveComponent.h"
 #include "Engine/World.h"
@@ -65,6 +67,7 @@ void UAVInteractionComponent::TickComponent(float DeltaTime, ELevelTick TickType
 		if (Target != Focused.Get())
 		{
 			CancelActive();
+			PublishPrompt();
 			return;
 		}
 		HoldElapsed += DeltaTime;
@@ -74,6 +77,31 @@ void UAVInteractionComponent::TickComponent(float DeltaTime, ELevelTick TickType
 			bHoldCompleted = true;
 			Send(Target, EAVInteractionPhase::Held);
 		}
+	}
+	PublishPrompt();
+}
+
+void UAVInteractionComponent::PublishPrompt()
+{
+	// The HUD (AVUI) draws the prompt; publish only on change (hold progress in 2% steps).
+	const float Hold = FMath::RoundToFloat(HoldProgress * 50.0f) / 50.0f;
+	if (Prompt.EqualTo(LastPublishedPrompt) && Hold == LastPublishedHold)
+	{
+		return;
+	}
+	UObject* F = Focused.Get();
+	const bool bHold = F && F->Implements<UAVInteractable>() && IAVInteractable::Execute_GetHoldDuration(F) > 0.0f;
+	LastPublishedPrompt = Prompt;
+	LastPublishedHold = Hold;
+	if (UAVEventBus* Bus = UAVEventBus::Get(this))
+	{
+		FAVInteractionPromptEvent E;
+		E.Prompt = Prompt;
+		E.KeyHint = NSLOCTEXT("AVPlayer", "InteractHint", "E");
+		E.HoldProgress01 = Hold;
+		E.bRequiresHold = bHold;
+		E.Source = TEXT("OnFoot");
+		Bus->Publish(E);
 	}
 }
 
@@ -151,4 +179,5 @@ void UAVInteractionComponent::ResetState()
 	HoldProgress = 0.0f;
 	bHoldCompleted = false;
 	SetFocus(nullptr);
+	PublishPrompt();
 }
