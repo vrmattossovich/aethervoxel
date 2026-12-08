@@ -102,7 +102,7 @@ J/N/U/./, orbital.
 * In the editor:
   1. `py "D:/AetherVoxel/Tools/Editor/av_setup_saucer.py"` once.
   2. Play; a saucer lands itself on a clear pad near you after a few seconds (or `AV.Saucer.Spawn`).
-     Walk up to it (anywhere beside or under the disc) and press E (or `AV.Saucer.Board`).
+     Walk up to it (anywhere under it or within ~3.5 m of the rim; a floating "[E] Board saucer" shows) and press E (or `AV.Saucer.Board`).
   3. `AV.Saucer.Dive 10` puts you 10 km into CloudGiant riding the jet; `AV.Saucer.Dive 85 CloudGiant 1`
      with the shield; `AV.Saucer.Soak` runs the layer tour and logs PASS/FAIL.
   4. Winding: Unreal's front faces are the mirror of the pure mesh's right-handed convention (Kanpeki,

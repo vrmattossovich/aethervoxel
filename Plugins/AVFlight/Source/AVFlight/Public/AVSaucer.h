@@ -21,7 +21,7 @@
 //   Cockpit     pilot seat under the dome, a console with text instruments (flight, hull, outside
 //               air, gas-giant layer and weather), annunciator, clickable controls.
 //   Boarding    IAVInteractable + IAVSeatOccupant handshake, as AAVAircraft; E works anywhere
-//               under or beside the landed disc (BoardingZone); leaving inherits the hull point's
+//               under or within ~3.5 m of the landed disc (BoardingZone), with a floating prompt; leaving inherits the hull point's
 //               velocity. On a gas giant there is nowhere to step out to: F asks twice.
 //   Travel      IAVOrbitalVehicle (rails, warp, cruise, autopilot) through AVOrbital.
 //
@@ -195,6 +195,8 @@ protected:
 	UPROPERTY(VisibleAnywhere, Category = "AetherVoxel|Saucer|Cockpit") TObjectPtr<UTextRenderComponent> HullText;
 	UPROPERTY(VisibleAnywhere, Category = "AetherVoxel|Saucer|Cockpit") TObjectPtr<UTextRenderComponent> AirText;
 	UPROPERTY(VisibleAnywhere, Category = "AetherVoxel|Saucer|Cockpit") TObjectPtr<UTextRenderComponent> Annunciator;
+	/** "E  Board saucer", floating over the rim toward a player on foot nearby (no HUD needed). */
+	UPROPERTY(VisibleAnywhere, Category = "AetherVoxel|Saucer") TObjectPtr<UTextRenderComponent> BoardPrompt;
 	UPROPERTY(VisibleAnywhere, Category = "AetherVoxel|Saucer|Cockpit") TArray<TObjectPtr<UAVCockpitControlComponent>> CockpitControls;
 
 	UPROPERTY(Transient) TArray<TObjectPtr<UMaterialInstanceDynamic>> HullMIDs;
@@ -213,6 +215,7 @@ private:
 	void UpdateInstruments();
 	void UpdateCockpitFocus();
 	void UpdateExitHold(float DeltaSeconds);
+	void UpdateBoarding(bool bLanded);
 	void CollectOverlay(TArray<FString>& Lines) const;
 	FTransform MakeExitTransform(const FVector& OffsetM) const;
 	IAVOrbitalNavigation* GetNavigation() const;

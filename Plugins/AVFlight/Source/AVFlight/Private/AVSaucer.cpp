@@ -18,6 +18,7 @@
 #include "Time/AVUniversalClockSubsystem.h"
 
 #include "Camera/CameraComponent.h"
+#include "Camera/PlayerCameraManager.h"
 #include "Components/BoxComponent.h"
 #include "Components/PointLightComponent.h"
 #include "Components/SpotLightComponent.h"
@@ -150,11 +151,11 @@ AAVSaucer::AAVSaucer(const FObjectInitializer& ObjectInitializer)
 
 	FrameAnchor = CreateDefaultSubobject<UAVFrameAnchorComponent>(TEXT("FrameAnchor"));
 
-	// Boarding zone: rim to ground, a little wider than the disc. Visibility only, so it never
+	// Boarding zone: rim to ground, 3.5 m wider than the disc all round. Visibility only, so it never
 	// blocks movement, physics or ground probes (those use object types and other channels).
 	BoardingZone = CreateDefaultSubobject<UBoxComponent>(TEXT("BoardingZone"));
 	BoardingZone->SetupAttachment(HullMesh);
-	BoardingZone->SetBoxExtent(FVector(7.8f, 7.8f, 1.35f) * SaucerUUPerMetre);
+	BoardingZone->SetBoxExtent(FVector(10.5f, 10.5f, 1.35f) * SaucerUUPerMetre); // rim + 3.5 m (Kanpeki: 2-3 m out missed)
 	BoardingZone->SetRelativeLocation(FVector(0.0f, 0.0f, -1.15f) * SaucerUUPerMetre);
 	BoardingZone->SetCollisionEnabled(ECollisionEnabled::QueryOnly);
 	BoardingZone->SetCollisionObjectType(ECC_Pawn);
@@ -221,6 +222,11 @@ AAVSaucer::AAVSaucer(const FObjectInitializer& ObjectInitializer)
 	HullText = MakeText(TEXT("HullText"), FVector(0.615, -0.20, 1.60), FRotator(0.0f, 180.0f, 0.0f), 2.4f);
 	AirText = MakeText(TEXT("AirText"), FVector(0.615, 0.26, 1.60), FRotator(0.0f, 180.0f, 0.0f), 2.4f);
 	Annunciator = MakeText(TEXT("Annunciator"), FVector(0.615, -0.66, 1.30), FRotator(0.0f, 180.0f, 0.0f), 2.6f);
+	BoardPrompt = MakeText(TEXT("BoardPrompt"), FVector(0.0, 0.0, 0.8), FRotator::ZeroRotator, 22.0f);
+	BoardPrompt->SetHorizontalAlignment(EHTA_Center);
+	BoardPrompt->SetVerticalAlignment(EVRTA_TextCenter);
+	BoardPrompt->SetTextRenderColor(FColor(235, 245, 255));
+	BoardPrompt->SetVisibility(false);
 
 	MakeControl(TEXT("CtlLegs"), EAVCockpitControl::GearLever, FVector(0.60, -0.40, 1.10));
 	MakeControl(TEXT("CtlDrive"), EAVCockpitControl::EngineMaster, FVector(0.60, -0.20, 1.10));
@@ -975,6 +981,41 @@ bool AAVSaucer::ExitSaucer(bool bForce)
 	return true;
 }
 
+void AAVSaucer::UpdateBoarding(bool bLanded)
+{
+	// E boards from anywhere around the landed disc; in flight or occupied the zone is off.
+	const ECollisionEnabled::Type Want = (bLanded && !Occupant.IsValid()) ? ECollisionEnabled::QueryOnly : ECollisionEnabled::NoCollision;
+	if (BoardingZone->GetCollisionEnabled() != Want)
+	{
+		BoardingZone->SetCollisionEnabled(Want);
+	}
+
+	// Floating prompt over the rim on the player's side, turned to their camera.
+	bool bShow = false;
+	const APlayerController* PC = GetWorld() ? GetWorld()->GetFirstPlayerController() : nullptr;
+	const APawn* Player = PC ? PC->GetPawn() : nullptr;
+	if (Want == ECollisionEnabled::QueryOnly && Player && Player != this && PC->PlayerCameraManager)
+	{
+		const FVector Local = GetActorTransform().InverseTransformPosition(Player->GetActorLocation()) / SaucerUUPerMetre;
+		const double Horizontal = FVector2D(Local.X, Local.Y).Size();
+		if (Horizontal < 12.0 && FMath::Abs(Local.Z) < 6.0)
+		{
+			bShow = true;
+			const FVector2D Dir = Horizontal > 0.1 ? FVector2D(Local.X, Local.Y) / Horizontal : FVector2D(1.0, 0.0);
+			const double R = FMath::Min(Horizontal, 7.3);
+			BoardPrompt->SetRelativeLocation(FVector(Dir.X * R, Dir.Y * R, 0.9) * SaucerUUPerMetre);
+			const FVector Cam = PC->PlayerCameraManager->GetCameraLocation();
+			BoardPrompt->SetWorldRotation((Cam - BoardPrompt->GetComponentLocation()).Rotation());
+			const FText Prompt = GetInteractionPrompt_Implementation(const_cast<APawn*>(Player));
+			BoardPrompt->SetText(FText::Format(LOCTEXT("SaucerPromptFmt", "[E]  {0}"), Prompt));
+		}
+	}
+	if (BoardPrompt->IsVisible() != bShow)
+	{
+		BoardPrompt->SetVisibility(bShow);
+	}
+}
+
 void AAVSaucer::UpdateExitHold(float DeltaSeconds)
 {
 	if (!bExitHeld || !Occupant.IsValid())
@@ -1180,16 +1221,11 @@ void AAVSaucer::Tick(float DeltaSeconds)
 		}
 	}
 
-	// E boards from anywhere around the landed disc; in flight or occupied the zone is off.
 	{
-		const AV::Saucer::SaucerPhase Phase = SaucerMovement->GetState().Phase;
-		const bool bLanded = Phase == AV::Saucer::SaucerPhase::Parked || Phase == AV::Saucer::SaucerPhase::Grounded
-			|| (Phase == AV::Saucer::SaucerPhase::Destroyed && SaucerMovement->GetState().LegsOnGround + (SaucerMovement->GetState().bHullContact ? 1 : 0) > 0);
-		const ECollisionEnabled::Type Want = (bLanded && !Occupant.IsValid()) ? ECollisionEnabled::QueryOnly : ECollisionEnabled::NoCollision;
-		if (BoardingZone->GetCollisionEnabled() != Want)
-		{
-			BoardingZone->SetCollisionEnabled(Want);
-		}
+		const AV::Saucer::SaucerState& Sst = SaucerMovement->GetState();
+		const bool bLanded = Sst.Phase == AV::Saucer::SaucerPhase::Parked || Sst.Phase == AV::Saucer::SaucerPhase::Grounded
+			|| (Sst.Phase == AV::Saucer::SaucerPhase::Destroyed && (Sst.LegsOnGround > 0 || Sst.bHullContact));
+		UpdateBoarding(bLanded);
 	}
 
 	UpdateExitHold(DeltaSeconds);
