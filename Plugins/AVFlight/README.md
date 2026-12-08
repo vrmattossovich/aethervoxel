@@ -178,6 +178,13 @@ the subsystem asks it instead, on a worker thread:
 5. On the game thread the site is checked against collision where it exists (exact height, the
    airframe fits) and the aircraft is placed with take-off flaps.
 
+## Gas-giant flying saucer
+
+`AAVSaucer` is the second vehicle in this plugin: a 14 m field-lift disc with a pressure hull and
+shield, built to dive into gas giants. Design, physics and test steps: [Docs/Saucer.md](../../Docs/Saucer.md).
+Materials: `Tools/Editor/av_setup_saucer.py`. Commands: `AV.Saucer.Spawn`, `.Board`, `.Repair`,
+`.Dive [km] [body] [shield]`, `.Soak`, `.AutoSpawn`, `.FlipWinding`.
+
 ## Follow-ups
 
 - Walkable ship interior sub-frame (larger ships); this airframe is a single-seater.

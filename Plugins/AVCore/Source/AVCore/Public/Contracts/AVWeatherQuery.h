@@ -54,6 +54,10 @@ struct AVCORE_API FAVWeatherSample
 	/** Star elevation above the local horizon, degrees, and local solar time, hours 0..24. */
 	UPROPERTY(BlueprintReadOnly, Category = "AetherVoxel|Weather") float SunElevationDeg = 0.0f;
 	UPROPERTY(BlueprintReadOnly, Category = "AetherVoxel|Weather") float LocalSolarHours = 12.0f;
+	/** Gas giants: the cloud layer at the query point (AV::GasGiant::LayerName); None on solid worlds. */
+	UPROPERTY(BlueprintReadOnly, Category = "AetherVoxel|Weather") FName GasLayer;
+	/** Lightning strikes per minute within ~15 km (gas-giant water clouds). */
+	UPROPERTY(BlueprintReadOnly, Category = "AetherVoxel|Weather") float LightningPerMinute = 0.0f;
 };
 
 UINTERFACE(MinimalAPI, meta = (CannotImplementInterfaceInBlueprint))

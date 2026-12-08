@@ -129,6 +129,8 @@ namespace AV
 		E.ScaleHeight = D.Atmosphere.ScaleHeight;
 		E.SeaLevelPressure = D.Atmosphere.SeaLevelPressure;
 		E.SeaLevelTemperature = D.Atmosphere.SeaLevelTemperatureK;
+		E.HeatCapacityRatio = D.Atmosphere.HeatCapacityRatio;
+		E.bDeepAtmosphere = !D.bSolidSurface && D.Atmosphere.SeaLevelDensity > 0.0; // gas giant: air all the way down
 		return E;
 	}
 

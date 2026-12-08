@@ -713,6 +713,159 @@ namespace AV::Flight
 		return Out;
 	}
 
+	// --- Contacts ---------------------------------------------------------------------------------
+
+	/** What SolveContacts needs besides the rigid-body state (shared by every AVFlight vehicle). */
+	struct ContactInputs
+	{
+		const ContactSpec* Specs = nullptr;
+		int NumContacts = 0;
+		double GearExtension = 1.0;   // gear legs only touch at > 0.98 (down and locked)
+		double Brake = 0.0;           // 0..1 on braked legs (parking brake already folded in)
+		double Steer = 0.0;           // -1..1 pedal for steerable legs
+		double MaxSteerAngle = 0.0;   // rad at taxi speed
+		double Mass = 1.0;            // kg
+	};
+
+	struct ContactResult
+	{
+		DVec3 ForceFrame;             // frame axes
+		DVec3 TorqueBody;             // body axes (algebra): TorqueSeed + every contact's torque
+		int Wheels = 0;               // gear legs touching
+		bool bHull = false;           // any hull point touching
+		double MaxImpactSpeed = 0.0;  // m/s, largest new-contact closing speed
+		bool bCrash = false;          // a point arrived faster than its crash speed, or a strut bottomed hard
+	};
+
+	/**
+	 * Every contact point against the ground for one step: ray per point, spring-damper normal
+	 * force, tyre/skid friction clamped so it can never reverse a contact within the step.
+	 * Ground may be null (no contacts). States holds one ContactState per spec, updated in place.
+	 */
+	inline ContactResult SolveContacts(const ContactInputs& In, const IGroundQuery* Ground, const DVec3& Position, const DVec3& Velocity,
+		const DQuat& Q, const DVec3& OmegaFrame, double Dt, ContactState* States, const DVec3& TorqueSeed = DVec3{})
+	{
+		ContactResult Out;
+		DVec3 ContactForce; // frame axes
+		DVec3 TorqueBody = TorqueSeed; // contact torques accumulate onto the caller's sum, in order
+		int Wheels = 0;
+		bool bHull = false;
+		double MaxImpact = 0.0;
+		bool bCrash = false;
+		const double Mass = In.Mass;
+		if (Ground)
+		{
+			GroundHit Hits[MaxContacts];
+			bool bHit[MaxContacts] = {};
+			int InContact = 0;
+			for (int I = 0; I < In.NumContacts; ++I)
+			{
+				const ContactSpec& CS = In.Specs[I];
+				const bool bActive = CS.Kind == ContactKind::Hull || In.GearExtension > 0.98;
+				if (bActive)
+				{
+					const DVec3 Start = Position + Q.Rotate(CS.Attach);
+					const DVec3 Dir = Q.Rotate(CS.Dir);
+					bHit[I] = Ground->Raycast(Start, Dir, CS.Length, Hits[I]);
+					InContact += bHit[I] ? 1 : 0;
+				}
+			}
+			const double MassShare = Mass / (InContact > 0 ? InContact : 1);
+			const double GroundSpeed = Velocity.Length();
+			for (int I = 0; I < In.NumContacts; ++I)
+			{
+				const ContactSpec& CS = In.Specs[I];
+				ContactState& CSt = States[I];
+				const bool bWasInContact = CSt.bInContact;
+				CSt.SteerAngle = CS.bSteerable ? In.Steer * In.MaxSteerAngle * Clamp(1.0 - GroundSpeed / 30.0, 0.15, 1.0) : 0.0;
+				if (!bHit[I])
+				{
+					CSt.bInContact = false;
+					CSt.Compression = 0.0;
+					CSt.Force = 0.0;
+					continue;
+				}
+				const DVec3 Start = Position + Q.Rotate(CS.Attach);
+				const DVec3 Dir = Q.Rotate(CS.Dir);
+				const GroundHit& H = Hits[I];
+				const DVec3 N = H.Normal;
+				const DVec3 Point = Start + Dir * H.Distance;
+				const DVec3 Arm = Point - Position;
+				const DVec3 VPoint = Velocity + Cross(OmegaFrame, Arm);
+				const double Vn = Dot(VPoint, N); // < 0: closing on the ground
+				const double X = CS.Length - H.Distance;
+
+				if (!bWasInContact && -Vn > MaxImpact)
+				{
+					MaxImpact = -Vn;
+				}
+				if (!bWasInContact && -Vn > CS.CrashSpeed)
+				{
+					bCrash = true;
+				}
+
+				double Spring = CS.Stiffness * X;
+				if (X > CS.MaxCompression)
+				{
+					Spring += CS.Stiffness * 20.0 * (X - CS.MaxCompression);
+					if (CS.Kind == ContactKind::Gear && -Vn > CS.CrashSpeed * 0.75)
+					{
+						bCrash = true; // strut bottomed out hard: gear collapse
+					}
+				}
+				// Vn > 0: the strut is extending. Oleo struts meter rebound harder than compression,
+				// so a bump at speed does not throw the aircraft into the air.
+				const double Damp = CS.Damping * (Vn > 0.0 ? CS.ReboundDampingScale : 1.0);
+				double Normal = Spring - Damp * Vn;
+				if (Normal < 0.0) { Normal = 0.0; }
+
+				DVec3 F = N * Normal;
+				const DVec3 Vt = VPoint - N * Vn;
+				const double MaxFriction = MassShare * Vt.Length() / Dt; // never reverse within a step
+				if (CS.Kind == ContactKind::Gear)
+				{
+					const DVec3 WheelFwdBody = DVec3{std::cos(CSt.SteerAngle), std::sin(CSt.SteerAngle), 0.0};
+					DVec3 Fwd = Q.Rotate(WheelFwdBody);
+					Fwd = (Fwd - N * Dot(Fwd, N)).Normalized();
+					const DVec3 Lat = Cross(N, Fwd);
+					const double VLong = Dot(Vt, Fwd);
+					const double VLat = Dot(Vt, Lat);
+					const double Brake = CS.bBraked ? Clamp(In.Brake, 0.0, 1.0) : 0.0;
+					const double MuLong = CS.RollingFriction + CS.BrakeFriction * Brake;
+					DVec3 Ft = Fwd * (-MuLong * Normal * Clamp(VLong / 0.3, -1.0, 1.0))
+						+ Lat * (-CS.LateralFriction * Normal * Clamp(VLat / 0.5, -1.0, 1.0));
+					const double FtLen = Ft.Length();
+					if (FtLen > MaxFriction && FtLen > 0.0) { Ft = Ft * (MaxFriction / FtLen); }
+					F += Ft;
+					++Wheels;
+				}
+				else
+				{
+					const double VtLen = Vt.Length();
+					if (VtLen > 1e-6)
+					{
+						const double Ft = CS.LateralFriction * Normal * Clamp(VtLen / 0.3, 0.0, 1.0);
+						F += Vt * (-(Ft < MaxFriction ? Ft : MaxFriction) / VtLen);
+					}
+					bHull = true;
+				}
+
+				CSt.bInContact = true;
+				CSt.Compression = X;
+				CSt.Force = Normal;
+				ContactForce += F;
+				TorqueBody += Cross(Q.Unrotate(Arm), Q.Unrotate(F));
+			}
+		}
+		Out.ForceFrame = ContactForce;
+		Out.TorqueBody = TorqueBody;
+		Out.Wheels = Wheels;
+		Out.bHull = bHull;
+		Out.MaxImpactSpeed = MaxImpact;
+		Out.bCrash = bCrash;
+		return Out;
+	}
+
 	// --- The step --------------------------------------------------------------------------------
 
 	struct StepDiagnostics
@@ -852,115 +1005,21 @@ namespace AV::Flight
 		}
 
 		// 7. Contacts.
-		DVec3 ContactForce; // frame axes
-		int Wheels = 0;
-		bool bHull = false;
-		double MaxImpact = 0.0;
-		bool bCrash = false;
-		if (Ground)
-		{
-			GroundHit Hits[MaxContacts];
-			bool bHit[MaxContacts] = {};
-			int InContact = 0;
-			for (int I = 0; I < S.NumContacts; ++I)
-			{
-				const ContactSpec& CS = S.Contacts[I];
-				const bool bActive = CS.Kind == ContactKind::Hull || St.GearExtension > 0.98;
-				if (bActive)
-				{
-					const DVec3 Start = St.Position + Q.Rotate(CS.Attach);
-					const DVec3 Dir = Q.Rotate(CS.Dir);
-					bHit[I] = Ground->Raycast(Start, Dir, CS.Length, Hits[I]);
-					InContact += bHit[I] ? 1 : 0;
-				}
-			}
-			const double MassShare = Mass / (InContact > 0 ? InContact : 1);
-			const double GroundSpeed = St.Velocity.Length();
-			for (int I = 0; I < S.NumContacts; ++I)
-			{
-				const ContactSpec& CS = S.Contacts[I];
-				ContactState& CSt = St.Contacts[I];
-				const bool bWasInContact = CSt.bInContact;
-				CSt.SteerAngle = CS.bSteerable ? C.Yaw * S.MaxSteerAngle * Clamp(1.0 - GroundSpeed / 30.0, 0.15, 1.0) : 0.0;
-				if (!bHit[I])
-				{
-					CSt.bInContact = false;
-					CSt.Compression = 0.0;
-					CSt.Force = 0.0;
-					continue;
-				}
-				const DVec3 Start = St.Position + Q.Rotate(CS.Attach);
-				const DVec3 Dir = Q.Rotate(CS.Dir);
-				const GroundHit& H = Hits[I];
-				const DVec3 N = H.Normal;
-				const DVec3 Point = Start + Dir * H.Distance;
-				const DVec3 Arm = Point - St.Position;
-				const DVec3 VPoint = St.Velocity + Cross(OmegaFrame, Arm);
-				const double Vn = Dot(VPoint, N); // < 0: closing on the ground
-				const double X = CS.Length - H.Distance;
-
-				if (!bWasInContact && -Vn > MaxImpact)
-				{
-					MaxImpact = -Vn;
-				}
-				if (!bWasInContact && -Vn > CS.CrashSpeed)
-				{
-					bCrash = true;
-				}
-
-				double Spring = CS.Stiffness * X;
-				if (X > CS.MaxCompression)
-				{
-					Spring += CS.Stiffness * 20.0 * (X - CS.MaxCompression);
-					if (CS.Kind == ContactKind::Gear && -Vn > CS.CrashSpeed * 0.75)
-					{
-						bCrash = true; // strut bottomed out hard: gear collapse
-					}
-				}
-				// Vn > 0: the strut is extending. Oleo struts meter rebound harder than compression,
-				// so a bump at speed does not throw the aircraft into the air.
-				const double Damp = CS.Damping * (Vn > 0.0 ? CS.ReboundDampingScale : 1.0);
-				double Normal = Spring - Damp * Vn;
-				if (Normal < 0.0) { Normal = 0.0; }
-
-				DVec3 F = N * Normal;
-				const DVec3 Vt = VPoint - N * Vn;
-				const double MaxFriction = MassShare * Vt.Length() / Dt; // never reverse within a step
-				if (CS.Kind == ContactKind::Gear)
-				{
-					const DVec3 WheelFwdBody = DVec3{std::cos(CSt.SteerAngle), std::sin(CSt.SteerAngle), 0.0};
-					DVec3 Fwd = Q.Rotate(WheelFwdBody);
-					Fwd = (Fwd - N * Dot(Fwd, N)).Normalized();
-					const DVec3 Lat = Cross(N, Fwd);
-					const double VLong = Dot(Vt, Fwd);
-					const double VLat = Dot(Vt, Lat);
-					const double Brake = CS.bBraked ? Clamp(C.bParkingBrake ? 1.0 : C.Brake, 0.0, 1.0) : 0.0;
-					const double MuLong = CS.RollingFriction + CS.BrakeFriction * Brake;
-					DVec3 Ft = Fwd * (-MuLong * Normal * Clamp(VLong / 0.3, -1.0, 1.0))
-						+ Lat * (-CS.LateralFriction * Normal * Clamp(VLat / 0.5, -1.0, 1.0));
-					const double FtLen = Ft.Length();
-					if (FtLen > MaxFriction && FtLen > 0.0) { Ft = Ft * (MaxFriction / FtLen); }
-					F += Ft;
-					++Wheels;
-				}
-				else
-				{
-					const double VtLen = Vt.Length();
-					if (VtLen > 1e-6)
-					{
-						const double Ft = CS.LateralFriction * Normal * Clamp(VtLen / 0.3, 0.0, 1.0);
-						F += Vt * (-(Ft < MaxFriction ? Ft : MaxFriction) / VtLen);
-					}
-					bHull = true;
-				}
-
-				CSt.bInContact = true;
-				CSt.Compression = X;
-				CSt.Force = Normal;
-				ContactForce += F;
-				TorqueBody += Cross(Q.Unrotate(Arm), Q.Unrotate(F));
-			}
-		}
+		ContactInputs CI;
+		CI.Specs = S.Contacts;
+		CI.NumContacts = S.NumContacts;
+		CI.GearExtension = St.GearExtension;
+		CI.Brake = C.bParkingBrake ? 1.0 : C.Brake;
+		CI.Steer = C.Yaw;
+		CI.MaxSteerAngle = S.MaxSteerAngle;
+		CI.Mass = Mass;
+		const ContactResult Contact = SolveContacts(CI, Ground, St.Position, St.Velocity, Q, OmegaFrame, Dt, St.Contacts, TorqueBody);
+		const DVec3& ContactForce = Contact.ForceFrame; // frame axes
+		TorqueBody = Contact.TorqueBody;
+		const int Wheels = Contact.Wheels;
+		const bool bHull = Contact.bHull;
+		const double MaxImpact = Contact.MaxImpactSpeed;
+		const bool bCrash = Contact.bCrash;
 		St.WheelsOnGround = Wheels;
 		St.bHullContact = bHull;
 		St.AirborneTime = (Wheels > 0 || bHull) ? 0.0 : St.AirborneTime + Dt;

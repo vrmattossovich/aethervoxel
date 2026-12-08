@@ -17,6 +17,7 @@
 #include "../AVDensity.h"
 #include "../AVHash.h"
 #include "../AVSolar.h"
+#include "../AVGasGiantAtmosphere.h"
 
 #include <cmath>
 #include <cstdint>
@@ -321,6 +322,154 @@ namespace AV::Tests
 		R.Near("Solar: daylight 0 at -10 deg", Solar::DaylightFactor(-10.0 * Pi / 180.0), 1e-12);
 	}
 
+
+	// --- Gas giant deep atmosphere --------------------------------------------------------
+
+	/** The CloudGiant's environment (AVPlanetGen preset values), deep atmosphere on. */
+	inline BodyEnvironmentModel MakeCloudGiantEnvironment()
+	{
+		BodyEnvironmentModel E;
+		E.Radius = 2400000.0;
+		E.SurfaceGravity = 11.0;
+		E.SeaLevelDensity = 1.6;
+		E.ScaleHeight = 27000.0;
+		E.SeaLevelPressure = 160000.0;
+		E.SeaLevelTemperature = 165.0;
+		E.HeatCapacityRatio = 1.4;
+		E.bDeepAtmosphere = true;
+		return E;
+	}
+
+	inline void GasGiantDeepAtmosphere(Reporter& R)
+	{
+		const BodyEnvironmentModel E = MakeCloudGiantEnvironment();
+		auto At = [&E](double Depth) { return DVec3{0.0, E.Radius - Depth, 0.0}; };
+		const double Rs = E.SpecificGasConstant();
+
+		// Continuity at the datum, from above and below.
+		const DVec3 Above = At(-0.01), Below = At(0.01);
+		R.Near("GasGiant: pressure continuous at the datum (Pa)", std::fabs(E.Pressure(Above) - E.Pressure(Below)), 1.0);
+		R.Near("GasGiant: density continuous at the datum", std::fabs(E.AirDensity(Above) - E.AirDensity(Below)), 1e-5);
+		R.Near("GasGiant: temperature continuous at the datum (K)", std::fabs(E.Temperature(Above) - E.Temperature(Below)), 1e-3);
+		R.Near("GasGiant: cold deck stays isothermal aloft (not warmed to the tropopause)", std::fabs(E.Temperature(At(-5000.0)) - 165.0), 1e-9);
+
+		// Hydrostatic balance dP/dd = rho g0: integrate with RK4 and compare with the closed form.
+		double P = E.SeaLevelPressure;
+		const double Step = 50.0;
+		auto Rho = [&E, Rs](double Pressure)
+		{
+			// Along the adiabat: T = T0 (P/P0)^((g-1)/g), rho = P / (R T).
+			const double T = E.SeaLevelTemperature * std::pow(Pressure / E.SeaLevelPressure, (E.HeatCapacityRatio - 1.0) / E.HeatCapacityRatio);
+			return Pressure / (Rs * T);
+		};
+		for (double D = 0.0; D < 60000.0 - 1e-9; D += Step)
+		{
+			const double K1 = Rho(P) * E.SurfaceGravity;
+			const double K2 = Rho(P + 0.5 * Step * K1) * E.SurfaceGravity;
+			const double K3 = Rho(P + 0.5 * Step * K2) * E.SurfaceGravity;
+			const double K4 = Rho(P + Step * K3) * E.SurfaceGravity;
+			P += Step * (K1 + 2.0 * K2 + 2.0 * K3 + K4) / 6.0;
+		}
+		R.Near("GasGiant: polytrope is hydrostatic (RK4 to 60 km, relative)", std::fabs(P / E.Pressure(At(60000.0)) - 1.0), 1e-6);
+		const DVec3 Deep = At(45000.0);
+		R.Near("GasGiant: ideal gas P = rho R T at 45 km (relative)", std::fabs(E.Pressure(Deep) / (E.AirDensity(Deep) * Rs * E.Temperature(Deep)) - 1.0), 1e-12);
+
+		// Where the layers are on the CloudGiant (documented depths).
+		const double D20 = GasGiant::DepthOfPressure(E, 2.0e6), D200 = GasGiant::DepthOfPressure(E, 2.0e7);
+		R.Near("GasGiant: 20 bar ~34 km down (km)", std::fabs(D20 / 1000.0 - 33.6), 1.0);
+		R.Near("GasGiant: 200 bar ~94 km down (km)", std::fabs(D200 / 1000.0 - 94.0), 2.0);
+		R.Near("GasGiant: DepthOfPressure inverts Pressure (Pa)", std::fabs(E.Pressure(At(D20)) - 2.0e6), 1.0);
+		R.True("GasGiant: hotter, denser and higher pressure with depth",
+			E.Temperature(At(30000.0)) > E.Temperature(At(10000.0)) && E.AirDensity(At(30000.0)) > E.AirDensity(At(10000.0)) && E.Pressure(At(30000.0)) > E.Pressure(At(10000.0)));
+
+		BodyEnvironmentModel Rocky = E;
+		Rocky.bDeepAtmosphere = false;
+		R.True("GasGiant: a rocky body keeps sea-level air below its datum", Rocky.AirDensity(At(500.0)) == Rocky.SeaLevelDensity);
+
+		// Layers in order with depth.
+		const GasGiant::Params G;
+		const double Depths[] = {-30000.0, -5000.0, 6000.0, 20000.0, 60000.0, 120000.0};
+		const GasGiant::Layer Expect[] = {GasGiant::Layer::UpperHaze, GasGiant::Layer::AmmoniaDeck, GasGiant::Layer::Hydrosulfide,
+			GasGiant::Layer::WaterClouds, GasGiant::Layer::DeepAtmosphere, GasGiant::Layer::Abyss};
+		bool bLayers = true;
+		for (int I = 0; I < 6; ++I)
+		{
+			const GasGiant::Sample S = GasGiant::Evaluate(G, E, At(Depths[I]), 0.0);
+			bLayers = bLayers && S.LayerId == Expect[I];
+		}
+		R.True("GasGiant: layers haze > ammonia > hydrosulfide > water > deep > abyss with depth", bLayers);
+	}
+
+	inline void GasGiantWinds(Reporter& R)
+	{
+		const BodyEnvironmentModel E = MakeCloudGiantEnvironment();
+		const GasGiant::Params G;
+		auto Dir = [](double LatDeg) { const double L = LatDeg * Pi / 180.0; return DVec3{std::cos(L), 0.0, std::sin(L)}; };
+		const DVec3 EqDeck = Dir(0.0) * E.Radius;
+		const GasGiant::Sample Eq = GasGiant::Evaluate(G, E, EqDeck, 0.0);
+		DVec3 Up, East, North;
+		GasGiant::LocalAxes(EqDeck, Up, East, North);
+		R.Near("GasGiant: equatorial jet is prograde at the jet speed (m/s)", std::fabs(Dot(Eq.MeanWind, East) - G.JetSpeed), 1e-6);
+		R.Near("GasGiant: mean wind is horizontal", std::fabs(Dot(Eq.MeanWind, Up)), 1e-9);
+		// Alternating belts: at 30 deg (cos 6 lat = -1) the jet runs retrograde.
+		const DVec3 P30 = Dir(30.0) * E.Radius;
+		GasGiant::LocalAxes(P30, Up, East, North);
+		R.True("GasGiant: retrograde jet in the 30 deg belt", Dot(GasGiant::Evaluate(G, E, P30, 0.0).MeanWind, East) < -20.0);
+		// Deeper is faster (to the water clouds), higher is slower.
+		const double WaterDepth = GasGiant::DepthOfPressure(E, G.WaterCloudTop);
+		const double Deep = Dot(GasGiant::Evaluate(G, E, Dir(0.0) * (E.Radius - WaterDepth - 5000.0), 0.0).MeanWind, DVec3{0, 1, 0});
+		R.Near("GasGiant: jets 1.5x stronger below the water-cloud top (m/s)", std::fabs(Deep - 1.5 * G.JetSpeed), 1e-6);
+		R.True("GasGiant: jets weaken above the cloud tops",
+			std::fabs(Dot(GasGiant::Evaluate(G, E, Dir(0.0) * (E.Radius + 30000.0), 0.0).MeanWind, DVec3{0, 1, 0})) < 0.6 * G.JetSpeed);
+
+		// Turbulence by layer: the water clouds are the roughest air, the deep layer calmer.
+		auto Sigma = [&](double Depth) { return GasGiant::Evaluate(G, E, Dir(10.0) * (E.Radius - Depth), 0.0).GustSigma; };
+		const double SAmmonia = Sigma(-3000.0), SWater = Sigma(24000.0), SDeep = Sigma(70000.0);
+		R.True("GasGiant: water-cloud turbulence above the ammonia decks'", SWater > SAmmonia * 1.5);
+		R.True("GasGiant: deep atmosphere calmer than the water clouds", SDeep < SWater * 0.6);
+
+		// Convection and lightning live in the water clouds only.
+		double MaxUp = 0.0, MaxRate = 0.0, OutsideRate = 0.0;
+		for (int I = 0; I < 400; ++I)
+		{
+			const double Lat = -40.0 + 0.2 * I;
+			const GasGiant::Sample W = GasGiant::Evaluate(G, E, Dir(Lat) * (E.Radius - 24000.0), 0.0);
+			MaxUp = std::fmax(MaxUp, W.Updraft);
+			MaxRate = std::fmax(MaxRate, W.LightningRate);
+			OutsideRate = std::fmax(OutsideRate, GasGiant::Evaluate(G, E, Dir(Lat) * (E.Radius - 2000.0), 0.0).LightningRate
+				+ GasGiant::Evaluate(G, E, Dir(Lat) * (E.Radius - 80000.0), 0.0).LightningRate);
+		}
+		R.True("GasGiant: storm updrafts of 10+ m/s in the water clouds", MaxUp > 10.0);
+		R.True("GasGiant: lightning in the water clouds", MaxRate > 0.1);
+		R.True("GasGiant: no lightning in the ammonia decks or the deep", OutsideRate == 0.0);
+
+		// Continuous in space and time: a 120 Hz step at 150 m/s (1.25 m) through storm-strength gusts
+		// changes the wind by under 1 m/s, and a ten times shorter step by a tenth of that (no steps).
+		double MaxJump = 0.0;
+		DVec3 Prev = GasGiant::WindAt(G, E, Dir(12.0) * (E.Radius - 20000.0), 100.0);
+		for (int I = 1; I <= 2400; ++I)
+		{
+			const DVec3 P = Dir(12.0) * (E.Radius - 20000.0) + DVec3{0.0, 1.25 * I, 0.0};
+			const DVec3 W = GasGiant::WindAt(G, E, P, 100.0 + I / 120.0);
+			MaxJump = std::fmax(MaxJump, (W - Prev).Length());
+			Prev = W;
+		}
+		R.Near("GasGiant: wind continuous along a 120 Hz flight path (m/s per step)", MaxJump, 1.0);
+		double MaxFine = 0.0;
+		Prev = GasGiant::WindAt(G, E, Dir(12.0) * (E.Radius - 20000.0), 100.0);
+		for (int I = 1; I <= 24000; ++I)
+		{
+			const DVec3 P = Dir(12.0) * (E.Radius - 20000.0) + DVec3{0.0, 0.125 * I, 0.0};
+			const DVec3 W = GasGiant::WindAt(G, E, P, 100.0 + I / 1200.0);
+			MaxFine = std::fmax(MaxFine, (W - Prev).Length());
+			Prev = W;
+		}
+		R.True("GasGiant: wind is Lipschitz (10x shorter step, ~10x smaller change)", MaxFine < 0.15 * MaxJump + 1e-6);
+		const DVec3 A = GasGiant::WindAt(G, E, Dir(5.0) * (E.Radius - 15000.0), 42.0);
+		const DVec3 B = GasGiant::WindAt(G, E, Dir(5.0) * (E.Radius - 15000.0), 42.0);
+		R.True("GasGiant: wind is deterministic", A.X == B.X && A.Y == B.Y && A.Z == B.Z);
+	}
+
 	inline void RunAll(Reporter& R)
 	{
 		UniverseAccumulation(R);
@@ -336,5 +485,7 @@ namespace AV::Tests
 		EnvironmentModel(R);
 		DensityStubAndDeterminism(R);
 		SolarTime(R);
+		GasGiantDeepAtmosphere(R);
+		GasGiantWinds(R);
 	}
 } // namespace AV::Tests

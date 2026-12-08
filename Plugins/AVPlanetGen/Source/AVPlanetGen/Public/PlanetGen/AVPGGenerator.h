@@ -501,6 +501,8 @@ namespace AV::PlanetGen
 			E.ScaleHeight = Arch.Atmosphere.ScaleHeight;
 			E.SeaLevelPressure = Arch.Atmosphere.SeaLevelPressure;
 			E.SeaLevelTemperature = Arch.Atmosphere.SeaLevelTemperatureK;
+			E.HeatCapacityRatio = Arch.Atmosphere.Composition.rfind("CO2", 0) == 0 ? 1.3 : 1.4; // as IAVPlanetDescription
+			E.bDeepAtmosphere = Arch.Kind == WorldKind::GasGiant && Arch.Atmosphere.SeaLevelDensity > 0.0;
 			return E;
 		}
 

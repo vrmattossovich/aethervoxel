@@ -3,7 +3,7 @@
 	"Version": 1,
 	"VersionName": "0.1.0",
 	"FriendlyName": "AetherVoxel Flight",
-	"Description": "[WS5] Flight: 6-DOF rigid body at 120 Hz, aerodynamic surfaces, propulsion, fly-by-wire, landing gear, cockpit data bus.",
+	"Description": "[WS5] Flight: 6-DOF rigid body at 120 Hz, aerodynamic surfaces, propulsion, fly-by-wire, landing gear, cockpit data bus. Gas-giant flying saucer: field-lift drive, pressure hull, shield.",
 	"Category": "AetherVoxel",
 	"CreatedBy": "AetherVoxel",
 	"CanContainContent": true,
@@ -23,6 +23,10 @@
 		},
 		{
 			"Name": "EnhancedInput",
+			"Enabled": true
+		},
+		{
+			"Name": "ProceduralMeshComponent",
 			"Enabled": true
 		}
 	]

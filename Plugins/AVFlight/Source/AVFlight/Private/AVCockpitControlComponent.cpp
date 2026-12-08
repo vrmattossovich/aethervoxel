@@ -2,6 +2,7 @@
 
 #include "AVCockpitControlComponent.h"
 #include "AVAircraft.h"
+#include "AVSaucer.h"
 #include "Materials/MaterialInstanceDynamic.h"
 
 #define LOCTEXT_NAMESPACE "AVFlight"
@@ -20,6 +21,11 @@ AAVAircraft* UAVCockpitControlComponent::GetAircraft() const
 	return Cast<AAVAircraft>(GetOwner());
 }
 
+AAVSaucer* UAVCockpitControlComponent::GetSaucer() const
+{
+	return Cast<AAVSaucer>(GetOwner());
+}
+
 FText UAVCockpitControlComponent::DescribeControl(EAVCockpitControl InControl)
 {
 	switch (InControl)
@@ -31,14 +37,19 @@ FText UAVCockpitControlComponent::DescribeControl(EAVCockpitControl InControl)
 	case EAVCockpitControl::ParkingBrake: return LOCTEXT("Park", "Parking brake");
 	case EAVCockpitControl::Canopy: return LOCTEXT("Canopy", "Canopy");
 	case EAVCockpitControl::LandingLight: return LOCTEXT("Light", "Landing light");
+	case EAVCockpitControl::Shield: return LOCTEXT("Shield", "Pressure shield");
 	default: return FText::GetEmpty();
 	}
 }
 
 bool UAVCockpitControlComponent::CanInteract_Implementation(AActor* Interactor) const
 {
-	const AAVAircraft* Aircraft = GetAircraft();
-	return Aircraft && Aircraft->IsCockpitControlUsable(Interactor);
+	if (const AAVAircraft* Aircraft = GetAircraft())
+	{
+		return Aircraft->IsCockpitControlUsable(Interactor);
+	}
+	const AAVSaucer* Saucer = GetSaucer();
+	return Saucer && Saucer->IsCockpitControlUsable(Interactor);
 }
 
 FText UAVCockpitControlComponent::GetInteractionPrompt_Implementation(AActor* Interactor) const
@@ -55,6 +66,10 @@ void UAVCockpitControlComponent::Interact_Implementation(AActor* Interactor, EAV
 	if (AAVAircraft* Aircraft = GetAircraft())
 	{
 		Aircraft->OperateCockpitControl(Control);
+	}
+	else if (AAVSaucer* Saucer = GetSaucer())
+	{
+		Saucer->OperateCockpitControl(Control);
 	}
 }
 
