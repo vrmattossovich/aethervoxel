@@ -57,4 +57,8 @@ public:
 	virtual void TuneRadio(int32 Channel) = 0;
 	virtual void StepRadioChannel(int32 Delta) = 0;
 	virtual void SetRadioVolume(float Volume01) = 0;
+
+	/** Name and tagline of any channel (radio wheel labels). Empty = unknown; AVUI shows "CH n". */
+	virtual FString GetRadioChannelName(int32 Channel) const { return FString(); }
+	virtual FString GetRadioChannelTagline(int32 Channel) const { return FString(); }
 };

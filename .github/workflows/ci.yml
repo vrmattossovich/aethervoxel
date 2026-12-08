@@ -205,6 +205,31 @@ jobs:
       - name: Test (432 Hz tuning, broadcast sync, acoustics, procedural sound)
         run: ctest --test-dir build-audio -C Release --output-on-failure
 
+
+  ui:
+    name: AVUI pure tests (${{ matrix.os }}, ${{ matrix.cxx }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest, cxx: g++ }
+          - { os: ubuntu-latest, cxx: clang++ }
+          - { os: windows-latest, cxx: msvc }
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure
+        shell: bash
+        run: |
+          if [ "${{ matrix.cxx }}" = "msvc" ]; then
+            cmake -S Plugins/AVUI/Tests -B build-ui
+          else
+            cmake -S Plugins/AVUI/Tests -B build-ui -DCMAKE_CXX_COMPILER=${{ matrix.cxx }} -DCMAKE_BUILD_TYPE=Release
+          fi
+      - name: Build
+        run: cmake --build build-ui --config Release
+      - name: Test (instrument geometry, units, crew alerts, settings)
+        run: ctest --test-dir build-ui -C Release --output-on-failure
   dependency-rule:
     name: Plugin dependency rule
     runs-on: ubuntu-latest

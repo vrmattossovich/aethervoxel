@@ -77,6 +77,8 @@ private:
 	void SetFocus(UObject* NewFocus);
 	void Send(UObject* Target, EAVInteractionPhase Phase);
 	void CancelActive();
+	/** FAVInteractionPromptEvent for the HUD, on change only. */
+	void PublishPrompt();
 
 	UPROPERTY(Transient)
 	TObjectPtr<UCameraComponent> Camera = nullptr;
@@ -90,4 +92,7 @@ private:
 	float HoldElapsed = 0.0f;
 	float HoldProgress = 0.0f;
 	bool bHoldCompleted = false;
+
+	FText LastPublishedPrompt;
+	float LastPublishedHold = 0.0f;
 };

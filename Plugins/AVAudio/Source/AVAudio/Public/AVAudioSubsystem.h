@@ -69,6 +69,8 @@ public:
 	virtual void TuneRadio(int32 Channel) override;
 	virtual void StepRadioChannel(int32 Delta) override;
 	virtual void SetRadioVolume(float Volume01) override;
+	virtual FString GetRadioChannelName(int32 Channel) const override;
+	virtual FString GetRadioChannelTagline(int32 Channel) const override;
 
 	/** The acoustic mix evaluated this frame (debug, tests). */
 	const AV::Audio::AcousticMix& GetAcousticMix() const { return Mix; }
