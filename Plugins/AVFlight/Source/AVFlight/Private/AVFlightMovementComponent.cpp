@@ -170,6 +170,38 @@ void UAVFlightMovementComponent::Unpark()
 	RestSeconds = 0.0f;
 }
 
+void UAVFlightMovementComponent::SetSimKinematics(const AV::DVec3& Position, const AV::DVec3& InVelocity, const AV::DQuat& Orientation,
+	const AV::DVec3& AngularVelocity)
+{
+	Sim.Position = Position;
+	Sim.Velocity = InVelocity;
+	Sim.Orientation = Orientation.Normalized();
+	Sim.AngularVelocity = AngularVelocity;
+	if (Sim.Phase == AV::Flight::FlightPhase::Parked || Sim.Phase == AV::Flight::FlightPhase::Grounded)
+	{
+		Sim.Phase = AV::Flight::FlightPhase::Airborne; // the next step finds any contact again
+	}
+	for (AV::Flight::ContactState& C : Sim.Contacts)
+	{
+		C = AV::Flight::ContactState();
+	}
+	Sim.WheelsOnGround = 0;
+	Sim.bHullContact = false;
+	PrevSim = Sim;
+	RestSeconds = 0.0f;
+	RenderPosition = Sim.Position;
+	RenderOrientation = Sim.Orientation;
+	Velocity = AV::ToUU(Sim.Velocity);
+	const UAVFrameSubsystem* Frames = UAVFrameSubsystem::Get(this);
+	if (Frames && UpdatedComponent)
+	{
+		UpdatedComponent->SetWorldLocationAndRotation(Frames->FrameLocalToEngine(Sim.Position), AV::ToFQuat(Sim.Orientation),
+			false, nullptr, ETeleportType::TeleportPhysics);
+		UpdateComponentVelocity();
+	}
+	GroundDistance = 1.0e9; // re-probed on the next step
+}
+
 void UAVFlightMovementComponent::Repair()
 {
 	const AV::DVec3 Up = Sim.Position.Normalized();
@@ -281,8 +313,36 @@ void UAVFlightMovementComponent::OnFixedStep(double UniversalTime, double StepSe
 		return;
 	}
 
+	if (ExternalControl == EAVExternalControl::Rails)
+	{
+		// AVOrbital propagates the orbit and writes the state every frame.
+		Velocity = AV::ToUU(Sim.Velocity);
+		OnStepped.Broadcast(StepSeconds);
+		return;
+	}
+
 	AV::Flight::Environment Env;
 	SampleEnvironment(Env);
+	if (ExternalControl == EAVExternalControl::Cruise)
+	{
+		// Attitude only: the cruise drive owns translation (it already moved us this step).
+		const AV::DVec3 KeepPosition = Sim.Position;
+		const AV::DVec3 KeepVelocity = Sim.Velocity;
+		Env.Gravity = {};
+		Env.Density = 0.0;
+		Env.Wind = {};
+		Env.FrameSpin = {};
+		AV::Flight::Step(Spec, Controls, Env, nullptr, StepSeconds, Sim, &LastDiag);
+		Sim.Position = KeepPosition;
+		Sim.Velocity = KeepVelocity;
+		if (Sim.Phase == AV::Flight::FlightPhase::Crashed)
+		{
+			Sim.Phase = AV::Flight::FlightPhase::Airborne;
+		}
+		Velocity = AV::ToUU(Sim.Velocity);
+		OnStepped.Broadcast(StepSeconds);
+		return;
+	}
 	UpdateGroundProbe(*Frames);
 
 	FSceneGround Ground;

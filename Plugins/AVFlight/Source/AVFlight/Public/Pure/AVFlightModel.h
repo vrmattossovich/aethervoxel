@@ -125,6 +125,7 @@ namespace AV::Flight
 		double FlapRate = 0.25;            // normalised travel per second
 		double GearCD = 0.012;
 		double CriticalMach = 0.72;        // wave drag above this (Lock's fourth-power law)
+		double WaveDragMax = 1.0e9;        // cap on the wave-drag term (a drive-equipped airframe is built for it)
 	};
 
 	struct EngineSpec
@@ -135,6 +136,17 @@ namespace AV::Flight
 		double SpoolTime = 1.2;            // s, first-order lag of actual vs commanded throttle
 		double FuelBurnAtFull = 0.012;     // kg/s at full throttle, sea level
 		DVec3 ThrustPoint{2.6, 0.0, 0.0};  // body, m (on the thrust line: no pitching moment)
+	};
+
+	/**
+	 * Vacuum drive (WS6): a reaction drive that works with or without air, for the climb to orbit
+	 * and orbital manoeuvres. Thrust along body +X through the thrust line, no fuel model (the
+	 * game treats it as a field drive). MaxThrust 0 = none fitted.
+	 */
+	struct DriveSpec
+	{
+		double MaxThrust = 0.0;            // N
+		double SpoolTime = 0.6;            // s, first-order lag
 	};
 
 	struct RcsSpec
@@ -170,6 +182,7 @@ namespace AV::Flight
 		double AutoLevelMaxRate = 15.0 * DegToRad;
 		double PitchUpLimit = 30.0 * DegToRad;     // attitude protection in Assist
 		double PitchDownLimit = 25.0 * DegToRad;
+		double DrivePitchUpLimit = 80.0 * DegToRad; // with the drive on, the law allows a steep climb
 		double AttitudeGain = 1.0;                 // 1/s: pitch-rate cap per radian of margin
 		// Rotation law (Assist, weight on wheels): a held pull raises the nose only until the wing
 		// reaches its lift-off angle or the tail nears the ground, so the aircraft flies off at a
@@ -192,6 +205,7 @@ namespace AV::Flight
 		double GearTransitTime = 4.0;      // s, up <-> down
 		AeroSpec Aero;
 		EngineSpec Engine;
+		DriveSpec Drive;
 		RcsSpec Rcs;
 		FbwSpec Fbw;
 		ContactSpec Contacts[MaxContacts];
@@ -287,6 +301,9 @@ namespace AV::Flight
 		Hull({-0.3, -5.5, -0.35}, {0.0, -0.3, -1.0}, 0.3); // left wingtip
 		Hull({0.5, 0.0, 1.05}, {0.0, 0.0, 1.0}, 0.4);      // canopy top
 		Hull({-4.6, 0.0, 1.7}, {0.0, 0.0, 1.0}, 0.4);      // fin top
+		// WS6: the vacuum drive (about 2.6 g at full load) and an airframe that survives Mach.
+		S.Drive.MaxThrust = 32000.0;
+		S.Aero.WaveDragMax = 0.35;
 		return S;
 	}
 
@@ -303,6 +320,7 @@ namespace AV::Flight
 		int FlapStage = 0;      // 0..2
 		bool bGearDown = true;
 		bool bEngineOn = true;
+		bool bDrive = false;    // vacuum drive armed: throttle commands it too
 		AssistMode Assist = AssistMode::Assist;
 	};
 
@@ -408,6 +426,7 @@ namespace AV::Flight
 		DVec3 AngularVelocity;      // body axes, rad/s (DQuat algebra)
 		double Fuel = 150.0;        // kg
 		double EngineSpool = 0.0;   // 0..1 actual throttle
+		double DriveSpool = 0.0;    // 0..1 actual vacuum-drive output
 		double GearExtension = 1.0; // 0 = up, 1 = down and locked
 		double FlapExtension = 0.0; // 0..1 (stage / 2)
 		double Elevator = 0.0, Aileron = 0.0, Rudder = 0.0; // normalised actual deflections
@@ -460,7 +479,8 @@ namespace AV::Flight
 		const double Sigma = StallBlend(A, Alpha);
 		const double Linear = A.CLalpha * (Alpha - A.Alpha0) + FlapExtension * A.FlapCL[2];
 		const double SinA = std::sin(Alpha);
-		const double Wave = Mach > A.CriticalMach ? 20.0 * std::pow(Mach - A.CriticalMach, 4.0) : 0.0;
+		const double WaveRaw = Mach > A.CriticalMach ? 20.0 * std::pow(Mach - A.CriticalMach, 4.0) : 0.0;
+		const double Wave = WaveRaw < A.WaveDragMax ? WaveRaw : A.WaveDragMax;
 		return A.CD0 + (1.0 - Sigma) * S.InducedDragFactor() * Linear * Linear + Sigma * 2.0 * SinA * SinA
 			+ GearExtension * A.GearCD + FlapExtension * A.FlapCD[2] + Wave;
 	}
@@ -668,7 +688,8 @@ namespace AV::Flight
 			const double CosBank = std::cos(BankAngle);
 			if (CosBank > 0.3)
 			{
-				const double UpCap = F.AttitudeGain * (F.PitchUpLimit - PitchAngle) / CosBank;
+				const double UpLimit = (C.bDrive && S.Drive.MaxThrust > 0.0) ? F.DrivePitchUpLimit : F.PitchUpLimit;
+				const double UpCap = F.AttitudeGain * (UpLimit - PitchAngle) / CosBank;
 				const double DownCap = F.AttitudeGain * (-F.PitchDownLimit - PitchAngle) / CosBank;
 				QCmd = Clamp(QCmd, DownCap < UpCap ? DownCap : UpCap, UpCap);
 			}
@@ -729,6 +750,9 @@ namespace AV::Flight
 		const bool bEngineRuns = C.bEngineOn && St.Fuel > 0.0 && Env.Density > 0.0;
 		const double SpoolTarget = bEngineRuns ? Clamp(C.Throttle, 0.0, 1.0) : 0.0;
 		St.EngineSpool += (SpoolTarget - St.EngineSpool) * (1.0 - std::exp(-Dt / S.Engine.SpoolTime));
+		const double DriveTarget = (C.bDrive && S.Drive.MaxThrust > 0.0) ? Clamp(C.Throttle, 0.0, 1.0) : 0.0;
+		St.DriveSpool += (DriveTarget - St.DriveSpool) * (1.0 - std::exp(-Dt / S.Drive.SpoolTime));
+		if (St.DriveSpool < 1e-4 && DriveTarget <= 0.0) { St.DriveSpool = 0.0; }
 
 		// 2. Air data in body axes.
 		AirData Air;
@@ -801,6 +825,16 @@ namespace AV::Flight
 			if (Diag) { Diag->ThrustForceBody = T; }
 			St.Fuel -= S.Engine.FuelBurnAtFull * St.EngineSpool * Dt * std::pow(Env.Density / SeaLevelDensityRef, S.Engine.DensityExponent);
 			if (St.Fuel < 0.0) { St.Fuel = 0.0; }
+		}
+
+		// 5b. Vacuum drive: same thrust line, independent of air.
+		if (St.DriveSpool > 0.0 && S.Drive.MaxThrust > 0.0)
+		{
+			const DVec3 T{St.DriveSpool * S.Drive.MaxThrust, 0.0, 0.0};
+			ForceBody += T;
+			TorqueBody += Cross(S.Engine.ThrustPoint, T);
+			Air.Thrust += T.X;
+			if (Diag) { Diag->ThrustForceBody += T; }
 		}
 
 		// 6. RCS: attitude authority where the surfaces have none (vacuum, very thin air).
@@ -961,6 +995,7 @@ namespace AV::Flight
 			St.Velocity = {};
 			St.AngularVelocity = {};
 			St.EngineSpool = 0.0;
+			St.DriveSpool = 0.0;
 		}
 		else
 		{
@@ -981,9 +1016,12 @@ namespace AV::Flight
 	 * angle. Deliberately not speed-based: below 1.1 Vs at low load the wing is still far from
 	 * stalling, and on the wheels the warning is inhibited (it would sound during every rotation).
 	 */
+	constexpr double StallWarningMinQbar = 20.0; // Pa (~5.7 m/s at sea level; well below any stall speed)
+
 	inline bool StallWarning(const AircraftSpec& S, const State& St)
 	{
-		return St.Phase == FlightPhase::Airborne && St.Air.TrueAirspeed > 5.0
+		// The vane needs air on it: in vacuum (orbit, airless moons) "AoA" means nothing.
+		return St.Phase == FlightPhase::Airborne && St.Air.TrueAirspeed > 5.0 && St.Air.Qbar > StallWarningMinQbar
 			&& St.Air.Alpha > S.Aero.AlphaStall - S.Aero.StallWarningMargin;
 	}
 

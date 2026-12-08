@@ -387,26 +387,47 @@ void UAVFrameSubsystem::ShiftWorld(const AV::DVec3& ShiftM)
 	// everything by (OldOrigin - NewOrigin) = -Shift. Shifts are snapped to whole metres, so the
 	// integer-cm origin is exact. We still track the true origin ourselves in doubles, because
 	// UWorld::OriginLocation is int32 cm and saturates at about +/-21,000 km from the start.
-	const FIntVector ShiftCm(FMath::RoundToInt64(ShiftUU.X), FMath::RoundToInt64(ShiftUU.Y), FMath::RoundToInt64(ShiftUU.Z));
-	const FIntVector Old = World->OriginLocation;
-	const int64 NX = int64(Old.X) + ShiftCm.X, NY = int64(Old.Y) + ShiftCm.Y, NZ = int64(Old.Z) + ShiftCm.Z;
-	const int64 Lim = MAX_int32;
-	if (FMath::Abs(NX) > Lim || FMath::Abs(NY) > Lim || FMath::Abs(NZ) > Lim)
+	// Interplanetary trips accumulate far more than that, so when the next origin would not fit we
+	// re-zero UWorld's bookkeeping first (nothing moves: only the integer label changes; nothing in
+	// AetherVoxel reads OriginLocation), and a single shift larger than the int32 range (a long
+	// cruise frame) is applied in several steps.
+	constexpr int64 StepLimitCm = 1000000000; // 10,000 km
+	const int64 SX = FMath::RoundToInt64(ShiftUU.X), SY = FMath::RoundToInt64(ShiftUU.Y), SZ = FMath::RoundToInt64(ShiftUU.Z);
+	const int64 MaxAbs = FMath::Max3(FMath::Abs(SX), FMath::Abs(SY), FMath::Abs(SZ));
+	const int32 Steps = int32(FMath::Max<int64>(1, (MaxAbs + StepLimitCm - 1) / StepLimitCm));
+	int64 DoneX = 0, DoneY = 0, DoneZ = 0;
+	for (int32 Step = 1; Step <= Steps; ++Step)
 	{
-		UE_LOG(LogAetherVoxel, Error, TEXT("Origin rebase skipped: engine origin would exceed int32 cm. Frame handoff should have re-centred before this."));
+		const int64 TX = SX * Step / Steps, TY = SY * Step / Steps, TZ = SZ * Step / Steps;
+		const FIntVector Old = World->OriginLocation;
+		const int64 Lim = int64(MAX_int32) - StepLimitCm;
+		if (FMath::Abs(int64(Old.X)) > Lim || FMath::Abs(int64(Old.Y)) > Lim || FMath::Abs(int64(Old.Z)) > Lim)
+		{
+			World->OriginLocation = FIntVector::ZeroValue;
+			World->RequestedOriginLocation = FIntVector::ZeroValue;
+			UE_LOG(LogAetherVoxel, Log, TEXT("Engine origin label re-zeroed (true origin is tracked in doubles)."));
+		}
+		const FIntVector Base = World->OriginLocation;
+		const FIntVector Next(int32(Base.X + (TX - DoneX)), int32(Base.Y + (TY - DoneY)), int32(Base.Z + (TZ - DoneZ)));
+		if (!World->SetNewWorldOrigin(Next))
+		{
+			// A streaming level is mid-add; MaybeRebase runs again next frame for the rest.
+			break;
+		}
+		DoneX = TX; DoneY = TY; DoneZ = TZ;
+	}
+	if (DoneX == 0 && DoneY == 0 && DoneZ == 0 && MaxAbs > 0)
+	{
 		return;
 	}
-	if (!World->SetNewWorldOrigin(FIntVector(int32(NX), int32(NY), int32(NZ))))
-	{
-		// A streaming level is mid-add; MaybeRebase runs again next frame.
-		return;
-	}
-	AV::ApplyRebase(Rebase, ShiftM);
+	const AV::DVec3 Applied{double(DoneX) * AV::UUToMetres, double(DoneY) * AV::UUToMetres, double(DoneZ) * AV::UUToMetres};
+	const FVector AppliedUU{double(DoneX), double(DoneY), double(DoneZ)};
+	AV::ApplyRebase(Rebase, Applied);
 
 	if (UAVEventBus* Bus = GetWorld()->GetSubsystem<UAVEventBus>())
 	{
 		FAVOriginRebasedEvent E;
-		E.ShiftUU = ShiftUU;
+		E.ShiftUU = AppliedUU;
 		E.NewRebaseOriginUU = AV::ToUU(Rebase.RebaseOrigin);
 		Bus->Publish(E);
 	}

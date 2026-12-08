@@ -30,12 +30,19 @@ stepping out / ejecting through `IAVSeatOccupant`. Depends on `AVCore` and the e
 | LMB | press the cockpit control you look at | O | canopy |
 | V | cockpit / chase camera | C | recentre view |
 | F (hold) | step out (slow, on the ground) / eject (flying) | | |
+| K | vacuum drive armed / off (32 kN, works in vacuum) | J | cruise drive (AVOrbital) |
+| N | next navigation target | U | autopilot to the target / stop |
+| . / , | time warp up / down | | |
+
+To orbit: arm the drive (**K**), full throttle, climb steeply (Assist allows 80° with the drive on),
+turn towards the horizon above about 60 km and cut the throttle once the apoapsis is high enough;
+burn again at the apoapsis. See `Plugins/AVOrbital/README.md` for warp, cruise and the autopilot.
 
 Gamepad: left stick pitch/roll, shoulders rudder, triggers throttle, right stick look, A gear,
 X brakes, Y leave, B press control. Assign Enhanced Input assets on the Blueprint to rebind;
 anything left empty is created at runtime with the keys above.
 
-Console: `AV.Flight.Spawn`, `AV.Flight.Repair` (clear a crash, refuel), `AV.Flight.AutoSpawn 0|1`,
+Console: `AV.Flight.Spawn`, `AV.Flight.Board` (board the nearest aircraft from anywhere), `AV.Flight.Repair` (clear a crash, refuel), `AV.Flight.AutoSpawn 0|1`,
 `AV.Flight.AircraftClass <path>`, `AV.Flight.PseudoForces 0|1`, `AV.Flight.AnalyticGround 0|1`,
 `AV.Debug.Overlay 1` (two flight lines), `stat AetherVoxel` (Flight: fixed step / ground queries / aircraft tick).
 
