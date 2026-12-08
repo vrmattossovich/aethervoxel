@@ -1002,10 +1002,20 @@ void AAVSaucer::UpdateBoarding(bool bLanded)
 		{
 			bShow = true;
 			const FVector2D Dir = Horizontal > 0.1 ? FVector2D(Local.X, Local.Y) / Horizontal : FVector2D(1.0, 0.0);
-			const double R = FMath::Min(Horizontal, 7.3);
-			BoardPrompt->SetRelativeLocation(FVector(Dir.X * R, Dir.Y * R, 0.9) * SaucerUUPerMetre);
+			// Just outside the rim lip (r 7.0, top z 0.15), a hand's width above it.
+			const double R = FMath::Min(Horizontal, 7.4);
+			BoardPrompt->SetRelativeLocation(FVector(Dir.X * R, Dir.Y * R, 0.55) * SaucerUUPerMetre);
+			// Billboard about the saucer's up axis, not world Z: on a planet in the frame-local
+			// coordinates local up is radial, and a world-Z rotator rolls the text sideways.
 			const FVector Cam = PC->PlayerCameraManager->GetCameraLocation();
-			BoardPrompt->SetWorldRotation((Cam - BoardPrompt->GetComponentLocation()).Rotation());
+			const FVector Up = GetActorUpVector();
+			FVector ToCam = Cam - BoardPrompt->GetComponentLocation();
+			ToCam -= Up * FVector::DotProduct(ToCam, Up) * 0.5; // lean back only half of the camera's elevation
+			if (ToCam.SizeSquared() < 1.0)
+			{
+				ToCam = GetActorTransform().TransformVectorNoScale(FVector(Dir.X, Dir.Y, 0.0));
+			}
+			BoardPrompt->SetWorldRotation(FRotationMatrix::MakeFromXZ(ToCam, Up).Rotator());
 			const FText Prompt = GetInteractionPrompt_Implementation(const_cast<APawn*>(Player));
 			BoardPrompt->SetText(FText::Format(LOCTEXT("SaucerPromptFmt", "[E]  {0}"), Prompt));
 		}
