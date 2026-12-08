@@ -79,8 +79,8 @@ static TAutoConsoleVariable<FString> CVarMaterial(TEXT("AV.Voxel.Material"), TEX
 
 static TAutoConsoleVariable<int32> CVarRenderer(TEXT("AV.Voxel.Renderer"), 1,
 	TEXT("Terrain renderer: 1 = merged batches through AVTerrainMeshComponent's scene proxy, 0 = clustered ProceduralMeshComponents (fallback). Applies on restream."));
-static TAutoConsoleVariable<int32> CVarClusterLevels(TEXT("AV.Voxel.ClusterLevels"), 2,
-	TEXT("Chunks merged into one draw: same-LOD chunks under one ancestor this many levels up (2 = up to 4x4x4). 0 = one draw per chunk. Applies on restream."));
+static TAutoConsoleVariable<int32> CVarClusterLevels(TEXT("AV.Voxel.ClusterLevels"), 1,
+	TEXT("Chunks merged into one draw: same-LOD chunks under one ancestor this many levels up (1 = up to 2x2x2, 2 = 4x4x4). 0 = one draw per chunk. Applies on restream. Kanpeki spawn GPU: 1 = 12.2 ms, 2 = 18.7 ms, 3 = 20.2 ms (bigger batches cost shadow depth and Lumen time)."));
 static TAutoConsoleVariable<bool> CVarStaticDrawPath(TEXT("AV.Voxel.StaticDrawPath"), false,
 	TEXT("Terrain proxy uses static relevance (cached mesh draw commands) instead of dynamic. Applies to batches uploaded afterwards."));
 static TAutoConsoleVariable<int32> CVarShadowMaxLod(TEXT("AV.Voxel.ShadowMaxLod"), -1, TEXT("Terrain batches coarser than this LOD cast no shadows; -1 = all cast."));
@@ -799,7 +799,8 @@ void UAVVoxelWorldSubsystem::RestreamInPlace()
 	ShellJobs.Empty();
 	ShellTarget.Empty();
 	ShellPending = 0; // ShellInterior stays: it only seeds hysteresis
-	bVoxelScheduleDirty = bVoxelCommitDirty = bShellScheduleDirty = bShellCommitDirty = true;
+	bVoxelScheduleDirty = bVoxelCommitDirty = bShellScheduleDirty = bShellCommitDirty = bVoxelFullScan = true;
+	PendingLeaves.Reset();
 	bVoxelJobLimitHit = bShellJobLimitHit = false;
 	UE_LOG(LogAetherVoxel, Log, TEXT("AVVoxel: restreaming %s in place (%d chunks stay visible until the re-meshed set is ready)"),
 		*ActiveBody.ToString(), VoxelLayer->NumChunks());
@@ -909,7 +910,8 @@ void UAVVoxelWorldSubsystem::ResetBody()
 	ShellTarget.Empty();
 	ShellInterior.clear();
 	ShellPending = 0;
-	bVoxelScheduleDirty = bVoxelCommitDirty = bShellScheduleDirty = bShellCommitDirty = true;
+	bVoxelScheduleDirty = bVoxelCommitDirty = bShellScheduleDirty = bShellCommitDirty = bVoxelFullScan = true;
+	PendingLeaves.Reset();
 	bVoxelJobLimitHit = bShellJobLimitHit = false;
 	Mode = ETerrainMode::Voxel;
 	bVoxelActive = true;
@@ -1059,8 +1061,9 @@ void UAVVoxelWorldSubsystem::DropVoxelDisplay()
 	TargetTree.Reset();
 	CommittingTree.Reset();
 	PendingMeshes = 0;
+	PendingLeaves.Reset();
 	bSelectSoon = true;
-	bVoxelScheduleDirty = bVoxelCommitDirty = true;
+	bVoxelScheduleDirty = bVoxelCommitDirty = bVoxelFullScan = true;
 }
 
 // --- Voxel selection --------------------------------------------------------------------------------
@@ -1155,7 +1158,7 @@ void UAVVoxelWorldSubsystem::AdoptSelection()
 		return; // body changed while it ran
 	}
 	TargetTree = MoveTemp(R->Tree);
-	bVoxelScheduleDirty = bVoxelCommitDirty = true;
+	bVoxelScheduleDirty = bVoxelCommitDirty = bVoxelFullScan = true;
 	Target.Reset(int32(R->Leaves.size()));
 	for (const auto& L : R->Leaves)
 	{
@@ -1187,27 +1190,23 @@ void UAVVoxelWorldSubsystem::ScheduleJobs()
 	Params.BakeOps = FMath::Max(0, CVarBakeOps.GetValueOnGameThread());
 	Params.BakeCapBytes = int64(CVarBakeCacheMB.GetValueOnGameThread()) << 20;
 	AV::Voxel::EditStore& Edits = EditsFor(ActiveBody);
-	PendingMeshes = 0;
 	std::vector<AV::Voxel::EditOp> Ops;
-	for (const FTargetLeaf& Leaf : Target)
+
+	// Returns true while the leaf still needs a mesh; launches its job if a slot is free.
+	auto Visit = [&](const FTargetLeaf& Leaf) -> bool
 	{
-		if (FCachedMesh* Cached = MeshCache.Find(Leaf.Key))
+		if (const FCachedMesh* Cached = MeshCache.Find(Leaf.Key); Cached && Cached->RingHash == Leaf.RingHash)
 		{
-			Cached->LastUsedFrame = FrameCounter;
-			if (Cached->RingHash == Leaf.RingHash)
-			{
-				continue;
-			}
+			return false;
 		}
-		++PendingMeshes;
 		if (const uint64* Running = JobsInFlight.Find(Leaf.Key); Running && (*Running == Leaf.RingHash || StaleJobs.Contains(Leaf.Key)))
 		{
-			continue;
+			return true;
 		}
 		if (Context->InFlight.load() >= JobLimit)
 		{
 			bVoxelJobLimitHit = true;
-			continue;
+			return true;
 		}
 		Edits.Gather(AV::Voxel::ChunkKey::Unpack(Leaf.Key), Ops);
 		JobsInFlight.Add(Leaf.Key, Leaf.RingHash);
@@ -1218,7 +1217,39 @@ void UAVVoxelWorldSubsystem::ScheduleJobs()
 				AVVoxelPrivate::RunMeshJob(MoveTemp(Ctx), Key, Ring, Hash, MoveTemp(Ops), Params, MoveTemp(Queue));
 			},
 			UE::Tasks::ETaskPriority::BackgroundNormal);
+		return true;
+	};
+
+	if (bVoxelFullScan)
+	{
+		// New target, or cache entries were dropped: walk every leaf once and remember the
+		// unmeshed ones (in target order, highest error first).
+		bVoxelFullScan = false;
+		PendingLeaves.Reset();
+		for (int32 I = 0; I < Target.Num(); ++I)
+		{
+			if (Visit(Target[I]))
+			{
+				PendingLeaves.Add(I);
+			}
+		}
 	}
+	else
+	{
+		// Finished meshes and freed job slots only touch the leaves still waiting: near the
+		// ground that is tens of leaves, not the ~7k of the whole target.
+		int32 Out = 0;
+		for (int32 N = 0; N < PendingLeaves.Num(); ++N)
+		{
+			const int32 I = PendingLeaves[N];
+			if (Target.IsValidIndex(I) && Visit(Target[I]))
+			{
+				PendingLeaves[Out++] = I;
+			}
+		}
+		PendingLeaves.SetNum(Out, EAllowShrinking::No);
+	}
+	PendingMeshes = PendingLeaves.Num();
 	if (PendingMeshes != PendingBefore)
 	{
 		bVoxelCommitDirty = true;
@@ -1504,7 +1535,7 @@ void UAVVoxelWorldSubsystem::EvictCaches()
 			}
 		}))
 	{
-		bVoxelScheduleDirty = bVoxelCommitDirty = true;
+		bVoxelScheduleDirty = bVoxelCommitDirty = bVoxelFullScan = true;
 	}
 	if (Evict(ShellCache, ShellCacheBytes, int64(CVarShellCacheMB.GetValueOnGameThread()) << 20, [this]()
 		{
@@ -1626,7 +1657,7 @@ bool UAVVoxelWorldSubsystem::EditBox(FVector EnginePosition, FRotator Rotation, 
 
 void UAVVoxelWorldSubsystem::InvalidateRegion(const AV::DVec3& Centre, double Radius)
 {
-	bVoxelScheduleDirty = bVoxelCommitDirty = true;
+	bVoxelScheduleDirty = bVoxelCommitDirty = bVoxelFullScan = true;
 	for (auto It = MeshCache.CreateIterator(); It; ++It)
 	{
 		const FAVTerrainMesh* M = It.Value().Mesh.Get();
@@ -1679,7 +1710,7 @@ bool UAVVoxelWorldSubsystem::LoadEdits()
 	}
 	MeshCache.Empty(); // every chunk may differ; sample grids (base terrain) stay valid
 	MeshCacheBytes = 0;
-	bVoxelScheduleDirty = bVoxelCommitDirty = true;
+	bVoxelScheduleDirty = bVoxelCommitDirty = bVoxelFullScan = true;
 	for (const auto& It : JobsInFlight)
 	{
 		StaleJobs.Add(It.Key);

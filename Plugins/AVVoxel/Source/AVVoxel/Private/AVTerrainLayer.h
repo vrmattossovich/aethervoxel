@@ -97,7 +97,7 @@ enum class EAVTerrainRenderer : uint8
 
 struct FAVTerrainLayerSettings
 {
-	int32 ClusterLevels = 2;
+	int32 ClusterLevels = 1;
 	int32 RootLod = 0;
 	EAVTerrainRenderer Renderer = EAVTerrainRenderer::Proxy;
 	bool bStaticDrawPath = false;
