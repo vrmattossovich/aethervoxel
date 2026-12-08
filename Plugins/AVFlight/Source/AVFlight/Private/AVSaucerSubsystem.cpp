@@ -1,0 +1,586 @@
+// Copyright AetherVoxel. All rights reserved.
+
+#include "AVSaucerSubsystem.h"
+#include "AVAircraft.h"
+#include "AVFlightModule.h"
+#include "AVSaucer.h"
+#include "AVSaucerMovementComponent.h"
+#include "AVCoreConversions.h"
+#include "Contracts/AVEnvironmentQuery.h"
+#include "Contracts/AVInteractable.h"
+#include "Contracts/AVPlanetSurface.h"
+#include "Debug/AVDebugSubsystem.h"
+#include "Frames/AVFrameSubsystem.h"
+#include "Pure/AVGasGiantAtmosphere.h"
+#include "Services/AVServiceRegistry.h"
+#include "Time/AVUniversalClockSubsystem.h"
+
+#include "Engine/Engine.h"
+#include "Engine/World.h"
+#include "EngineUtils.h"
+#include "GameFramework/Pawn.h"
+#include "GameFramework/PlayerController.h"
+#include "HAL/IConsoleManager.h"
+
+static TAutoConsoleVariable<int32> CVarSaucerAutoSpawn(
+	TEXT("AV.Saucer.AutoSpawn"), 1,
+	TEXT("1 = place a gas-giant saucer next to the player once they stand still (once per session)."));
+
+static TAutoConsoleVariable<FString> CVarSaucerClass(
+	TEXT("AV.Saucer.Class"), TEXT("/Game/AVFlight/BP_AVSaucer.BP_AVSaucer_C"),
+	TEXT("Class to spawn for the saucer (falls back to AAVSaucer)."));
+
+static FAutoConsoleCommandWithWorld GAVSaucerSpawnCmd(TEXT("AV.Saucer.Spawn"), TEXT("Place the gas-giant saucer next to the player."),
+	FConsoleCommandWithWorldDelegate::CreateLambda([](UWorld* World)
+	{
+		if (UAVSaucerSubsystem* S = World ? World->GetSubsystem<UAVSaucerSubsystem>() : nullptr) { S->SpawnNearPlayer(); }
+	}));
+
+static FAutoConsoleCommandWithWorld GAVSaucerRepairCmd(TEXT("AV.Saucer.Repair"), TEXT("New hull, full shield, upright: the nearest saucer."),
+	FConsoleCommandWithWorldDelegate::CreateLambda([](UWorld* World)
+	{
+		UAVSaucerSubsystem* S = World ? World->GetSubsystem<UAVSaucerSubsystem>() : nullptr;
+		if (AAVSaucer* Saucer = S ? (S->GetPilotedSaucer() ? S->GetPilotedSaucer() : S->FindNearestSaucer()) : nullptr)
+		{
+			Saucer->Repair();
+		}
+	}));
+
+static FAutoConsoleCommandWithWorld GAVSaucerBoardCmd(TEXT("AV.Saucer.Board"), TEXT("Board the nearest saucer (on foot)."),
+	FConsoleCommandWithWorldDelegate::CreateLambda([](UWorld* World)
+	{
+		UAVSaucerSubsystem* S = World ? World->GetSubsystem<UAVSaucerSubsystem>() : nullptr;
+		AAVSaucer* Saucer = S ? S->FindNearestSaucer() : nullptr;
+		APlayerController* PC = World ? World->GetFirstPlayerController() : nullptr;
+		APawn* Pawn = PC ? PC->GetPawn() : nullptr;
+		if (!Saucer || !Pawn || !Saucer->BoardPawn(Pawn))
+		{
+			UE_LOG(LogAVFlight, Warning, TEXT("AV.Saucer.Board: needs a saucer (AV.Saucer.Spawn) and the player on foot."));
+		}
+	}));
+
+static FAutoConsoleCommandWithWorldAndArgs GAVSaucerDiveCmd(TEXT("AV.Saucer.Dive"),
+	TEXT("AV.Saucer.Dive [km below the datum, default 10] [body, default CloudGiant] [shield 0/1]: put the piloted saucer inside a gas giant."),
+	FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& Args, UWorld* World)
+	{
+		if (UAVSaucerSubsystem* S = World ? World->GetSubsystem<UAVSaucerSubsystem>() : nullptr)
+		{
+			const double Km = Args.Num() > 0 ? FCString::Atod(*Args[0]) : 10.0;
+			const FName Body = Args.Num() > 1 ? FName(*Args[1]) : FName(TEXT("CloudGiant"));
+			const bool bShield = Args.Num() > 2 && FCString::Atoi(*Args[2]) != 0;
+			S->Dive(Km, Body, bShield);
+		}
+	}));
+
+static FAutoConsoleCommandWithWorld GAVSaucerSoakCmd(TEXT("AV.Saucer.Soak"),
+	TEXT("Layer tour of CloudGiant with the piloted saucer (+5 .. -85 km must hold, -100 km bare must implode). Logs PASS/FAIL."),
+	FConsoleCommandWithWorldDelegate::CreateLambda([](UWorld* World)
+	{
+		if (UAVSaucerSubsystem* S = World ? World->GetSubsystem<UAVSaucerSubsystem>() : nullptr) { S->StartSoak(); }
+	}));
+
+namespace AVSaucerSubsystemLocal
+{
+	constexpr double SaucerPadRadius = 7.6;       // m: rim plus margin
+	constexpr double SaucerPadTolerance = 1.2;    // m of height spread the legs can take
+	constexpr double SaucerPadMinUp = 0.93;       // cos 21.6 deg
+	constexpr double SaucerAircraftClearance = 25.0;
+}
+
+using namespace AVSaucerSubsystemLocal;
+
+UAVSaucerSubsystem* UAVSaucerSubsystem::Get(const UObject* WorldContext)
+{
+	const UWorld* World = GEngine ? GEngine->GetWorldFromContextObject(WorldContext, EGetWorldErrorMode::ReturnNull) : nullptr;
+	return World ? World->GetSubsystem<UAVSaucerSubsystem>() : nullptr;
+}
+
+bool UAVSaucerSubsystem::DoesSupportWorldType(const EWorldType::Type WorldType) const
+{
+	return WorldType == EWorldType::Game || WorldType == EWorldType::PIE;
+}
+
+TStatId UAVSaucerSubsystem::GetStatId() const
+{
+	RETURN_QUICK_DECLARE_CYCLE_STAT(UAVSaucerSubsystem, STATGROUP_Tickables);
+}
+
+void UAVSaucerSubsystem::OnWorldBeginPlay(UWorld& InWorld)
+{
+	Super::OnWorldBeginPlay(InWorld);
+	if (UAVDebugSubsystem* Debug = InWorld.GetSubsystem<UAVDebugSubsystem>())
+	{
+		OverlayHandle = Debug->OnCollectOverlayLines.AddUObject(this, &UAVSaucerSubsystem::CollectOverlay);
+	}
+}
+
+void UAVSaucerSubsystem::Deinitialize()
+{
+	if (UAVDebugSubsystem* Debug = GetWorld() ? GetWorld()->GetSubsystem<UAVDebugSubsystem>() : nullptr)
+	{
+		Debug->OnCollectOverlayLines.Remove(OverlayHandle);
+	}
+	Super::Deinitialize();
+}
+
+UClass* UAVSaucerSubsystem::ResolveSaucerClass() const
+{
+	const FString Path = CVarSaucerClass.GetValueOnGameThread();
+	if (!Path.IsEmpty())
+	{
+		if (UClass* Cls = LoadClass<AAVSaucer>(nullptr, *Path, nullptr, LOAD_Quiet | LOAD_NoWarn))
+		{
+			return Cls;
+		}
+	}
+	return AAVSaucer::StaticClass();
+}
+
+AAVSaucer* UAVSaucerSubsystem::FindNearestSaucer() const
+{
+	const APlayerController* PC = GetWorld()->GetFirstPlayerController();
+	const FVector From = PC && PC->GetPawn() ? PC->GetPawn()->GetActorLocation() : FVector::ZeroVector;
+	AAVSaucer* Best = nullptr;
+	double BestD = TNumericLimits<double>::Max();
+	for (TActorIterator<AAVSaucer> It(GetWorld()); It; ++It)
+	{
+		const double D = FVector::DistSquared(From, It->GetActorLocation());
+		if (D < BestD)
+		{
+			BestD = D;
+			Best = *It;
+		}
+	}
+	return Best;
+}
+
+AAVSaucer* UAVSaucerSubsystem::GetPilotedSaucer() const
+{
+	const APlayerController* PC = GetWorld() ? GetWorld()->GetFirstPlayerController() : nullptr;
+	return PC ? Cast<AAVSaucer>(PC->GetPawn()) : nullptr;
+}
+
+// --- Placement -----------------------------------------------------------------------------------
+
+bool UAVSaucerSubsystem::TestPad(const FVector& Centre, const FVector& Up, double& OutGroundHeight) const
+{
+	const FVector E1 = FVector::VectorPlaneProject(FMath::Abs(Up.Z) < 0.9 ? FVector::UpVector : FVector::ForwardVector, Up).GetSafeNormal();
+	const FVector E2 = FVector::CrossProduct(Up, E1);
+	FCollisionObjectQueryParams Objects;
+	Objects.AddObjectTypesToQuery(ECC_WorldStatic);
+	Objects.AddObjectTypesToQuery(ECC_WorldDynamic);
+	FCollisionQueryParams Params(SCENE_QUERY_STAT(AVSaucerPad), false);
+	if (const APlayerController* PC = GetWorld()->GetFirstPlayerController())
+	{
+		Params.AddIgnoredActor(PC->GetPawn());
+	}
+	if (AAVSaucer* Old = Spawned.Get())
+	{
+		Params.AddIgnoredActor(Old);
+	}
+
+	double MinH = 1.0e9, MaxH = -1.0e9;
+	auto Probe = [&](const FVector& At) -> bool
+	{
+		const FVector From = At + Up * (40.0 * AV::MetresToUU);
+		const FVector To = At - Up * (60.0 * AV::MetresToUU);
+		FHitResult Hit;
+		if (!GetWorld()->LineTraceSingleByObjectType(Hit, From, To, Objects, Params) || Hit.bStartPenetrating)
+		{
+			return false;
+		}
+		if (FVector::DotProduct(Hit.ImpactNormal, Up) < SaucerPadMinUp)
+		{
+			return false; // steep: a slope, a rock face, a trunk
+		}
+		const double H = FVector::DotProduct(Hit.ImpactPoint - Centre, Up) * AV::UUToMetres;
+		MinH = FMath::Min(MinH, H);
+		MaxH = FMath::Max(MaxH, H);
+		return MaxH - MinH <= SaucerPadTolerance;
+	};
+	if (!Probe(Centre))
+	{
+		return false;
+	}
+	for (const double Ring : {4.0, SaucerPadRadius})
+	{
+		for (int32 K = 0; K < 12; ++K)
+		{
+			const double A = (K + (Ring > 5.0 ? 0.5 : 0.0)) * (2.0 * PI / 12.0);
+			const FVector At = Centre + (E1 * FMath::Cos(A) + E2 * FMath::Sin(A)) * (Ring * AV::MetresToUU);
+			if (!Probe(At))
+			{
+				return false;
+			}
+		}
+	}
+	OutGroundHeight = MaxH;
+	return true;
+}
+
+bool UAVSaucerSubsystem::FindPad(const APawn& Pawn, FVector& OutLocation, FQuat& OutRotation) const
+{
+	const UAVFrameSubsystem* Frames = UAVFrameSubsystem::Get(this);
+	if (!Frames)
+	{
+		return false;
+	}
+	const FVector P = Pawn.GetActorLocation();
+	const AV::DVec3 UpD = Frames->EngineToFrameLocal(P).Normalized();
+	const FVector Up(UpD.X, UpD.Y, UpD.Z);
+	const FVector E1 = FVector::VectorPlaneProject(Pawn.GetActorForwardVector(), Up).GetSafeNormal();
+	const FVector E2 = FVector::CrossProduct(Up, E1);
+	const double Rest = AV::Saucer::RestingHeight(AV::Saucer::MakeGasGiantSaucerSpec(), 9.81);
+
+	TArray<FVector> Aircraft;
+	for (TActorIterator<AAVAircraft> It(GetWorld()); It; ++It)
+	{
+		Aircraft.Add(It->GetActorLocation());
+	}
+	for (double R = 20.0; R <= 90.0; R += 10.0)
+	{
+		const int32 Headings = 16;
+		for (int32 K = 0; K < Headings; ++K)
+		{
+			const double A = (K + 0.5 * FMath::Fmod(R / 10.0, 2.0)) * (2.0 * PI / Headings);
+			const FVector Dir = E1 * FMath::Cos(A) + E2 * FMath::Sin(A);
+			const FVector C = P + Dir * (R * AV::MetresToUU);
+			bool bNearAircraft = false;
+			for (const FVector& Ac : Aircraft)
+			{
+				bNearAircraft |= FVector::Dist(Ac, C) < SaucerAircraftClearance * AV::MetresToUU;
+			}
+			double Ground = 0.0;
+			if (bNearAircraft || !TestPad(C, Up, Ground))
+			{
+				continue;
+			}
+			OutLocation = C + Up * ((Ground + Rest + 0.15) * AV::MetresToUU);
+			// Face back toward the player: the boarding side (the exit point is behind the dome).
+			OutRotation = FRotationMatrix::MakeFromXZ(-Dir, Up).ToQuat();
+			return true;
+		}
+	}
+	return false;
+}
+
+bool UAVSaucerSubsystem::PlaceSaucer(const FVector& Location, const FQuat& Rotation, bool bAirborne, const FString& Why)
+{
+	AAVSaucer* Saucer = Spawned.Get();
+	if (Saucer && Saucer->IsOccupied())
+	{
+		UE_LOG(LogAVFlight, Warning, TEXT("AV.Saucer.Spawn: the saucer is being flown."));
+		return false;
+	}
+	if (!Saucer)
+	{
+		FActorSpawnParameters Params;
+		Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+		Saucer = GetWorld()->SpawnActor<AAVSaucer>(ResolveSaucerClass(), Location, Rotation.Rotator(), Params);
+		Spawned = Saucer;
+	}
+	if (!Saucer)
+	{
+		return false;
+	}
+	Saucer->SetActorLocationAndRotation(Location, Rotation, false, nullptr, ETeleportType::TeleportPhysics);
+	UAVSaucerMovementComponent* Move = Saucer->GetSaucerMovement();
+	Move->Velocity = FVector::ZeroVector;
+	Move->Repair(); // fresh hull, legs down
+	Move->ResetFromActor(false);
+	Move->GetControls().Assist = AV::Saucer::SaucerAssist::Station;
+	Move->GetControls().bDriveOn = true;
+	Move->GetControls().bLegsDown = true;
+	if (!bAirborne)
+	{
+		Move->GetMutableState().Phase = AV::Saucer::SaucerPhase::Grounded;
+	}
+	UE_LOG(LogAVFlight, Log, TEXT("Saucer placed %.0f m from the player (%s)."),
+		GetWorld()->GetFirstPlayerController() && GetWorld()->GetFirstPlayerController()->GetPawn()
+			? FVector::Dist(GetWorld()->GetFirstPlayerController()->GetPawn()->GetActorLocation(), Location) * AV::UUToMetres : 0.0,
+		*Why);
+	return true;
+}
+
+bool UAVSaucerSubsystem::SpawnNearPlayer()
+{
+	const APlayerController* PC = GetWorld()->GetFirstPlayerController();
+	const APawn* Pawn = PC ? PC->GetPawn() : nullptr;
+	const UAVFrameSubsystem* Frames = UAVFrameSubsystem::Get(this);
+	if (!Pawn || !Frames)
+	{
+		return false;
+	}
+	FVector Location;
+	FQuat Rotation;
+	if (FindPad(*Pawn, Location, Rotation))
+	{
+		return PlaceSaucer(Location, Rotation, false, TEXT("clear pad"));
+	}
+	// No pad: is there ground at all below the player?
+	const AV::DVec3 UpD = Frames->EngineToFrameLocal(Pawn->GetActorLocation()).Normalized();
+	const FVector Up(UpD.X, UpD.Y, UpD.Z);
+	FCollisionObjectQueryParams Objects;
+	Objects.AddObjectTypesToQuery(ECC_WorldStatic);
+	Objects.AddObjectTypesToQuery(ECC_WorldDynamic);
+	FCollisionQueryParams Params(SCENE_QUERY_STAT(AVSaucerSpawnGround), false, Pawn);
+	FHitResult Hit;
+	const bool bGround = GetWorld()->LineTraceSingleByObjectType(Hit, Pawn->GetActorLocation(),
+		Pawn->GetActorLocation() - Up * (300.0 * AV::MetresToUU), Objects, Params);
+	const FVector Side = FVector::VectorPlaneProject(Pawn->GetActorRightVector(), Up).GetSafeNormal();
+	const FVector Fwd = FVector::VectorPlaneProject(Pawn->GetActorForwardVector(), Up).GetSafeNormal();
+	const FQuat Level = FRotationMatrix::MakeFromXZ(Fwd.IsNearlyZero() ? Side : Fwd, Up).ToQuat();
+	if (bGround)
+	{
+		// Somewhere crowded: hover 20 m above the ground beside the player; landing is the pilot's.
+		const FVector Above = Hit.ImpactPoint + Side * (30.0 * AV::MetresToUU) + Up * (20.0 * AV::MetresToUU);
+		return PlaceSaucer(Above, Level, true, TEXT("no clear pad: hovering"));
+	}
+	return PlaceSaucer(Pawn->GetActorLocation() + Side * (40.0 * AV::MetresToUU), Level, true, TEXT("no ground: on station"));
+}
+
+// --- Dive and soak -------------------------------------------------------------------------------
+
+bool UAVSaucerSubsystem::Dive(double DepthKm, FName BodyId, bool bShield)
+{
+	AAVSaucer* Saucer = GetPilotedSaucer();
+	UAVFrameSubsystem* Frames = UAVFrameSubsystem::Get(this);
+	if (!Saucer || !Frames)
+	{
+		UE_LOG(LogAVFlight, Warning, TEXT("AV.Saucer.Dive: fly the saucer first (AV.Saucer.Spawn, AV.Saucer.Board)."));
+		return false;
+	}
+	if (!Frames->HasFrame(BodyId))
+	{
+		UE_LOG(LogAVFlight, Warning, TEXT("AV.Saucer.Dive: unknown body %s."), *BodyId.ToString());
+		return false;
+	}
+	// 15 deg north, on the body's +X meridian: inside the equatorial jet's flank.
+	const double Lat = FMath::DegreesToRadians(15.0);
+	const AV::DVec3 Dir{FMath::Cos(Lat), 0.0, FMath::Sin(Lat)};
+	double Radius = 0.0;
+	const UAVServiceRegistry* Registry = UAVServiceRegistry::Get(this);
+	if (const IAVPlanetSurface* Surface = Registry ? Registry->Get<IAVPlanetSurface>(BodyId) : nullptr)
+	{
+		Radius = Surface->GetMeanRadius();
+	}
+	if (Radius <= 0.0)
+	{
+		if (!Frames->TeleportFocus(BodyId, Dir * 3.0e6))
+		{
+			return false;
+		}
+		const AV::BodyEnvironmentModel* M = Frames->GetActiveEnvironmentModel();
+		Radius = M ? M->Radius : 0.0;
+	}
+	if (Radius <= 0.0)
+	{
+		return false;
+	}
+	const AV::DVec3 Position = Dir * (Radius - DepthKm * 1000.0);
+	if (!Frames->TeleportFocus(BodyId, Position))
+	{
+		UE_LOG(LogAVFlight, Warning, TEXT("AV.Saucer.Dive: the frame system refused the jump to %s."), *BodyId.ToString());
+		return false;
+	}
+
+	// Arrive riding the local air mass: the jet's mean wind, level, facing east.
+	AV::DVec3 Wind;
+	FString Layer = TEXT("-");
+	const AV::BodyEnvironmentModel* Model = Frames->GetActiveEnvironmentModel();
+	const UAVUniversalClockSubsystem* Clock = UAVUniversalClockSubsystem::Get(this);
+	if (Model && Model->bDeepAtmosphere && Clock)
+	{
+		FAVAtmosphereInfo Atmosphere;
+		if (const IAVPlanetSurface* Surface = Registry ? Registry->Get<IAVPlanetSurface>(BodyId) : nullptr)
+		{
+			Surface->GetAtmosphere(Atmosphere);
+		}
+		else
+		{
+			Atmosphere.WindSpeed = 120.0;
+			Atmosphere.CloudBase = 0.0;
+			Atmosphere.CloudThickness = 20000.0;
+			Atmosphere.Storminess = 0.8;
+		}
+		const AV::GasGiant::Sample S = AV::GasGiant::Evaluate(AV::GasGiant::MakeParams(Atmosphere, BodyId), *Model, Position, Clock->GetUniversalTime());
+		Wind = S.MeanWind;
+		Layer = UTF8_TO_TCHAR(AV::GasGiant::LayerName(S.LayerId));
+	}
+	const AV::DVec3 East = AV::Cross(AV::DVec3{0.0, 0.0, 1.0}, Position).Normalized();
+	UAVSaucerMovementComponent* Move = Saucer->GetSaucerMovement();
+	Move->SetSimKinematics(Position, Wind, AV::Flight::LevelOrientation(Position, East), {});
+	AV::Saucer::SaucerControls& C = Move->GetControls();
+	C.Assist = AV::Saucer::SaucerAssist::Drift;
+	C.bDriveOn = true;
+	C.bLegsDown = false;
+	C.bShield = bShield;
+	const double P = Model ? Model->Pressure(Position) : 0.0;
+	const double T = Model ? Model->Temperature(Position) : 0.0;
+	UE_LOG(LogAVFlight, Log, TEXT("Saucer dive: %s %.1f km %s the datum (%s): %.2f bar, %.0f K, jet %.0f m/s, shield %s."),
+		*BodyId.ToString(), FMath::Abs(DepthKm), DepthKm >= 0.0 ? TEXT("below") : TEXT("above"), *Layer, P / 1.0e5, T,
+		Wind.Length(), bShield ? TEXT("on") : TEXT("off"));
+	return true;
+}
+
+void UAVSaucerSubsystem::StartSoak()
+{
+	SoakSteps.Reset();
+	auto Add = [this](double Km, bool bShield, float Hold, bool bFail)
+	{
+		FSoakStep S;
+		S.DepthKm = Km;
+		S.bShield = bShield;
+		S.HoldSeconds = Hold;
+		S.bExpectFailure = bFail;
+		SoakSteps.Add(S);
+	};
+	Add(-5.0, false, 20.0f, false);  // upper haze
+	Add(5.0, false, 20.0f, false);   // ammonia decks
+	Add(20.0, false, 20.0f, false);  // hydrosulfide
+	Add(40.0, false, 20.0f, false);  // water clouds: storms, lightning
+	Add(60.0, false, 20.0f, false);  // deep atmosphere
+	Add(75.0, false, 20.0f, false);  // ~110 bar: caution, still within rating
+	Add(85.0, true, 20.0f, false);   // ~150 bar: only with the shield
+	Add(100.0, false, 6.0f, true);   // ~230 bar bare: must implode
+	SoakIndex = -1;
+	SoakTimer = 0.0f;
+	SoakPassed = SoakFailed = 0;
+	bSoakPendingBoard = false;
+	if (!GetPilotedSaucer())
+	{
+		APlayerController* PC = GetWorld()->GetFirstPlayerController();
+		APawn* Pawn = PC ? PC->GetPawn() : nullptr;
+		if (!Pawn || !SpawnNearPlayer() || !Spawned.IsValid() || !Spawned->BoardPawn(Pawn))
+		{
+			UE_LOG(LogAVFlight, Warning, TEXT("Saucer soak: could not board a saucer. Board one (AV.Saucer.Board) and retry."));
+			SoakSteps.Reset();
+			return;
+		}
+		bSoakPendingBoard = true; // the seat blend takes a moment; dive once possessed
+	}
+	UE_LOG(LogAVFlight, Log, TEXT("Saucer soak: %d steps through CloudGiant."), SoakSteps.Num());
+	SoakIndex = 0;
+	SoakTimer = -1.0f; // dive on the next tick
+}
+
+void UAVSaucerSubsystem::TickSoak(float DeltaTime)
+{
+	if (SoakIndex < 0 || SoakIndex > SoakSteps.Num())
+	{
+		return;
+	}
+	AAVSaucer* Saucer = GetPilotedSaucer();
+	if (!Saucer)
+	{
+		if (bSoakPendingBoard)
+		{
+			return;
+		}
+		UE_LOG(LogAVFlight, Warning, TEXT("Saucer soak: ABORTED (the pilot left the saucer)."));
+		SoakIndex = -1;
+		return;
+	}
+	bSoakPendingBoard = false;
+	UAVSaucerMovementComponent* Move = Saucer->GetSaucerMovement();
+
+	if (SoakIndex == SoakSteps.Num())
+	{
+		Saucer->Repair();
+		Dive(-5.0, TEXT("CloudGiant"), false);
+		UE_LOG(LogAVFlight, Log, TEXT("Saucer soak: %s (%d passed, %d failed)."), SoakFailed == 0 ? TEXT("PASS") : TEXT("FAIL"), SoakPassed, SoakFailed);
+		SoakIndex = -1;
+		return;
+	}
+	const FSoakStep& Step = SoakSteps[SoakIndex];
+	if (SoakTimer < 0.0f)
+	{
+		Saucer->Repair();
+		if (!Dive(Step.DepthKm, TEXT("CloudGiant"), Step.bShield))
+		{
+			UE_LOG(LogAVFlight, Warning, TEXT("Saucer soak: ABORTED (dive refused)."));
+			SoakIndex = -1;
+			return;
+		}
+		// A fresh hull for every layer, so each step tests that layer alone.
+		AV::Saucer::HullState& H = Move->GetMutableState().Hull;
+		H = AV::Saucer::HullState();
+		H.ShieldEnergy = Move->GetPureSpec().Shield.Capacity;
+		H.CabinPressure = Move->GetPureSpec().Hull.CabinPressure;
+		SoakTimer = 0.0f;
+		return;
+	}
+	SoakTimer += DeltaTime;
+	const AV::Saucer::SaucerState& St = Move->GetState();
+	const bool bFailed = St.Hull.Failure != AV::Saucer::HullFailure::None || St.Phase == AV::Saucer::SaucerPhase::Destroyed;
+	if (SoakTimer < Step.HoldSeconds && !bFailed)
+	{
+		return;
+	}
+	const bool bPass = Step.bExpectFailure ? St.Hull.Failure == AV::Saucer::HullFailure::Implosion
+		: (!bFailed && St.Hull.Integrity > 0.9);
+	(bPass ? SoakPassed : SoakFailed)++;
+	UE_LOG(LogAVFlight, Log, TEXT("Saucer soak step %d/%d %s: %.0f km%s, %.2f bar, %.0f K, hull %.0f%% (p %.0f%% t %.0f%% q %.0f%% n %.0f%%), skin %.0f K, %s after %.1f s."),
+		SoakIndex + 1, SoakSteps.Num(), bPass ? TEXT("PASS") : TEXT("FAIL"), Step.DepthKm, Step.bShield ? TEXT(" shielded") : TEXT(""),
+		St.Air.Pressure / 1.0e5, St.Air.Temperature, St.Hull.Integrity * 100.0, St.Hull.PressureStress * 100.0, St.Hull.ThermalStress * 100.0,
+		St.Hull.QbarStress * 100.0, St.Hull.LoadStress * 100.0, St.Hull.SkinTemperature, UTF8_TO_TCHAR(AV::Saucer::FailureName(St.Hull.Failure)), SoakTimer);
+	++SoakIndex;
+	SoakTimer = -1.0f;
+}
+
+// --- Tick ----------------------------------------------------------------------------------------
+
+void UAVSaucerSubsystem::Tick(float DeltaTime)
+{
+	TickSoak(DeltaTime);
+	if (bAutoSpawnDone || CVarSaucerAutoSpawn.GetValueOnGameThread() == 0)
+	{
+		return;
+	}
+	const APlayerController* PC = GetWorld()->GetFirstPlayerController();
+	const APawn* Pawn = PC ? PC->GetPawn() : nullptr;
+	if (!Pawn || Pawn->IsA<AAVAircraft>() || Pawn->IsA<AAVSaucer>())
+	{
+		StillSeconds = 0.0f;
+		return;
+	}
+	StillSeconds = Pawn->GetVelocity().Size() < 50.0 ? StillSeconds + DeltaTime : 0.0f;
+	RetrySeconds -= DeltaTime;
+	if (StillSeconds < 4.0f || RetrySeconds > 0.0f)
+	{
+		return;
+	}
+	if (TActorIterator<AAVSaucer>(GetWorld()))
+	{
+		bAutoSpawnDone = true; // one is already in the level
+		return;
+	}
+	FVector Location;
+	FQuat Rotation;
+	if (FindPad(*Pawn, Location, Rotation))
+	{
+		bAutoSpawnDone = PlaceSaucer(Location, Rotation, false, TEXT("auto"));
+	}
+	RetrySeconds = 3.0f;
+	if (++AutoTries >= 10 && !bAutoSpawnDone)
+	{
+		UE_LOG(LogAVFlight, Log, TEXT("Saucer: no clear pad near the player after %d tries; AV.Saucer.Spawn places one hovering."), AutoTries);
+		bAutoSpawnDone = true;
+	}
+}
+
+void UAVSaucerSubsystem::CollectOverlay(TArray<FString>& Lines) const
+{
+	if (SoakIndex >= 0 && SoakIndex < SoakSteps.Num())
+	{
+		Lines.Add(FString::Printf(TEXT("Saucer soak: step %d/%d (%.0f km%s) %.0f s  passed %d failed %d"), SoakIndex + 1, SoakSteps.Num(),
+			SoakSteps[SoakIndex].DepthKm, SoakSteps[SoakIndex].bShield ? TEXT(" shielded") : TEXT(""), FMath::Max(0.0f, SoakTimer), SoakPassed, SoakFailed));
+	}
+	const AAVSaucer* Saucer = Spawned.Get();
+	const APlayerController* PC = GetWorld() ? GetWorld()->GetFirstPlayerController() : nullptr;
+	if (Saucer && PC && PC->GetPawn() && PC->GetPawn() != Saucer)
+	{
+		Lines.Add(FString::Printf(TEXT("Saucer: %.0f m away (E to board, AV.Saucer.Board)"),
+			FVector::Dist(PC->GetPawn()->GetActorLocation(), Saucer->GetActorLocation()) * AV::UUToMetres));
+	}
+}

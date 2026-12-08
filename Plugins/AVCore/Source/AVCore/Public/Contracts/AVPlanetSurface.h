@@ -18,6 +18,8 @@
 
 #include "CoreMinimal.h"
 #include "UObject/Interface.h"
+#include "Misc/Crc.h"
+#include "Pure/AVGasGiantAtmosphere.h"
 #include "AVPlanetSurface.generated.h"
 
 class UStaticMesh;
@@ -197,3 +199,20 @@ public:
 	 */
 	virtual bool FindSpawnDirection(FVector3d& OutUnitDirection) const = 0;
 };
+
+namespace AV::GasGiant
+{
+	/**
+	 * Gas-giant layer and wind parameters from a body's atmosphere data, seeded by its id string, so
+	 * every consumer (AVRender's weather, AVFlight's saucer instruments) sees the same jets and storms.
+	 */
+	inline Params MakeParams(const FAVAtmosphereInfo& Atmosphere, FName BodyId)
+	{
+		Params G;
+		G.JetSpeed = Atmosphere.WindSpeed;
+		G.CloudTop = Atmosphere.CloudBase + Atmosphere.CloudThickness;
+		G.Convection = Atmosphere.Storminess < 0.0 ? 0.0 : (Atmosphere.Storminess > 1.0 ? 1.0 : Atmosphere.Storminess);
+		G.Seed = Mix64(uint64_t(FCrc::StrCrc32(*BodyId.ToString())) ^ 0xC10D6ull);
+		return G;
+	}
+}

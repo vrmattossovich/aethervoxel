@@ -230,6 +230,7 @@ void UAVWeatherSubsystem::ResetBody()
 
 	Params = W::WorldParams();
 	Params.bHasAtmosphere = bHasAtmosphere;
+	bGasGiant = false;
 	ForceApplied[0] = ForceApplied[1] = ForceApplied[2] = ForceApplied[3] = -2.0f; // re-anchor on the new body
 	if (S)
 	{
@@ -244,6 +245,11 @@ void UAVWeatherSubsystem::ResetBody()
 		Params.CloudBase = FMath::Max(0.0, Atmosphere.CloudBase);
 		Params.CloudTop = Params.CloudBase + FMath::Max(500.0, Atmosphere.CloudThickness);
 		Params.ScaleHeight = FMath::Max(1000.0, Atmosphere.ScaleHeight);
+		bGasGiant = bHasAtmosphere && !S->HasSolidSurface();
+		if (bGasGiant)
+		{
+			GasParams = AV::GasGiant::MakeParams(Atmosphere, ActiveBody);
+		}
 		StartClimate();
 	}
 	UE_LOG(LogAetherVoxel, Log, TEXT("AVRender: weather for %s: %s (cover %.2f, rain x%.2f, storms %.2f, dust %.2f, wind %.0f m/s)."),
@@ -401,8 +407,18 @@ FAVEnvironmentSample UAVWeatherSubsystem::QueryEnvironment(const FVector& Engine
 	{
 		return Out;
 	}
-	const AV::DVec3 Dir = P.Normalized();
 	const double T = Clock->GetUniversalTime();
+	if (bGasGiant)
+	{
+		// Zonal jets by latitude and depth, gusts and convective storms by layer (AV::GasGiant).
+		if (const AV::BodyEnvironmentModel* Model = Frames->GetActiveEnvironmentModel())
+		{
+			const AV::DVec3 GasWind = AV::GasGiant::WindAt(GasParams, *Model, P, T) * double(Scale);
+			Out.Wind += FVector(GasWind.X, GasWind.Y, GasWind.Z) * AV::MetresToUU;
+			return Out;
+		}
+	}
+	const AV::DVec3 Dir = P.Normalized();
 	const W::Climate C = ClimateAt(Dir);
 	const W::Cell Cell = W::Evaluate(Params, Dir, C, T);
 	const double Gust = FMath::Clamp(0.15 + Cell.Storm * 0.7 + Cell.Dust * 0.5, 0.0, 1.0);
@@ -431,6 +447,22 @@ FAVWeatherSample UAVWeatherSubsystem::QueryWeather(const FVector& EnginePosition
 	if (!bHasAtmosphere || Dir.LengthSquared() < 0.5)
 	{
 		return Out;
+	}
+	if (bGasGiant)
+	{
+		if (const AV::BodyEnvironmentModel* Model = Frames->GetActiveEnvironmentModel())
+		{
+			const AV::GasGiant::Sample G = AV::GasGiant::Evaluate(GasParams, *Model, P, Clock->GetUniversalTime());
+			Out.GasLayer = FName(AV::GasGiant::LayerName(G.LayerId));
+			Out.LightningPerMinute = float(G.LightningRate * 60.0);
+			Out.CloudCover = 1.0f;
+			Out.Convection = float(FMath::Clamp(FMath::Abs(G.Updraft) / FMath::Max(1.0, GasParams.StormUpdraft), 0.0, 1.0));
+			Out.Storm = float(FMath::Clamp(G.LightningRate / 0.3, 0.0, 1.0));
+			Out.VisibilityM = float(G.Visibility);
+			Out.Gustiness = float(FMath::Clamp(G.GustSigma / 8.0, 0.0, 1.0));
+			Out.Wind = FVector(G.MeanWind.X, G.MeanWind.Y, G.MeanWind.Z) * AV::MetresToUU;
+			return Out;
+		}
 	}
 	const W::Climate C = ClimateAt(Dir);
 	const W::Cell Cell = W::Evaluate(Params, Dir, C, Clock->GetUniversalTime());

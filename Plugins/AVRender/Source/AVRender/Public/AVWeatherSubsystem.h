@@ -109,6 +109,10 @@ private:
 	bool bBodyDirty = true;
 	FAVAtmosphereInfo Atmosphere;
 	AV::Render::Weather::WorldParams Params;
+	/** Gas giants (no solid surface): layered jets, storms and turbulence from AV::GasGiant replace the
+	 *  surface weather model's wind, for every vehicle that asks IAVEnvironmentQuery. */
+	bool bGasGiant = false;
+	AV::GasGiant::Params GasParams;
 	TWeakObjectPtr<UObject> SurfaceObject;
 	/** The environment provider below this one (the body model), cached so queries never allocate. */
 	TWeakObjectPtr<UObject> BaseEnvironment;

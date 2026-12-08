@@ -122,6 +122,16 @@ struct AVCORE_API FAVCockpitState
 	UPROPERTY(BlueprintReadOnly, Category = "AetherVoxel|Cockpit") float CabinSeal01 = 1.0f;
 	/** Re-entry heating 0..1, drives plasma VFX and radio blackout. */
 	UPROPERTY(BlueprintReadOnly, Category = "AetherVoxel|Cockpit") float Heating01 = 0.0f;
+
+	// Hull and outside air (pressure hulls: the gas-giant saucer; aircraft leave the defaults).
+	/** Pa outside the hull. */
+	UPROPERTY(BlueprintReadOnly, Category = "AetherVoxel|Cockpit") double ExternalPressure = 0.0;
+	/** K outside the hull (0 = vacuum). */
+	UPROPERTY(BlueprintReadOnly, Category = "AetherVoxel|Cockpit") double ExternalTemperature = 0.0;
+	/** Structural integrity 1 = intact, 0 = failed. */
+	UPROPERTY(BlueprintReadOnly, Category = "AetherVoxel|Cockpit") float HullIntegrity01 = 1.0f;
+	/** Worst of the hull's limits in use (pressure, heat, dynamic pressure, g): 1 = at the limit. */
+	UPROPERTY(BlueprintReadOnly, Category = "AetherVoxel|Cockpit") float HullStress01 = 0.0f;
 };
 
 UENUM(BlueprintType)

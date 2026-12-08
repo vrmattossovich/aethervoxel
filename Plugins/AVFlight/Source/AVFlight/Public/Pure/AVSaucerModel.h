@@ -169,7 +169,7 @@ namespace AV::Saucer
 
 	/**
 	 * The default saucer: three landing legs at 4.3 m radius, rim skids every 60°, a belly pad and the
-	 * top of the canopy dome. Geometry matches the hull AAVSaucer builds (AVSaucerHullProfile.h).
+	 * top of the canopy dome. Geometry matches the hull AAVSaucer builds (AVSaucerHullMesh.h).
 	 */
 	inline SaucerSpec MakeGasGiantSaucerSpec(double DesignGravity = 9.81)
 	{

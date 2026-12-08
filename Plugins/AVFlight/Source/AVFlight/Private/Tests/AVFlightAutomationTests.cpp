@@ -4,10 +4,13 @@
 //   AetherVoxel.Flight.Math   the shared pure cases (same as Tests/FlightMathTests in CI)
 //   AetherVoxel.Flight.Spec   the default data asset round-trips to the built-in pure spec
 //   AetherVoxel.Flight.Axes   pure body axes agree with FQuat after conversion (X fwd, Y right, Z up)
+//   AetherVoxel.Flight.Saucer the gas-giant saucer's pure cases: flight, hull limits, layers, hull mesh
 // Run: UnrealEditor-Cmd AetherVoxel.uproject -ExecCmds="Automation RunTests AetherVoxel.Flight;Quit" -unattended -nullrhi
 
 #include "Misc/AutomationTest.h"
 #include "Pure/Tests/AVFlightTestCases.h"
+#include "Pure/Tests/AVSaucerTestCases.h"
+#include "Pure/Tests/AVSaucerHullMeshTestCases.h"
 #include "AVAircraftSpec.h"
 #include "AVCoreConversions.h"
 
@@ -41,6 +44,16 @@ bool FAVFlightMathTest::RunTest(const FString& Parameters)
 {
 	FAutomationReporter Reporter(*this);
 	AV::Tests::Flight::RunAll(Reporter);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAVFlightSaucerTest, "AetherVoxel.Flight.Saucer", AV_FLIGHT_TEST_FLAGS)
+
+bool FAVFlightSaucerTest::RunTest(const FString& Parameters)
+{
+	FAutomationReporter Reporter(*this);
+	AV::Tests::Saucer::RunAll(Reporter);
+	AV::Tests::SaucerMesh::RunAll(Reporter);
 	return true;
 }
 
