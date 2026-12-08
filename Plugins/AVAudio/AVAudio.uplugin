@@ -3,7 +3,7 @@
 	"Version": 1,
 	"VersionName": "0.1.0",
 	"FriendlyName": "AetherVoxel Audio",
-	"Description": "[WS7] Audio and 432 Hz radio: broadcast timelines on universal time, MetaSounds generative channels, acoustic spaces (helmet, cockpit, open air), Doppler, blackout.",
+	"Description": "[WS7] Audio and the 432 Hz radio: four generative broadcast channels on universal time, procedural weather, thunder and engine sound, and one acoustic model (thin air, vacuum, cockpit, helmet, Doppler) for everything.",
 	"Category": "AetherVoxel",
 	"CreatedBy": "AetherVoxel",
 	"CanContainContent": true,
@@ -22,7 +22,7 @@
 			"Enabled": true
 		},
 		{
-			"Name": "Metasound",
+			"Name": "EnhancedInput",
 			"Enabled": true
 		}
 	]

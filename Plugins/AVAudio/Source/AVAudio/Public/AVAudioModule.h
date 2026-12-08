@@ -1,8 +1,15 @@
 // Copyright AetherVoxel. All rights reserved.
 //
-// AVAudio — WS7. Audio and 432 Hz radio: broadcast timelines on universal time, MetaSounds generative channels, acoustic spaces (helmet, cockpit, open air), Doppler, blackout.
+// AVAudio — WS7. The 432 Hz radio and all world sound. See Docs/Audio.md.
 //
-// Contracts: Consumes IAVListenerContextProvider, IAVCockpitBus / FAVCockpitStateEvent, IAVEnvironmentQuery.
+// Consumes (AVCore contracts): IAVListenerContextProvider, IAVEnvironmentQuery, IAVPlanetDescription,
+//   IAVWeatherQuery, FAVLightningEvent, IAVCockpitBus, IAVSuitTelemetry, universal clock.
+// Provides: IAVRadioControl + FAVRadioStateEvent (radio state for AVUI / cockpit controls).
+//
+// Layout
+//   Public/Pure/          engine-free DSP, tuning, acoustics, generative music (tested in CI)
+//   UAVProceduralSoundComponent and subclasses   host Pure generators on the audio render thread
+//   UAVAudioSubsystem     per-world director: listener, acoustic mix, radio, weather, thunder, engine
 
 #pragma once
 
