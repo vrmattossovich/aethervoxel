@@ -323,6 +323,12 @@ bool UAVFrameSubsystem::HandoffInternal(FName ToFrame, const AV::DVec3* FocusPos
 		{
 			continue;
 		}
+		if (Owner->GetAttachParentActor())
+		{
+			// Carried by its parent (a pilot in a seat): the parent's move takes it along. Placing it on its
+			// own would drop it at its old frame-local spot, e.g. back on the ground after a teleport to orbit.
+			continue;
+		}
 		const AV::KinematicState LocalA{EngineToFrameLocal(Owner->GetActorLocation()), AV::ToMetres(Anchor->GetEngineVelocity())};
 		AV::KinematicState LocalB = AV::TransferState(LocalA, From, Target);
 		if (FocusPositionOverride && Anchor == FocusAnchor)

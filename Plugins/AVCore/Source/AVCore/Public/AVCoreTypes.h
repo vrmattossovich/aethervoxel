@@ -132,6 +132,35 @@ struct AVCORE_API FAVCockpitState
 	UPROPERTY(BlueprintReadOnly, Category = "AetherVoxel|Cockpit") float HullIntegrity01 = 1.0f;
 	/** Worst of the hull's limits in use (pressure, heat, dynamic pressure, g): 1 = at the limit. */
 	UPROPERTY(BlueprintReadOnly, Category = "AetherVoxel|Cockpit") float HullStress01 = 0.0f;
+
+	// --- Avionics (WS8 instruments). Defaults describe "no data", so older publishers stay valid. ---
+
+	/** Enough dynamic pressure on the vane for AoA and stall speed to mean anything. */
+	UPROPERTY(BlueprintReadOnly, Category = "AetherVoxel|Cockpit") bool bAirData = true;
+	/** m/s, 1 g stall speed at the current density, mass and flaps; 0 = unknown / no air. */
+	UPROPERTY(BlueprintReadOnly, Category = "AetherVoxel|Cockpit") float StallSpeed = 0.0f;
+	/** m/s, never-exceed speed; 0 = unknown. */
+	UPROPERTY(BlueprintReadOnly, Category = "AetherVoxel|Cockpit") float NeverExceedSpeed = 0.0f;
+	UPROPERTY(BlueprintReadOnly, Category = "AetherVoxel|Cockpit") float Mach = 0.0f;
+	/** kg/m^3 outside. */
+	UPROPERTY(BlueprintReadOnly, Category = "AetherVoxel|Cockpit") float AirDensity = 0.0f;
+	/** Engine spool 0..1 (N1-style), drive spool 0..1. */
+	UPROPERTY(BlueprintReadOnly, Category = "AetherVoxel|Cockpit") float EngineSpool01 = 0.0f;
+	UPROPERTY(BlueprintReadOnly, Category = "AetherVoxel|Cockpit") float DriveSpool01 = 0.0f;
+	/** 0..1 share of attitude control done by reaction thrusters (thin air / vacuum). */
+	UPROPERTY(BlueprintReadOnly, Category = "AetherVoxel|Cockpit") float RcsAuthority01 = 0.0f;
+	/** 0..1 gear extension (in transit between 0 and 1). */
+	UPROPERTY(BlueprintReadOnly, Category = "AetherVoxel|Cockpit") float GearExtension01 = 1.0f;
+	UPROPERTY(BlueprintReadOnly, Category = "AetherVoxel|Cockpit") int32 FlapStage = 0;
+	UPROPERTY(BlueprintReadOnly, Category = "AetherVoxel|Cockpit") int32 MaxFlapStage = 0;
+	UPROPERTY(BlueprintReadOnly, Category = "AetherVoxel|Cockpit") bool bEngineOn = false;
+	UPROPERTY(BlueprintReadOnly, Category = "AetherVoxel|Cockpit") bool bDriveArmed = false;
+	UPROPERTY(BlueprintReadOnly, Category = "AetherVoxel|Cockpit") bool bParkingBrake = false;
+	UPROPERTY(BlueprintReadOnly, Category = "AetherVoxel|Cockpit") bool bLandingLight = false;
+	UPROPERTY(BlueprintReadOnly, Category = "AetherVoxel|Cockpit") bool bOnGround = false;
+	UPROPERTY(BlueprintReadOnly, Category = "AetherVoxel|Cockpit") bool bCrashed = false;
+	/** Fly-by-wire mode as the pilot reads it ("ASSIST", "STAB", "DIRECT"). */
+	UPROPERTY(BlueprintReadOnly, Category = "AetherVoxel|Cockpit") FString AssistMode;
 };
 
 UENUM(BlueprintType)

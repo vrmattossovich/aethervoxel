@@ -31,6 +31,7 @@
 #include "Contracts/AVInteractable.h"
 #include "Contracts/AVListenerContextProvider.h"
 #include "Contracts/AVOrbitalTravel.h"
+#include "Contracts/AVCockpitDisplays.h"
 #include "Contracts/AVStreamingFocus.h"
 #include "AVCockpitControlComponent.h"
 #include "AVAircraft.generated.h"
@@ -56,7 +57,8 @@ class AVFLIGHT_API AAVAircraft : public APawn,
 	public IAVStreamingFocus,
 	public IAVListenerContextProvider,
 	public IAVInteractable,
-	public IAVOrbitalVehicle
+	public IAVOrbitalVehicle,
+	public IAVCockpitDisplayHost
 {
 	GENERATED_BODY()
 
@@ -90,6 +92,14 @@ public:
 	virtual void SetExternalControl(EAVExternalControl Mode) override;
 	virtual EAVExternalControl GetExternalControl() const override;
 	virtual FAVVehicleStatus GetVehicleStatus() const override;
+
+	// --- IAVCockpitDisplayHost (AVUI's glass cockpit and radio head) ----------------------------
+
+	virtual void GetCockpitDisplayMounts(TArray<FAVCockpitDisplayMount>& Out) const override;
+	virtual bool IsCockpitOccupied() const override { return Occupant.IsValid(); }
+	virtual void SetExternalInstrumentsActive(bool bActive) override;
+	virtual void AddCockpitInteractable(UPrimitiveComponent* Control) override;
+	virtual void RemoveCockpitInteractable(UPrimitiveComponent* Control) override;
 
 	// --- Gameplay API (input, Blueprints, cockpit controls) ------------------------------------
 
@@ -257,6 +267,7 @@ private:
 	void OnWarpUp(const FInputActionValue& V);
 	void OnWarpDown(const FInputActionValue& V);
 	IAVOrbitalNavigation* GetNavigation() const;
+	void PublishCockpitPrompt();
 
 	FAVCockpitState CockpitState;
 
@@ -267,7 +278,11 @@ private:
 	// View.
 	float HeadYaw = 0.0f, HeadPitch = -6.0f;
 	bool bChaseCamera = false;
-	TWeakObjectPtr<UAVCockpitControlComponent> FocusedControl;
+	/** The control under the pilot's view: one of CockpitControls or one AVUI added (bezel keys, radio knobs). */
+	TWeakObjectPtr<UPrimitiveComponent> FocusedControl;
+	TArray<TWeakObjectPtr<UPrimitiveComponent>> ExternalControls;
+	bool bExternalInstruments = false;
+	FText LastPublishedPrompt;
 
 	// Cockpit state.
 	float CanopyOpen01 = 1.0f;

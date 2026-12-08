@@ -307,11 +307,20 @@ void AAVAircraft::BeginPlay()
 	FlightMovement->GetControls().Throttle = 0.0;
 	UpdateCockpitState();
 	UpdateInstruments();
+	// Room for avionics: AVUI (if present) finds this host, attaches its displays to the mounts.
+	if (UAVServiceRegistry* Registry = UAVServiceRegistry::Get(this))
+	{
+		Registry->Register<IAVCockpitDisplayHost>(this, GetFName());
+	}
 }
 
 void AAVAircraft::EndPlay(const EEndPlayReason::Type Reason)
 {
 	UnregisterServices();
+	if (UAVServiceRegistry* Registry = UAVServiceRegistry::Get(this))
+	{
+		Registry->Unregister<IAVCockpitDisplayHost>(this, GetFName());
+	}
 	FlightMovement->OnStepped.Remove(SteppedHandle);
 	if (UAVDebugSubsystem* Debug = GetWorld() ? GetWorld()->GetSubsystem<UAVDebugSubsystem>() : nullptr)
 	{
@@ -569,9 +578,80 @@ void AAVAircraft::OnExitCompleted(const FInputActionValue& V)
 
 void AAVAircraft::OnClick(const FInputActionValue& V)
 {
-	if (UAVCockpitControlComponent* C = FocusedControl.Get())
+	UPrimitiveComponent* C = FocusedControl.Get();
+	if (C && C->Implements<UAVInteractable>() && IAVInteractable::Execute_CanInteract(C, this))
 	{
 		IAVInteractable::Execute_Interact(C, this, EAVInteractionPhase::Pressed);
+	}
+}
+
+// --- Cockpit display host (AVUI) --------------------------------------------------------------------
+
+void AAVAircraft::GetCockpitDisplayMounts(TArray<FAVCockpitDisplayMount>& Out) const
+{
+	// The panel's face is at x = 1.19 m (hull space), spanning y -0.5..0.5 and z 0.36..0.70; the
+	// control row sits at z = 0.415. Displays stand 4 mm proud of the face. Each mount faces the
+	// pilot (mount +X = hull -X, yaw 180); the pilot's right is the hull's +Y, which is the mount's -Y.
+	// PFD on the pilot's left, MFD on the right, radio head between them above the control row.
+	const FRotator FacePilot(0.0f, 180.0f, 0.0f);
+	auto Mount = [&](FName MountRole, float YM, float ZM, float WM, float HM)
+	{
+		FAVCockpitDisplayMount& M = Out.AddDefaulted_GetRef();
+		M.Role = MountRole;
+		M.Parent = Hull;
+		M.RelativeTransform = FTransform(FacePilot, FVector(1.186f * UUPerMetre, YM * UUPerMetre, ZM * UUPerMetre));
+		M.SizeCm = FVector2D(WM * UUPerMetre, HM * UUPerMetre);
+	};
+	Mount(AV::CockpitDisplayRole::Primary, -0.29f, 0.565f, 0.32f, 0.225f);
+	Mount(AV::CockpitDisplayRole::MultiFunction, 0.29f, 0.565f, 0.32f, 0.225f);
+	Mount(AV::CockpitDisplayRole::Radio, 0.0f, 0.60f, 0.20f, 0.085f);
+}
+
+void AAVAircraft::SetExternalInstrumentsActive(bool bActive)
+{
+	bExternalInstruments = bActive;
+	for (USceneComponent* C : TArray<USceneComponent*>{GaugesLeft, GaugesRight, Annunciator, HorizonBar})
+	{
+		if (C)
+		{
+			C->SetVisibility(!bActive);
+		}
+	}
+}
+
+void AAVAircraft::AddCockpitInteractable(UPrimitiveComponent* Control)
+{
+	if (Control && Control->Implements<UAVInteractable>())
+	{
+		ExternalControls.AddUnique(Control);
+	}
+}
+
+void AAVAircraft::RemoveCockpitInteractable(UPrimitiveComponent* Control)
+{
+	ExternalControls.Remove(Control);
+	if (FocusedControl.Get() == Control)
+	{
+		FocusedControl.Reset();
+	}
+}
+
+void AAVAircraft::PublishCockpitPrompt()
+{
+	UPrimitiveComponent* F = FocusedControl.Get();
+	const FText Prompt = F && F->Implements<UAVInteractable>() ? IAVInteractable::Execute_GetInteractionPrompt(F, this) : FText::GetEmpty();
+	if (Prompt.EqualTo(LastPublishedPrompt))
+	{
+		return;
+	}
+	LastPublishedPrompt = Prompt;
+	if (UAVEventBus* Bus = UAVEventBus::Get(this))
+	{
+		FAVInteractionPromptEvent E;
+		E.Prompt = Prompt;
+		E.KeyHint = NSLOCTEXT("AVFlight", "ClickHint", "LMB");
+		E.Source = TEXT("Cockpit");
+		Bus->Publish(E);
 	}
 }
 
@@ -737,6 +817,7 @@ void AAVAircraft::UnPossessed()
 	PitchInput = RollInput = YawInput = ThrottleInput = BrakeInput = 0.0f;
 	bExitHeld = false;
 	FocusedControl.Reset();
+	PublishCockpitPrompt();
 	Super::UnPossessed();
 }
 
@@ -947,28 +1028,44 @@ void AAVAircraft::UpdateCockpitFocus()
 	FocusedControl.Reset();
 	if (!Occupant.IsValid() || bChaseCamera)
 	{
+		PublishCockpitPrompt();
 		return;
 	}
 	const FVector Start = PilotCamera->GetComponentLocation();
 	const FVector End = Start + PilotCamera->GetForwardVector() * (1.6f * UUPerMetre);
 	FCollisionQueryParams Params(SCENE_QUERY_STAT(AVCockpitFocus), false);
 	float Best = TNumericLimits<float>::Max();
-	for (UAVCockpitControlComponent* C : CockpitControls)
+	auto Consider = [&](UPrimitiveComponent* C, float AcceptCm)
 	{
+		if (!C || !C->IsVisible())
+		{
+			return;
+		}
 		FHitResult Hit;
-		// Slightly fat: test the centre ray and accept controls within 2.5 cm of it.
+		// Slightly fat: test the centre ray and accept controls within AcceptCm of it.
 		const FVector Closest = FMath::ClosestPointOnSegment(C->GetComponentLocation(), Start, End);
 		const float Miss = static_cast<float>(FVector::Dist(Closest, C->GetComponentLocation()));
-		if (C->LineTraceComponent(Hit, Start, End, Params) || Miss < 2.5f)
+		if (C->LineTraceComponent(Hit, Start, End, Params) || Miss < AcceptCm)
 		{
-			const float D = static_cast<float>(FVector::Dist(Start, Closest));
+			const float D = static_cast<float>(FVector::Dist(Start, Closest)) + Miss * 4.0f;
 			if (D < Best)
 			{
 				Best = D;
 				FocusedControl = C;
 			}
 		}
+	};
+	for (UAVCockpitControlComponent* C : CockpitControls)
+	{
+		Consider(C, 2.5f);
 	}
+	ExternalControls.RemoveAll([](const TWeakObjectPtr<UPrimitiveComponent>& W) { return !W.IsValid(); });
+	for (const TWeakObjectPtr<UPrimitiveComponent>& W : ExternalControls)
+	{
+		// Bezel keys and knobs are small: accept only what the ray really points at (1.2 cm).
+		Consider(W.Get(), 1.2f);
+	}
+	PublishCockpitPrompt();
 }
 
 // --- Per step: cockpit bus -------------------------------------------------------------------------
@@ -1026,6 +1123,26 @@ void AAVAircraft::UpdateCockpitState()
 	CockpitState.CabinSeal01 = 1.0f - CanopyOpen01;
 	const double V = St.Air.TrueAirspeed;
 	CockpitState.Heating01 = static_cast<float>(FMath::Clamp(FMath::Sqrt(FMath::Max(0.0, St.Air.Density) / 1.225) * FMath::Pow(V / 2000.0, 3.0), 0.0, 1.0));
+
+	// Avionics (AVUI glass cockpit).
+	CockpitState.bAirData = St.Air.Qbar > AV::Flight::StallWarningMinQbar;
+	CockpitState.StallSpeed = CockpitState.bAirData && St.Air.StallSpeed < 1.0e5 ? static_cast<float>(St.Air.StallSpeed) : 0.0f;
+	CockpitState.NeverExceedSpeed = 0.0f;
+	CockpitState.Mach = static_cast<float>(St.Air.Mach);
+	CockpitState.AirDensity = static_cast<float>(St.Air.Density);
+	CockpitState.EngineSpool01 = static_cast<float>(St.EngineSpool);
+	CockpitState.DriveSpool01 = static_cast<float>(St.DriveSpool);
+	CockpitState.RcsAuthority01 = static_cast<float>(St.Air.RcsAuthority);
+	CockpitState.GearExtension01 = static_cast<float>(St.GearExtension);
+	CockpitState.FlapStage = C.FlapStage;
+	CockpitState.MaxFlapStage = 2;
+	CockpitState.bEngineOn = C.bEngineOn;
+	CockpitState.bDriveArmed = C.bDrive;
+	CockpitState.bParkingBrake = C.bParkingBrake;
+	CockpitState.bLandingLight = bLandingLight;
+	CockpitState.bOnGround = St.WheelsOnGround > 0 || St.bHullContact || St.Phase == AV::Flight::FlightPhase::Parked;
+	CockpitState.bCrashed = St.Phase == AV::Flight::FlightPhase::Crashed;
+	CockpitState.AssistMode = AssistName(C.Assist);
 }
 
 // --- Per frame -------------------------------------------------------------------------------------
@@ -1166,9 +1283,9 @@ void AAVAircraft::UpdateInstruments()
 				: FString::Printf(TEXT("ESCAPE PE %.0f km"), O.PeriapsisAltitude / 1000.0));
 		}
 	}
-	if (const UAVCockpitControlComponent* F = FocusedControl.Get())
+	if (UPrimitiveComponent* F = FocusedControl.Get(); F && F->Implements<UAVInteractable>())
 	{
-		Warn.Add(FString::Printf(TEXT("[LMB] %s"), *UAVCockpitControlComponent::DescribeControl(F->Control).ToString()));
+		Warn.Add(FString::Printf(TEXT("[LMB] %s"), *IAVInteractable::Execute_GetInteractionPrompt(F, this).ToString()));
 	}
 	Annunciator->SetText(FText::FromString(FString::Join(Warn, TEXT("  "))));
 	Annunciator->SetTextRenderColor(CS.bStallWarning || IsCrashed() ? FColor(255, 60, 40) : FColor(255, 200, 60));

@@ -54,6 +54,26 @@ struct AVCORE_API FAVCockpitStateEvent
 };
 
 /**
+ * What the player can use right now and how far a hold has got. Published by whoever runs the
+ * focus trace (AVPlayer on foot, AVFlight in the cockpit) when the focus, its prompt or the hold
+ * progress changes; an empty Prompt clears it. AVUI draws it at the centre of the view.
+ */
+USTRUCT(BlueprintType)
+struct AVCORE_API FAVInteractionPromptEvent
+{
+	GENERATED_BODY()
+
+	UPROPERTY(BlueprintReadOnly, Category = "AetherVoxel|Interaction") FText Prompt;
+	/** Key or button that performs it, as the player reads it ("E", "LMB"). */
+	UPROPERTY(BlueprintReadOnly, Category = "AetherVoxel|Interaction") FText KeyHint;
+	/** 0 = not a hold, or not started; 0..1 while held. */
+	UPROPERTY(BlueprintReadOnly, Category = "AetherVoxel|Interaction") float HoldProgress01 = 0.0f;
+	UPROPERTY(BlueprintReadOnly, Category = "AetherVoxel|Interaction") bool bRequiresHold = false;
+	/** Who published it; a source clears only its own prompt. */
+	UPROPERTY(BlueprintReadOnly, Category = "AetherVoxel|Interaction") FName Source;
+};
+
+/**
  * A lightning strike near the camera (AVRender's weather). AVAudio schedules thunder from it:
  * the sound arrives Distance / 343 m/s later. Positions are engine space at publish time.
  */

@@ -11,6 +11,8 @@ public class AVAudio : ModuleRules
 
 		// Dependency rule: engine modules + AVCore only. Never another AV feature plugin.
 		// Tools/check_plugin_deps.py fails CI if this list gains one.
-		PublicDependencyModuleNames.AddRange(new string[] { "Core", "CoreUObject", "Engine", "AVCore", "MetasoundEngine", "MetasoundFrontend", "AudioMixer" });
+		// All sound is synthesised in C++ (Pure/), hosted by AudioMixer synth components; no
+		// MetaSound graphs or sample assets are required.
+		PublicDependencyModuleNames.AddRange(new string[] { "Core", "CoreUObject", "Engine", "AVCore", "AudioMixer", "InputCore", "EnhancedInput" });
 	}
 }
