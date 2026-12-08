@@ -243,7 +243,9 @@ void SAVPrimaryFlightDisplay::PaintSpeedTape(const FAVUIPainter& P, const FAVUIM
 		}
 	}
 	P.PopClip();
-	// Readout box.
+	// Readout box, one layer up: Slate draws text after boxes within a layer, so tape numbers
+	// on the same layer would show through it.
+	P.NextLayer();
 	const FVector2D Box(SpeedSize.X + 6.0, 50.0);
 	const FVector2D BoxPos(SpeedPos.X - 4.0, Centre - Box.Y * 0.5);
 	P.Rect(BoxPos, Box, Black);
@@ -299,11 +301,19 @@ void SAVPrimaryFlightDisplay::PaintAltitudeTape(const FAVUIPainter& P, const FAV
 		}
 	}
 	P.PopClip();
+	P.NextLayer();
 	const FVector2D Box(AltSize.X + 8.0, 50.0);
 	const FVector2D BoxPos(AltPos.X - 4.0, Centre - Box.Y * 0.5);
 	P.Rect(BoxPos, Box, Black);
 	P.RectOutline(BoxPos, Box, White, 2.0);
-	P.Text(AVUIDraw::ToFString(AV::UI::Grouped(Alt)), BoxPos + FVector2D(Box.X - 8.0, Box.Y * 0.5), Abs >= 100000.0 ? 24.0 : 30.0, White, EAVTextAlign::Right, EAVFont::Mono);
+	// Shrink to fit: "120,000" must not run together in the box.
+	const FString AltText = AVUIDraw::ToFString(AV::UI::Grouped(Alt));
+	double AltSizePx = 30.0;
+	while (AltSizePx > 14.0 && P.Measure(AltText, AltSizePx, EAVFont::Mono).X > Box.X - 14.0)
+	{
+		AltSizePx *= 0.9;
+	}
+	P.Text(AltText, BoxPos + FVector2D(Box.X - 8.0, Box.Y * 0.5), AltSizePx, White, EAVTextAlign::Right, EAVFont::Mono);
 	P.Text(bMetric ? TEXT("ALT m") : TEXT("ALT ft"), AltPos + FVector2D(AltSize.X * 0.5, -18.0), 20.0, Cyan, EAVTextAlign::Center);
 
 	// Radio altimeter below 750 m: green, the number pilots actually land on.
@@ -349,6 +359,7 @@ void SAVPrimaryFlightDisplay::PaintHeadingTape(const FAVUIPainter& P, const FAVU
 		}
 	}
 	P.PopClip();
+	P.NextLayer();
 	const FVector2D Box(84.0, 40.0);
 	const FVector2D BoxPos(Cx - Box.X * 0.5, HdgPos.Y - Box.Y + 4.0);
 	P.Rect(BoxPos, Box, Black);
@@ -506,7 +517,9 @@ void SAVMultiFunctionDisplay::PaintOrbit(const FAVUIPainter& P, const FAVUIModel
 	Row(TEXT("V/S"), AVUIDraw::ToFString(AV::UI::FormatVerticalSpeed(O.VerticalSpeed, U)));
 	Y += 10.0;
 	Row(TEXT("AP"), O.bClosedOrbit ? AVUIDraw::ToFString(AV::UI::FormatDistance(O.ApoapsisAltitude, U)) : FString(TEXT("ESCAPE")), O.bClosedOrbit ? White : Magenta);
-	Row(TEXT("PE"), AVUIDraw::ToFString(AV::UI::FormatDistance(O.PeriapsisAltitude, U)), O.PeriapsisAltitude < 0.0 ? Amber : White);
+	// Below the surface the periapsis is a point inside the planet: say what it means instead.
+	Row(TEXT("PE"), O.PeriapsisAltitude < 0.0 ? FString(TEXT("SUBORBITAL")) : AVUIDraw::ToFString(AV::UI::FormatDistance(O.PeriapsisAltitude, U)),
+		O.PeriapsisAltitude < 0.0 ? Amber : White);
 	Row(TEXT("T AP"), AVUIDraw::ToFString(AV::UI::FormatDuration(O.TimeToApoapsis)));
 	Row(TEXT("T PE"), AVUIDraw::ToFString(AV::UI::FormatDuration(O.TimeToPeriapsis)));
 	Row(TEXT("PERIOD"), O.bClosedOrbit ? AVUIDraw::ToFString(AV::UI::FormatDuration(O.Period)) : FString(TEXT("--")));

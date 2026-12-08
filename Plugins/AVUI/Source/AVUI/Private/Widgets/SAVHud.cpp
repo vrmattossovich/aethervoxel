@@ -311,6 +311,7 @@ int32 SAVRadioWheel::OnPaint(const FPaintArgs& Args, const FGeometry& AllottedGe
 			P.Arc(C, R1 - 6.0, A - Span * 0.5 + Gap * 2.0, A + Span * 0.5 - Gap * 2.0, Cyan, 4.0);
 		}
 		const FVector2D LabelPos = FAVUIPainter::Polar(C, (R0 + R1) * 0.5, A);
+		P.Line(FAVUIPainter::Polar(C, R0, A - Span * 0.5), FAVUIPainter::Polar(C, R1, A - Span * 0.5), WithAlpha(HudDim, 0.35f), 1.5);
 		if (M.IsPowerSector(S))
 		{
 			P.Text(M.Radio.bPower ? TEXT("POWER OFF") : TEXT("POWER ON"), LabelPos, 18.0, bSel ? HudWhite : HudDim, EAVTextAlign::Center, EAVFont::Bold);
