@@ -120,14 +120,14 @@ namespace AV::Saucer::HullMesh
 		Section S;
 		S.Name = Name;
 		S.Id = Id;
-		const int Np = static_cast<int>(Prof.size());
+		const size_t Np = Prof.size();
 		if (Np < 2 || Segments < 1)
 		{
 			return S;
 		}
 		// Profile normals (central differences) and arc length.
 		std::vector<double> Nr(Np), Nz(Np), Arc(Np, 0.0);
-		for (int I = 0; I < Np; ++I)
+		for (size_t I = 0; I < Np; ++I)
 		{
 			const ProfilePoint& Pa = Prof[I > 0 ? I - 1 : 0];
 			const ProfilePoint& Pb = Prof[I + 1 < Np ? I + 1 : Np - 1];
@@ -142,12 +142,12 @@ namespace AV::Saucer::HullMesh
 			}
 		}
 		const bool bFull = std::fabs((A1 - A0) - TwoPi) < 1e-9;
-		S.Vertices.reserve(static_cast<size_t>((Segments + 1) * Np));
+		S.Vertices.reserve(static_cast<size_t>(Segments + 1) * Np);
 		for (int J = 0; J <= Segments; ++J)
 		{
 			const double A = A0 + (A1 - A0) * static_cast<double>(J) / Segments;
 			const double C = std::cos(A), Sn = std::sin(A);
-			for (int I = 0; I < Np; ++I)
+			for (size_t I = 0; I < Np; ++I)
 			{
 				const ProfilePoint& P = Prof[I];
 				Vertex V;
@@ -172,12 +172,13 @@ namespace AV::Saucer::HullMesh
 			}
 		}
 		(void)bFull; // the seam column is duplicated on purpose: UV0.x runs 0..1 without wrapping
-		S.Triangles.reserve(static_cast<size_t>(Segments * (Np - 1) * 6));
-		for (int J = 0; J < Segments; ++J)
+		S.Triangles.reserve(static_cast<size_t>(Segments) * (Np - 1) * 6);
+		const int32_t Ni = static_cast<int32_t>(Np);
+		for (int32_t J = 0; J < Segments; ++J)
 		{
-			for (int I = 0; I + 1 < Np; ++I)
+			for (int32_t I = 0; I + 1 < Ni; ++I)
 			{
-				const int32_t A = J * Np + I, B = J * Np + I + 1, Cc = (J + 1) * Np + I, D = (J + 1) * Np + I + 1;
+				const int32_t A = J * Ni + I, B = J * Ni + I + 1, Cc = (J + 1) * Ni + I, D = (J + 1) * Ni + I + 1;
 				// (B - A) runs along the profile tangent t, (Cc - A) along the circumferential e_theta,
 				// and t x e_theta is the outward normal (outside on the profile's left): so (A, B, Cc)
 				// has (B - A) x (Cc - A) = +n. The pure tests check this per triangle.

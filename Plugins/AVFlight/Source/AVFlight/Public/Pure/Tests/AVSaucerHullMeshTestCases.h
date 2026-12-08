@@ -27,9 +27,9 @@ namespace AV::Tests::SaucerMesh
 		Degenerate = 0;
 		for (size_t T = 0; T + 2 < S.Triangles.size(); T += 3)
 		{
-			const Vertex& A = S.Vertices[S.Triangles[T]];
-			const Vertex& B = S.Vertices[S.Triangles[T + 1]];
-			const Vertex& C = S.Vertices[S.Triangles[T + 2]];
+			const Vertex& A = S.Vertices[static_cast<size_t>(S.Triangles[T])];
+			const Vertex& B = S.Vertices[static_cast<size_t>(S.Triangles[T + 1])];
+			const Vertex& C = S.Vertices[static_cast<size_t>(S.Triangles[T + 2])];
 			const DVec3 G = Cross(Pos(B) - Pos(A), Pos(C) - Pos(A));
 			if (G.Length() < 1e-12)
 			{
@@ -140,8 +140,8 @@ namespace AV::Tests::SaucerMesh
 				continue; // the emitter groove has deliberate 5 cm fillets
 			}
 			// Around: one segment of 192 turns the normal by <= 360/192 deg.
-			const int Np = static_cast<int>(S.Vertices.size()) / (S.Id == CabinFloor ? 97 : 193);
-			for (int I = 0; I + 1 < static_cast<int>(S.Vertices.size()); ++I)
+			const size_t Np = S.Vertices.size() / (S.Id == CabinFloor ? 97u : 193u);
+			for (size_t I = 0; I + 1 < S.Vertices.size(); ++I)
 			{
 				const Vertex& A = S.Vertices[I];
 				const Vertex& B = S.Vertices[I + 1];
@@ -152,7 +152,7 @@ namespace AV::Tests::SaucerMesh
 				{
 					WorstAlong = Angle > WorstAlong ? Angle : WorstAlong;
 				}
-				if (I + Np < static_cast<int>(S.Vertices.size()))
+				if (I + Np < S.Vertices.size())
 				{
 					const double D2 = AV::Dot(Nrm(A), Nrm(S.Vertices[I + Np]));
 					const double A2 = std::acos(D2 > 1.0 ? 1.0 : (D2 < -1.0 ? -1.0 : D2)) * (180.0 / Pi);
