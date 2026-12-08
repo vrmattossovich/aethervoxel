@@ -1,6 +1,7 @@
 // Copyright AetherVoxel. All rights reserved.
 
 #include "AVUISubsystem.h"
+#include "Camera/CameraComponent.h"
 #include "AVCockpitKeyComponent.h"
 #include "AVUIInputProcessor.h"
 #include "AVUIModel.h"
@@ -278,6 +279,11 @@ void UAVUISubsystem::UpdateModel(float DeltaTime)
 	if (Nav)
 	{
 		M.Orbit = Nav->GetOrbitalState();
+		// AVOrbital reports an idle autopilot as "Off"; the UI treats an empty status as off.
+		if (M.Orbit.AutopilotStatus.Equals(TEXT("Off"), ESearchCase::IgnoreCase))
+		{
+			M.Orbit.AutopilotStatus.Reset();
+		}
 	}
 	const FName Body = M.bHasOrbit && !M.Orbit.BodyId.IsNone() ? M.Orbit.BodyId : (Frames ? Frames->GetActiveFrameId() : NAME_None);
 	M.BodyName = Body.IsNone() ? FString() : FName::NameToDisplayString(Body.ToString(), false);
@@ -373,7 +379,22 @@ void UAVUISubsystem::UpdateModel(float DeltaTime)
 			{
 				if (I.Host.Get() == BusObject && I.Displays.Num() > 0 && I.Displays[0].IsValid())
 				{
-					M.bChaseView = FVector::Dist(I.Displays[0]->GetComponentLocation(), Loc) > 250.0;
+					// Use the vehicle's active camera, not the camera manager's cached view: that is a frame
+					// old, and at orbital speed (2 km/s) a frame is tens of metres.
+					FVector CamLoc = Loc;
+					if (const AActor* HostActor = Cast<AActor>(I.Host.Get()))
+					{
+						TInlineComponentArray<UCameraComponent*> Cameras(HostActor);
+						for (const UCameraComponent* Cam : Cameras)
+						{
+							if (Cam && Cam->IsActive())
+							{
+								CamLoc = Cam->GetComponentLocation();
+								break;
+							}
+						}
+					}
+					M.bChaseView = FVector::Dist(I.Displays[0]->GetComponentLocation(), CamLoc) > 250.0;
 				}
 			}
 		}

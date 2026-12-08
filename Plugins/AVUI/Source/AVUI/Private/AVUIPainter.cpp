@@ -44,7 +44,8 @@ void FAVUIPainter::Polyline(const TArray<FVector2D>& Points, const FLinearColor&
 	}
 	if (bClosed)
 	{
-		Pts.Add(Pts[0]);
+		const FVector2f First = Pts[0]; // copy: UE 5.8 asserts when Add() is given an element of the same array
+		Pts.Add(First);
 	}
 	FSlateDrawElement::MakeLines(Out, Layer, Geometry.ToPaintGeometry(), Pts, ESlateDrawEffect::None, A(Colour), true, Px(Thickness));
 }

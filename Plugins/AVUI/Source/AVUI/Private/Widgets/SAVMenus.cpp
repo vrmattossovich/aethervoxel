@@ -47,7 +47,7 @@ namespace
 			]
 			+ SOverlay::Slot().HAlign(HAlign_Left).VAlign(VAlign_Fill)
 			[
-				SNew(SBox).WidthOverride(720.0f).Padding(FMargin(96.0f, 96.0f, 48.0f, 72.0f))
+				SNew(SBox).WidthOverride(820.0f).Padding(FMargin(96.0f, 96.0f, 48.0f, 72.0f))
 				[
 					Column
 				]
@@ -324,12 +324,20 @@ void SAVSettingsMenu::BuildRows()
 				}
 			}});
 		List.Add({LOCTEXT("ResScale", "Resolution scale"),
-			[]() { return FText::FromString(FString::Printf(TEXT("%d%%"), GUS() ? FMath::RoundToInt(GUS()->GetResolutionScaleNormalized() * 100.0f) : 100)); },
+			[]() {
+				// Show the real screen percentage; the normalized value is 0 at the engine's minimum, not 0 %.
+				float Norm = 1.0f, Value = 100.0f, Min = 0.0f, Max = 100.0f;
+				if (UGameUserSettings* S = GUS()) { S->GetResolutionScaleInformationEx(Norm, Value, Min, Max); }
+				// 0 means the engine picks the screen percentage itself (TSR default).
+				return Value <= 0.0f ? LOCTEXT("ResAuto", "Auto") : FText::FromString(FString::Printf(TEXT("%d%%"), FMath::RoundToInt(Value)));
+			},
 			[](int32 D) {
 				if (UGameUserSettings* S = GUS())
 				{
-					const float N = FMath::Clamp(S->GetResolutionScaleNormalized() + 0.05f * D, 0.5f, 1.0f);
-					S->SetResolutionScaleNormalized(N);
+					float Norm = 1.0f, Value = 100.0f, Min = 0.0f, Max = 100.0f;
+					S->GetResolutionScaleInformationEx(Norm, Value, Min, Max);
+					const float From = Value <= 0.0f ? 100.0f : Value;
+					S->SetResolutionScaleValueEx(FMath::Clamp(From + 5.0f * D, FMath::Max(Min, 50.0f), FMath::Max(Max, 100.0f)));
 					ApplyEngine(false);
 				}
 			}});
