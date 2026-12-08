@@ -31,6 +31,8 @@ static TAutoConsoleVariable<bool> CVarVegEnable(TEXT("AV.Vegetation.Enable"), tr
 static TAutoConsoleVariable<int32> CVarVegMaxJobs(TEXT("AV.Vegetation.MaxJobs"), 8, TEXT("Scatter jobs in flight at once."));
 static TAutoConsoleVariable<int32> CVarVegFrameBudget(TEXT("AV.Vegetation.InstancesPerFrame"), 40000,
 	TEXT("Instances added to components per frame (at least one chunk is always adopted)."));
+static TAutoConsoleVariable<float> CVarWindDistance(TEXT("AV.Vegetation.WindDistance"), 60.0f,
+	TEXT("Vegetation sways in the weather wind within this distance (m); 0 = never (WPO off)."));
 static TAutoConsoleVariable<float> CVarVegDensity(TEXT("AV.Vegetation.CullScale"), 1.0f,
 	TEXT("Multiplies every cull distance (lower on weak GPUs)."));
 static TAutoConsoleVariable<int32> CVarVegCollisionLod(TEXT("AV.Vegetation.CollisionMaxLod"), 1,
@@ -796,6 +798,9 @@ UHierarchicalInstancedStaticMeshComponent* UAVVegetationSubsystem::AcquireCompon
 	const float Cull = V.CullDistance * CVarVegDensity.GetValueOnGameThread() * float(AV::MetresToUU);
 	C->SetCullDistances(int32(Cull * 0.8f), int32(Cull));
 	C->SetCastShadow(V.bCastShadow && bShadowLod);
+	// Foliage sway (weather wind) only near the camera: WPO on Nanite invalidates cached virtual
+	// shadow map pages every frame, which a whole forest cannot afford.
+	C->SetWorldPositionOffsetDisableDistance(int32(CVarWindDistance.GetValueOnGameThread() * float(AV::MetresToUU)));
 	C->SetVisibleInRayTracing(V.bCastShadow); // trees and rocks feed Lumen; ground cover stays out of the BVH
 	C->SetCollisionEnabled(bCollide ? ECollisionEnabled::QueryAndPhysics : ECollisionEnabled::NoCollision);
 	if (bCollide)

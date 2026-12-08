@@ -1,0 +1,135 @@
+// Copyright AetherVoxel. All rights reserved.
+//
+// UAVSkySubsystem — day/night, clouds, stars and exposure on a round planet.
+//
+// Day and night come from the frames (AV::Solar): the body spins in its frame and orbits the star
+// at the System origin, so the universal clock alone moves the sun. Each frame this subsystem:
+//
+//   * Sun: points the atmosphere sun light (index 0) from the star direction at the camera and
+//     fades it through twilight; the light is hidden at night so its virtual shadow maps cost
+//     nothing. Cloud shadows, shadows on clouds and per-pixel atmosphere transmittance are on
+//     (the terminator crosses the planet; one transmittance for the whole view is wrong there).
+//   * Night light: the brightest body in NightLightBodies (moon, or the planet seen from a moon)
+//     drives a second atmosphere light (index 1), scaled by its phase. Only one of the two
+//     directional lights casts shadows at a time.
+//   * Clouds: a VolumetricCloud with M_AVClouds. It inherits the planet centre and radius from the
+//     planet-centred SkyAtmosphere, so the layer is a spherical shell around the body. The
+//     material samples UAVWeatherSubsystem's cube-sphere weather atlas by direction from the
+//     planet centre (never by world XY, which only works on a flat world). Layer base/thickness
+//     and tint are archetype data. Tracing distances grow with altitude for views from orbit.
+//   * Stars: an after-tonemapping post-process on sky pixels (scene depth); view directions turn
+//     into System axes, so the sky turns as the planet spins. Faded by daylight, airmass, cloud.
+//   * Night fill: a dim, shadowless zenith light (starlight, airglow) when the moon is down.
+//   * Sky light: moved to the camera (its real-time capture is taken at the actor; at the origin
+//     of a planet-centred sky it misses the clouds in reflections).
+//   * Exposure: an unbound post-process volume with a wide auto-exposure range, darker nights and
+//     a slight desaturation under heavy overcast and rain.
+//   * MPC_AVSky: every shared parameter the sky, cloud, star, precipitation and terrain materials
+//     read (planet centre, layer, wind drift, inertial basis, wetness, snow cover, lightning).
+//
+// `AV.Render.Benchmark` measures what clouds, stars and precipitation cost on the GPU (A/B over
+// the same view), so the budget stays measured on every machine.
+
+#pragma once
+
+#include "CoreMinimal.h"
+#include "Subsystems/WorldSubsystem.h"
+#include "Events/AVEventBus.h"
+#include "AVSkySubsystem.generated.h"
+
+class ADirectionalLight;
+class APostProcessVolume;
+class UDirectionalLightComponent;
+class UMaterialInstanceDynamic;
+class UMaterialParameterCollection;
+class UStaticMeshComponent;
+class UVolumetricCloudComponent;
+class UTexture;
+
+UCLASS()
+class AVRENDER_API UAVSkySubsystem final : public UTickableWorldSubsystem
+{
+	GENERATED_BODY()
+
+public:
+	virtual void Initialize(FSubsystemCollectionBase& Collection) override;
+	virtual void Deinitialize() override;
+	virtual void OnWorldBeginPlay(UWorld& InWorld) override;
+	virtual void Tick(float DeltaTime) override;
+	virtual TStatId GetStatId() const override;
+
+	/** Advance the universal clock to the next time it is Hours (local solar time) at the camera. */
+	void SetLocalTime(double Hours);
+	/** Start the GPU A/B benchmark (clouds, stars, precipitation), FramesPerPhase each. */
+	void StartBenchmark(int32 FramesPerPhase);
+
+	float GetSunElevationDeg() const { return SunElevationDeg; }
+	float GetLocalSolarHours() const { return LocalHours; }
+
+protected:
+	virtual bool DoesSupportWorldType(const EWorldType::Type WorldType) const override;
+
+private:
+	void BindScene();
+	void UpdateSunAndNight(const FVector& CamEngine, double& OutDaylight);
+	void UpdateClouds(const FVector& CamEngine, double AltitudeM, double BottomRadiusM);
+	void UpdateStars(const FVector& CamEngine, double Daylight);
+	void UpdateSkyLight(const FVector& CamEngine);
+	void UpdatePostProcess(double Daylight);
+	void UpdateParameters(const FVector& CamEngine, double BottomRadiusM);
+	void TickBenchmark(float DeltaTime);
+	void CollectOverlay(TArray<FString>& Lines) const;
+
+	// Scene objects (found in the level, or spawned transient)
+	TWeakObjectPtr<UDirectionalLightComponent> Sun;
+	TWeakObjectPtr<UDirectionalLightComponent> NightLight;
+	TWeakObjectPtr<UVolumetricCloudComponent> Clouds;
+	TWeakObjectPtr<AActor> SkyLightActor;
+	UPROPERTY(Transient) TObjectPtr<APostProcessVolume> PostVolume = nullptr;
+	UPROPERTY(Transient) TObjectPtr<APostProcessVolume> StarVolume = nullptr;
+	TWeakObjectPtr<UDirectionalLightComponent> NightFill;
+	TWeakObjectPtr<UDirectionalLightComponent> ForwardLeader;
+	float LastDaylight = 1.0f; // highest ForwardShadingPriority
+	UPROPERTY(Transient) TObjectPtr<UMaterialInstanceDynamic> CloudMID = nullptr;
+	UPROPERTY(Transient) TObjectPtr<UMaterialParameterCollection> Parameters = nullptr;
+	UPROPERTY(Transient) TObjectPtr<UTexture> BoundWeatherTexture = nullptr;
+
+	TWeakObjectPtr<UVolumetricCloudComponent> MaterialAppliedTo;
+	int32 AppliedQuality = -1;
+	bool bAppliedShafts = false;
+	float AppliedStartMaxKm = -1.0f;
+	float SunBaseIntensity = -1.0f;
+	float NightBaseIntensity = -1.0f;
+	double NextBindSeconds = 0.0;
+	bool bWarnedMaterials = false;
+
+	// State for the overlay
+	float SunElevationDeg = 0.0f;
+	float LocalHours = 12.0f;
+	float NightPhase = 0.0f;
+	float NightElevationDeg = -90.0f;
+	float SunLightFactor = 1.0f;
+	FVector LastCam = FVector::ZeroVector;
+	bool bHaveLastCam = false;
+	float MotionBlurHoldSeconds = 0.0f;
+	FName NightBody;
+	float CloudQuality = 0.0f;
+	double CloudBottomKm = 0.0;
+	double CloudHeightKm = 0.0;
+
+	// Benchmark
+	struct FBenchPhase
+	{
+		const TCHAR* Name;
+		bool bClouds, bStars, bPrecip;
+		double SumMs = 0.0;
+		int32 Count = 0;
+	};
+	TArray<FBenchPhase> Bench;
+	int32 BenchPhase = -1;
+	int32 BenchFrame = 0;
+	int32 BenchFrames = 240;
+
+	FDelegateHandle OverlayHandle;
+	FAVEventHandle HandoffHandle;
+};

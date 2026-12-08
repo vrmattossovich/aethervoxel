@@ -15,6 +15,8 @@ It creates or rebuilds, under /Game/AVRender/Materials:
   M_AVWater                   Single Layer Water for the ocean and lakes
   M_AVIce                     frozen lakes
   M_AVVegetationPlaceholder   tinted stand-in for vegetation types with no mesh bound yet
+M_AVTerrain also reads MPC_AVSky (created here if missing; see av_mpc.py and av_setup_sky.py)
+for ground wetness and snow cover from the weather.
 
 How M_AVTerrain reads the voxel mesh (contract with AVVoxel's UploadChunk):
   Custom primitive data 0-7   palette: the AV terrain material id of each of the chunk's 8 slots
@@ -37,6 +39,9 @@ import sys
 import unreal
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+if HERE not in sys.path:
+    sys.path.insert(0, HERE)
+import av_mpc  # noqa: E402  (shared sky/weather parameters: wetness and snow cover)
 MAT_DIR = "/Game/AVRender/Materials"
 TEX_DIR = "/Game/AVRender/Textures"
 ARRAY_NAMES = {"BaseColor": "TA_AVTerrain_BaseColor", "Normal": "TA_AVTerrain_Normal", "ORM": "TA_AVTerrain_ORM"}
@@ -387,11 +392,42 @@ def build_terrain(layers):
             t = node(mat, unreal.MaterialExpressionTextureObject, -1300, 1600 + 120 * i, texture=tex, sampler_type=samplers[k])
             link(t, "", c, pins[k])
 
-    to_prop(c, "", unreal.MaterialProperty.MP_BASE_COLOR)
-    to_prop(c, "Roughness", unreal.MaterialProperty.MP_ROUGHNESS)
+    # Weather on the ground (UAVWeatherSubsystem via MPC_AVSky): wet darkening and glossy puddles
+    # on flats, snow cover on up-facing surfaces. "Up" is away from the planet centre, never +Z.
+    mpc = av_mpc.ensure_sky_mpc()
+    wp = node(mat, unreal.MaterialExpressionWorldPosition, -600, 900)
+    centre = av_mpc.collection_param(MEL, mat, mpc, "PlanetCentre", -600, 1000)
+    weather = av_mpc.collection_param(MEL, mat, mpc, "Weather", -600, 1100)
+    w = custom(mat, -300, 300, "AV wetness and snow cover", TERRAIN_WEATHER_HLSL,
+               ["BaseColor", "Rough", "NormalWS", "WP", "Centre", "Weather"], F3, [("RoughOut", F1)])
+    link(c, "", w, "BaseColor")
+    link(c, "Roughness", w, "Rough")
+    link(c, "NormalWS", w, "NormalWS")
+    link(wp, "", w, "WP")
+    link(centre, "", w, "Centre")
+    link(weather, "", w, "Weather")
+
+    to_prop(w, "", unreal.MaterialProperty.MP_BASE_COLOR)
+    to_prop(w, "RoughOut", unreal.MaterialProperty.MP_ROUGHNESS)
     to_prop(c, "NormalWS", unreal.MaterialProperty.MP_NORMAL)
     to_prop(c, "AO", unreal.MaterialProperty.MP_AMBIENT_OCCLUSION)
     finish(mat)
+
+
+TERRAIN_WEATHER_HLSL = r"""
+float3 Up = normalize(WP - Centre.xyz);
+float3 N = normalize(NormalWS);
+float Flat = saturate((dot(N, Up) - 0.55) / 0.35);
+float Wet = Weather.x;
+float Snow = saturate(Weather.y * 1.3 * Flat - 0.2 * (1.0 - Flat));
+// Porous (rough) ground darkens more when wet; smooth rock mostly turns glossy.
+float Porous = saturate(Rough);
+float3 C = BaseColor * lerp(1.0, lerp(0.75, 0.5, Porous), Wet * (0.4 + 0.6 * Flat));
+RoughOut = lerp(Rough, lerp(0.35, 0.08, Flat), Wet);
+C = lerp(C, float3(0.88, 0.9, 0.94), Snow);
+RoughOut = lerp(RoughOut, 0.7, Snow);
+return C;
+"""
 
 
 # --------------------------------------------------------------------------------------------
@@ -504,7 +540,51 @@ def build_vegetation_placeholder():
     rough = node(mat, unreal.MaterialExpressionConstant, -500, 200, r=0.85)
     to_prop(col, "", unreal.MaterialProperty.MP_BASE_COLOR)
     to_prop(rough, "", unreal.MaterialProperty.MP_ROUGHNESS)
+    # Wind sway from the weather (MPC_AVSky.Wind): tops bend downwind, each plant on its own phase.
+    # AVRender turns WPO off past AV.Vegetation.WindDistance, so distant forests keep their
+    # cached virtual shadow maps.
+    try:
+        mpc = av_mpc.ensure_sky_mpc()
+        lp = node(mat, unreal.MaterialExpressionLocalPosition, -900, 400)
+        op = node(mat, unreal.MaterialExpressionObjectPositionWS, -900, 500)
+        t = node(mat, unreal.MaterialExpressionTime, -900, 600)
+        wind = av_mpc.collection_param(MEL, mat, mpc, "Wind", -900, 700)
+        sway = custom(mat, -500, 500, "AV foliage sway", FOLIAGE_SWAY_HLSL, ["LocalPos", "Obj", "T", "Wind", "Bounds"], F3)
+        try:
+            bounds = node(mat, unreal.MaterialExpressionObjectBounds, -900, 800)
+        except Exception as e:  # older engines: assume a 10 m plant
+            warn("ObjectBounds node unavailable (%s); sway assumes 10 m plants" % e)
+            bounds = node(mat, unreal.MaterialExpressionConstant3Vector, -900, 800,
+                          constant=unreal.LinearColor(1000.0, 1000.0, 1000.0, 0.0))
+        link(bounds, "", sway, "Bounds")
+        link(lp, "", sway, "LocalPos")
+        link(op, "", sway, "Obj")
+        link(t, "", sway, "T")
+        link(wind, "", sway, "Wind")
+        to_prop(sway, "", unreal.MaterialProperty.MP_WORLD_POSITION_OFFSET)
+    except Exception as e:
+        warn("foliage sway skipped (%s)" % e)
     finish(mat)
+
+
+# Engine placeholder shapes are 100 cm tall around their pivot (z -50..50).
+FOLIAGE_SWAY_HLSL = r"""
+// Engine placeholder shapes are 100 cm tall around their pivot (local z -50..50); instances are
+// scaled, so the plant's real height comes from its world bounds (Kanpeki: the first version
+// moved a 10 m tree by ~10 cm at 5 m/s, invisible).
+float Frac = saturate((LocalPos.z + 50.0) / 100.0);
+float Height = max(max(Bounds.x, Bounds.y), Bounds.z);
+float Z = Frac * Height;                         // cm above the base
+float Speed = min(length(Wind.xyz), 30.0);
+float3 Dir = Speed > 0.01 ? Wind.xyz / max(length(Wind.xyz), 0.01) : float3(0, 0, 0);
+float Phase = dot(Obj, float3(0.0013, 0.0017, 0.0011));
+// Tilt grows with wind; short plants (grass, shrubs) bend further than trunks.
+float Tilt = Speed * 0.006 * (1.0 + 3.0 * exp(-Z / 300.0));
+float Osc = 0.6 + 0.4 * sin(T * (0.9 + Speed * 0.06) + Phase) * (1.0 + Wind.w);
+float Bend = Tilt * Z * Frac * Osc;              // quadratic profile: the base stays put
+float Flutter = Speed * 0.15 * Frac * sin(T * 7.0 + Phase * 5.0 + Z * 0.01) * (0.5 + Wind.w);
+return Dir * (Bend + Flutter);
+"""
 
 
 VEG_DIR = "/Game/AVRender/Vegetation"
