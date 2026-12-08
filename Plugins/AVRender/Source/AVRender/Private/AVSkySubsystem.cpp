@@ -58,6 +58,10 @@ static TAutoConsoleVariable<bool> CVarNightShadows(TEXT("AV.Sky.NightShadows"), 
 	TEXT("The night light casts shadows while the sun is down (only one directional light ever casts)."));
 static TAutoConsoleVariable<bool> CVarPerPixelTransmittance(TEXT("AV.Sky.PerPixelTransmittance"), true,
 	TEXT("Per-pixel atmosphere transmittance on the sun (correct sunset colours across a curved planet)."));
+static TAutoConsoleVariable<float> CVarSunStep(TEXT("AV.Sky.SunStepDeg"), 0.02f,
+	TEXT("Turn the shadow-casting sun / night light only once it has moved this far (degrees, scaled down toward the horizon).\n")
+	TEXT("Any change of a directional light's direction throws away every cached virtual shadow map page, so a light that\n")
+	TEXT("turns a little every frame re-renders all of its shadows every frame. 0 = turn every frame (the old behaviour)."));
 static TAutoConsoleVariable<bool> CVarExposure(TEXT("AV.Sky.Exposure"), true,
 	TEXT("Unbound post-process: wide auto-exposure range, darker nights, overcast grading."));
 static TAutoConsoleVariable<float> CVarNightExposureBias(TEXT("AV.Sky.NightExposureBias"), -0.75f,
@@ -66,6 +70,44 @@ static TAutoConsoleVariable<float> CVarNightExposureBias(TEXT("AV.Sky.NightExpos
 namespace
 {
 	FVector ToF(const AV::DVec3& V) { return FVector(V.X, V.Y, V.Z); }
+
+	/**
+	 * Shadow-cache-friendly light direction. Virtual shadow maps cache rendered pages across frames,
+	 * but a directional light whose direction changes at all invalidates its whole clipmap. The sun
+	 * follows the planet's spin (0.004 deg/s on a 24 h day), so turning it every frame re-rendered
+	 * every shadow page every frame. Instead the light turns in steps no one can see:
+	 *
+	 *   step = SunStepDeg * clamp(|sin 2e|, 0.15, 1)
+	 *
+	 * A shadow of length L = h / tan(e) moves by dL = h de / sin^2(e); relative to its length that is
+	 * de / (sin e cos e) = 2 de / sin 2e. Scaling the step by sin 2e keeps the relative jump constant
+	 * (about 0.07% at the default), e.g. 5 mm on a 10 m tree at noon and 8 cm at the tip of a 114 m
+	 * shadow at 5 deg. On a 24 h day that is one cache refresh every ~5 s at noon, ~0.7 s near the
+	 * horizon; under clock warp the steps come every frame, as before.
+	 * Returns true when the light was turned.
+	 */
+	bool StepLightDirection(UDirectionalLightComponent* L, const FVector& WantDir, double ElevationRad, FVector& InOutApplied)
+	{
+		const double StepDeg = FMath::Max(0.0f, CVarSunStep.GetValueOnGameThread());
+		const FVector Want = WantDir.GetSafeNormal();
+		if (Want.IsNearlyZero())
+		{
+			return false;
+		}
+		const FVector Current = L->GetComponentTransform().GetUnitAxis(EAxis::X); // where the light points now
+		if (StepDeg > 0.0 && !InOutApplied.IsNearlyZero() && Current.Equals(InOutApplied, 1e-6))
+		{
+			const double Step = FMath::DegreesToRadians(StepDeg) * FMath::Clamp(FMath::Abs(FMath::Sin(2.0 * ElevationRad)), 0.15, 1.0);
+			const double Angle = FMath::Atan2(FVector::CrossProduct(Want, InOutApplied).Size(), FVector::DotProduct(Want, InOutApplied));
+			if (Angle < Step)
+			{
+				return false;
+			}
+		}
+		L->SetWorldRotation(Want.Rotation());
+		InOutApplied = L->GetComponentTransform().GetUnitAxis(EAxis::X);
+		return true;
+	}
 
 	bool CameraEngine(const UWorld* World, FVector& Out)
 	{
@@ -432,7 +474,7 @@ void UAVSkySubsystem::UpdateSunAndNight(const FVector& CamEngine, double& OutDay
 		{
 			SunBaseIntensity = L->Intensity;
 		}
-		L->SetWorldRotation((-ToF(SunDir)).Rotation());
+		StepLightDirection(L, -ToF(SunDir), Elev, AppliedSunDir);
 		const float I = SunBaseIntensity * float(SunFactor);
 		if (!FMath::IsNearlyEqual(L->Intensity, I, FMath::Max(0.001f, 0.005f * SunBaseIntensity)))
 		{
@@ -485,7 +527,16 @@ void UAVSkySubsystem::UpdateSunAndNight(const FVector& CamEngine, double& OutDay
 	const bool bNightVisible = NI > 1e-4f;
 	if (bNightVisible)
 	{
-		N->SetWorldRotation((-ToF(BestDir)).Rotation());
+		// Stepped only while it casts (at night); a shadowless night light can follow every frame.
+		if (N->CastShadows)
+		{
+			StepLightDirection(N, -ToF(BestDir), AV::Solar::Elevation(P, BestDir), AppliedNightDir);
+		}
+		else
+		{
+			N->SetWorldRotation((-ToF(BestDir)).Rotation());
+			AppliedNightDir = FVector::ZeroVector;
+		}
 		if (!FMath::IsNearlyEqual(N->Intensity, NI, FMath::Max(1e-4f, 0.01f * NI)))
 		{
 			N->SetIntensity(NI);

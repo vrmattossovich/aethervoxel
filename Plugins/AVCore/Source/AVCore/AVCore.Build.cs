@@ -16,6 +16,9 @@ public class AVCore : ModuleRules
 			"Engine",
 		});
 
+		// AV.Perf.Bench reads the GPU and thread timings.
+		PrivateDependencyModuleNames.AddRange(new string[] { "RHI", "RenderCore" });
+
 		// AVCore is the root of the dependency graph: it must never depend on another AV plugin.
 		// Tools/check_plugin_deps.py enforces this in CI.
 	}

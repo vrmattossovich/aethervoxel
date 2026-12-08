@@ -99,6 +99,9 @@ private:
 	bool bAppliedShafts = false;
 	float AppliedStartMaxKm = -1.0f;
 	float SunBaseIntensity = -1.0f;
+	// Directions last given to the shadow-casting lights (see AV.Sky.SunStepDeg); zero = none yet.
+	FVector AppliedSunDir = FVector::ZeroVector;
+	FVector AppliedNightDir = FVector::ZeroVector;
 	float NightBaseIntensity = -1.0f;
 	double NextBindSeconds = 0.0;
 	bool bWarnedMaterials = false;
