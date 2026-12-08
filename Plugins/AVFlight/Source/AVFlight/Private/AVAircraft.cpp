@@ -594,10 +594,10 @@ void AAVAircraft::GetCockpitDisplayMounts(TArray<FAVCockpitDisplayMount>& Out) c
 	// pilot (mount +X = hull -X, yaw 180); the pilot's right is the hull's +Y, which is the mount's -Y.
 	// PFD on the pilot's left, MFD on the right, radio head between them above the control row.
 	const FRotator FacePilot(0.0f, 180.0f, 0.0f);
-	auto Mount = [&](FName Role, float YM, float ZM, float WM, float HM)
+	auto Mount = [&](FName MountRole, float YM, float ZM, float WM, float HM)
 	{
 		FAVCockpitDisplayMount& M = Out.AddDefaulted_GetRef();
-		M.Role = Role;
+		M.Role = MountRole;
 		M.Parent = Hull;
 		M.RelativeTransform = FTransform(FacePilot, FVector(1.186f * UUPerMetre, YM * UUPerMetre, ZM * UUPerMetre));
 		M.SizeCm = FVector2D(WM * UUPerMetre, HM * UUPerMetre);

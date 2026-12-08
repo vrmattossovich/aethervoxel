@@ -331,11 +331,11 @@ void SAVPrimaryFlightDisplay::PaintHeadingTape(const FAVUIPainter& P, const FAVU
 {
 	using namespace Pfd;
 	const double Hdg = M.Cockpit.HorizonAttitude.Yaw;
-	const double PxPerDeg = 6.0;
+	const double HdgPxPerDeg = 6.0;
 	P.Rect(HdgPos, HdgSize, TapeBack);
 	P.PushClip(HdgPos, HdgSize);
 	std::vector<AV::UI::TapeTick> Ticks;
-	AV::UI::HeadingTapeTicks(Hdg, HdgSize.X * 0.5, PxPerDeg, 5.0, 2, Ticks);
+	AV::UI::HeadingTapeTicks(Hdg, HdgSize.X * 0.5, HdgPxPerDeg, 5.0, 2, Ticks);
 	const double Cx = HdgPos.X + HdgSize.X * 0.5;
 	for (const AV::UI::TapeTick& T : Ticks)
 	{

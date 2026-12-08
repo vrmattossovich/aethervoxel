@@ -325,12 +325,12 @@ int32 SAVRadioWheel::OnPaint(const FPaintArgs& Args, const FGeometry& AllottedGe
 	P.Disc(C, R0 - 8.0, WithAlpha(Black, 0.55f), 64);
 	if (M.WheelSelection >= 0 && !M.IsPowerSector(M.WheelSelection))
 	{
-		const FString Tag = M.ChannelTaglines.IsValidIndex(M.WheelSelection) ? M.ChannelTaglines[M.WheelSelection] : FString();
+		const FString Tagline = M.ChannelTaglines.IsValidIndex(M.WheelSelection) ? M.ChannelTaglines[M.WheelSelection] : FString();
 		P.Text(TEXT("TUNE"), C - FVector2D(0.0, 34.0), 14.0, Cyan, EAVTextAlign::Center, EAVFont::Bold);
 		P.Text(M.ChannelLabel(M.WheelSelection), C - FVector2D(0.0, 6.0), 20.0, HudWhite, EAVTextAlign::Center, EAVFont::Bold);
-		if (!Tag.IsEmpty())
+		if (!Tagline.IsEmpty())
 		{
-			P.Text(Tag.Len() > 26 ? Tag.Left(25) + TEXT("…") : Tag, C + FVector2D(0.0, 22.0), 11.0, HudDim, EAVTextAlign::Center);
+			P.Text(Tagline.Len() > 26 ? Tagline.Left(25) + TEXT("…") : Tagline, C + FVector2D(0.0, 22.0), 11.0, HudDim, EAVTextAlign::Center);
 		}
 	}
 	else
