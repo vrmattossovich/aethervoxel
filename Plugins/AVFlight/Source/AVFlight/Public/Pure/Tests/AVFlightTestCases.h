@@ -488,6 +488,10 @@ namespace AV::Tests::Flight
 		Run(S, W, C, St, 3.0);
 		const double Turned = ComputeHorizon(St.Position, St.Orientation).Heading;
 		R.True("Ground hold: right pedal still turns the nose right at taxi", Turned > 10.0 * DegToRad && Turned < Pi);
+		// ...but not violently (Kanpeki: 105 deg in 2 s). 3 s of full pedal stays under 3 x 25 deg + margin.
+		char TurnName[120];
+		std::snprintf(TurnName, sizeof(TurnName), "Taxi: 3 s of full pedal turns at most ~25 deg/s (turned %.0f deg)", Turned / DegToRad);
+		R.True(TurnName, Turned < 85.0 * DegToRad);
 		// Released, it holds the new heading instead of swinging back.
 		C.Yaw = 0.0;
 		Run(S, W, C, St, 1.0);

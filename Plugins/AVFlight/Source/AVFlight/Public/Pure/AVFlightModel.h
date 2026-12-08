@@ -213,6 +213,9 @@ namespace AV::Flight
 		double Span = 11.0;                // m
 		double Chord = 1.5;                // m, mean aerodynamic chord
 		double MaxSteerAngle = 30.0 * DegToRad; // nose-wheel steering at taxi speed
+		// Nose-wheel steering is also capped so full pedal never turns faster than this (yaw rate
+		// = V tan(steer) / wheelbase). Kanpeki: 2 s of full pedal at taxi swung the nose 105 deg.
+		double MaxTaxiTurnRate = 25.0 * DegToRad;
 		double GearTransitTime = 4.0;      // s, up <-> down
 		AeroSpec Aero;
 		EngineSpec Engine;
@@ -774,6 +777,7 @@ namespace AV::Flight
 		double Brake = 0.0;           // 0..1 on braked legs (parking brake already folded in)
 		double Steer = 0.0;           // -1..1 pedal for steerable legs
 		double MaxSteerAngle = 0.0;   // rad at taxi speed
+		double MaxSteerTurnRate = 0.0; // rad/s cap on the yaw rate full steering gives (0 = none)
 		double Mass = 1.0;            // kg
 	};
 
@@ -822,12 +826,32 @@ namespace AV::Flight
 			}
 			const double MassShare = Mass / (InContact > 0 ? InContact : 1);
 			const double GroundSpeed = Velocity.Length();
+			// Steering authority: the taxi angle, fading with speed, and never more than gives
+			// MaxSteerTurnRate (wheelbase = steered legs to the mean of the fixed legs).
+			double SteerLimit = In.MaxSteerAngle * Clamp(1.0 - GroundSpeed / 30.0, 0.15, 1.0);
+			if (In.MaxSteerTurnRate > 0.0 && GroundSpeed > 0.1)
+			{
+				double SteerX = 0.0, FixedX = 0.0;
+				int NSteer = 0, NFixed = 0;
+				for (int I = 0; I < In.NumContacts; ++I)
+				{
+					const ContactSpec& CS = In.Specs[I];
+					if (CS.Kind != ContactKind::Gear) { continue; }
+					if (CS.bSteerable) { SteerX += CS.Attach.X; ++NSteer; } else { FixedX += CS.Attach.X; ++NFixed; }
+				}
+				const double Wheelbase = (NSteer > 0 && NFixed > 0) ? std::fabs(SteerX / NSteer - FixedX / NFixed) : 0.0;
+				if (Wheelbase > 0.1)
+				{
+					const double RateLimit = std::atan(In.MaxSteerTurnRate * Wheelbase / GroundSpeed);
+					SteerLimit = RateLimit < SteerLimit ? RateLimit : SteerLimit;
+				}
+			}
 			for (int I = 0; I < In.NumContacts; ++I)
 			{
 				const ContactSpec& CS = In.Specs[I];
 				ContactState& CSt = States[I];
 				const bool bWasInContact = CSt.bInContact;
-				CSt.SteerAngle = CS.bSteerable ? In.Steer * In.MaxSteerAngle * Clamp(1.0 - GroundSpeed / 30.0, 0.15, 1.0) : 0.0;
+				CSt.SteerAngle = CS.bSteerable ? In.Steer * SteerLimit : 0.0;
 				if (!bHit[I])
 				{
 					CSt.bInContact = false;
@@ -1088,6 +1112,7 @@ namespace AV::Flight
 		CI.Brake = C.bParkingBrake ? 1.0 : C.Brake;
 		CI.Steer = Clamp(C.Yaw + GroundHold, -1.0, 1.0);
 		CI.MaxSteerAngle = S.MaxSteerAngle;
+		CI.MaxSteerTurnRate = S.MaxTaxiTurnRate;
 		CI.Mass = Mass;
 		const ContactResult Contact = SolveContacts(CI, Ground, St.Position, St.Velocity, Q, OmegaFrame, Dt, St.Contacts, TorqueBody);
 		const DVec3& ContactForce = Contact.ForceFrame; // frame axes

@@ -262,6 +262,69 @@ namespace AVFlightSpawnSearch
 
 		int32 NumScattered() const { return Scattered.load(); }
 
+		/**
+		 * Re-check a planned run against the scatter at Lod (0 = everything the nearest chunks
+		 * show): obstacles whose footprint reaches into the corridor. Kanpeki (PR 19): a lone tree
+		 * stood on the centreline of a run the planner called clear, so every site is verified
+		 * before the aircraft is placed, and what is found is logged.
+		 */
+		int32 CountBlockers(const AV::Flight::Spawn::Site& S, const AV::Flight::Spawn::PlannerSpec& Spec, int32 Lod, FString& Detail,
+			TArray<AV::Flight::Spawn::Obstacle>* OutObstacles = nullptr) const
+		{
+			const double Dx = FMath::Sin(S.Heading), Dy = FMath::Cos(S.Heading);
+			const double Nx = Dy, Ny = -Dx; // right of the run
+			const double Half = Spec.HalfWidth + 4.0;
+			const TConstArrayView<FAVVegetationType> Types = In.Surface->GetVegetationTypes();
+			int32 Blockers = 0;
+			constexpr double Segment = 64.0;
+			for (double A0 = -Spec.Behind; A0 < Spec.ClearRun; A0 += Segment)
+			{
+				const double A1 = FMath::Min(A0 + Segment, Spec.ClearRun);
+				auto At = [&](double Along, double Lat) { return Direction(S.X + Dx * Along + Nx * Lat, S.Y + Dy * Along + Ny * Lat); };
+				AV::DVec3 C[4] = {At(A0, -Half), At(A0, Half), At(A1, Half), At(A1, -Half)};
+				if (AV::Dot(AV::Cross(C[0], C[1]), C[2]) < 0.0)
+				{
+					Swap(C[1], C[3]);
+				}
+				const int32 Face = CubeFace((C[0] + C[1] + C[2] + C[3]).Normalized());
+				if (CubeFace(C[0]) != Face || CubeFace(C[1]) != Face || CubeFace(C[2]) != Face || CubeFace(C[3]) != Face)
+				{
+					Detail += FString::Printf(TEXT(" [%.0f-%.0f m crosses a cube face: unchecked]"), A0, A1);
+					continue;
+				}
+				const FVector3d Corners[4] = {FVector3d(C[0].X, C[0].Y, C[0].Z), FVector3d(C[1].X, C[1].Y, C[1].Z),
+					FVector3d(C[2].X, C[2].Y, C[2].Z), FVector3d(C[3].X, C[3].Y, C[3].Z)};
+				TArray<FAVScatterInstance> Instances;
+				In.Surface->ScatterVegetation(Corners, Lod, Instances);
+				for (const FAVScatterInstance& Inst : Instances)
+				{
+					const double Radius = Radii.IsValidIndex(Inst.Type) ? Radii[Inst.Type] * FMath::Max(0.3, double(Inst.Scale)) : 0.0;
+					if (Radius <= 0.0)
+					{
+						continue;
+					}
+					const AV::DVec3 Rel = AV::DVec3{Inst.Position.X, Inst.Position.Y, Inst.Position.Z} - In.Origin;
+					const double X = AV::Dot(Rel, In.Right) - S.X, Y = AV::Dot(Rel, In.Forward) - S.Y;
+					const double Along = X * Dx + Y * Dy, Lat = X * Nx + Y * Ny;
+					if (Along < A0 || Along >= A1 || FMath::Abs(Lat) >= Spec.HalfWidth + Radius)
+					{
+						continue;
+					}
+					++Blockers;
+					if (OutObstacles)
+					{
+						OutObstacles->Add({X + S.X, Y + S.Y, Radius});
+					}
+					if (Blockers <= 4)
+					{
+						const FName Name = Types.IsValidIndex(Inst.Type) ? Types[Inst.Type].Name : NAME_None;
+						Detail += FString::Printf(TEXT(" [%s r %.1f m at %.0f m along, %+.1f m off the line]"), *Name.ToString(), Radius, Along, Lat);
+					}
+				}
+			}
+			return Blockers;
+		}
+
 	private:
 		TArray<AV::Flight::Spawn::Obstacle> ScatterTile(int32 I, int32 J) const
 		{
@@ -359,6 +422,33 @@ namespace AVFlightSpawnSearch
 		Map.Reset(MaxExtent, FMath::Max(2.0, MaxExtent / 900.0));
 		Map.AddObstacle({0.0, 0.0, 3.0}); // keep the take-off run off the player
 		double MapExtent = -1.0;
+		// Verify every site against the full-detail scatter; drop any with something on its run.
+		FString Rejected;
+		int32 NumRejected = 0;
+		auto VerifySites = [&](const PlannerSpec& P)
+		{
+			for (int32 I = int32(Sites.size()) - 1; I >= 0 && !Job.bCancel.load(); --I)
+			{
+				FString Detail0, Detail2;
+				TArray<Obstacle> Found;
+				const int32 At0 = Source.CountBlockers(Sites[size_t(I)], P, 0, Detail0, &Found);
+				if (At0 > 0)
+				{
+					// Tells a planner miss at its own scatter LOD (raster/corridor maths) from one only
+					// the finest scatter shows (a type that is filtered out at coarser LODs).
+					const int32 At2 = Source.CountBlockers(Sites[size_t(I)], P, 2, Detail2);
+					Rejected += FString::Printf(TEXT("\n  site %.0f m away, heading %.0f deg: %d obstacle(s) on the run at LOD 0, %d at LOD 2:%s"),
+						Sites[size_t(I)].Distance, FMath::RadiansToDegrees(Sites[size_t(I)].Heading), At0, At2, *Detail0);
+					Sites.erase(Sites.begin() + I);
+					++NumRejected;
+					for (const Obstacle& O : Found)
+					{
+						Map.AddObstacle(O); // real obstacles: the next plan steers clear of them
+					}
+				}
+			}
+		};
+
 		for (const FPass& Pass : Passes)
 		{
 			PlannerSpec P = Spec;
@@ -376,8 +466,18 @@ namespace AVFlightSpawnSearch
 				}
 				MapExtent = Extent;
 			}
-			Stats = PlanStats();
-			Plan(Map, P, 0.0, Ground, Sites, &Stats);
+			// Plan, verify, and re-plan around whatever the check found (a few rounds at most).
+			for (int32 Round = 0; Round < 4 && Sites.empty() && !Job.bCancel.load(); ++Round)
+			{
+				Stats = PlanStats();
+				const int32 RejectedBefore = NumRejected;
+				Plan(Map, P, 0.0, Ground, Sites, &Stats);
+				VerifySites(P);
+				if (NumRejected == RejectedBefore)
+				{
+					break; // nothing rejected: the plan stands (or found nothing)
+				}
+			}
 			if (!Sites.empty())
 			{
 				Used = Pass.Name;
@@ -388,6 +488,11 @@ namespace AVFlightSpawnSearch
 			{
 				return;
 			}
+		}
+
+		if (NumRejected > 0)
+		{
+			UE_LOG(LogAVFlight, Warning, TEXT("Spawn search: %d planned site(s) failed the full-detail check:%s"), NumRejected, *Rejected);
 		}
 
 		for (const Site& S : Sites)
@@ -406,6 +511,7 @@ namespace AVFlightSpawnSearch
 				Sites.front().Distance, Used, Spec.ClearRun, Spec.GroundRun, Takeoff.GroundRoll, Takeoff.Over15m, Source.NumScattered(), Stats.GroundQueries, Ms)
 			: FString::Printf(TEXT("no clear take-off run within 1.5 km (longest obstacle-free run %.0f m of %.0f m needed); %d obstacles scattered, %.0f ms"),
 				Stats.BestClearRun, Spec.ClearRun, Source.NumScattered(), Ms);
+		Job.Result.Summary += FString::Printf(TEXT("; full-detail run check rejected %d site(s)"), NumRejected);
 	}
 } // namespace AVFlightSpawnSearch
 
