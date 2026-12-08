@@ -208,6 +208,8 @@ private:
 
 	// Per-frame work runs only when its inputs changed (target, meshes, layer state).
 	bool bVoxelScheduleDirty = true;
+	bool bVoxelFullScan = true;       // next schedule walks the whole target
+	TArray<int32> PendingLeaves;     // Target indices still waiting for a mesh
 	bool bVoxelJobLimitHit = false;
 	bool bVoxelCommitDirty = true;
 	bool bShellScheduleDirty = true;

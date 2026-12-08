@@ -65,8 +65,9 @@ distance from the focus' look-ahead capsule; split above `PixelError × 1.25`, m
 reached quickly and refinement converges over a few updates. A GPU-budget governor raises the pixel
 error when visible meshes exceed `GpuBudgetMB`.
 
-Game-thread work only runs when its inputs changed: the target walk that launches jobs (~2.6k map
-lookups near the ground) runs after a new selection, a finished mesh, an edit, or a freed job slot;
+Game-thread work only runs when its inputs changed. Job scheduling walks the whole target only after
+a new selection, an edit or a cache eviction, and remembers the unmeshed leaves; a finished mesh or a
+freed job slot then only revisits those (Kanpeki: the full walk cost 0.75-0.95 ms near the ground);
 the commit check runs after the same events or a finished swap. Clustering, signatures and the chunk
 diff for a commit run on a worker (the layer's "planning" phase), and the selection worker shares the
 committed tree instead of getting a copy. The overlay's "voxel GT ms" line splits the cost by section
