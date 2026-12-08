@@ -318,7 +318,7 @@ namespace AVFlightSpawnSearch
 		// 1. How long a field this aircraft needs here.
 		const TakeoffEstimate Takeoff = EstimateTakeoff(In.Aircraft, In.Gravity, In.Density, In.Temperature);
 		PlannerSpec Spec;
-		Spec.HalfWidth = In.Aircraft.Span * 0.5 + 1.5;
+		Spec.HalfWidth = In.Aircraft.Span * 0.5 + 4.5; // room for a crosswind skid just before lift-off
 		if (Takeoff.bFlies)
 		{
 			Spec.ClearRun = FMath::Clamp(Takeoff.Over15m * 1.1, 150.0, 800.0);

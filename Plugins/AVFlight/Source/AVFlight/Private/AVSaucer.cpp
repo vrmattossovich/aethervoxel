@@ -1161,6 +1161,23 @@ void AAVSaucer::UpdateCockpitState()
 	CockpitState.ExternalTemperature = St.Air.Temperature;
 	CockpitState.HullIntegrity01 = static_cast<float>(St.Hull.Integrity);
 	CockpitState.HullStress01 = static_cast<float>(St.Hull.MaxStress());
+	// Shared instruments (AVUI HUD, alerts): a saucer has no engine to shut down, Fuel01 carries
+	// the shield charge, legs instead of gear, no flaps and no stall (playtest: the aircraft's
+	// ENGINE OFF / GEAR / FLAP strip sat over the saucer's console).
+	CockpitState.bExternalView = bChaseCamera;
+	CockpitState.bHasEngine = false;
+	CockpitState.bEngineOn = true;
+	CockpitState.bHasFuel = false;
+	CockpitState.bHasGear = true;
+	CockpitState.GearExtension01 = static_cast<float>(St.LegExtension);
+	CockpitState.FlapStage = 0;
+	CockpitState.MaxFlapStage = 0;
+	CockpitState.bAglValid = Ground < 1.0e8;
+	CockpitState.bOnGround = St.LegsOnGround > 0 || St.bHullContact || St.Phase == AV::Saucer::SaucerPhase::Parked;
+	CockpitState.bCrashed = St.Phase == AV::Saucer::SaucerPhase::Destroyed;
+	CockpitState.bAirData = St.Air.Density > 1e-3;
+	CockpitState.AirDensity = static_cast<float>(St.Air.Density);
+	CockpitState.AssistMode = SaucerAssistName(SaucerMovement->GetControls().Assist);
 }
 
 bool AAVSaucer::SampleGasLayer(FAVSaucerLayerReadout& Out) const

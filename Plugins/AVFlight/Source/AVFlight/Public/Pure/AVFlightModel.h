@@ -191,6 +191,17 @@ namespace AV::Flight
 		double RotationAlphaMargin = 1.0 * DegToRad; // lift off this far below the in-flight AoA limit
 		double RotationGain = 3.0;                  // elevator per radian of remaining room (x schedule)
 		double RotationDamp = 1.0;                  // elevator per rad/s of pitch rate (x schedule)
+		// Ground heading hold (Assist, weight on wheels, pedals centred): nose-wheel steering and
+		// rudder hold the heading the pedals were released at. Without it a crosswind weathervanes
+		// the aircraft off its strip during a full-throttle roll (Kanpeki playtest, 5 m/s wind:
+		// 18 deg off heading and into the trees before rotation).
+		bool bGroundHeadingHold = true;
+		double GroundHeadingKp = 8.0;               // pedal per radian of heading error
+		double GroundHeadingKd = 3.0;               // pedal per rad/s of yaw rate
+		double GroundHeadingKi = 3.0;               // pedal per radian-second (trims out a steady crosswind)
+		double GroundHeadingMinSpeed = 1.0;         // m/s: below this the hold only tracks (no steering at a standstill)
+		double GroundTrackLookahead = 2.0;          // s: the hold steers back onto the line it started on,
+		                                            // aiming this many seconds of roll ahead (min 20 m)
 	};
 
 	struct AircraftSpec
@@ -431,6 +442,10 @@ namespace AV::Flight
 		double FlapExtension = 0.0; // 0..1 (stage / 2)
 		double Elevator = 0.0, Aileron = 0.0, Rudder = 0.0; // normalised actual deflections
 		double PitchIntegrator = 0.0, RollIntegrator = 0.0;
+		double GroundHeadingRef = 0.0;  // rad, heading the ground hold steers to
+		DVec3 GroundTrackOrigin;        // frame-local m, a point on the line it holds
+		double GroundHeadingIntegrator = 0.0;
+		bool bGroundHeadingValid = false;
 		ContactState Contacts[MaxContacts];
 		int WheelsOnGround = 0;
 		bool bHullContact = false;
@@ -713,6 +728,41 @@ namespace AV::Flight
 		return Out;
 	}
 
+	/**
+	 * Assist on the wheels with the pedals centred: extra pedal (rudder + nose-wheel steering, -1..1)
+	 * that holds the heading the pedals were released at. Pedals in use, or airborne, re-captures
+	 * the reference, so it never fights the pilot and hands over to the in-flight law cleanly.
+	 */
+	inline double GroundHeadingHold(const FbwSpec& F, const Controls& C, bool bOnGround, double Heading, double YawRate,
+		double GroundSpeed, double Dt, State& St)
+	{
+		const bool bActive = F.bGroundHeadingHold && C.Assist == AssistMode::Assist && bOnGround
+			&& std::fabs(C.Yaw) < 0.05 && GroundSpeed > F.GroundHeadingMinSpeed;
+		if (!bActive || !St.bGroundHeadingValid)
+		{
+			St.GroundHeadingRef = Heading;
+			St.GroundTrackOrigin = St.Position;
+			St.GroundHeadingIntegrator = 0.0;
+			St.bGroundHeadingValid = bOnGround && std::fabs(C.Yaw) < 0.05;
+			return 0.0;
+		}
+		// Cross-track: how far right of the captured line the aircraft is (same north/east as
+		// ComputeHorizon), turned into a heading correction towards a point ahead on the line.
+		const DVec3 Up = St.Position.Normalized();
+		DVec3 North = DVec3{0.0, 0.0, 1.0} - Up * Up.Z;
+		if (North.LengthSquared() < 1e-10) { North = DVec3{1.0, 0.0, 0.0} - Up * Up.X; }
+		North = North.Normalized();
+		const DVec3 East = Cross(Up, North);
+		const DVec3 Right = East * std::cos(St.GroundHeadingRef) - North * std::sin(St.GroundHeadingRef);
+		const double CrossTrack = Dot(St.Position - St.GroundTrackOrigin, Right);
+		const double Lookahead = std::fmax(20.0, GroundSpeed * F.GroundTrackLookahead);
+		double Err = Heading - St.GroundHeadingRef + std::atan(CrossTrack / Lookahead); // + = steer left
+		while (Err > Pi) { Err -= TwoPi; }
+		while (Err < -Pi) { Err += TwoPi; }
+		St.GroundHeadingIntegrator = Clamp(St.GroundHeadingIntegrator - F.GroundHeadingKi * Err * Dt, -0.4, 0.4);
+		return Clamp(-F.GroundHeadingKp * Err - F.GroundHeadingKd * YawRate + St.GroundHeadingIntegrator, -1.0, 1.0);
+	}
+
 	// --- Contacts ---------------------------------------------------------------------------------
 
 	/** What SolveContacts needs besides the rigid-body state (shared by every AVFlight vehicle). */
@@ -876,6 +926,26 @@ namespace AV::Flight
 	};
 
 	/**
+	 * A frozen airframe (parked or wrecked) is at rest on the ground: its air data must say so,
+	 * or the speed tape, g meter and sound keep the last flying values forever.
+	 */
+	inline void ClearAirDataAtRest(State& St, const Environment& Env)
+	{
+		AirData& A = St.Air;
+		A.Density = Env.Density;
+		A.TrueAirspeed = 0.0;
+		A.Qbar = 0.0;
+		A.Mach = 0.0;
+		A.Alpha = 0.0;
+		A.Beta = 0.0;
+		A.CL = 0.0;
+		A.CD = 0.0;
+		A.Thrust = 0.0;
+		A.bStalled = false;
+		A.SpecificForceBody = St.Orientation.Unrotate(Env.Gravity * -1.0); // the ground holds it up: 1 g
+	}
+
+	/**
 	 * Advance State by Dt seconds. Ground may be null (no contacts: deep space or tests).
 	 * A Parked aircraft stays frozen until UnPark(); a Crashed one stays where it came to rest.
 	 */
@@ -887,6 +957,10 @@ namespace AV::Flight
 			St.Velocity = {};
 			St.AngularVelocity = {};
 			St.Time += Dt;
+			if (Dt > 0.0)
+			{
+				ClearAirDataAtRest(St, Env);
+			}
 			return;
 		}
 
@@ -926,7 +1000,9 @@ namespace AV::Flight
 
 		// 3. Fly-by-wire and surface actuators.
 		const HorizonAttitude Horizon = ComputeHorizon(St.Position, Q);
-		const SurfaceCommand Cmd = FlyByWire(S, C, Air, PQR, Horizon.Roll, Horizon.Pitch, GravMag, bOnGround, Dt, St.PitchIntegrator, St.RollIntegrator);
+		SurfaceCommand Cmd = FlyByWire(S, C, Air, PQR, Horizon.Roll, Horizon.Pitch, GravMag, bOnGround, Dt, St.PitchIntegrator, St.RollIntegrator);
+		const double GroundHold = GroundHeadingHold(S.Fbw, C, bOnGround, Horizon.Heading, PQR.Z, St.Velocity.Length(), Dt, St);
+		Cmd.Rudder = Clamp(Cmd.Rudder + GroundHold, -1.0, 1.0);
 		const double SurfStep = S.Aero.SurfaceRate * Dt;
 		St.Elevator = MoveTowards(St.Elevator, Cmd.Elevator, SurfStep);
 		St.Aileron = MoveTowards(St.Aileron, Cmd.Aileron, SurfStep);
@@ -1010,7 +1086,7 @@ namespace AV::Flight
 		CI.NumContacts = S.NumContacts;
 		CI.GearExtension = St.GearExtension;
 		CI.Brake = C.bParkingBrake ? 1.0 : C.Brake;
-		CI.Steer = C.Yaw;
+		CI.Steer = Clamp(C.Yaw + GroundHold, -1.0, 1.0);
 		CI.MaxSteerAngle = S.MaxSteerAngle;
 		CI.Mass = Mass;
 		const ContactResult Contact = SolveContacts(CI, Ground, St.Position, St.Velocity, Q, OmegaFrame, Dt, St.Contacts, TorqueBody);
@@ -1055,6 +1131,7 @@ namespace AV::Flight
 			St.AngularVelocity = {};
 			St.EngineSpool = 0.0;
 			St.DriveSpool = 0.0;
+			ClearAirDataAtRest(St, Env); // the instruments must not freeze at the impact speed (Kanpeki: 87 km/h)
 		}
 		else
 		{
