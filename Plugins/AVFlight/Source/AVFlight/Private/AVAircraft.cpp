@@ -1199,9 +1199,12 @@ void AAVAircraft::CollectOverlay(TArray<FString>& Lines) const
 {
 	const AV::Flight::State& St = FlightMovement->GetState();
 	const FAVCockpitState& CS = CockpitState;
-	Lines.Add(FString::Printf(TEXT("Flight %s: %s%s  TAS %.1f m/s  ALT %.0f  AGL %.0f m  V/S %+.1f  AoA %.1f  %.1fg  thr %.0f%%  fuel %.0f%%  %s%s"),
+	// Same gate as the panel: with no dynamic pressure the AoA is meaningless noise.
+	const FString AoaText = St.Air.Qbar > AV::Flight::StallWarningMinQbar
+		? FString::Printf(TEXT("%.1f"), CS.AngleOfAttack * AV::Flight::RadToDeg) : FString(TEXT("--"));
+	Lines.Add(FString::Printf(TEXT("Flight %s: %s%s  TAS %.1f m/s  ALT %.0f  AGL %.0f m  V/S %+.1f  AoA %s  %.1fg  thr %.0f%%  fuel %.0f%%  %s%s"),
 		*GetName(), PhaseName(St.Phase), Occupant.IsValid() ? TEXT(" (piloted)") : TEXT(""),
-		CS.TrueAirspeed, CS.AltitudeASL, CS.AltitudeAGL, CS.VerticalSpeed, CS.AngleOfAttack * AV::Flight::RadToDeg, CS.LoadFactorG,
+		CS.TrueAirspeed, CS.AltitudeASL, CS.AltitudeAGL, CS.VerticalSpeed, *AoaText, CS.LoadFactorG,
 		CS.Throttle01 * 100.0f, CS.Fuel01 * 100.0f, AssistName(FlightMovement->GetControls().Assist),
 		FlightMovement->IsUsingAnalyticGround() ? TEXT("  [analytic ground]") : TEXT("")));
 	// "wheels 0, off 0.1 s" during a take-off roll is a bounce over a bump, not a lift-off.
