@@ -512,11 +512,14 @@ namespace AV::Tests::Flight
 		// The warning is an AoA vane: silent on the wheels, sounds near the stall angle in the air.
 		State St = MakeOnGround(S, World());
 		St.Air.TrueAirspeed = 25.0;
+		St.Air.Qbar = 0.5 * 1.225 * 25.0 * 25.0;
 		St.Air.Alpha = S.Aero.AlphaStall;
 		R.True("Stall warning: inhibited on the wheels", !StallWarning(S, St));
 		St.Phase = FlightPhase::Airborne;
 		R.True("Stall warning: sounds 1 deg below the stall angle in flight", [&] { St.Air.Alpha = S.Aero.AlphaStall - 1.0 * DegToRad; return StallWarning(S, St); }());
 		R.True("Stall warning: silent at 1.05 Vs with a healthy AoA", [&] { St.Air.Alpha = 8.0 * DegToRad; St.Air.StallSpeed = 24.0; return !StallWarning(S, St); }());
+		R.True("Stall warning: silent in vacuum whatever the AoA (orbit)", [&] {
+			St.Air.Alpha = 35.0 * DegToRad; St.Air.TrueAirspeed = 2200.0; St.Air.Density = 0.0; St.Air.Qbar = 0.0; return !StallWarning(S, St); }());
 	}
 
 	/** Sinusoidal bumps on the sphere along the direction of travel (north from the equator). */

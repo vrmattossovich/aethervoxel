@@ -25,6 +25,7 @@ distant-body impostors. Depends on AVCore only.
 | `AV.Orbital.Cruise` | cruise drive on/off |
 | `AV.Orbital.PlaceInOrbit <Body> <km>` | debug placement |
 | `AV.Orbital.Status` | readout + star system |
+| `AV.Orbital.Coast <minutes>` | skip ahead along the orbit at full rails warp (e.g. `AV.Orbital.Coast 20` for the night side of a 200 km home orbit), then 1x |
 | `AV.Orbital.Soak` | automated orbit -> Moon -> home -> DuneWorld -> home, logs `AV.Orbital.Soak PASS/FAIL` |
 | `AV.Orbital.Enable`, `AV.Orbital.Impostors`, `AV.Orbital.ImpostorDistance`, `AV.Orbital.SoakTimeout` | cvars |
 

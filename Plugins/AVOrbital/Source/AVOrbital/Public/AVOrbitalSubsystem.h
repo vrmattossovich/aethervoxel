@@ -26,7 +26,7 @@
 //
 // Console: AV.Orbital.Warp <x> | WarpUp | WarpDown, AV.Orbital.Cruise, AV.Orbital.Target <Body>,
 // AV.Orbital.Autopilot <Body> [altitude km], AV.Orbital.Stop, AV.Orbital.PlaceInOrbit <Body> <km>,
-// AV.Orbital.Status, AV.Orbital.Soak (automated ground-free round trip, logs PASS/FAIL).
+// AV.Orbital.Status, AV.Orbital.Coast <minutes>, AV.Orbital.Soak (automated ground-free round trip, logs PASS/FAIL).
 
 #pragma once
 
@@ -66,6 +66,8 @@ public:
 	// --- Tools -------------------------------------------------------------------------------------
 	/** Debug: put the focus vehicle in a circular orbit AltitudeM above BodyId. */
 	bool PlaceInOrbit(FName BodyId, double AltitudeM);
+	/** Coast Seconds ahead at full rails warp (only from a safe coasting orbit), then back to 1x. */
+	bool CoastFor(double Seconds);
 	/** Automated round trip: orbit -> Moon -> HomePlanet -> DuneWorld -> HomePlanet. */
 	void StartSoak();
 	void LogStatus() const;
@@ -136,6 +138,9 @@ private:
 	int32 NavTarget = -2;              // -2 none, -1 star, >= 0 body
 	FString WarpLimitReason;
 	double NextActionTime = TNumericLimits<double>::Max();
+
+	double CoastUntil = -1.0;          // AV.Orbital.Coast target time, < 0 none
+	FString SunInfo;                   // overlay: sun elevation / orbit shadow at the focus
 
 	FAVOrbitalState Readout;
 	double NextEventRefresh = 0.0;     // real seconds

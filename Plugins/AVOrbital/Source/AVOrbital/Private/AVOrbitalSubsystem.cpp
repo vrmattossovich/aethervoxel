@@ -167,6 +167,16 @@ static FAutoConsoleCommandWithWorldAndArgs GAVOrbitalPlaceCmd(TEXT("AV.Orbital.P
 static FAutoConsoleCommandWithWorld GAVOrbitalStatusCmd(TEXT("AV.Orbital.Status"), TEXT("Log the orbit readout and the star system."),
 	FConsoleCommandWithWorldDelegate::CreateLambda([](UWorld* World) { if (UAVOrbitalSubsystem* O = OrbitalFor(World)) { O->LogStatus(); } }));
 
+static FAutoConsoleCommandWithWorldAndArgs GAVOrbitalCoastCmd(TEXT("AV.Orbital.Coast"),
+	TEXT("AV.Orbital.Coast <minutes>: skip ahead along the current orbit at full rails warp (e.g. to the night side), then back to 1x."),
+	FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& Args, UWorld* World)
+	{
+		if (UAVOrbitalSubsystem* O = OrbitalFor(World))
+		{
+			O->CoastFor((Args.Num() > 0 ? FCString::Atod(*Args[0]) : 20.0) * 60.0);
+		}
+	}));
+
 static FAutoConsoleCommandWithWorld GAVOrbitalSoakCmd(TEXT("AV.Orbital.Soak"),
 	TEXT("Automated travel soak with the piloted vehicle: 200 km orbit -> Moon -> HomePlanet -> DuneWorld -> HomePlanet. Logs PASS/FAIL."),
 	FConsoleCommandWithWorldDelegate::CreateLambda([](UWorld* World) { if (UAVOrbitalSubsystem* O = OrbitalFor(World)) { O->StartSoak(); } }));
@@ -687,6 +697,22 @@ void UAVOrbitalSubsystem::UpdateWarp(double T)
 		else if (D.LimitedBy != AV::Orbital::PatchEnd::Horizon) { WarpLimitReason = FString::Printf(TEXT("%hs ahead"), AV::Orbital::PatchEndName(D.LimitedBy)); }
 		else { WarpLimitReason = TEXT("below the safe altitude"); }
 	}
+	if (CoastUntil >= 0.0)
+	{
+		if (T >= CoastUntil - 0.5 || (!D.bRails && D.Warp <= 1.0 && T > CoastUntil - 60.0))
+		{
+			CoastUntil = -1.0;
+			RequestedWarp = 1.0;
+			D.Warp = FMath::Min(D.Warp, 1.0);
+			D.bRails = false;
+			UE_LOG(LogAVOrbital, Log, TEXT("AV.Orbital.Coast: arrived."));
+		}
+		else
+		{
+			const double Cap = FMath::Max(1.0, (CoastUntil - T) / (2.0 * Fd));
+			if (D.Warp > Cap) { D.Warp = Cap; WarpLimitReason = TEXT("coast target"); }
+		}
+	}
 	// Never jump far past an autopilot action (burns are retroactive, but keep them close).
 	if (NextActionTime < TNumericLimits<double>::Max())
 	{
@@ -853,6 +879,32 @@ bool UAVOrbitalSubsystem::StartAutopilot(FName BodyId, double ArrivalAltitude)
 	return false;
 }
 
+bool UAVOrbitalSubsystem::CoastFor(double Seconds)
+{
+	FFocus F;
+	const UAVUniversalClockSubsystem* Clock = UAVUniversalClockSubsystem::Get(this);
+	if (!Clock || !System.IsValid() || !ReadFocus(F) || !F.Vehicle || !(Seconds > 0.0))
+	{
+		UE_LOG(LogAVOrbital, Warning, TEXT("AV.Orbital.Coast: needs a piloted vehicle and a positive time."));
+		return false;
+	}
+	const double T = Clock->GetUniversalTime();
+	if (F.Status.bThrusting)
+	{
+		UE_LOG(LogAVOrbital, Warning, TEXT("AV.Orbital.Coast: cut the throttle first."));
+		return false;
+	}
+	if (!AV::Orbital::CanUseRails(*System, F.Body, F.Bci, false, F.Status.bGrounded || F.Status.bCrashed))
+	{
+		UE_LOG(LogAVOrbital, Warning, TEXT("AV.Orbital.Coast: only from a coasting orbit above the air and the peaks."));
+		return false;
+	}
+	CoastUntil = T + Seconds;
+	RequestedWarp = AV::Orbital::WarpLevels[AV::Orbital::NumWarpLevels - 1];
+	UE_LOG(LogAVOrbital, Log, TEXT("AV.Orbital.Coast: %s ahead."), *FormatDuration(Seconds));
+	return true;
+}
+
 void UAVOrbitalSubsystem::StopAutopilot()
 {
 	Autopilot.Stop();
@@ -861,6 +913,7 @@ void UAVOrbitalSubsystem::StopAutopilot()
 		ToggleCruise();
 	}
 	bCruiseAutopilot = false;
+	CoastUntil = -1.0;
 	RequestedWarp = 1.0;
 	Readout.AutopilotStatus = TEXT("Off");
 }
@@ -950,6 +1003,18 @@ void UAVOrbitalSubsystem::UpdateReadout(double T)
 		Readout.NavTargetDistance = (F.Bci.Position + System->RelativeState(F.Body, NavTarget, T).Position).Length() - System->RadiusOf(NavTarget);
 	}
 
+	// Sun: elevation over the local horizon and whether the body shadows the focus.
+	SunInfo.Reset();
+	if (F.Body >= 0)
+	{
+		const AV::DVec3 ToStar = (System->StateInSystem(F.Body, T).Position * -1.0).Normalized();
+		const AV::DVec3 P = F.Bci.Position;
+		const double Along = AV::Dot(P, ToStar);
+		const bool bShadow = Along < 0.0 && (P - ToStar * Along).Length() < Radius;
+		const double Elev = FMath::RadiansToDegrees(std::asin(FMath::Clamp(AV::Dot(P.Normalized(), ToStar), -1.0, 1.0)));
+		SunInfo = FString::Printf(TEXT("sun %+.0f deg%s"), Elev, bShadow ? TEXT(" (in shadow: night side)") : TEXT(""));
+	}
+
 	// Air and entry heating.
 	if (F.Body >= 0)
 	{
@@ -1014,6 +1079,10 @@ void UAVOrbitalSubsystem::CollectOverlayLines(TArray<FString>& Lines)
 		R.NextEvent.IsEmpty() ? TEXT("-") : *R.NextEvent, *R.NextEventBody.ToString(), *FormatDuration(R.TimeToNextEvent),
 		R.bCruise ? *FString::Printf(TEXT("%.3g m/s"), R.CruiseSpeed) : (R.bCruiseAvailable ? TEXT("ready") : TEXT("-")), TEXT(""),
 		*R.NavTarget.ToString(), *FormatDistance(R.NavTargetDistance), *R.AutopilotStatus));
+	if (!SunInfo.IsEmpty())
+	{
+		Lines.Add(FString::Printf(TEXT("Sun       %s"), *SunInfo));
+	}
 	if (R.bInAtmosphere && R.HeatFlux > 1000.0)
 	{
 		Lines.Add(FString::Printf(TEXT("Entry     heat %.0f kW/m2  plasma %.0f%%%s"), R.HeatFlux / 1000.0, R.Plasma01 * 100.0, R.bRadioBlackout ? TEXT("  RADIO BLACKOUT") : TEXT("")));

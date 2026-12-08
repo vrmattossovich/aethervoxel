@@ -208,9 +208,9 @@ AAVAircraft::AAVAircraft(const FObjectInitializer& ObjectInitializer)
 	PanelLight->SetupAttachment(Hull);
 	PanelLight->SetRelativeLocation(FVector(0.8f * UUPerMetre, 0.0f, 0.95f * UUPerMetre));
 	PanelLight->SetIntensityUnits(ELightUnits::Candelas);
-	PanelLight->SetIntensity(6.0f);
-	PanelLight->SetAttenuationRadius(1.6f * UUPerMetre);
-	PanelLight->SetLightColor(FLinearColor(1.0f, 0.93f, 0.82f));
+	PanelLight->SetIntensity(0.6f); // a dim instrument glow, not a flood (Kanpeki: 6 cd washed the panel grey)
+	PanelLight->SetAttenuationRadius(1.1f * UUPerMetre);
+	PanelLight->SetLightColor(FLinearColor(1.0f, 0.72f, 0.45f));
 	PanelLight->SetCastShadows(false);
 	PanelLight->SetVisibility(false);
 }

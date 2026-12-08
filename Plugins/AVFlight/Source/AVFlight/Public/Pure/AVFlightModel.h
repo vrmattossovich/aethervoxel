@@ -1016,9 +1016,12 @@ namespace AV::Flight
 	 * angle. Deliberately not speed-based: below 1.1 Vs at low load the wing is still far from
 	 * stalling, and on the wheels the warning is inhibited (it would sound during every rotation).
 	 */
+	constexpr double StallWarningMinQbar = 20.0; // Pa (~5.7 m/s at sea level; well below any stall speed)
+
 	inline bool StallWarning(const AircraftSpec& S, const State& St)
 	{
-		return St.Phase == FlightPhase::Airborne && St.Air.TrueAirspeed > 5.0
+		// The vane needs air on it: in vacuum (orbit, airless moons) "AoA" means nothing.
+		return St.Phase == FlightPhase::Airborne && St.Air.TrueAirspeed > 5.0 && St.Air.Qbar > StallWarningMinQbar
 			&& St.Air.Alpha > S.Aero.AlphaStall - S.Aero.StallWarningMargin;
 	}
 
