@@ -6,6 +6,7 @@
 //   cmake --build Build/FlightMathTests && ctest --test-dir Build/FlightMathTests --output-on-failure
 
 #include "Pure/Tests/AVFlightTestCases.h"
+#include "Pure/Tests/AVSaucerTestCases.h"
 
 #include <cstdio>
 
@@ -37,6 +38,7 @@ int main()
 {
 	ConsoleReporter R;
 	AV::Tests::Flight::RunAll(R);
+	AV::Tests::Saucer::RunAll(R);
 	std::printf("\n%d passed, %d failed\n", R.Passed, R.Failed);
 	return R.Failed == 0 ? 0 : 1;
 }
