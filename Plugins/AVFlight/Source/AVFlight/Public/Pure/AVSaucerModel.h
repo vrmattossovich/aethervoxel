@@ -32,7 +32,29 @@
 //   Drift    the same, but velocities are relative to the mean wind: the saucer rides the jet
 //            stream (the natural way to cross a gas giant) and only gusts rock it.
 //   Direct   stick = attitude rates through the gyros, collective = lift drive throttle.
+//   Vector   point and go: the stick turns the saucer (rates through the gyros, wings auto-level),
+//            and the speed setpoint (0.1 m/s .. 12.5 km/s, 45,000 km/h) is flown along the nose by
+//            the inertial field drive. Setpoint 0 holds the saucer at a fixed point of the frame:
+//            hovering over a planet, in a jet stream, or in space ("in the ether").
 //   In vacuum (|g| tiny) Station and Drift become body-axis translation commands.
+//
+// Inertial field drive (Vector mode, VectorSpec)
+//   A field that accelerates every mass element of the craft alike, up to 500 m/s², the way gravity
+//   does. Crew and structure are in free fall inside it, so it loads neither (the load factor and
+//   the hull's g-stress see only aero, buoyancy, lift-drive and contact forces). It cancels gravity,
+//   the frame's pseudo-forces, buoyancy and the aero force, and flies a velocity loop:
+//     a_cmd = Kv (v_cmd − v) + ∫,  |a_cmd| ≤ a_max;   a_field = a_cmd − g − a_pseudo − (F_aero + F_buoy)/m
+//   v_cmd = nose × min(setpoint, envelope), or Kp (r_hold − r) when holding. Turn rates are capped
+//   at TurnAuthority · a_max / |v| so the velocity can always follow the nose (2.7°/s at 30,000 km/h).
+//   Envelope protection (on by default, VectorEnvelope) keeps the setpoint where the hull survives:
+//     drag load         ½ρv² S C_D(M) k_sheath / m ≤ f_n n_max g0  (the skin carries the drag: the
+//                       field pushes the mass, the air pushes back on the hull — 8 g limit)
+//     dynamic pressure  v ≤ sqrt(2 f_q q̄_max / (ρ k_sheath))
+//     entry heating     Sutton–Graves flux on the nose ≤ f_h × the cooling power
+//     terrain           v ≤ 150 m/s + 3 /s × height above the ground (streaming and reaction time)
+//   The shield's field sheath parts the flow: with the shield on the aero force and q̄ load fall to
+//   AeroFactor (30 %). So 30,000 km/h is open above ~85 km of a home-like atmosphere with the shield
+//   on and anywhere in space; low in thick air the drag load keeps it near Mach 1.
 //
 // Hull & protection (HullModel / StepHull):
 //   pressure  s_p = (P_ext − P_cabin) / (P_rated − P_cabin); the pressure shield multiplies P_rated
@@ -118,6 +140,7 @@ namespace AV::Saucer
 		double Capacity = 9.0e8;               // J
 		double Drain = 1.5e6;                  // W while on (10 min from full)
 		double Recharge = 5.0e5;               // W while off (~20 min to full)
+		double AeroFactor = 0.3;               // field sheath: aero force and q̄ load multiplier while on
 		// An emptied shield trips: it stays off until the pilot switches it off and on again.
 	};
 
@@ -142,6 +165,35 @@ namespace AV::Saucer
 		double HeadingKp = 2.0;
 	};
 
+	/** Vector mode and the inertial field drive (see header). */
+	struct VectorSpec
+	{
+		double FieldMaxAccel = 500.0;          // m/s^2 the field can give every mass element (no load)
+		double FieldSpoolTime = 0.25;          // s
+		double MaxSpeed = 12500.0;             // m/s setpoint ceiling (45,000 km/h)
+		double Kv = 2.0;                       // 1/s velocity loop
+		double Ki = 0.3;                       // 1/s^2 integral trim
+		double MaxIntegral = 3.0;              // m/s^2
+		double KPos = 0.5;                     // 1/s position hold
+		double MaxHoldSpeed = 25.0;            // m/s the hold may use to get back
+		double CaptureSpeed = 1.0;             // m/s: below this with setpoint 0 the hold captures
+		double MaxTurnRate = 50.0 * DegToRad;  // rad/s pitch/yaw at low speed
+		double MaxRollRate = 90.0 * DegToRad;
+		double TurnAuthority = 0.8;            // share of the field kept for turning the velocity
+		double LevelGain = 2.0;                // 1/s wings-level with the roll stick centred
+		double MinClearance = 8.0;             // m: moving, it keeps this far off the ground
+		double ClearanceGain = 1.0;            // 1/s
+		// Envelope protection.
+		double LoadFraction = 0.8;             // of the hull's g limit for the drag load
+		double QbarFraction = 0.8;             // of the hull's q̄ limit
+		double HeatFraction = 0.7;             // of the cooling power for the nose's entry flux
+		double TerrainSpeedBase = 150.0;       // m/s at the ground
+		double TerrainSpeedPerMetre = 3.0;     // 1/s
+		// Speed setpoint ladder (StepSpeedSetpoint).
+		double SetpointDecade = 2.0;           // s of full input per x10
+		double SetpointLinear = 1.0;           // m/s^2 at the bottom of the ladder (fine control)
+	};
+
 	struct SaucerSpec
 	{
 		double EmptyMass = 15500.0;            // kg incl. pilot
@@ -154,6 +206,7 @@ namespace AV::Saucer
 		HullSpec Hull;
 		ShieldSpec Shield;
 		FbwSpec Fbw;
+		VectorSpec Vector;
 		ContactSpec Contacts[MaxContacts];
 		int NumContacts = 0;
 
@@ -228,6 +281,7 @@ namespace AV::Saucer
 		Station,  // velocity over the ground, altitude hold
 		Drift,    // velocity relative to the mean wind (rides the jets)
 		Direct,   // attitude rates + lift throttle
+		Vector,   // point and go: speed setpoint along the nose, inertial field drive, position hold
 	};
 
 	struct SaucerControls
@@ -237,6 +291,8 @@ namespace AV::Saucer
 		double Yaw = 0.0;         // -1..1, +1 = nose right
 		double Collective = 0.0;  // -1..1 held (Station/Drift: climb rate)
 		double Throttle = 0.0;    // 0..1 lift drive throttle (Direct)
+		double TargetSpeed = 0.0; // m/s along the nose (Vector); 0 = hold this point of the frame
+		bool bEnvelope = true;    // Vector: keep the speed inside what the hull and the terrain allow
 		bool bDriveOn = true;
 		bool bLegsDown = true;
 		bool bShield = false;
@@ -254,6 +310,28 @@ namespace AV::Saucer
 		DVec3 FrameSpin;          // rad/s
 		double GroundDistance = 1.0e9; // m from the leg pads down to the ground (radar altimeter); 1e9 = none
 	};
+
+	/** What caps the Vector speed now. */
+	enum class SpeedLimit : uint8_t
+	{
+		Design,          // the drive's own ceiling (or protection off)
+		DragLoad,        // the drag the structure carries (the field does not unload it)
+		DynamicPressure,
+		Heating,
+		Terrain,
+	};
+
+	inline const char* SpeedLimitName(SpeedLimit L)
+	{
+		switch (L)
+		{
+		case SpeedLimit::DragLoad: return "DRAG";
+		case SpeedLimit::DynamicPressure: return "Q";
+		case SpeedLimit::Heating: return "HEAT";
+		case SpeedLimit::Terrain: return "TERRAIN";
+		default: return "MAX";
+		}
+	}
 
 	enum class SaucerPhase : uint8_t
 	{
@@ -342,6 +420,12 @@ namespace AV::Saucer
 		bool bAltitudeHold = false;
 		DVec3 HeadingRef{1.0, 0.0, 0.0}; // frame: heading held with the yaw stick centred
 		bool bHeadingHold = false;
+		DVec3 FieldAccel;                // m/s^2 frame: inertial field drive output (Vector)
+		DVec3 HoldPosition;              // frame: Vector position hold
+		bool bPositionHold = false;
+		double SpeedCap = 0.0;           // m/s: Vector envelope now (diagnostics, instruments)
+		SpeedLimit SpeedCapReason = SpeedLimit::Design;
+		double CommandedSpeed = 0.0;     // m/s: min(setpoint, envelope)
 		ContactState Contacts[MaxContacts];
 		int LegsOnGround = 0;
 		bool bHullContact = false;
@@ -468,7 +552,7 @@ namespace AV::Saucer
 		const double Rated = EffectivePressureRating(S, H.bShieldActive);
 		H.PressureStress = Env.Pressure > HS.CabinPressure ? (Env.Pressure - HS.CabinPressure) / (Rated - HS.CabinPressure) : 0.0;
 		H.ThermalStress = H.SkinTemperature > HS.CoolingSetpoint ? (H.SkinTemperature - HS.CoolingSetpoint) / (HS.MaxSkinTemperature - HS.CoolingSetpoint) : 0.0;
-		H.QbarStress = St.Air.Qbar / HS.MaxQbar;
+		H.QbarStress = St.Air.Qbar * (H.bShieldActive ? Sh.AeroFactor : 1.0) / HS.MaxQbar;
 		H.LoadStress = St.Air.LoadFactor / HS.MaxLoadFactor;
 
 		if (St.Phase == SaucerPhase::Destroyed)
@@ -497,6 +581,108 @@ namespace AV::Saucer
 		}
 	}
 
+	// --- Vector mode helpers -------------------------------------------------------------------------
+
+	struct SpeedEnvelope
+	{
+		double Speed = 0.0;
+		SpeedLimit Reason = SpeedLimit::Design;
+	};
+
+	/**
+	 * The fastest the saucer may fly here with envelope protection on: the lowest of the design
+	 * ceiling, the dynamic-pressure limit, the entry-heating limit and the terrain limit.
+	 */
+	inline SpeedEnvelope VectorEnvelope(const SaucerSpec& S, double Density, double Temperature, double GroundDistance, bool bShield)
+	{
+		const VectorSpec& V = S.Vector;
+		SpeedEnvelope E{V.MaxSpeed, SpeedLimit::Design};
+		if (Density > 0.0)
+		{
+			const double Sheath = bShield ? S.Shield.AeroFactor : 1.0;
+			// Drag load, edge-on (incidence 0) with Mach-dependent wave drag: bisection on the monotonic
+			// drag/mass(v) for the speed where it reaches the allowed load.
+			const double Sound = AV::Flight::SpeedOfSound(Temperature > 1.0 ? Temperature : 288.15);
+			const double Allowed = V.LoadFraction * S.Hull.MaxLoadFactor * StandardGravity * S.EmptyMass;
+			auto Drag = [&](double Speed) { return 0.5 * Density * Speed * Speed * S.RefArea() * DragCoefficient(S, 0.0, Speed / Sound) * Sheath; };
+			if (Drag(E.Speed) > Allowed)
+			{
+				double Lo = 0.0, Hi = E.Speed;
+				for (int I = 0; I < 48; ++I)
+				{
+					const double Mid = 0.5 * (Lo + Hi);
+					(Drag(Mid) > Allowed ? Hi : Lo) = Mid;
+				}
+				E = {Lo, SpeedLimit::DragLoad};
+			}
+			const double VQ = std::sqrt(2.0 * V.QbarFraction * S.Hull.MaxQbar / (Density * Sheath));
+			if (VQ < E.Speed) { E = {VQ, SpeedLimit::DynamicPressure}; }
+			const double Thermal = bShield ? S.Shield.ThermalFactor : 1.0;
+			const double PerV3 = SuttonGravesK * std::sqrt(Density / (S.Hull.NoseRadius > 0.1 ? S.Hull.NoseRadius : 0.1)) * S.Hull.NoseArea * Thermal;
+			const double VH = std::cbrt(V.HeatFraction * S.Hull.CoolingPower / PerV3);
+			if (VH < E.Speed) { E = {VH, SpeedLimit::Heating}; }
+		}
+		if (GroundDistance < 1.0e8)
+		{
+			const double VT = V.TerrainSpeedBase + V.TerrainSpeedPerMetre * (GroundDistance > 0.0 ? GroundDistance : 0.0);
+			if (VT < E.Speed) { E = {VT, SpeedLimit::Terrain}; }
+		}
+		return E;
+	}
+
+	/**
+	 * The speed setpoint ladder: holding the input changes the setpoint by x10 every SetpointDecade
+	 * seconds plus a small linear term, so a tap moves it by tenths of a m/s near zero and a few
+	 * seconds' hold takes it to orbital speeds. Releasing below 0.05 m/s snaps it to 0 (hold).
+	 */
+	inline double StepSpeedSetpoint(const VectorSpec& V, double Current, double Input, double Dt)
+	{
+		const double In = Clamp(Input, -1.0, 1.0);
+		const double K = std::log(10.0) / (V.SetpointDecade > 0.1 ? V.SetpointDecade : 0.1);
+		double S = Current > 0.0 ? Current : 0.0;
+		S = S * std::exp(K * In * Dt) + V.SetpointLinear * In * Dt;
+		S = Clamp(S, 0.0, V.MaxSpeed);
+		return (In < 0.0 && S < 0.05) ? 0.0 : S;
+	}
+
+	/** Holds and trims re-capture (teleport, frame handoff, mode change). */
+	inline void ResetHolds(SaucerState& St)
+	{
+		St.bAltitudeHold = false;
+		St.bHeadingHold = false;
+		St.bPositionHold = false;
+		St.VelocityIntegrator = {};
+	}
+
+	/**
+	 * Switching into Vector: the field takes over whatever the lift drive and thrusters were doing
+	 * (no drop or lurch), and the setpoint starts at the current speed along the nose.
+	 */
+	inline void EnterVector(const SaucerSpec& S, SaucerControls& C, SaucerState& St)
+	{
+		const DVec3 DriveBody{St.LateralSpool.X, St.LateralSpool.Y, St.LiftSpool * S.Drive.MaxLift};
+		St.FieldAccel += St.Orientation.Rotate(DriveBody) / S.EmptyMass;
+		St.LiftSpool = 0.0;
+		St.LateralSpool = {};
+		const double Along = Dot(St.Velocity, St.Orientation.Rotate({1.0, 0.0, 0.0}));
+		C.TargetSpeed = Along > S.Vector.CaptureSpeed ? Along : 0.0;
+		C.Assist = SaucerAssist::Vector;
+		ResetHolds(St);
+	}
+
+	/** Leaving Vector for another mode: the lift drive and thrusters take the field's load back. */
+	inline void LeaveVector(const SaucerSpec& S, SaucerControls& C, SaucerState& St, SaucerAssist Next)
+	{
+		const DVec3 Fb = St.Orientation.Unrotate(St.FieldAccel * S.EmptyMass);
+		St.LiftSpool = S.Drive.MaxLift > 0.0 ? Clamp(Fb.Z / S.Drive.MaxLift, -S.Drive.ReverseFraction, 1.0) : 0.0;
+		DVec3 Lat{Fb.X, Fb.Y, 0.0};
+		const double L = Lat.Length();
+		St.LateralSpool = L > S.Drive.MaxLateral ? Lat * (S.Drive.MaxLateral / L) : Lat;
+		St.FieldAccel = {};
+		C.Assist = Next;
+		ResetHolds(St);
+	}
+
 	// --- Fly-by-wire ----------------------------------------------------------------------------------
 
 	struct DriveCommand
@@ -505,11 +691,121 @@ namespace AV::Saucer
 		DVec3 Lateral;            // N, body X/Y (Z = 0)
 		DVec3 Torque;             // N·m body algebra
 		DVec3 ForceFrame;         // requested non-gravitational force (diagnostics)
+		DVec3 FieldAccel;         // m/s^2 frame, inertial field drive (Vector)
 	};
 
 	inline DVec3 ClampTorque(const DVec3& T, const DVec3& Max)
 	{
 		return {Clamp(T.X, -Max.X, Max.X), Clamp(T.Y, -Max.Y, Max.Y), Clamp(T.Z, -Max.Z, Max.Z)};
+	}
+
+	inline DVec3 ClampLength(const DVec3& V, double Max)
+	{
+		const double L = V.Length();
+		return L > Max && L > 0.0 ? V * (Max / L) : V;
+	}
+
+	/** Vector mode: point and go on the inertial field drive (see header). */
+	inline DriveCommand VectorFlyByWire(const SaucerSpec& S, const SaucerControls& C, const SaucerEnvironment& Env,
+		const DVec3& AeroFrame, const DVec3& AeroTorqueBody, const DVec3& BuoyFrame, const DVec3& PseudoAccel, double Dt, SaucerState& St)
+	{
+		const VectorSpec& V = S.Vector;
+		const FbwSpec& F = S.Fbw;
+		const double Mass = S.EmptyMass;
+		const DQuat& Q = St.Orientation;
+		const DVec3 Xb = Q.Rotate({1.0, 0.0, 0.0});
+		const DVec3& W = St.AngularVelocity;
+		const DVec3& I = S.Inertia;
+		DriveCommand Out;
+
+		const double GMag = Env.Gravity.Length();
+		const bool bGravity = GMag > 0.05;
+		const DVec3 Up = bGravity ? Env.Gravity * (-1.0 / GMag) : St.Position.Normalized();
+		const bool bOnGround = St.HasWeightOnLegs() || St.bHullContact;
+
+		// Envelope and the speed actually flown.
+		const SpeedEnvelope E = VectorEnvelope(S, Env.Density, Env.Temperature, Env.GroundDistance, St.Hull.bShieldActive);
+		St.SpeedCap = C.bEnvelope ? E.Speed : V.MaxSpeed;
+		St.SpeedCapReason = C.bEnvelope ? E.Reason : SpeedLimit::Design;
+		const double Speed = Clamp(C.TargetSpeed, 0.0, St.SpeedCap);
+		St.CommandedSpeed = Speed;
+
+		// Attitude: rate commands through the gyros; turn rates capped so the velocity can follow.
+		const double VMag = St.Velocity.Length();
+		const double TurnCap = std::fmin(V.MaxTurnRate, V.TurnAuthority * V.FieldMaxAccel / (VMag > 1.0 ? VMag : 1.0));
+		const DVec3 Pqr = AV::Flight::RatesFromOmega(W);
+		double PCmd = C.Roll * V.MaxRollRate;
+		if (std::fabs(C.Roll) < 0.05 && bGravity)
+		{
+			const AV::Flight::HorizonAttitude H = AV::Flight::ComputeHorizon(St.Position, Q);
+			// Level the wings unless the nose points almost straight up or down (roll is undefined there).
+			if (std::cos(H.Pitch) > 0.3)
+			{
+				PCmd = Clamp(-V.LevelGain * H.Roll, -V.MaxRollRate, V.MaxRollRate);
+			}
+		}
+		const double QCmd = C.Pitch * TurnCap; // stick back (+) = nose up
+		const double RCmd = C.Yaw * TurnCap;
+		const DVec3 Moments{I.X * F.AttKd * (PCmd - Pqr.X), I.Y * F.AttKd * (QCmd - Pqr.Y), I.Z * F.YawKd * (RCmd - Pqr.Z)};
+		Out.Torque = ClampTorque(AV::Flight::TorqueFromMoments(Moments.X, Moments.Y, Moments.Z) - AeroTorqueBody, S.Drive.MaxTorque);
+		St.bHeadingHold = false;
+		St.bAltitudeHold = false;
+
+		const bool bSticks = std::fabs(C.Pitch) + std::fabs(C.Roll) + std::fabs(C.Yaw) > 0.05;
+		if (bOnGround && Speed <= 0.0 && !bSticks)
+		{
+			// Settled on the legs with nothing asked: rest.
+			St.VelocityIntegrator = {};
+			St.bPositionHold = false;
+			Out.Torque = Out.Torque * 0.2;
+			return Out;
+		}
+
+		// Velocity command: along the nose, or back to the held point.
+		DVec3 VCmd;
+		if (Speed > 0.0)
+		{
+			VCmd = Xb * Speed;
+			St.bPositionHold = false;
+		}
+		else
+		{
+			if (!St.bPositionHold && VMag < V.CaptureSpeed)
+			{
+				St.HoldPosition = St.Position;
+				St.bPositionHold = true;
+			}
+			VCmd = St.bPositionHold ? ClampLength((St.HoldPosition - St.Position) * V.KPos, V.MaxHoldSpeed) : DVec3{};
+		}
+		// Near the ground: a sink-rate floor (as Station's flare) and, while moving, a minimum clearance.
+		if (Env.GroundDistance < 1.0e8)
+		{
+			const double Agl = Env.GroundDistance > 0.0 ? Env.GroundDistance : 0.0;
+			double Floor = -(F.TouchdownSink + F.FlareGain * Agl);
+			if (Speed > 0.0 && Agl < V.MinClearance)
+			{
+				Floor = V.ClearanceGain * (V.MinClearance - Agl);
+			}
+			const double Vz = Dot(VCmd, Up);
+			if (Vz < Floor)
+			{
+				VCmd += Up * (Floor - Vz);
+			}
+		}
+
+		// Velocity loop -> field acceleration (gravity, pseudo-forces, aero and buoyancy fed forward).
+		const DVec3 Err = VCmd - St.Velocity;
+		DVec3 ACmd = Err * V.Kv + St.VelocityIntegrator;
+		const bool bSat = ACmd.Length() > V.FieldMaxAccel;
+		ACmd = ClampLength(ACmd, V.FieldMaxAccel);
+		if (!bSat)
+		{
+			St.VelocityIntegrator = ClampLength(St.VelocityIntegrator + Err * (V.Ki * Dt), V.MaxIntegral);
+		}
+		const DVec3 Field = ClampLength(ACmd - Env.Gravity - PseudoAccel - (AeroFrame + BuoyFrame) / Mass, V.FieldMaxAccel);
+		Out.FieldAccel = C.bDriveOn ? Field : DVec3{};
+		Out.ForceFrame = Out.FieldAccel * Mass;
+		return Out;
 	}
 
 	/**
@@ -550,6 +846,10 @@ namespace AV::Saucer
 			YawTorque += I.Z * F.HeadingKp * Err;
 		}
 
+		if (C.Assist == SaucerAssist::Vector)
+		{
+			return VectorFlyByWire(S, C, Env, AeroFrame, AeroTorqueBody, BuoyFrame, PseudoAccel, Dt, St);
+		}
 		if (C.Assist == SaucerAssist::Direct || !bGravity)
 		{
 			// Rate commands through the gyros; lift = throttle (Direct) or body-axis translation (vacuum).
@@ -703,6 +1003,7 @@ namespace AV::Saucer
 			St.AngularVelocity = {};
 			St.LiftSpool = 0.0;
 			St.LateralSpool = {};
+			St.FieldAccel = {};
 			// The hull still soaks, recharges and feels the pressure while parked.
 			St.Air.Density = Env.Density;
 			St.Air.Pressure = Env.Pressure;
@@ -765,6 +1066,12 @@ namespace AV::Saucer
 			// Rate damping, all axes (spin about Z only by skin friction).
 			const double DampScale = QS * S.Diameter * (S.Diameter / (2.0 * V)) * A.DampingCoeff;
 			TorqueBody -= DVec3{St.AngularVelocity.X, St.AngularVelocity.Y, 0.1 * St.AngularVelocity.Z} * DampScale;
+			// The shield's field sheath parts the flow (last step's shield state: the hull runs after).
+			if (St.Hull.bShieldActive)
+			{
+				AeroBody = AeroBody * S.Shield.AeroFactor;
+				TorqueBody = TorqueBody * S.Shield.AeroFactor;
+			}
 		}
 		const DVec3 AeroFrame = Q.Rotate(AeroBody);
 
@@ -784,6 +1091,8 @@ namespace AV::Saucer
 		St.LateralSpool += (Cmd.Lateral - St.LateralSpool) * K;
 		Air.Lift = St.LiftSpool * S.Drive.MaxLift;
 		Air.Lateral = St.LateralSpool;
+		const double KField = 1.0 - std::exp(-Dt / (S.Vector.FieldSpoolTime > 1e-3 ? S.Vector.FieldSpoolTime : 1e-3));
+		St.FieldAccel = bWreck ? DVec3{} : St.FieldAccel + (Cmd.FieldAccel - St.FieldAccel) * KField;
 		const DVec3 DriveBody{St.LateralSpool.X, St.LateralSpool.Y, Air.Lift};
 		TorqueBody += Cmd.Torque;
 
@@ -803,7 +1112,9 @@ namespace AV::Saucer
 
 		// 8. Integrate.
 		const DVec3 NonGrav = AeroFrame + Q.Rotate(DriveBody) + BuoyFrame + Contact.ForceFrame;
-		const DVec3 Accel = NonGrav / Mass + Env.Gravity + Pseudo;
+		// The inertial field acts on every mass element alike: it moves the craft but loads nothing,
+		// so it is not part of the specific force the crew and the structure feel.
+		const DVec3 Accel = NonGrav / Mass + Env.Gravity + Pseudo + St.FieldAccel;
 		Air.SpecificForceBody = Q.Unrotate(NonGrav / Mass);
 		Air.LoadFactor = Air.SpecificForceBody.Length() / StandardGravity;
 
@@ -836,6 +1147,7 @@ namespace AV::Saucer
 			St.Phase = SaucerPhase::Destroyed;
 			St.LiftSpool = 0.0;
 			St.LateralSpool = {};
+			St.FieldAccel = {};
 		}
 		else
 		{

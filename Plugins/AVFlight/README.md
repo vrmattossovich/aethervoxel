@@ -183,7 +183,9 @@ the subsystem asks it instead, on a worker thread:
 `AAVSaucer` is the second vehicle in this plugin: a 14 m field-lift disc with a pressure hull and
 shield, built to dive into gas giants. Design, physics and test steps: [Docs/Saucer.md](../../Docs/Saucer.md).
 Materials: `Tools/Editor/av_setup_saucer.py`. Commands: `AV.Saucer.Spawn`, `.Board`, `.Repair`,
-`.Dive [km] [body] [shield]`, `.Soak`, `.AutoSpawn`, `.FlipWinding`.
+`.Dive [km] [body] [shield]`, `.Soak`, `.AutoSpawn`, `.FlipWinding`, `.Vector <km/h>`, `.Hold`,
+`.Jump [body]`, `.JumpTour`. VECTOR mode flies 0.1 m/s to 45,000 km/h along the nose and holds
+position anywhere; B opens a wormhole to the nav target.
 
 ## Follow-ups
 

@@ -142,10 +142,9 @@ void UAVSaucerMovementComponent::ResetFromActor(bool bKeepAngularVelocity)
 	{
 		Sim.Phase = AV::Saucer::SaucerPhase::Airborne; // the next step finds any contact again
 	}
-	// Holds re-capture at the new place.
-	Sim.bAltitudeHold = false;
-	Sim.bHeadingHold = false;
-	Sim.VelocityIntegrator = {};
+	// Holds re-capture at the new place; the field (a frame vector) restarts in the new frame.
+	AV::Saucer::ResetHolds(Sim);
+	Sim.FieldAccel = {};
 	bMeanWindValid = false;
 	PrevSim = Sim;
 	RenderPosition = Sim.Position;
@@ -189,9 +188,8 @@ void UAVSaucerMovementComponent::SetSimKinematics(const AV::DVec3& Position, con
 	}
 	Sim.LegsOnGround = 0;
 	Sim.bHullContact = false;
-	Sim.bAltitudeHold = false;
-	Sim.bHeadingHold = false;
-	Sim.VelocityIntegrator = {};
+	AV::Saucer::ResetHolds(Sim);
+	Sim.FieldAccel = {};
 	bMeanWindValid = false;
 	PrevSim = Sim;
 	RestSeconds = 0.0f;
@@ -224,9 +222,8 @@ void UAVSaucerMovementComponent::Repair()
 	Sim.LiftSpool = 0.0;
 	Sim.LateralSpool = {};
 	Sim.LegExtension = 1.0;
-	Sim.VelocityIntegrator = {};
-	Sim.bAltitudeHold = false;
-	Sim.bHeadingHold = false;
+	AV::Saucer::ResetHolds(Sim);
+	Sim.FieldAccel = {};
 	Sim.Hull = AV::Saucer::HullState();
 	Sim.Hull.ShieldEnergy = Spec.Shield.Capacity;
 	Sim.Hull.CabinPressure = Spec.Hull.CabinPressure;

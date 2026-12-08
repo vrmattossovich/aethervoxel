@@ -21,6 +21,7 @@
 #include "Pure/AVTransfer.h"
 #include "Pure/AVTravel.h"
 #include "Pure/AVAutopilot.h"
+#include "Pure/AVWormhole.h"
 #include "Pure/Tests/AVCoreTestCases.h" // AV::Tests::Reporter
 
 #include <cmath>
@@ -621,6 +622,74 @@ namespace AV::Tests::Orbital
 		std::printf("      mission: %.1f days, %d handoffs, delta-v %.0f m/s, peak plasma %.2f\n", (M.T - 3600.0) / 86400.0, M.Handoffs, M.DeltaV, MaxPlasma);
 	}
 
+	// --- Wormhole jump arrival ---------------------------------------------------------------------
+
+	inline void WormholeArrival(Reporter& R)
+	{
+		const StarSystem Sys = MakeDefaultSystem();
+		const double T = 123456.0;
+		// Axes helper is a proper rotation.
+		const DQuat Q = QuatFromAxes({0.0, 1.0, 0.0}, {-1.0, 0.0, 0.0}, {0.0, 0.0, 1.0});
+		R.Near("Jump: axes -> quaternion maps body X", (Q.Rotate({1.0, 0.0, 0.0}) - DVec3{0.0, 1.0, 0.0}).Length(), 1e-12);
+		R.Near("Jump: axes -> quaternion maps body Y", (Q.Rotate({0.0, 1.0, 0.0}) - DVec3{-1.0, 0.0, 0.0}).Length(), 1e-12);
+
+		const DVec3 HomePos = Sys.StateInSystem(0, T).Position;
+		const DVec3 From = HomePos + DVec3{0.0, 0.0, 700000.0};
+		bool bAll = true, bSafe = true, bInside = true, bDay = true, bNose = true, bUp = true, bView = true, bHold = true;
+		double MaxG = 0.0;
+		for (int I = 0; I < Sys.NumBodies(); ++I)
+		{
+			const JumpArrival A = PlanJumpArrival(Sys, I, From, T);
+			const BodyDef& B = Sys.Body(I);
+			bAll = bAll && A.bValid && A.Body == I;
+			const double Radius = B.Env.Radius + A.Altitude;
+			bSafe = bSafe && Radius > B.SafeRadius() + 29999.0;
+			bInside = bInside && Radius < 0.5 * B.SoiRadius + 1.0;
+			// Frame-local and System agree.
+			const FrameState F = Sys.BodyFrame(I, T);
+			const DVec3 Sys2 = F.Origin + F.Orientation.Rotate(A.PositionLocal);
+			bAll = bAll && (Sys2 - A.PositionSystem).Length() < 1e-3 * Radius * 1e-6 + 1.0;
+			// Day side, offset from the sub-solar point by the sunward angle.
+			const DVec3 Dir = (A.PositionSystem - F.Origin).Normalized();
+			bDay = bDay && std::fabs(std::acos(Dot(Dir, A.SunDirectionSystem)) - JumpParams().SunwardAngle) < 1e-6;
+			// Nose at the centre, disc up toward north.
+			const DVec3 Nose = A.OrientationLocal.Rotate({1.0, 0.0, 0.0});
+			const DVec3 Top = A.OrientationLocal.Rotate({0.0, 0.0, 1.0});
+			bNose = bNose && Dot(Nose, A.PositionLocal.Normalized() * -1.0) > 1.0 - 1e-9;
+			bUp = bUp && std::fabs(Dot(Top, Nose)) < 1e-9 && Top.Z > 0.0;
+			// The body fills a big part of a 90 deg view (60..90 deg across).
+			const double Across = 2.0 * std::asin(B.Env.Radius / Radius) * 180.0 / Pi;
+			bView = bView && Across > 50.0 && Across < 90.0;
+			const double G = B.Mu / (Radius * Radius);
+			MaxG = G > MaxG ? G : MaxG;
+			std::printf("  jump to %-11s alt %7.0f km, disc %4.1f deg, g %.2f m/s^2, %.3g m away\n", B.Id.c_str(), A.Altitude / 1000.0, Across, G, A.JumpDistance);
+		}
+		bHold = MaxG < 25.0; // the saucer's field drive (500 m/s^2) holds any of them with ease
+		R.True("Jump: every body has a valid arrival", bAll);
+		R.True("Jump: arrival is above the air and the peaks (30 km margin)", bSafe);
+		R.True("Jump: arrival is well inside the body's SOI", bInside);
+		R.True("Jump: arrival on the day side, 35 deg off the sub-solar point", bDay);
+		R.True("Jump: nose at the body's centre", bNose);
+		R.True("Jump: disc up toward the body's north", bUp);
+		R.True("Jump: the body fills 50..90 deg of the view", bView);
+		R.True("Jump: arrival gravity is small (hold with the field drive)", bHold);
+
+		// The approach side decides which way the arrival leans; same inputs, same answer.
+		const DVec3 Giant = Sys.StateInSystem(3, T).Position;
+		const JumpArrival A1 = PlanJumpArrival(Sys, 3, From, T);
+		const JumpArrival A2 = PlanJumpArrival(Sys, 3, From, T);
+		R.True("Jump: deterministic", A1.PositionSystem.X == A2.PositionSystem.X && A1.PositionSystem.Y == A2.PositionSystem.Y
+			&& A1.PositionSystem.Z == A2.PositionSystem.Z);
+		const DVec3 Approach = (From - Giant).Normalized();
+		const DVec3 Arrive = (A1.PositionSystem - Giant).Normalized();
+		R.True("Jump: arrival leans toward the side we came from", Dot(Arrive - A1.SunDirectionSystem * Dot(Arrive, A1.SunDirectionSystem),
+			Approach - A1.SunDirectionSystem * Dot(Approach, A1.SunDirectionSystem)) > 0.0);
+		// Jumping to the body we are at (from its surface) still comes out in front of it, in space.
+		const JumpArrival Self = PlanJumpArrival(Sys, 0, HomePos + DVec3{500000.0, 0.0, 0.0}, T);
+		R.True("Jump: to the current body works too (out into space, facing it)", Self.bValid && Self.Altitude > 250000.0);
+		R.True("Jump: unknown body is refused", !PlanJumpArrival(Sys, 99, From, T).bValid && !PlanJumpArrival(Sys, -1, From, T).bValid);
+	}
+
 	inline void RunAll(Reporter& R)
 	{
 		KeplerBasics(R);
@@ -633,5 +702,6 @@ namespace AV::Tests::Orbital
 		WarpPolicy(R);
 		EntryHeating(R);
 		MissionRoundTrip(R);
+		WormholeArrival(R);
 	}
 } // namespace AV::Tests::Orbital

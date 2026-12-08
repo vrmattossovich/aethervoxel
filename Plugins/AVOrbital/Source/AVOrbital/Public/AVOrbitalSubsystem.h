@@ -62,6 +62,7 @@ public:
 	virtual void SetNavTarget(FName BodyId) override;
 	virtual bool StartAutopilot(FName BodyId, double ArrivalAltitude) override;
 	virtual void StopAutopilot() override;
+	virtual bool JumpTo(FName BodyId, FString& OutMessage) override;
 
 	// --- Tools -------------------------------------------------------------------------------------
 	/** Debug: put the focus vehicle in a circular orbit AltitudeM above BodyId. */

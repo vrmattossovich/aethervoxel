@@ -13,6 +13,7 @@
 #include "Frames/AVFrameSource.h"
 #include "Frames/AVFrameSubsystem.h"
 #include "Pure/AVHash.h"
+#include "Pure/AVWormhole.h"
 #include "Services/AVServiceRegistry.h"
 #include "Stubs/AVStubServices.h"
 #include "Time/AVUniversalClockSubsystem.h"
@@ -953,6 +954,60 @@ bool UAVOrbitalSubsystem::PlaceInOrbit(FName BodyId, double AltitudeM)
 	const AV::DQuat Attitude = (Frames->GetActiveFrameState().Orientation.Conjugate() * BasisToQuat(Bci.Velocity, Bci.Position)).Normalized();
 	WriteFocusBci(After, Bci, &Attitude);
 	UE_LOG(LogAVOrbital, Log, TEXT("Placed in a %.0f km circular orbit around %s (%.0f m/s)."), AltitudeM / 1000.0, *BodyId.ToString(), Bci.Velocity.Length());
+	return true;
+}
+
+bool UAVOrbitalSubsystem::JumpTo(FName BodyId, FString& OutMessage)
+{
+	const int32 Body = BodyIndex(BodyId);
+	UAVFrameSubsystem* Frames = UAVFrameSubsystem::Get(this);
+	const UAVUniversalClockSubsystem* Clock = UAVUniversalClockSubsystem::Get(this);
+	FFocus F;
+	if (!System.IsValid() || Body < 0 || !Frames || !Clock)
+	{
+		OutMessage = FString::Printf(TEXT("Unknown body %s."), *BodyId.ToString());
+		return false;
+	}
+	if (!ReadFocus(F) || !F.Vehicle)
+	{
+		OutMessage = TEXT("Board a vehicle first.");
+		return false;
+	}
+	const double T = Clock->GetUniversalTime();
+	const AV::DVec3 FromSystem = Frames->GetActiveFrameState().ToParent(F.Local).Position;
+	const AV::Orbital::JumpArrival A = AV::Orbital::PlanJumpArrival(*System, Body, FromSystem, T);
+	if (!A.bValid)
+	{
+		OutMessage = FString::Printf(TEXT("No safe arrival at %s."), *BodyId.ToString());
+		return false;
+	}
+	StopAutopilot();
+	SetCruise(false, -2);
+	LeaveRails();
+	RequestedWarp = 1.0;
+	if (!Frames->TeleportFocus(BodyId, A.PositionLocal))
+	{
+		OutMessage = TEXT("Frame teleport refused.");
+		return false;
+	}
+	FFocus After;
+	if (!ReadFocus(After) || !After.Vehicle)
+	{
+		OutMessage = TEXT("Lost the vehicle in the jump.");
+		return false;
+	}
+	// At rest in the target's rotating frame, facing it: the saucer holds this point on its field drive.
+	FAVVehicleKinematics K;
+	K.Position = A.PositionLocal;
+	K.Velocity = {};
+	K.Orientation = A.OrientationLocal;
+	K.AngularVelocity = {};
+	After.Vehicle->SetOrbitalKinematics(K);
+	Frames->UpdateNow();
+	NextEventRefresh = 0.0;
+	OutMessage = FString::Printf(TEXT("Jumped %s to %s: %.0f km above it, on the day side."),
+		*FormatDistance(A.JumpDistance), *BodyId.ToString(), A.Altitude / 1000.0);
+	UE_LOG(LogAVOrbital, Log, TEXT("%s"), *OutMessage);
 	return true;
 }
 

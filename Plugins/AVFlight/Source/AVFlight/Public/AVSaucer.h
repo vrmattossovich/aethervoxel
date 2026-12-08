@@ -24,12 +24,24 @@
 //               under or within ~3.5 m of the landed disc (BoardingZone), with a floating prompt; leaving inherits the hull point's
 //               velocity. On a gas giant there is nowhere to step out to: F asks twice.
 //   Travel      IAVOrbitalVehicle (rails, warp, cruise, autopilot) through AVOrbital.
+//   Vector      point and go on the inertial field drive (AV::Saucer::VectorFlyByWire): 0.1 m/s to
+//               45,000 km/h along the nose, all stop and hold in place anywhere (in a jet stream,
+//               over a planet, in space), envelope protection that keeps the hull alive.
+//   Wormhole    B opens a wormhole to the nav target (N): 4 s charge (ring and throat ahead), then
+//               the saucer comes out in front of that body, on its day side, at rest and facing it,
+//               holding there in Vector (AVOrbital IAVOrbitalNavigation::JumpTo). A jump costs a
+//               third of the shield store.
 //
 // Controls (default Enhanced Input built at runtime):
-//   W/S forward/back   A/D strafe   Q/E yaw   Shift/Ctrl climb/descend (Direct: lift throttle)
-//   X assist (STATION -> DRIFT -> DIRECT)   G legs   H shield   I drive   L lights   V camera
-//   C recentre view   F hold to leave   LMB cockpit control   J cruise  N nav target  U autopilot
-//   . / , warp   Mouse look   Gamepad: left stick translate, shoulders yaw, triggers climb/descend
+//   STATION/DRIFT  W/S forward/back   A/D strafe   Q/E yaw   Shift/Ctrl climb/descend
+//   VECTOR         W/S nose down/up   A/D roll (wings level when released)   Q/E yaw
+//                  Shift/Space faster  Ctrl slower (x10 per 2 s held; a tap is fine control)
+//                  Z all stop and hold   P envelope protection on/off
+//   DIRECT         stick = rates, Shift/Ctrl lift throttle
+//   X assist (STATION -> DRIFT -> VECTOR -> DIRECT)   G legs   H shield   I drive   L lights
+//   V camera   C recentre view   F hold to leave   LMB cockpit control   J cruise  N nav target
+//   U autopilot   B wormhole jump to the nav target   . / , warp   Mouse look
+//   Gamepad: left stick translate, shoulders yaw, triggers climb/descend
 
 #pragma once
 
@@ -42,6 +54,7 @@
 #include "Contracts/AVOrbitalTravel.h"
 #include "Contracts/AVStreamingFocus.h"
 #include "AVCockpitControlComponent.h"
+#include "Pure/AVSaucerModel.h"
 #include "AVSaucer.generated.h"
 
 class UBoxComponent;
@@ -60,6 +73,14 @@ struct FInputActionValue;
 class UAVFrameAnchorComponent;
 class UAVSaucerMovementComponent;
 struct FAVSaucerLayerReadout;
+
+/** Wormhole jump sequence (not reflected). */
+enum class EAVSaucerJumpPhase : uint8
+{
+	Idle,
+	Charging,   // the mouth opens ahead; the jump happens at the end
+	Arrival,    // the mouth closes behind
+};
 
 UCLASS(Config = Game)
 class AVFLIGHT_API AAVSaucer : public APawn,
@@ -125,6 +146,28 @@ public:
 	/** Board the local player without walking up to it (debug: AV.Saucer.Board). */
 	bool BoardPawn(APawn* Pawn);
 
+	/** Change the fly-by-wire mode with the hand-over each mode needs (no drop, no lurch). */
+	void SetAssist(AV::Saucer::SaucerAssist Mode);
+
+	/** Vector mode at this speed along the nose (m/s; 0 = all stop and hold). Switches to Vector. */
+	UFUNCTION(BlueprintCallable, Category = "AetherVoxel|Saucer")
+	void SetVectorSpeed(double MetresPerSecond);
+
+	/** All stop: Vector mode, setpoint 0, hold the point where it comes to rest. */
+	UFUNCTION(BlueprintCallable, Category = "AetherVoxel|Saucer")
+	void AllStop();
+
+	/**
+	 * Open a wormhole to BodyId (None = the nav target): charge, then jump to the front of that body.
+	 * False with a reason on the annunciator (and in OutWhy) when it cannot start.
+	 */
+	bool StartWormholeJump(FName BodyId, FString* OutWhy = nullptr);
+	void CancelWormholeJump();
+	bool IsJumping() const { return JumpPhase != EAVSaucerJumpPhase::Idle; }
+	/** Seconds since the last completed jump (large when none yet). */
+	float GetSecondsSinceJump() const { return SecondsSinceJump; }
+	FName GetLastJumpTarget() const { return LastJumpTarget; }
+
 	UAVSaucerMovementComponent* GetSaucerMovement() const { return SaucerMovement; }
 
 	/** Rebuild the generated hull (after AV.Saucer.FlipWinding or a change of segment count). */
@@ -158,6 +201,9 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "AetherVoxel|Saucer|Input") TObjectPtr<UInputAction> AutopilotAction = nullptr;
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "AetherVoxel|Saucer|Input") TObjectPtr<UInputAction> WarpUpAction = nullptr;
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "AetherVoxel|Saucer|Input") TObjectPtr<UInputAction> WarpDownAction = nullptr;
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "AetherVoxel|Saucer|Input") TObjectPtr<UInputAction> HoldAction = nullptr;
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "AetherVoxel|Saucer|Input") TObjectPtr<UInputAction> JumpAction = nullptr;
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "AetherVoxel|Saucer|Input") TObjectPtr<UInputAction> ProtectionAction = nullptr;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "AetherVoxel|Saucer") float LookSensitivity = 0.6f;
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "AetherVoxel|Saucer") float RestHeadPitch = -14.0f;
@@ -168,6 +214,14 @@ public:
 	/** Where a pilot stands after stepping out (body metres: beside the rim, by the boarding leg). */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "AetherVoxel|Saucer") FVector ExitOffset = FVector(-8.2, 0.0, -1.2);
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "AetherVoxel|Saucer") FName StreamingFocusKey = TEXT("Vehicle");
+
+	/** Wormhole: seconds of charge before the jump, and its cost from the shield store (J). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "AetherVoxel|Saucer|Wormhole") float JumpChargeSeconds = 4.0f;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "AetherVoxel|Saucer|Wormhole") double JumpEnergy = 3.0e8;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "AetherVoxel|Saucer|Wormhole") float JumpCooldownSeconds = 8.0f;
+	/** Mouth radius (m) at full charge and its distance ahead of the saucer. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "AetherVoxel|Saucer|Wormhole") float WormholeRadius = 18.0f;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "AetherVoxel|Saucer|Wormhole") float WormholeDistance = 45.0f;
 
 protected:
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AetherVoxel|Saucer") TObjectPtr<UProceduralMeshComponent> HullMesh;
@@ -190,6 +244,10 @@ protected:
 	/** One procedural mesh per landing leg (strut + foot pad), moved with its compression. */
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AetherVoxel|Saucer") TArray<TObjectPtr<UProceduralMeshComponent>> Legs;
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AetherVoxel|Saucer") TObjectPtr<UProceduralMeshComponent> Interior;
+	/** The wormhole: a glowing mouth (torus) and its throat (thin lens), hidden until a jump charges. */
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AetherVoxel|Saucer|Wormhole") TObjectPtr<UProceduralMeshComponent> WormholeMouth;
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AetherVoxel|Saucer|Wormhole") TObjectPtr<UProceduralMeshComponent> WormholeThroat;
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AetherVoxel|Saucer|Wormhole") TObjectPtr<UPointLightComponent> WormholeLight;
 
 	UPROPERTY(VisibleAnywhere, Category = "AetherVoxel|Saucer|Cockpit") TObjectPtr<UTextRenderComponent> FlightText;
 	UPROPERTY(VisibleAnywhere, Category = "AetherVoxel|Saucer|Cockpit") TObjectPtr<UTextRenderComponent> HullText;
@@ -200,6 +258,8 @@ protected:
 	UPROPERTY(VisibleAnywhere, Category = "AetherVoxel|Saucer|Cockpit") TArray<TObjectPtr<UAVCockpitControlComponent>> CockpitControls;
 
 	UPROPERTY(Transient) TArray<TObjectPtr<UMaterialInstanceDynamic>> HullMIDs;
+	UPROPERTY(Transient) TObjectPtr<UMaterialInstanceDynamic> MouthMID;
+	UPROPERTY(Transient) TObjectPtr<UMaterialInstanceDynamic> ThroatMID;
 
 private:
 	UTextRenderComponent* MakeText(FName Name, const FVector& LocM, const FRotator& Rot, float SizeCm);
@@ -241,6 +301,12 @@ private:
 	void OnAutopilot(const FInputActionValue& V);
 	void OnWarpUp(const FInputActionValue& V);
 	void OnWarpDown(const FInputActionValue& V);
+	void OnHold(const FInputActionValue& V) { AllStop(); }
+	void OnJump(const FInputActionValue& V);
+	void OnProtection(const FInputActionValue& V);
+	void UpdateWormhole(float DeltaSeconds);
+	void ShowWormhole(float Open01, float Glow01, bool bAhead);
+	void Flash(const FString& Message, float Seconds = 4.0f);
 
 	FAVCockpitState CockpitState;
 
@@ -262,6 +328,15 @@ private:
 	TWeakObjectPtr<AActor> Occupant;
 	bool bExitHeld = false;
 	float ExitHeldSeconds = 0.0f;
+
+	// Wormhole jump.
+	EAVSaucerJumpPhase JumpPhase = EAVSaucerJumpPhase::Idle;
+	float JumpTimer = 0.0f;
+	float SecondsSinceJump = 1.0e6f;
+	FName JumpTarget;
+	FName LastJumpTarget;
+	FString FlashText;
+	float FlashSeconds = 0.0f;
 
 	bool bServicesRegistered = false;
 	FDelegateHandle SteppedHandle;

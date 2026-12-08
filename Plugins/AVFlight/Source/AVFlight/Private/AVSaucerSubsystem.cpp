@@ -79,6 +79,53 @@ static FAutoConsoleCommandWithWorld GAVSaucerSoakCmd(TEXT("AV.Saucer.Soak"),
 		if (UAVSaucerSubsystem* S = World ? World->GetSubsystem<UAVSaucerSubsystem>() : nullptr) { S->StartSoak(); }
 	}));
 
+static AAVSaucer* PilotedSaucerFor(UWorld* World, const TCHAR* Cmd)
+{
+	UAVSaucerSubsystem* S = World ? World->GetSubsystem<UAVSaucerSubsystem>() : nullptr;
+	AAVSaucer* Saucer = S ? S->GetPilotedSaucer() : nullptr;
+	if (!Saucer)
+	{
+		UE_LOG(LogAVFlight, Warning, TEXT("%s: board a saucer first (AV.Saucer.Board)."), Cmd);
+	}
+	return Saucer;
+}
+
+static FAutoConsoleCommandWithWorldAndArgs GAVSaucerVectorCmd(TEXT("AV.Saucer.Vector"),
+	TEXT("AV.Saucer.Vector <km/h>: Vector mode at that speed along the nose (0 = all stop and hold)."),
+	FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& Args, UWorld* World)
+	{
+		if (AAVSaucer* Saucer = PilotedSaucerFor(World, TEXT("AV.Saucer.Vector")))
+		{
+			Saucer->SetVectorSpeed(Args.Num() > 0 ? FCString::Atod(*Args[0]) / 3.6 : 0.0);
+		}
+	}));
+
+static FAutoConsoleCommandWithWorld GAVSaucerHoldCmd(TEXT("AV.Saucer.Hold"), TEXT("All stop and hold position (Vector, setpoint 0)."),
+	FConsoleCommandWithWorldDelegate::CreateLambda([](UWorld* World)
+	{
+		if (AAVSaucer* Saucer = PilotedSaucerFor(World, TEXT("AV.Saucer.Hold")))
+		{
+			Saucer->AllStop();
+		}
+	}));
+
+static FAutoConsoleCommandWithWorldAndArgs GAVSaucerJumpCmd(TEXT("AV.Saucer.Jump"),
+	TEXT("AV.Saucer.Jump [body]: open a wormhole and come out in front of body (default: the nav target)."),
+	FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& Args, UWorld* World)
+	{
+		if (AAVSaucer* Saucer = PilotedSaucerFor(World, TEXT("AV.Saucer.Jump")))
+		{
+			Saucer->StartWormholeJump(Args.Num() > 0 ? FName(*Args[0]) : NAME_None);
+		}
+	}));
+
+static FAutoConsoleCommandWithWorld GAVSaucerJumpTourCmd(TEXT("AV.Saucer.JumpTour"),
+	TEXT("Wormhole to every body, hold each, then a 32,400 km/h run and all stop. Logs PASS/FAIL."),
+	FConsoleCommandWithWorldDelegate::CreateLambda([](UWorld* World)
+	{
+		if (UAVSaucerSubsystem* S = World ? World->GetSubsystem<UAVSaucerSubsystem>() : nullptr) { S->StartJumpTour(); }
+	}));
+
 namespace AVSaucerSubsystemLocal
 {
 	constexpr double SaucerPadRadius = 7.6;       // m: rim plus margin
@@ -534,9 +581,189 @@ void UAVSaucerSubsystem::TickSoak(float DeltaTime)
 
 // --- Tick ----------------------------------------------------------------------------------------
 
+// --- Jump tour -----------------------------------------------------------------------------------
+
+void UAVSaucerSubsystem::StartJumpTour()
+{
+	AAVSaucer* Saucer = GetPilotedSaucer();
+	if (!Saucer)
+	{
+		UE_LOG(LogAVFlight, Warning, TEXT("Saucer jump tour: board a saucer first (AV.Saucer.Board)."));
+		return;
+	}
+	if (Saucer->IsWrecked())
+	{
+		Saucer->Repair();
+	}
+	TourBodies = {TEXT("Moon"), TEXT("DuneWorld"), TEXT("CloudGiant"), TEXT("HomePlanet")};
+	TourIndex = 0;
+	TourTimer = 0.0f;
+	TourPassed = TourFailed = 0;
+	TourStage = EAVSaucerTourStage::LiftOff;
+	Saucer->SetVectorSpeed(3.0); // Vector keeps 8 m of clearance while moving: lifts off the pad
+	UE_LOG(LogAVFlight, Log, TEXT("Saucer jump tour: %d jumps, then a speed run."), TourBodies.Num());
+}
+
+void UAVSaucerSubsystem::TourResult(bool bPass, const FString& What)
+{
+	(bPass ? TourPassed : TourFailed)++;
+	UE_LOG(LogAVFlight, Log, TEXT("Saucer jump tour %s: %s"), bPass ? TEXT("PASS") : TEXT("FAIL"), *What);
+}
+
+void UAVSaucerSubsystem::TickJumpTour(float DeltaTime)
+{
+	if (TourStage == EAVSaucerTourStage::Off)
+	{
+		return;
+	}
+	AAVSaucer* Saucer = GetPilotedSaucer();
+	if (!Saucer)
+	{
+		UE_LOG(LogAVFlight, Warning, TEXT("Saucer jump tour: ABORTED (the pilot left the saucer)."));
+		TourStage = EAVSaucerTourStage::Off;
+		return;
+	}
+	UAVSaucerMovementComponent* Move = Saucer->GetSaucerMovement();
+	const AV::Saucer::SaucerState& St = Move->GetState();
+	const UAVFrameSubsystem* Frames = UAVFrameSubsystem::Get(this);
+	TourTimer += DeltaTime;
+	auto Finish = [this]()
+	{
+		UE_LOG(LogAVFlight, Log, TEXT("Saucer jump tour: %s (%d passed, %d failed)."), TourFailed == 0 ? TEXT("PASS") : TEXT("FAIL"), TourPassed, TourFailed);
+		TourStage = EAVSaucerTourStage::Off;
+	};
+	if (St.Phase == AV::Saucer::SaucerPhase::Destroyed)
+	{
+		TourResult(false, FString::Printf(TEXT("hull lost (%s)"), UTF8_TO_TCHAR(AV::Saucer::FailureName(St.Hull.Failure))));
+		Finish();
+		return;
+	}
+	switch (TourStage)
+	{
+	case EAVSaucerTourStage::LiftOff:
+		if (St.Phase == AV::Saucer::SaucerPhase::Airborne && TourTimer > 3.0f)
+		{
+			Saucer->AllStop();
+			TourStage = EAVSaucerTourStage::Jump;
+			TourTimer = 0.0f;
+		}
+		else if (TourTimer > 20.0f)
+		{
+			TourResult(false, TEXT("could not lift off"));
+			Finish();
+		}
+		break;
+	case EAVSaucerTourStage::Jump:
+		if (TourTimer < 1.0f || Saucer->IsJumping())
+		{
+			break;
+		}
+		{
+			Move->GetMutableState().Hull.ShieldEnergy = Move->GetPureSpec().Shield.Capacity; // test harness: refill
+			FString Why;
+			if (!Saucer->StartWormholeJump(TourBodies[TourIndex], &Why))
+			{
+				if (TourTimer > 15.0f)
+				{
+					TourResult(false, FString::Printf(TEXT("jump to %s refused: %s"), *TourBodies[TourIndex].ToString(), *Why));
+					Finish();
+				}
+				break; // e.g. the field is still recovering: retry
+			}
+			TourStage = EAVSaucerTourStage::Settle;
+			TourTimer = 0.0f;
+		}
+		break;
+	case EAVSaucerTourStage::Settle:
+		if (Saucer->IsJumping() || TourTimer < 3.0f)
+		{
+			if (TourTimer > 30.0f)
+			{
+				TourResult(false, FString::Printf(TEXT("jump to %s never completed"), *TourBodies[TourIndex].ToString()));
+				Finish();
+			}
+			break;
+		}
+		if (Saucer->GetLastJumpTarget() != TourBodies[TourIndex] || !Frames || Frames->GetActiveFrameId() != TourBodies[TourIndex])
+		{
+			TourResult(false, FString::Printf(TEXT("jump to %s: arrived in %s"), *TourBodies[TourIndex].ToString(),
+				Frames ? *Frames->GetActiveFrameId().ToString() : TEXT("?")));
+			Finish();
+			break;
+		}
+		TourStartPos[0] = St.Position.X;
+		TourStartPos[1] = St.Position.Y;
+		TourStartPos[2] = St.Position.Z;
+		TourStage = EAVSaucerTourStage::Measure;
+		TourTimer = 0.0f;
+		break;
+	case EAVSaucerTourStage::Measure:
+		if (TourTimer < 10.0f)
+		{
+			break;
+		}
+		{
+			const AV::DVec3 Start{TourStartPos[0], TourStartPos[1], TourStartPos[2]};
+			const double Drift = (St.Position - Start).Length();
+			const double Altitude = St.Position.Length() - (Frames ? Frames->GetActiveEnvironmentModel() ? Frames->GetActiveEnvironmentModel()->Radius : 0.0 : 0.0);
+			TourResult(Drift < 5.0 && St.Velocity.Length() < 0.5 && St.bPositionHold,
+				FString::Printf(TEXT("%s: %.0f km up, held 10 s, drift %.2f m, speed %.3f m/s, hull %.0f%%"), *TourBodies[TourIndex].ToString(),
+					Altitude / 1000.0, Drift, St.Velocity.Length(), St.Hull.Integrity * 100.0));
+		}
+		if (++TourIndex < TourBodies.Num())
+		{
+			TourStage = EAVSaucerTourStage::Jump;
+			TourTimer = 0.0f;
+			break;
+		}
+		{
+			// Speed run: turn the nose along the local horizon (east) and fly 32,400 km/h.
+			const AV::DVec3 East = AV::Cross(AV::DVec3{0.0, 0.0, 1.0}, St.Position).Normalized();
+			Move->SetSimKinematics(St.Position, {}, AV::Flight::LevelOrientation(St.Position, East.LengthSquared() > 0.5 ? East : AV::DVec3{1.0, 0.0, 0.0}), {});
+			Saucer->SetVectorSpeed(9000.0);
+			TourStage = EAVSaucerTourStage::SpeedRun;
+			TourTimer = 0.0f;
+		}
+		break;
+	case EAVSaucerTourStage::SpeedRun:
+		if (St.Velocity.Length() > 0.99 * 9000.0)
+		{
+			const AV::DVec3 Nose = St.Orientation.Rotate({1.0, 0.0, 0.0});
+			const double OffNose = FMath::RadiansToDegrees(FMath::Acos(FMath::Clamp(AV::Dot(St.Velocity.Normalized(), Nose), -1.0, 1.0)));
+			TourResult(OffNose < 1.0 && St.Air.LoadFactor < 0.5, FString::Printf(TEXT("32,400 km/h reached in %.1f s, %.2f deg off the nose, %.2f g felt"),
+				TourTimer, OffNose, St.Air.LoadFactor));
+			Saucer->AllStop();
+			TourStage = EAVSaucerTourStage::Stop;
+			TourTimer = 0.0f;
+		}
+		else if (TourTimer > 60.0f)
+		{
+			TourResult(false, FString::Printf(TEXT("speed run reached only %.0f m/s (cap %.0f %s)"), St.Velocity.Length(), St.SpeedCap,
+				UTF8_TO_TCHAR(AV::Saucer::SpeedLimitName(St.SpeedCapReason))));
+			Finish();
+		}
+		break;
+	case EAVSaucerTourStage::Stop:
+		if (St.bPositionHold && St.Velocity.Length() < 0.5)
+		{
+			TourResult(true, FString::Printf(TEXT("all stop from 32,400 km/h in %.1f s, holding"), TourTimer));
+			Finish();
+		}
+		else if (TourTimer > 60.0f)
+		{
+			TourResult(false, FString::Printf(TEXT("all stop: still %.1f m/s after 60 s"), St.Velocity.Length()));
+			Finish();
+		}
+		break;
+	default:
+		break;
+	}
+}
+
 void UAVSaucerSubsystem::Tick(float DeltaTime)
 {
 	TickSoak(DeltaTime);
+	TickJumpTour(DeltaTime);
 	if (bAutoSpawnDone || CVarSaucerAutoSpawn.GetValueOnGameThread() == 0)
 	{
 		return;
