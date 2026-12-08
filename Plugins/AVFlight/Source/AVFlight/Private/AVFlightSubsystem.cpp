@@ -21,6 +21,7 @@
 #include "GameFramework/PlayerController.h"
 #include "HAL/IConsoleManager.h"
 #include "HAL/PlatformTime.h"
+#include "Async/ParallelFor.h"
 #include <atomic>
 #include <vector>
 
@@ -191,7 +192,7 @@ namespace AVFlightSpawnSearch
 		return D.Z < 0.0 ? 5 : 4;
 	}
 
-	/** Scatter tiles of the tangent plane. Tiles are aligned on the player, so a wider pass reuses them. */
+	/** Scatter tiles of the tangent plane. Tiles are aligned on the player, so a wider pass only adds a ring. */
 	class FObstacleSource
 	{
 	public:
@@ -207,44 +208,62 @@ namespace AVFlightSpawnSearch
 
 		AV::DVec3 Direction(double X, double Y) const { return (In.Origin + In.Right * X + In.Forward * Y).Normalized(); }
 
-		/** Stamp every obstacle within +-HalfExtent into Map. False if cancelled. */
+		/** Stamp every obstacle within +-HalfExtent not stamped by an earlier call. False if cancelled. */
 		bool Fill(AV::Flight::Spawn::ClearanceMap& Map, double HalfExtent, const std::atomic<bool>& bCancel)
 		{
 			const int32 Tiles = FMath::CeilToInt32(HalfExtent / TileSize);
+			// Scatter the tiles this pass adds, in parallel (the contract is thread-safe; each tile
+			// is independent). Kanpeki round 3: 900 tiles one after another took 9.5 s.
+			TArray<FIntPoint> Missing;
 			for (int32 J = -Tiles; J < Tiles; ++J)
 			{
 				for (int32 I = -Tiles; I < Tiles; ++I)
 				{
-					if (bCancel.load(std::memory_order_relaxed))
+					if (!Done.Contains(FIntPoint(I, J)))
 					{
-						return false;
+						Missing.Add(FIntPoint(I, J));
 					}
-					const TArray<AV::Flight::Spawn::Obstacle>* Found = Cache.Find(FIntPoint(I, J));
-					if (!Found)
+				}
+			}
+			TArray<TArray<AV::Flight::Spawn::Obstacle>> Scatters;
+			Scatters.SetNum(Missing.Num());
+			ParallelFor(Missing.Num(), [this, &Missing, &Scatters, &bCancel](int32 K)
+			{
+				if (!bCancel.load(std::memory_order_relaxed))
+				{
+					Scatters[K] = ScatterTile(Missing[K].X, Missing[K].Y);
+				}
+			});
+			if (bCancel.load())
+			{
+				return false;
+			}
+			// Stamp only the new tiles: the map is sized for the widest pass up front, and each
+			// pass's extent keeps its corridors well inside what has been stamped so far.
+			for (int32 K = 0; K < Missing.Num(); ++K)
+			{
+				const int32 I = Missing[K].X, J = Missing[K].Y;
+				Done.Add(Missing[K]);
+				for (const AV::Flight::Spawn::Obstacle& O : Scatters[K])
+				{
+					if (O.Radius < 0.0)
 					{
-						Found = &Cache.Add(FIntPoint(I, J), ScatterTile(I, J));
+						// Marker: this tile crosses a cube-face edge and was only partly scattered.
+						Map.BlockRect(I * TileSize, J * TileSize, (I + 1) * TileSize, (J + 1) * TileSize);
 					}
-					for (const AV::Flight::Spawn::Obstacle& O : *Found)
+					else
 					{
-						if (O.Radius < 0.0)
-						{
-							// Marker: this tile crosses a cube-face edge and was only partly scattered.
-							Map.BlockRect(I * TileSize, J * TileSize, (I + 1) * TileSize, (J + 1) * TileSize);
-						}
-						else
-						{
-							Map.AddObstacle(O);
-						}
+						Map.AddObstacle(O);
 					}
 				}
 			}
 			return true;
 		}
 
-		int32 NumScattered() const { return Scattered; }
+		int32 NumScattered() const { return Scattered.load(); }
 
 	private:
-		TArray<AV::Flight::Spawn::Obstacle> ScatterTile(int32 I, int32 J)
+		TArray<AV::Flight::Spawn::Obstacle> ScatterTile(int32 I, int32 J) const
 		{
 			TArray<AV::Flight::Spawn::Obstacle> Out;
 			const double X0 = I * TileSize, Y0 = J * TileSize;
@@ -268,7 +287,7 @@ namespace AVFlightSpawnSearch
 				FVector3d(C[2].X, C[2].Y, C[2].Z), FVector3d(C[3].X, C[3].Y, C[3].Z)};
 			TArray<FAVScatterInstance> Instances;
 			In.Surface->ScatterVegetation(Corners, ScatterLod, Instances);
-			Scattered += Instances.Num();
+			Scattered.fetch_add(Instances.Num(), std::memory_order_relaxed);
 			for (const FAVScatterInstance& Inst : Instances)
 			{
 				const double Radius = Radii.IsValidIndex(Inst.Type) ? Radii[Inst.Type] : 0.0;
@@ -286,8 +305,8 @@ namespace AVFlightSpawnSearch
 		static constexpr int32 ScatterLod = 2; // skips the grass pass; trees, shrubs, rocks all scatter here
 		const FAVSpawnPlanInput& In;
 		TArray<double> Radii;
-		TMap<FIntPoint, TArray<AV::Flight::Spawn::Obstacle>> Cache;
-		int32 Scattered = 0;
+		TSet<FIntPoint> Done; // tiles already stamped
+		mutable std::atomic<int32> Scattered{0};
 	};
 
 	void Run(FAVSpawnPlanJob& Job)
@@ -324,12 +343,22 @@ namespace AVFlightSpawnSearch
 		};
 
 		struct FPass { double MaxDistance; bool bRelaxed; const TCHAR* Name; };
-		const FPass Passes[] = {{600.0, false, TEXT("within 600 m")}, {1500.0, false, TEXT("within 1.5 km")}, {1500.0, true, TEXT("within 1.5 km, roll-only run")}};
+		// Widen in steps: tiles are cached, so each pass only scatters its new ring of ground.
+		const FPass Passes[] = {{600.0, false, TEXT("within 600 m")}, {1000.0, false, TEXT("within 1 km")},
+			{1500.0, false, TEXT("within 1.5 km")}, {1500.0, true, TEXT("within 1.5 km, roll-only run")}};
 		std::vector<Site> Sites;
 		PlanStats Stats;
 		const TCHAR* Used = nullptr;
-		double MapExtent = -1.0;
+		// One raster for the widest pass; each pass stamps only its new tiles. A pass reaches at
+		// most MaxDistance + ClearRun + Behind, 2 half-widths + 12 m short of its stamped extent,
+		// so obstacles not stamped yet can never make one of its corridors look clear.
+		const double HalfWidth = Spec.HalfWidth;
+		auto ExtentFor = [&Spec, HalfWidth](double MaxDistance) { return MaxDistance + Spec.ClearRun + 2.0 * HalfWidth + 20.0; };
+		const double MaxExtent = ExtentFor(Passes[UE_ARRAY_COUNT(Passes) - 1].MaxDistance);
 		ClearanceMap Map;
+		Map.Reset(MaxExtent, FMath::Max(2.0, MaxExtent / 900.0));
+		Map.AddObstacle({0.0, 0.0, 3.0}); // keep the take-off run off the player
+		double MapExtent = -1.0;
 		for (const FPass& Pass : Passes)
 		{
 			PlannerSpec P = Spec;
@@ -338,15 +367,13 @@ namespace AVFlightSpawnSearch
 			{
 				P.ClearRun = Spec.GroundRun;
 			}
-			const double Extent = Pass.MaxDistance + Spec.ClearRun + 2.0 * P.HalfWidth + 20.0;
+			const double Extent = ExtentFor(Pass.MaxDistance);
 			if (Extent > MapExtent)
 			{
-				Map.Reset(Extent, FMath::Max(2.0, Extent / 900.0));
 				if (!Source.Fill(Map, Extent, Job.bCancel))
 				{
 					return;
 				}
-				Map.AddObstacle({0.0, 0.0, 3.0}); // keep the take-off run off the player
 				MapExtent = Extent;
 			}
 			Stats = PlanStats();

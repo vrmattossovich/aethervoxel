@@ -18,7 +18,8 @@
 //   3. The planner walks rings outwards from 25 m, 72 headings per spot, and keeps sites whose
 //      corridor (wingspan + margin) is free and whose ground (IAVPlanetSurface::QuerySurface,
 //      LOD 0) is dry and gentle for the whole roll. Nearest first.
-//   4. If nothing within 600 m, the search widens to 1.5 km; then it accepts a run that only
+//   4. If nothing within 600 m, the search widens to 1 km, then 1.5 km (tiles scatter in parallel
+//      and each step only adds its new ring); then it accepts a run that only
 //      covers the ground roll; then it falls back to the old collision search.
 //   5. Back on the game thread the chosen site is checked against collision where it exists
 //      (exact ground height, the airframe fits) and the aircraft is placed with take-off flaps.
