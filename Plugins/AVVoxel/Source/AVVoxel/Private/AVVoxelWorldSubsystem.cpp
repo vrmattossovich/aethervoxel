@@ -79,8 +79,8 @@ static TAutoConsoleVariable<FString> CVarMaterial(TEXT("AV.Voxel.Material"), TEX
 
 static TAutoConsoleVariable<int32> CVarRenderer(TEXT("AV.Voxel.Renderer"), 1,
 	TEXT("Terrain renderer: 1 = merged batches through AVTerrainMeshComponent's scene proxy, 0 = clustered ProceduralMeshComponents (fallback). Applies on restream."));
-static TAutoConsoleVariable<int32> CVarClusterLevels(TEXT("AV.Voxel.ClusterLevels"), 2,
-	TEXT("Chunks merged into one draw: same-LOD chunks under one ancestor this many levels up (2 = up to 4x4x4). 0 = one draw per chunk. Applies on restream."));
+static TAutoConsoleVariable<int32> CVarClusterLevels(TEXT("AV.Voxel.ClusterLevels"), 1,
+	TEXT("Chunks merged into one draw: same-LOD chunks under one ancestor this many levels up (1 = up to 2x2x2, 2 = 4x4x4). 0 = one draw per chunk. Applies on restream. Kanpeki spawn GPU: 1 = 12.2 ms, 2 = 18.7 ms, 3 = 20.2 ms (bigger batches cost shadow depth and Lumen time)."));
 static TAutoConsoleVariable<bool> CVarStaticDrawPath(TEXT("AV.Voxel.StaticDrawPath"), false,
 	TEXT("Terrain proxy uses static relevance (cached mesh draw commands) instead of dynamic. Applies to batches uploaded afterwards."));
 static TAutoConsoleVariable<int32> CVarShadowMaxLod(TEXT("AV.Voxel.ShadowMaxLod"), -1, TEXT("Terrain batches coarser than this LOD cast no shadows; -1 = all cast."));

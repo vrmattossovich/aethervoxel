@@ -88,8 +88,10 @@ PR 4's profile on Kanpeki showed ~1,150 terrain chunks, each its own primitive, 
 pass and again in every shadow cascade. Draw count, not triangles, was the cost. Chunks are now
 merged into batches:
 
-- **Clusters.** A chunk's cluster is its ancestor `AV.Voxel.ClusterLevels` levels up (default 2, so
-  up to 4 × 4 × 4 same-LOD chunks; 16–32 on a thin shell), kept separate per LOD. A cluster is
+- **Clusters.** A chunk's cluster is its ancestor `AV.Voxel.ClusterLevels` levels up (default 1, so
+  up to 2 × 2 × 2 same-LOD chunks), kept separate per LOD. Measured at spawn on Kanpeki (one
+  ProfileGPU frame each): levels 1 = 12.2 ms GPU, 2 = 18.7 ms, 3 = 20.2 ms. Bigger batches have
+  loose bounds, so shadow depths (2.9 → 3.5 → 7.1 ms) and Lumen pay for more of them. A cluster is
   rebuilt only when one of its own chunks changes (its (chunk, mesh version) signature differs).
 - **Palette groups.** The terrain material reads one 8-slot palette per primitive (custom primitive
   data 0–7). A cluster's chunks are packed first-fit into groups whose palette union fits in 8 slots
