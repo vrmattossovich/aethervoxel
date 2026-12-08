@@ -206,10 +206,12 @@ AAVAircraft::AAVAircraft(const FObjectInitializer& ObjectInitializer)
 	// Between the pilot's head and the panel, short range so nothing outside the cockpit is lit.
 	PanelLight = CreateDefaultSubobject<UPointLightComponent>(TEXT("PanelLight"));
 	PanelLight->SetupAttachment(Hull);
-	PanelLight->SetRelativeLocation(FVector(0.8f * UUPerMetre, 0.0f, 0.95f * UUPerMetre));
+	// A glareshield lamp just above and behind the gauges: a small pool of light on the panel face
+	// (Kanpeki: 6 cd from the head washed the whole cockpit; 0.6 cd at 1.1 m still lit it evenly).
+	PanelLight->SetRelativeLocation(FVector(1.05f * UUPerMetre, 0.0f, 0.74f * UUPerMetre));
 	PanelLight->SetIntensityUnits(ELightUnits::Candelas);
-	PanelLight->SetIntensity(0.6f); // a dim instrument glow, not a flood (Kanpeki: 6 cd washed the panel grey)
-	PanelLight->SetAttenuationRadius(1.1f * UUPerMetre);
+	PanelLight->SetIntensity(0.12f);
+	PanelLight->SetAttenuationRadius(0.55f * UUPerMetre);
 	PanelLight->SetLightColor(FLinearColor(1.0f, 0.72f, 0.45f));
 	PanelLight->SetCastShadows(false);
 	PanelLight->SetVisibility(false);
@@ -1134,9 +1136,12 @@ void AAVAircraft::UpdateInstruments()
 	GaugesLeft->SetText(FText::FromString(FString::Printf(
 		TEXT("SPD %4.0f km/h<br>ALT %6.0f m<br>AGL %5.0f m<br>V/S %+5.1f m/s<br>HDG %03.0f"),
 		CS.TrueAirspeed * 3.6, CS.AltitudeASL, CS.AltitudeAGL, CS.VerticalSpeed, CS.HorizonAttitude.Yaw)));
+	// No air on the vane (orbit, airless moons): AoA is meaningless, show dashes instead of noise.
+	const FString Aoa = St.Air.Qbar > AV::Flight::StallWarningMinQbar
+		? FString::Printf(TEXT("%4.1f"), CS.AngleOfAttack * AV::Flight::RadToDeg) : FString(TEXT(" --"));
 	GaugesRight->SetText(FText::FromString(FString::Printf(
-		TEXT("THR %3.0f%%<br>FUEL %3.0f%%<br>AOA %4.1f  G %3.1f<br>GEAR %s  FLAP %d<br>%s"),
-		CS.Throttle01 * 100.0f, CS.Fuel01 * 100.0f, CS.AngleOfAttack * AV::Flight::RadToDeg, CS.LoadFactorG,
+		TEXT("THR %3.0f%%<br>FUEL %3.0f%%<br>AOA %s  G %3.1f<br>GEAR %s  FLAP %d<br>%s"),
+		CS.Throttle01 * 100.0f, CS.Fuel01 * 100.0f, *Aoa, CS.LoadFactorG,
 		*Gear, C.FlapStage, AssistName(C.Assist))));
 
 	TArray<FString> Warn;
