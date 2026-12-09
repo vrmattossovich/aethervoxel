@@ -50,6 +50,11 @@ static TAutoConsoleVariable<float> CVarActiveImpostorAltitude(
 	TEXT("AV.Orbital.ActiveImpostorAltitude"), 2.0f,
 	TEXT("Above this altitude (in body radii) the active body is drawn as an impostor too, covering terrain that has not streamed yet."));
 
+static TAutoConsoleVariable<float> CVarGasImpostorAltitude(
+	TEXT("AV.Orbital.GasImpostorAltitude"), 150000.0f,
+	TEXT("Metres above the datum of a body with no solid surface (gas giant) above which it is drawn as a clean ")
+	TEXT("impostor sphere: from there the streamed islands and the core read as noise, not as a planet."));
+
 static TAutoConsoleVariable<float> CVarSoakTimeout(
 	TEXT("AV.Orbital.SoakTimeout"), 900.0f,
 	TEXT("Real seconds each AV.Orbital.Soak leg may take before it counts as failed."));
@@ -1165,6 +1170,10 @@ void UAVOrbitalSubsystem::LogStatus() const
 
 // --- Impostors -----------------------------------------------------------------------------------------
 
+// Cloud-top shell of a gas-giant impostor above the datum: above the highest floating islands
+// (CloudGiant preset: 2-12 km), so none of them pokes through it as a speck.
+static constexpr double GasCloudTopHeight = 14000.0;
+
 void UAVOrbitalSubsystem::UpdateImpostors(double T)
 {
 	UWorld* World = GetWorld();
@@ -1243,9 +1252,15 @@ void UAVOrbitalSubsystem::UpdateImpostors(double T)
 		const AV::DVec3 ToBody = Rel - CameraLocal;
 		const double Dist = ToBody.Length();
 		bool bShow = bEnabled && Dist > R * 1.02;
+		// A gas giant has no terrain worth streaming from orbit: its impostor sits just above the
+		// highest sky islands and hides them and the core under a clean cloud-top sphere.
+		const bool bGas = !System->Body(I).bSolidSurface;
+		const double ShellR = bGas ? R + GasCloudTopHeight : R;
 		if (I == Active)
 		{
-			bShow = bShow && (Dist - R) > ActiveAltitudeRadii * R; // terrain draws it nearer than this
+			const double MinAlt = bGas ? FMath::Min(ActiveAltitudeRadii * R, static_cast<double>(CVarGasImpostorAltitude.GetValueOnGameThread()))
+				: ActiveAltitudeRadii * R;
+			bShow = bShow && (Dist - R) > MinAlt; // terrain draws it nearer than this
 		}
 		C->SetVisibility(bShow);
 		if (!bShow)
@@ -1256,7 +1271,7 @@ void UAVOrbitalSubsystem::UpdateImpostors(double T)
 		const double Scale = DistUU > MaxDistUU ? MaxDistUU / DistUU : 1.0;
 		const FVector Dir = AV::ToFVector(ToBody / Dist);
 		const FVector Pos = Camera + Dir * (DistUU * Scale);
-		const double RadiusUU = R * AV::MetresToUU * Scale * (I == Active ? 0.995 : 1.0);
+		const double RadiusUU = ShellR * AV::MetresToUU * Scale * (I == Active && !bGas ? 0.995 : 1.0);
 		C->SetWorldLocation(Pos);
 		C->SetWorldRotation(AV::ToFQuat(Fs.Orientation.Conjugate() * System->BodyFrame(I, T).Orientation));
 		C->SetWorldScale3D(FVector(RadiusUU / 50.0)); // the engine sphere is 100 UU across

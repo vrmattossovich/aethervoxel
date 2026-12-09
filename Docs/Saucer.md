@@ -158,7 +158,7 @@ work as before; the cruise drive (J) is still the way to cross the system at 10^
 * Orbital travel: `IAVOrbitalVehicle` (the field drive is also its vacuum drive, 22 m/s²).
 
 Keys: W/S forward/back, A/D strafe, Q/E yaw, Shift/Space climb, Ctrl descend, X assist
-(STATION → DRIFT → VECTOR → DIRECT), G legs, H shield, I drive, L lights, V camera, C recentre,
+(STATION → DRIFT → VECTOR; hold X 1 s for DIRECT), G legs, H shield, I drive, L lights, V camera, C recentre,
 F hold to leave, LMB cockpit control, J/N/U/./, orbital. In VECTOR: W/S nose down/up, A/D roll,
 Q/E yaw, Shift/Space faster, Ctrl slower, Z all stop and hold, P envelope protection. B wormhole
 jump to the nav target.

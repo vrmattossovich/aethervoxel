@@ -533,9 +533,24 @@ namespace AV::Flight
 		const DVec3 F = Orientation.Rotate({1.0, 0.0, 0.0});
 		const DVec3 R = Orientation.Rotate({0.0, 1.0, 0.0});
 		const DVec3 U = Orientation.Rotate({0.0, 0.0, 1.0});
-		H.Pitch = std::asin(Clamp(Dot(F, Up), -1.0, 1.0));
-		H.Roll = std::atan2(-Dot(R, Up), Dot(U, Up));
-		double Hd = std::atan2(Dot(F, East), Dot(F, North));
+		const double SinPitch = Clamp(Dot(F, Up), -1.0, 1.0);
+		H.Pitch = std::asin(SinPitch);
+		// Near the vertical heading and roll are degenerate (gimbal lock) and atan2 of two tiny
+		// numbers flips between opposite readings (Kanpeki: 181/359 nose-down after a wormhole
+		// arrival). Fade to the yaw-absorbs-roll convention: heading from the canopy top (it points
+		// along the heading when the nose is down, against it when up), roll 0.
+		const double CosPitch = std::sqrt(std::fmax(0.0, 1.0 - SinPitch * SinPitch));
+		const double W = Clamp((CosPitch - 0.02) / 0.08, 0.0, 1.0);
+		H.Roll = W * std::atan2(-Dot(R, Up), Dot(U, Up));
+		DVec3 Dir = (F - Up * SinPitch) * W;
+		if (W < 1.0)
+		{
+			const DVec3 Top = (U - Up * Dot(U, Up)) * (SinPitch > 0.0 ? -1.0 : 1.0);
+			const double TopLen = Top.Length();
+			const double FLen = Dir.Length();
+			Dir = (FLen > 1e-12 ? Dir * (W / FLen) : DVec3{}) + (TopLen > 1e-12 ? Top * ((1.0 - W) / TopLen) : DVec3{});
+		}
+		double Hd = std::atan2(Dot(Dir, East), Dot(Dir, North));
 		if (Hd < 0.0)
 		{
 			Hd += TwoPi;

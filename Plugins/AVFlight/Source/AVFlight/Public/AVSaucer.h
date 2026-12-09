@@ -38,7 +38,7 @@
 //                  Shift/Space faster  Ctrl slower (x10 per 2 s held; a tap is fine control)
 //                  Z all stop and hold   P envelope protection on/off
 //   DIRECT         stick = rates, Shift/Ctrl lift throttle
-//   X assist (STATION -> DRIFT -> VECTOR -> DIRECT)   G legs   H shield   I drive   L lights
+//   X assist (STATION -> DRIFT -> VECTOR; hold X 1 s for DIRECT)   G legs   H shield   I drive   L lights
 //   V camera   C recentre view   F hold to leave   LMB cockpit control   J cruise  N nav target
 //   U autopilot   B wormhole jump to the nav target   . / , warp   Mouse look
 //   Gamepad: left stick translate, shoulders yaw, triggers climb/descend
@@ -188,6 +188,7 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "AetherVoxel|Saucer|Input") TObjectPtr<UInputAction> CollectiveAction = nullptr;
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "AetherVoxel|Saucer|Input") TObjectPtr<UInputAction> LookAction = nullptr;
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "AetherVoxel|Saucer|Input") TObjectPtr<UInputAction> AssistAction = nullptr;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "AetherVoxel|Saucer|Input") float AssistHoldSeconds = 1.0f;
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "AetherVoxel|Saucer|Input") TObjectPtr<UInputAction> LegsAction = nullptr;
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "AetherVoxel|Saucer|Input") TObjectPtr<UInputAction> ShieldAction = nullptr;
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "AetherVoxel|Saucer|Input") TObjectPtr<UInputAction> DriveAction = nullptr;
@@ -286,7 +287,9 @@ private:
 	void OnYaw(const FInputActionValue& V);
 	void OnCollective(const FInputActionValue& V);
 	void OnLook(const FInputActionValue& V);
-	void OnAssist(const FInputActionValue& V) { OperateCockpitControl(EAVCockpitControl::AssistMode); }
+	void OnAssist(const FInputActionValue& V);
+	void OnAssistHeld(const FInputActionValue& V);
+	void OnAssistReleased(const FInputActionValue& V);
 	void OnLegs(const FInputActionValue& V) { OperateCockpitControl(EAVCockpitControl::GearLever); }
 	void OnShield(const FInputActionValue& V) { OperateCockpitControl(EAVCockpitControl::Shield); }
 	void OnDrive(const FInputActionValue& V) { OperateCockpitControl(EAVCockpitControl::EngineMaster); }
@@ -336,6 +339,9 @@ private:
 	FName JumpTarget;
 	FName LastJumpTarget;
 	FString FlashText;
+	/** X: a press cycles the assisted modes; holding it AssistHoldSeconds selects DIRECT (no overshooting into it). */
+	double AssistPressTime = -1.0;
+	bool bAssistHoldDone = false;
 	float FlashSeconds = 0.0f;
 
 	bool bServicesRegistered = false;

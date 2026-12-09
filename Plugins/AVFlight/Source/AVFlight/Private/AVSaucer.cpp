@@ -650,6 +650,11 @@ void AAVSaucer::SetupPlayerInputComponent(UInputComponent* PlayerInputComponent)
 		Input->BindAction(LookAction, ETriggerEvent::Triggered, this, &AAVSaucer::OnLook);
 	}
 	Press(AssistAction, &AAVSaucer::OnAssist);
+	if (AssistAction)
+	{
+		Input->BindAction(AssistAction, ETriggerEvent::Triggered, this, &AAVSaucer::OnAssistHeld);
+		Input->BindAction(AssistAction, ETriggerEvent::Completed, this, &AAVSaucer::OnAssistReleased);
+	}
 	Press(LegsAction, &AAVSaucer::OnLegs);
 	Press(ShieldAction, &AAVSaucer::OnShield);
 	Press(DriveAction, &AAVSaucer::OnDrive);
@@ -1119,9 +1124,9 @@ void AAVSaucer::OperateCockpitControl(EAVCockpitControl Control)
 	case EAVCockpitControl::AssistMode:
 	{
 		using AV::Saucer::SaucerAssist;
+		// DIRECT is left out of the cycle (Kanpeki: easy to overshoot into it near the ground); hold X for it.
 		const SaucerAssist Next = C.Assist == SaucerAssist::Station ? SaucerAssist::Drift
-			: C.Assist == SaucerAssist::Drift ? SaucerAssist::Vector
-			: C.Assist == SaucerAssist::Vector ? SaucerAssist::Direct : SaucerAssist::Station;
+			: C.Assist == SaucerAssist::Drift ? SaucerAssist::Vector : SaucerAssist::Station;
 		SetAssist(Next);
 		break;
 	}
@@ -1185,6 +1190,35 @@ void AAVSaucer::OnProtection(const FInputActionValue& V)
 	AV::Saucer::SaucerControls& C = SaucerMovement->GetControls();
 	C.bEnvelope = !C.bEnvelope;
 	Flash(C.bEnvelope ? TEXT("ENVELOPE PROTECTION ON") : TEXT("PROTECTION OFF - THE HULL TAKES WHAT YOU GIVE IT"), 3.0f);
+}
+
+void AAVSaucer::OnAssist(const FInputActionValue& V)
+{
+	const UWorld* World = GetWorld();
+	AssistPressTime = World ? World->GetRealTimeSeconds() : 0.0;
+	bAssistHoldDone = false;
+	OperateCockpitControl(EAVCockpitControl::AssistMode);
+}
+
+void AAVSaucer::OnAssistHeld(const FInputActionValue& V)
+{
+	const UWorld* World = GetWorld();
+	if (!World || AssistPressTime < 0.0 || bAssistHoldDone)
+	{
+		return;
+	}
+	if (World->GetRealTimeSeconds() - AssistPressTime >= static_cast<double>(AssistHoldSeconds))
+	{
+		bAssistHoldDone = true;
+		SetAssist(AV::Saucer::SaucerAssist::Direct);
+		SaucerMovement->Unpark();
+		Flash(TEXT("DIRECT - no assist (press X for STATION)"));
+	}
+}
+
+void AAVSaucer::OnAssistReleased(const FInputActionValue& V)
+{
+	AssistPressTime = -1.0;
 }
 
 void AAVSaucer::Flash(const FString& Message, float Seconds)
