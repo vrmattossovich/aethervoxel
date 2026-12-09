@@ -581,6 +581,11 @@ namespace AV::Tests::Orbital
 		const OrbitDescription O2 = DescribeOrbit(MissionBci(S, M), Mo.Mu);
 		R.Near("mission: lunar orbit radius (m)", std::fabs(O2.SemiMajorAxis - MoonOrbit), 1000.0);
 		R.Near("mission: circular lunar orbit", O2.Eccentricity, 1e-6);
+		// Kanpeki playtest: the arrival was over the night side and the Moon was invisible.
+		const double SunCos = SunBelow(S, Moon, MissionBci(S, M), M.T);
+		char Lit[96];
+		std::snprintf(Lit, sizeof(Lit), "mission: arrives over the Moon's day side (cos zenith %.2f)", SunCos);
+		R.True(Lit, SunCos > 0.15);
 
 		// 4. Land on the moon, lift off again.
 		double Touch = 1e9;

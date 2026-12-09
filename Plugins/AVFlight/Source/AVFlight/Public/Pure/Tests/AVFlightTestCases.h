@@ -33,6 +33,7 @@ namespace AV::Tests::Flight
 		BodyEnvironmentModel Model;
 		SphereGround Ground{500000.0};
 		DVec3 Spin; // frame-local, rad/s
+		double EastWind = 0.0; // m/s of air moving east (a crosswind for the north-facing tests)
 
 		World() = default;
 		explicit World(const BodyEnvironmentModel& M) : Model(M), Ground(M.Radius) {}
@@ -44,6 +45,11 @@ namespace AV::Tests::Flight
 			E.Density = Model.AirDensity(P);
 			E.Temperature = Model.Temperature(P);
 			E.FrameSpin = Spin;
+			if (EastWind != 0.0)
+			{
+				const DVec3 Up = P.Normalized();
+				E.Wind = Cross(Up, DVec3{0.0, 0.0, 1.0} - Up * Up.Z).Normalized() * EastWind;
+			}
 			return E;
 		}
 		double Agl(const DVec3& P) const { return P.Length() - Model.Radius; }
@@ -429,6 +435,72 @@ namespace AV::Tests::Flight
 		R.True("Takeoff: but needs a longer ground roll than home", TT.RollDistance > T.RollDistance * 1.3);
 	}
 
+	/**
+	 * Kanpeki playtest: a full-throttle Assist roll in a 5 m/s crosswind weathervaned 18 deg off the
+	 * cleared strip into a tree. The ground heading hold keeps it on the line it started on, both
+	 * ways round and in a strong 8 m/s wind; the pedals still steer.
+	 */
+	inline void CrosswindTakeoffHoldsLine(Reporter& R)
+	{
+		const AircraftSpec S = MakeLightSportSpec();
+		for (const double Wind : {5.0, -5.0, 8.0})
+		{
+			World W;
+			W.EastWind = Wind;
+			State St = MakeOnGround(S, W);
+			const DVec3 Start = St.Position;
+			const DVec3 Up0 = Start.Normalized();
+			const DVec3 East0 = Cross(Up0, DVec3{0.0, 0.0, 1.0} - Up0 * Up0.Z).Normalized();
+			Controls C; C.Throttle = 1.0; C.FlapStage = 1; C.Assist = AssistMode::Assist;
+			double MaxLateral = 0.0, MaxHeadingErr = 0.0;
+			bool bLifted = false;
+			for (int I = 0; I < static_cast<int>(40.0 / Dt) && !bLifted; ++I)
+			{
+				C.Pitch = St.Air.TrueAirspeed > St.Air.StallSpeed * 1.1 ? 0.6 : 0.0;
+				Step(S, C, W.At(St.Position), &W.Ground, Dt, St);
+				if (St.HasWeightOnWheels()) // once flying it crabs into the wind, as it should
+				{
+					const HorizonAttitude H = ComputeHorizon(St.Position, St.Orientation);
+					const double HdgErr = std::fabs(H.Heading > Pi ? H.Heading - TwoPi : H.Heading);
+					MaxHeadingErr = std::fmax(MaxHeadingErr, HdgErr);
+					MaxLateral = std::fmax(MaxLateral, std::fabs(Dot(St.Position - Start, East0)));
+				}
+				bLifted = W.Agl(St.Position) > 15.0;
+			}
+			char Name[160];
+			std::snprintf(Name, sizeof(Name), "Crosswind %+.0f m/s: lifts off without crashing", Wind);
+			R.True(Name, bLifted && St.Phase != FlightPhase::Crashed);
+			// Light on the wheels just before lift-off it skids a little downwind; the spawn planner's
+			// corridor (half-width 10 m = half span + 4.5 m) absorbs that.
+			const double LateralLimit = std::fabs(Wind) > 6.0 ? 6.5 : 3.0;
+			std::snprintf(Name, sizeof(Name), "Crosswind %+.0f m/s: stays within %.1f m of the line on the wheels (max %.1f m)", Wind, LateralLimit, MaxLateral);
+			R.True(Name, MaxLateral < LateralLimit);
+			std::snprintf(Name, sizeof(Name), "Crosswind %+.0f m/s: heading within 4 deg on the wheels (max %.1f)", Wind, MaxHeadingErr / DegToRad);
+			R.True(Name, MaxHeadingErr < 4.0 * DegToRad);
+		}
+
+		// The pedals still steer: right pedal at taxi speed turns the nose right.
+		World W;
+		State St = MakeOnGround(S, W);
+		Controls C; C.Throttle = 0.35; C.Assist = AssistMode::Assist;
+		Run(S, W, C, St, 6.0);
+		C.Yaw = 1.0;
+		Run(S, W, C, St, 3.0);
+		const double Turned = ComputeHorizon(St.Position, St.Orientation).Heading;
+		R.True("Ground hold: right pedal still turns the nose right at taxi", Turned > 10.0 * DegToRad && Turned < Pi);
+		// ...but not violently (Kanpeki: 105 deg in 2 s). 3 s of full pedal stays under 3 x 25 deg + margin.
+		char TurnName[120];
+		std::snprintf(TurnName, sizeof(TurnName), "Taxi: 3 s of full pedal turns at most ~25 deg/s (turned %.0f deg)", Turned / DegToRad);
+		R.True(TurnName, Turned < 85.0 * DegToRad);
+		// Released, it holds the new heading instead of swinging back.
+		C.Yaw = 0.0;
+		Run(S, W, C, St, 1.0);
+		const double Held0 = ComputeHorizon(St.Position, St.Orientation).Heading;
+		Run(S, W, C, St, 6.0);
+		const double Held1 = ComputeHorizon(St.Position, St.Orientation).Heading;
+		R.Near("Ground hold: released pedal holds the new heading", std::fabs(Held1 - Held0), 3.0 * DegToRad);
+	}
+
 	struct RotationResult
 	{
 		double LiftoffSpeed = 0.0;
@@ -658,6 +730,9 @@ namespace AV::Tests::Flight
 		Run(S, W, C, St, 2.0);
 		R.True("Crash: a 14 m/s arrival breaks the aircraft", St.Phase == FlightPhase::Crashed);
 		R.Near("Crash: and it stays put", St.Velocity.Length(), 0.0);
+		// Kanpeki playtest: the wreck's speed tape stayed at 87 km/h, its g meter at 6.4.
+		R.Near("Crash: the wreck's airspeed reads zero", St.Air.TrueAirspeed, 0.0);
+		R.Near("Crash: and its g meter reads 1 g", std::fabs(St.Air.SpecificForceBody.Length() / W.Model.SurfaceGravity - 1.0), 0.05);
 
 		// Belly landing with the gear up at a gentle sink is survivable: hull skids, no crash.
 		State B = MakeInFlight(S, W, 0.9, 25.0);
@@ -983,6 +1058,7 @@ namespace AV::Tests::Flight
 		AssistHoldsAttitudeAndProtectsAoA(R);
 		SettlesOnGear(R);
 		TakeoffOnHomePlanet(R);
+		CrosswindTakeoffHoldsLine(R);
 		RotationProtection(R);
 		RoughFieldRoll(R);
 		LandingOnHomePlanet(R);

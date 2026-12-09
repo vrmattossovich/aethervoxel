@@ -1136,6 +1136,8 @@ void AAVAircraft::UpdateCockpitState()
 	CockpitState.GearExtension01 = static_cast<float>(St.GearExtension);
 	CockpitState.FlapStage = C.FlapStage;
 	CockpitState.MaxFlapStage = 2;
+	CockpitState.bExternalView = bChaseCamera;
+	CockpitState.bAglValid = Ground < 1.0e8;
 	CockpitState.bEngineOn = C.bEngineOn;
 	CockpitState.bDriveArmed = C.bDrive;
 	CockpitState.bParkingBrake = C.bParkingBrake;

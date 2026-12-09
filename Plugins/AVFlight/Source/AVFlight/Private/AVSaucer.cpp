@@ -1161,6 +1161,23 @@ void AAVSaucer::UpdateCockpitState()
 	CockpitState.ExternalTemperature = St.Air.Temperature;
 	CockpitState.HullIntegrity01 = static_cast<float>(St.Hull.Integrity);
 	CockpitState.HullStress01 = static_cast<float>(St.Hull.MaxStress());
+	// Shared instruments (AVUI HUD, alerts): a saucer has no engine to shut down, Fuel01 carries
+	// the shield charge, legs instead of gear, no flaps and no stall (playtest: the aircraft's
+	// ENGINE OFF / GEAR / FLAP strip sat over the saucer's console).
+	CockpitState.bExternalView = bChaseCamera;
+	CockpitState.bHasEngine = false;
+	CockpitState.bEngineOn = true;
+	CockpitState.bHasFuel = false;
+	CockpitState.bHasGear = true;
+	CockpitState.GearExtension01 = static_cast<float>(St.LegExtension);
+	CockpitState.FlapStage = 0;
+	CockpitState.MaxFlapStage = 0;
+	CockpitState.bAglValid = Ground < 1.0e8;
+	CockpitState.bOnGround = St.LegsOnGround > 0 || St.bHullContact || St.Phase == AV::Saucer::SaucerPhase::Parked;
+	CockpitState.bCrashed = St.Phase == AV::Saucer::SaucerPhase::Destroyed;
+	CockpitState.bAirData = St.Air.Density > 1e-3;
+	CockpitState.AirDensity = static_cast<float>(St.Air.Density);
+	CockpitState.AssistMode = SaucerAssistName(SaucerMovement->GetControls().Assist);
 }
 
 bool AAVSaucer::SampleGasLayer(FAVSaucerLayerReadout& Out) const
@@ -1428,6 +1445,19 @@ void AAVSaucer::CollectOverlay(TArray<FString>& Lines) const
 		St.Air.Pressure / 1.0e5, St.Air.Temperature, St.Air.Density, H.Integrity * 100.0, H.PressureStress * 100.0,
 		H.ThermalStress * 100.0, H.QbarStress * 100.0, H.LoadStress * 100.0, H.SkinTemperature, CS.Fuel01 * 100.0f,
 		H.bShieldActive ? TEXT(" ON") : TEXT(""), UTF8_TO_TCHAR(AV::Saucer::FailureName(H.Failure))));
+	if (Occupant.IsValid())
+	{
+		// Playtest: after a 40 km dive, V showed only sky. Say where the view really is.
+		const UCameraComponent* Cam = bChaseCamera ? ChaseCamera.Get() : PilotCamera.Get();
+		const APlayerController* PC = Cast<APlayerController>(GetController());
+		const AActor* ViewTarget = PC ? PC->GetViewTarget() : nullptr;
+		const FVector CamLoc = PC && PC->PlayerCameraManager ? PC->PlayerCameraManager->GetCameraLocation() : FVector::ZeroVector;
+		Lines.Add(FString::Printf(TEXT("  view %s (cam %s)  head yaw %+.0f pitch %+.0f  view target %s  camera %.1f m from hull  hull %s%s"),
+			bChaseCamera ? TEXT("CHASE") : TEXT("COCKPIT"), Cam && Cam->IsActive() ? TEXT("active") : TEXT("INACTIVE"),
+			HeadYaw, HeadPitch, ViewTarget == this ? TEXT("saucer") : (ViewTarget ? *ViewTarget->GetName() : TEXT("none")),
+			PC ? FVector::Dist(CamLoc, HullMesh->GetComponentLocation()) / SaucerUUPerMetre : -1.0,
+			HullMesh->IsVisible() ? TEXT("visible") : TEXT("HIDDEN"), HullMesh->WasRecentlyRendered(0.5f) ? TEXT(" rendered") : TEXT(" NOT RENDERED")));
+	}
 }
 
 #undef LOCTEXT_NAMESPACE

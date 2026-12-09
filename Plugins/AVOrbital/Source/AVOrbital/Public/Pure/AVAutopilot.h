@@ -10,6 +10,8 @@
 //   Coasting       burn done; coast until the frame hands the ship to the target body
 //   Arrived        one correction burn trims the periapsis (perpendicular to the velocity)
 //   WaitPeriapsis  coast to periapsis, circularise
+//   WaitDaylight   coast on the new orbit until the ground below is in sunlight, so the player
+//                  arrives looking at the body, not at a night side (Kanpeki playtest)
 //   Done / Failed
 //
 // Burns are applied RETROACTIVELY: if the update arrives at time T after the burn time Tb (a warp
@@ -35,6 +37,7 @@ namespace AV::Orbital
 		WaitPeriapsis,
 		Done,
 		Failed,
+		WaitDaylight,
 	};
 
 	inline const char* AutopilotPhaseName(AutopilotPhase P)
@@ -45,6 +48,7 @@ namespace AV::Orbital
 		case AutopilotPhase::WaitDeparture: return "Waiting for departure";
 		case AutopilotPhase::Coasting: return "Transfer coast";
 		case AutopilotPhase::WaitPeriapsis: return "Coasting to periapsis";
+		case AutopilotPhase::WaitDaylight: return "Coasting to the day side";
 		case AutopilotPhase::Done: return "Arrived";
 		case AutopilotPhase::Failed: return "Failed";
 		default: return "Off";
@@ -100,6 +104,46 @@ namespace AV::Orbital
 			if (bImproved) { Step *= 1.5; } else { Step *= 0.5; }
 		}
 		return E1 * A + E2 * B;
+	}
+
+	/** Cosine of the sun's zenith angle at the point below the ship: 1 = noon below, < 0 = night. */
+	inline double SunBelow(const StarSystem& Sys, int Body, const KinematicState& Ship, double T)
+	{
+		const DVec3 BodyPos = Body >= 0 ? Sys.StateInSystem(Body, T).Position : DVec3{};
+		const DVec3 ToSun = BodyPos * -1.0; // the star sits at the System origin
+		if (ToSun.LengthSquared() <= 0.0 || Ship.Position.LengthSquared() <= 0.0)
+		{
+			return 1.0;
+		}
+		return Dot(Ship.Position.Normalized(), ToSun.Normalized());
+	}
+
+	/**
+	 * Seconds from T, coasting on Ship's (closed) orbit around Body, until the ground below is lit
+	 * with the sun at least ~37 deg up (cos zenith 0.6). An orbit that never gets that far into the
+	 * day (near the terminator plane) takes its best point if that is lit at all; 0 = no wait.
+	 */
+	inline double TimeToDaylight(const StarSystem& Sys, int Body, const KinematicState& Ship, double T, double MinCosZenith = 0.6)
+	{
+		const double Mu = Sys.MuOf(Body);
+		const OrbitDescription O = DescribeOrbit(Ship, Mu);
+		if (!O.IsClosed() || SunBelow(Sys, Body, Ship, T) >= MinCosZenith)
+		{
+			return 0.0;
+		}
+		constexpr int Samples = 240;
+		double BestCos = -2.0, BestDt = 0.0;
+		for (int I = 1; I <= Samples; ++I)
+		{
+			const double Dt = O.Period * I / Samples;
+			const double C = SunBelow(Sys, Body, Propagate(Ship, Mu, Dt), T + Dt);
+			if (C >= MinCosZenith)
+			{
+				return Dt;
+			}
+			if (C > BestCos) { BestCos = C; BestDt = Dt; }
+		}
+		return BestCos > 0.15 ? BestDt : 0.0;
 	}
 
 	class Autopilot
@@ -221,10 +265,33 @@ namespace AV::Orbital
 				{
 					const double Mu = Sys.MuOf(Body);
 					Out = Retroactive(Sys, Body, Ship, T, PeriapsisTime, [&](const KinematicState& AtPeri) { return CircularizeDeltaV(AtPeri, Mu); });
+					const double Wait = TimeToDaylight(Sys, Body, Out.bSetState ? Out.State : Ship, T);
+					if (Wait > 1.0)
+					{
+						DaylightTime = T + Wait;
+						Phase = AutopilotPhase::WaitDaylight;
+						Status = "in orbit";
+						Out.NextActionTime = DaylightTime;
+						return Out;
+					}
 					Phase = AutopilotPhase::Done;
 					Status = "Arrived";
 					return Out;
 				}
+
+			case AutopilotPhase::WaitDaylight:
+				if (Body != Target)
+				{
+					return Fail("left the target's sphere of influence");
+				}
+				if (T < DaylightTime)
+				{
+					Out.NextActionTime = DaylightTime;
+					return Out;
+				}
+				Phase = AutopilotPhase::Done;
+				Status = "Arrived";
+				return Out;
 
 			default:
 				return Out;
@@ -236,6 +303,7 @@ namespace AV::Orbital
 		int Source = -2;
 		double ArrivalAltitude = 0.0;
 		double PeriapsisTime = 0.0;
+		double DaylightTime = 0.0;
 		TransferPlan Plan;
 		std::string Status;
 

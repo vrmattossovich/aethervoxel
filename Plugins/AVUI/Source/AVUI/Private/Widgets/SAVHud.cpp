@@ -163,7 +163,11 @@ void SAVHudCanvas::PaintFlightStrip(const FAVUIPainter& P, const FAVUIModel& M, 
 	const bool bSlow = C.StallSpeed > 0.0f && C.TrueAirspeed < C.StallSpeed * 1.1f && !C.bOnGround;
 	ShadowText(P, TEXT("SPEED"), Pos + FVector2D(28.0, 26.0), 14.0, HudDim);
 	ShadowText(P, AVUIDraw::ToFString(AV::UI::Grouped(Spd.Value)), Pos + FVector2D(28.0, 66.0), 44.0, bSlow ? Amber : HudWhite, EAVTextAlign::Left, EAVFont::Mono);
-	ShadowText(P, ANSI_TO_TCHAR(Spd.Unit), Pos + FVector2D(30.0, 104.0), 14.0, HudDim);
+	// Airspeed is the big number; ground speed beside the unit, so a vehicle whose own console leads
+	// with ground speed (the saucer in a gas giant's jets: 173 vs 30 km/h) never seems to disagree.
+	const AV::UI::Quantity Gs = AV::UI::Speed(C.GroundSpeed, U);
+	ShadowText(P, FString::Printf(TEXT("%hs  AIR   GS %s"), Spd.Unit, *AVUIDraw::ToFString(AV::UI::Grouped(Gs.Value))),
+		Pos + FVector2D(30.0, 104.0), 14.0, HudDim, EAVTextAlign::Left, EAVFont::Mono);
 
 	ShadowText(P, TEXT("ALTITUDE"), Pos + FVector2D(Size.X - 28.0, 26.0), 14.0, HudDim, EAVTextAlign::Right);
 	ShadowText(P, AVUIDraw::ToFString(AV::UI::Grouped(Alt.Value)), Pos + FVector2D(Size.X - 28.0, 66.0), 44.0, HudWhite, EAVTextAlign::Right, EAVFont::Mono);
@@ -182,8 +186,22 @@ void SAVHudCanvas::PaintFlightStrip(const FAVUIPainter& P, const FAVUIModel& M, 
 	P.Line(HC + FVector2D(8.0, 0.0), HC + FVector2D(26.0, 0.0), Amber, 3.0);
 	ShadowText(P, FString::Printf(TEXT("HDG %s   PITCH %+.0f°   BANK %+.0f°"), *AVUIDraw::ToFString(AV::UI::FormatHeading(C.HorizonAttitude.Yaw)), Pitch, Roll),
 		Mid + FVector2D(0.0, 24.0), 15.0, HudWhite, EAVTextAlign::Center, EAVFont::Mono);
-	const FString Config = FString::Printf(TEXT("THR %d%%   %s   FLAP %d   %s"), FMath::RoundToInt(C.Throttle01 * 100.0f),
-		C.bGearDown ? TEXT("GEAR DN") : TEXT("GEAR UP"), C.FlapStage, *C.AssistMode);
+	// Only what this vehicle has (no FLAP on a saucer).
+	TArray<FString> Parts;
+	Parts.Add(FString::Printf(TEXT("%s %d%%"), C.bHasEngine ? TEXT("THR") : TEXT("LIFT"), FMath::RoundToInt(C.Throttle01 * 100.0f)));
+	if (C.bHasGear)
+	{
+		Parts.Add(C.bGearDown ? TEXT("GEAR DN") : TEXT("GEAR UP"));
+	}
+	if (C.MaxFlapStage > 0)
+	{
+		Parts.Add(FString::Printf(TEXT("FLAP %d"), C.FlapStage));
+	}
+	if (!C.AssistMode.IsEmpty())
+	{
+		Parts.Add(C.AssistMode);
+	}
+	const FString Config = FString::Join(Parts, TEXT("   "));
 	ShadowText(P, Config, Mid + FVector2D(0.0, 102.0), 14.0, HudDim, EAVTextAlign::Center, EAVFont::Mono);
 	if (M.bHasOrbit && !M.Orbit.bInAtmosphere)
 	{

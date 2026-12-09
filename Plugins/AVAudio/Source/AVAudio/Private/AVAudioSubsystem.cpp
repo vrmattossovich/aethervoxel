@@ -789,8 +789,9 @@ void UAVAudioSubsystem::SetupInput()
 			return A;
 		};
 		AddAction(TEXT("IA_RadioPower"), {EKeys::R, EKeys::Gamepad_DPad_Up});
-		AddAction(TEXT("IA_RadioNext"), {EKeys::Period, EKeys::Gamepad_DPad_Right});
-		AddAction(TEXT("IA_RadioPrev"), {EKeys::Comma, EKeys::Gamepad_DPad_Left});
+		// Brackets, not , and . : those are time warp in every vehicle (playtest: changing channel also warped).
+		AddAction(TEXT("IA_RadioNext"), {EKeys::RightBracket, EKeys::Gamepad_DPad_Right});
+		AddAction(TEXT("IA_RadioPrev"), {EKeys::LeftBracket, EKeys::Gamepad_DPad_Left});
 		AddAction(TEXT("IA_RadioVolumeUp"), {EKeys::Equals});
 		AddAction(TEXT("IA_RadioVolumeDown"), {EKeys::Hyphen});
 	}
