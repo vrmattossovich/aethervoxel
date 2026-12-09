@@ -161,6 +161,19 @@ struct AVCORE_API FAVCockpitState
 	UPROPERTY(BlueprintReadOnly, Category = "AetherVoxel|Cockpit") bool bCrashed = false;
 	/** Fly-by-wire mode as the pilot reads it ("ASSIST", "STAB", "DIRECT"). */
 	UPROPERTY(BlueprintReadOnly, Category = "AetherVoxel|Cockpit") FString AssistMode;
+
+	// --- What this vehicle has, so shared instruments and alerts adapt (defaults = an aircraft). ---
+
+	/** The pilot's camera is outside the vehicle (chase view): AVUI shows its flight strip then. */
+	UPROPERTY(BlueprintReadOnly, Category = "AetherVoxel|Cockpit") bool bExternalView = false;
+	/** An engine that can be shut down (ENGINE OFF caution, THR readout). Saucers: false. */
+	UPROPERTY(BlueprintReadOnly, Category = "AetherVoxel|Cockpit") bool bHasEngine = true;
+	/** Fuel01 is fuel (FUEL alerts). False when the vehicle uses Fuel01 for something else. */
+	UPROPERTY(BlueprintReadOnly, Category = "AetherVoxel|Cockpit") bool bHasFuel = true;
+	/** Retractable gear or legs (GEAR readout and caution). */
+	UPROPERTY(BlueprintReadOnly, Category = "AetherVoxel|Cockpit") bool bHasGear = true;
+	/** AltitudeAGL is measured (false: no ground in range, e.g. inside a gas giant). */
+	UPROPERTY(BlueprintReadOnly, Category = "AetherVoxel|Cockpit") bool bAglValid = true;
 };
 
 UENUM(BlueprintType)

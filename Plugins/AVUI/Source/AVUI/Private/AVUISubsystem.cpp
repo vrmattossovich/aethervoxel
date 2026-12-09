@@ -373,8 +373,9 @@ void UAVUISubsystem::UpdateModel(float DeltaTime)
 		}
 		if (M.bPiloting)
 		{
-			// Chase view = the camera is well away from our glass displays in this cockpit.
-			M.bChaseView = true;
+			// Chase view = the camera is well away from our glass displays in this cockpit. A vehicle
+			// without our displays (the saucer has its own console) says where its camera is.
+			M.bChaseView = M.Cockpit.bExternalView;
 			for (const FCockpitInstall& I : Installs)
 			{
 				if (I.Host.Get() == BusObject && I.Displays.Num() > 0 && I.Displays[0].IsValid())
@@ -410,16 +411,16 @@ void UAVUISubsystem::UpdateModel(float DeltaTime)
 		In.bStall = C.bStallWarning;
 		In.bAirData = C.bAirData;
 		In.bOnGround = C.bOnGround;
-		In.bEngineOn = C.bEngineOn;
-		In.bGearDown = C.bGearDown;
+		In.bEngineOn = C.bEngineOn || !C.bHasEngine;
+		In.bGearDown = C.bGearDown || !C.bHasGear;
 		In.bParkingBrake = C.bParkingBrake;
 		In.bDriveArmed = C.bDriveArmed;
-		In.AglM = C.AltitudeAGL;
+		In.AglM = C.bAglValid ? C.AltitudeAGL : 1.0e9; // no ground in range: nothing to pull up from
 		In.VerticalSpeed = C.VerticalSpeed;
 		In.Airspeed = C.TrueAirspeed;
 		In.NeverExceed = C.NeverExceedSpeed;
 		In.StallSpeed = C.StallSpeed;
-		In.Fuel01 = C.Fuel01;
+		In.Fuel01 = C.bHasFuel ? C.Fuel01 : 1.0;
 		In.Heating01 = C.Heating01;
 		In.CabinSeal01 = C.CabinSeal01;
 		In.AirDensity = C.AirDensity;

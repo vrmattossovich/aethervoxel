@@ -181,7 +181,7 @@ namespace AV::Flight::Spawn
 		double MaxDistance = 600.0;
 		double RingStep = 15.0;      // ring spacing and spacing of positions along a ring
 		int Headings = 72;           // 5° steps: a 40 m wide clearing is found at any orientation
-		double HalfWidth = 7.0;      // half span 5.5 m + 1.5 m
+		double HalfWidth = 10.0;     // half span 5.5 m + 4.5 m (crosswind skid just before lift-off)
 		double Behind = 8.0;         // tail and a margin behind the centre of mass
 		double ClearRun = 350.0;     // obstacle-free corridor ahead (home: 311 m to 15 m, +10 %)
 		double GroundRun = 280.0;    // rollable ground ahead (home: 208 m roll, +30 %)
