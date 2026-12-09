@@ -405,4 +405,33 @@ namespace AV::Saucer::HullMesh
 		std::vector<ProfilePoint> Rev(P.rbegin(), P.rend());
 		return Revolve(Name, Id, Rev, Segments, 0.0, TwoPi, bFrontIsRightHanded);
 	}
+
+	/**
+	 * A torus about Z (the wormhole's mouth): a tube of radius Minor around a circle of radius Major.
+	 * The tube profile is walked with the outside on its left (down the outer wall, up the inner).
+	 */
+	inline Section Torus(const char* Name, int Id, double Major, double Minor, int Segments, int Sides, bool bFrontIsRightHanded)
+	{
+		std::vector<ProfilePoint> P;
+		SampleArc(P, Major, 0.0, Minor, 0.5 * Pi, -1.5 * Pi, Sides, 0.0f);
+		return Revolve(Name, Id, P, Segments, 0.0, TwoPi, bFrontIsRightHanded);
+	}
+
+	/** A thin closed lens about Z, radius Radius, thickness 2·Half (the wormhole's throat). */
+	inline Section Lens(const char* Name, int Id, double Radius, double Half, int Segments, bool bFrontIsRightHanded)
+	{
+		std::vector<ProfilePoint> P;
+		const int N = 12;
+		for (int I = 0; I <= N; ++I) // top face, axis -> rim
+		{
+			const double T = static_cast<double>(I) / N;
+			P.push_back({Radius * T, Half * (1.0 - T * T), 0.0f, 1.0f});
+		}
+		for (int I = N - 1; I >= 0; --I) // bottom face, rim -> axis
+		{
+			const double T = static_cast<double>(I) / N;
+			P.push_back({Radius * T, -Half * (1.0 - T * T), 0.0f, 1.0f});
+		}
+		return Revolve(Name, Id, P, Segments, 0.0, TwoPi, bFrontIsRightHanded);
+	}
 } // namespace AV::Saucer::HullMesh

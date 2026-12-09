@@ -68,6 +68,7 @@ namespace AVSaucerLocal
 		{
 		case AV::Saucer::SaucerAssist::Drift: return TEXT("DRIFT");
 		case AV::Saucer::SaucerAssist::Direct: return TEXT("DIRECT");
+		case AV::Saucer::SaucerAssist::Vector: return TEXT("VECTOR");
 		default: return TEXT("STATION");
 		}
 	}
@@ -114,6 +115,19 @@ namespace AVSaucerLocal
 			Triangles.Add(I);
 		}
 		Mesh->CreateMeshSection_LinearColor(Index, Positions, Triangles, Normals, UV0, UV1, Empty, Empty, Colours, Tangents, false);
+	}
+
+	/** km/h with enough digits for creeping and for orbital speed alike. */
+	FString SaucerKmh(double MetresPerSecond)
+	{
+		const double K = MetresPerSecond * 3.6;
+		return K < 10.0 ? FString::Printf(TEXT("%.1f km/h"), K) : FString::Printf(TEXT("%s km/h"), *FText::AsNumber(FMath::RoundToInt64(K)).ToString());
+	}
+
+	float SaucerSmooth(float X)
+	{
+		const float T = FMath::Clamp(X, 0.0f, 1.0f);
+		return T * T * (3.0f - 2.0f * T);
 	}
 
 	UMaterialInterface* SaucerLoadOr(const TSoftObjectPtr<UMaterialInterface>& Soft, UMaterialInterface* Fallback)
@@ -278,6 +292,30 @@ AAVSaucer::AAVSaucer(const FObjectInitializer& ObjectInitializer)
 		L->SetCastShadows(false);
 		NavLights.Add(L);
 	}
+
+	// Wormhole mouth (torus) and throat (lens), axis along the nose; built in BuildGeometry, shown by
+	// UpdateWormhole. Nothing collides with them.
+	auto MakeFx = [this](const TCHAR* Name)
+	{
+		UProceduralMeshComponent* M = CreateDefaultSubobject<UProceduralMeshComponent>(Name);
+		M->SetupAttachment(HullMesh);
+		M->SetRelativeRotation(FRotator(-90.0f, 0.0f, 0.0f)); // component Z -> saucer X
+		M->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+		M->SetCanEverAffectNavigation(false);
+		M->SetCastShadow(false);
+		M->SetVisibility(false);
+		return M;
+	};
+	WormholeMouth = MakeFx(TEXT("WormholeMouth"));
+	WormholeThroat = MakeFx(TEXT("WormholeThroat"));
+	WormholeLight = CreateDefaultSubobject<UPointLightComponent>(TEXT("WormholeLight"));
+	WormholeLight->SetupAttachment(HullMesh);
+	WormholeLight->SetIntensityUnits(ELightUnits::Candelas);
+	WormholeLight->SetIntensity(0.0f);
+	WormholeLight->SetAttenuationRadius(120.0f * SaucerUUPerMetre);
+	WormholeLight->SetLightColor(FLinearColor(0.45f, 0.75f, 1.0f));
+	WormholeLight->SetCastShadows(false);
+	WormholeLight->SetVisibility(false);
 }
 
 UTextRenderComponent* AAVSaucer::MakeText(FName Name, const FVector& LocM, const FRotator& Rot, float SizeCm)
@@ -356,6 +394,13 @@ void AAVSaucer::BuildGeometry()
 	SaucerUploadSection(Interior, 0, HM::RoundedBox("Cushion", 7, 0.30, 0.30, 0.09, 6.0, 12, bRightHanded), FVector(-0.48, 0.0, 1.20));
 	SaucerUploadSection(Interior, 1, HM::RoundedBox("Back", 7, 0.07, 0.30, 0.42, 6.0, 12, bRightHanded), FVector(-0.80, 0.0, 1.62));
 	SaucerUploadSection(Interior, 2, HM::RoundedBox("Console", 7, 0.20, 0.78, 0.34, 7.0, 16, bRightHanded), FVector(0.82, 0.0, 1.30));
+
+	// Wormhole: full size; UpdateWormhole scales it open and shut.
+	const double Mouth = FMath::Max(2.0, static_cast<double>(WormholeRadius));
+	WormholeMouth->ClearAllMeshSections();
+	SaucerUploadSection(WormholeMouth, 0, HM::Torus("Mouth", 8, Mouth, 0.06 * Mouth, 192, 24, bRightHanded));
+	WormholeThroat->ClearAllMeshSections();
+	SaucerUploadSection(WormholeThroat, 0, HM::Lens("Throat", 9, 0.96 * Mouth, 0.25, 192, bRightHanded));
 }
 
 void AAVSaucer::RebuildHull()
@@ -420,6 +465,8 @@ void AAVSaucer::ApplyMaterials()
 	Paint(Interior, 0, FLinearColor(0.12f, 0.07f, 0.04f));
 	Paint(Interior, 1, FLinearColor(0.12f, 0.07f, 0.04f));
 	Paint(Interior, 2, FLinearColor(0.035f, 0.037f, 0.04f));
+	MouthMID = WormholeMouth->CreateDynamicMaterialInstance(0, GlowBase ? GlowBase : Basic);
+	ThroatMID = WormholeThroat->CreateDynamicMaterialInstance(0, GlowBase ? GlowBase : Basic);
 	if (Basic)
 	{
 		for (UAVCockpitControlComponent* C : CockpitControls)
@@ -505,6 +552,9 @@ void AAVSaucer::BuildDefaultInput()
 	MakeAction(AutopilotAction, TEXT("IA_SaucerAutopilot"), EInputActionValueType::Boolean);
 	MakeAction(WarpUpAction, TEXT("IA_SaucerWarpUp"), EInputActionValueType::Boolean);
 	MakeAction(WarpDownAction, TEXT("IA_SaucerWarpDown"), EInputActionValueType::Boolean);
+	MakeAction(HoldAction, TEXT("IA_SaucerHold"), EInputActionValueType::Boolean);
+	MakeAction(JumpAction, TEXT("IA_SaucerJump"), EInputActionValueType::Boolean);
+	MakeAction(ProtectionAction, TEXT("IA_SaucerProtection"), EInputActionValueType::Boolean);
 
 	if (SaucerMappingContext)
 	{
@@ -560,6 +610,10 @@ void AAVSaucer::BuildDefaultInput()
 	Map(AutopilotAction, EKeys::U);
 	Map(WarpUpAction, EKeys::Period);
 	Map(WarpDownAction, EKeys::Comma);
+	Map(HoldAction, EKeys::Z);
+	Map(HoldAction, EKeys::Gamepad_DPad_Down);
+	Map(JumpAction, EKeys::B);
+	Map(ProtectionAction, EKeys::P);
 	SaucerMappingContext = IMC;
 }
 
@@ -596,6 +650,11 @@ void AAVSaucer::SetupPlayerInputComponent(UInputComponent* PlayerInputComponent)
 		Input->BindAction(LookAction, ETriggerEvent::Triggered, this, &AAVSaucer::OnLook);
 	}
 	Press(AssistAction, &AAVSaucer::OnAssist);
+	if (AssistAction)
+	{
+		Input->BindAction(AssistAction, ETriggerEvent::Triggered, this, &AAVSaucer::OnAssistHeld);
+		Input->BindAction(AssistAction, ETriggerEvent::Completed, this, &AAVSaucer::OnAssistReleased);
+	}
 	Press(LegsAction, &AAVSaucer::OnLegs);
 	Press(ShieldAction, &AAVSaucer::OnShield);
 	Press(DriveAction, &AAVSaucer::OnDrive);
@@ -608,6 +667,9 @@ void AAVSaucer::SetupPlayerInputComponent(UInputComponent* PlayerInputComponent)
 	Press(AutopilotAction, &AAVSaucer::OnAutopilot);
 	Press(WarpUpAction, &AAVSaucer::OnWarpUp);
 	Press(WarpDownAction, &AAVSaucer::OnWarpDown);
+	Press(HoldAction, &AAVSaucer::OnHold);
+	Press(JumpAction, &AAVSaucer::OnJump);
+	Press(ProtectionAction, &AAVSaucer::OnProtection);
 	if (ExitAction)
 	{
 		Input->BindAction(ExitAction, ETriggerEvent::Started, this, &AAVSaucer::OnExitStarted);
@@ -778,7 +840,9 @@ FAVVehicleStatus AAVSaucer::GetVehicleStatus() const
 	Out.bCrashed = St.Phase == AV::Saucer::SaucerPhase::Destroyed;
 	// The field drive works anywhere, so in vacuum it is also the orbital engine (cruise throttle =
 	// collective/throttle). It only counts as thrusting when it does more than hold the saucer.
-	Out.bThrusting = St.LateralSpool.Length() > 2000.0 || (St.Air.Density < 1e-6 && FMath::Abs(St.LiftSpool) > 0.05);
+	// The inertial field (Vector) always works against something while engaged: never coasting.
+	Out.bThrusting = St.LateralSpool.Length() > 2000.0 || (St.Air.Density < 1e-6 && FMath::Abs(St.LiftSpool) > 0.05)
+		|| St.FieldAccel.Length() > 0.05;
 	Out.Throttle01 = FMath::Clamp(static_cast<double>(Throttle), 0.0, 1.0);
 	Out.MaxVacuumAccel = S.Drive.MaxLift / S.EmptyMass;
 	Out.NoseRadius = S.Hull.NoseRadius;
@@ -1058,14 +1122,14 @@ void AAVSaucer::OperateCockpitControl(EAVCockpitControl Control)
 	case EAVCockpitControl::GearLever: C.bLegsDown = !C.bLegsDown; break;
 	case EAVCockpitControl::EngineMaster: C.bDriveOn = !C.bDriveOn; break;
 	case EAVCockpitControl::AssistMode:
-		C.Assist = C.Assist == AV::Saucer::SaucerAssist::Station ? AV::Saucer::SaucerAssist::Drift
-			: (C.Assist == AV::Saucer::SaucerAssist::Drift ? AV::Saucer::SaucerAssist::Direct : AV::Saucer::SaucerAssist::Station);
-		if (C.Assist == AV::Saucer::SaucerAssist::Direct)
-		{
-			// Start Direct at the lift that holds the saucer now, so switching does not drop it.
-			Throttle = FMath::Clamp(static_cast<float>(SaucerMovement->GetState().LiftSpool), 0.0f, 1.0f);
-		}
+	{
+		using AV::Saucer::SaucerAssist;
+		// DIRECT is left out of the cycle (Kanpeki: easy to overshoot into it near the ground); hold X for it.
+		const SaucerAssist Next = C.Assist == SaucerAssist::Station ? SaucerAssist::Drift
+			: C.Assist == SaucerAssist::Drift ? SaucerAssist::Vector : SaucerAssist::Station;
+		SetAssist(Next);
 		break;
+	}
 	case EAVCockpitControl::Shield: C.bShield = !C.bShield; break;
 	case EAVCockpitControl::LandingLight:
 		bLights = !bLights;
@@ -1074,6 +1138,253 @@ void AAVSaucer::OperateCockpitControl(EAVCockpitControl Control)
 	default: break;
 	}
 	SaucerMovement->Unpark();
+}
+
+void AAVSaucer::SetAssist(AV::Saucer::SaucerAssist Mode)
+{
+	using AV::Saucer::SaucerAssist;
+	AV::Saucer::SaucerControls& C = SaucerMovement->GetControls();
+	AV::Saucer::SaucerState& St = SaucerMovement->GetMutableState();
+	const AV::Saucer::SaucerSpec& S = SaucerMovement->GetPureSpec();
+	if (Mode == C.Assist)
+	{
+		return;
+	}
+	if (C.Assist == SaucerAssist::Vector)
+	{
+		AV::Saucer::LeaveVector(S, C, St, Mode);
+	}
+	else if (Mode == SaucerAssist::Vector)
+	{
+		AV::Saucer::EnterVector(S, C, St);
+	}
+	else
+	{
+		C.Assist = Mode;
+		AV::Saucer::ResetHolds(St);
+	}
+	if (Mode == SaucerAssist::Direct)
+	{
+		// Start Direct at the lift that holds the saucer now, so switching does not drop it.
+		Throttle = FMath::Clamp(static_cast<float>(St.LiftSpool), 0.0f, 1.0f);
+	}
+	SaucerMovement->Unpark();
+}
+
+void AAVSaucer::SetVectorSpeed(double MetresPerSecond)
+{
+	SetAssist(AV::Saucer::SaucerAssist::Vector);
+	AV::Saucer::SaucerControls& C = SaucerMovement->GetControls();
+	C.TargetSpeed = FMath::Clamp(MetresPerSecond, 0.0, SaucerMovement->GetPureSpec().Vector.MaxSpeed);
+	SaucerMovement->Unpark();
+}
+
+void AAVSaucer::AllStop()
+{
+	SetVectorSpeed(0.0);
+	Flash(TEXT("ALL STOP - HOLDING"), 2.5f);
+}
+
+void AAVSaucer::OnProtection(const FInputActionValue& V)
+{
+	AV::Saucer::SaucerControls& C = SaucerMovement->GetControls();
+	C.bEnvelope = !C.bEnvelope;
+	Flash(C.bEnvelope ? TEXT("ENVELOPE PROTECTION ON") : TEXT("PROTECTION OFF - THE HULL TAKES WHAT YOU GIVE IT"), 3.0f);
+}
+
+void AAVSaucer::OnAssist(const FInputActionValue& V)
+{
+	const UWorld* World = GetWorld();
+	AssistPressTime = World ? World->GetRealTimeSeconds() : 0.0;
+	bAssistHoldDone = false;
+	OperateCockpitControl(EAVCockpitControl::AssistMode);
+}
+
+void AAVSaucer::OnAssistHeld(const FInputActionValue& V)
+{
+	const UWorld* World = GetWorld();
+	if (!World || AssistPressTime < 0.0 || bAssistHoldDone)
+	{
+		return;
+	}
+	if (World->GetRealTimeSeconds() - AssistPressTime >= static_cast<double>(AssistHoldSeconds))
+	{
+		bAssistHoldDone = true;
+		SetAssist(AV::Saucer::SaucerAssist::Direct);
+		SaucerMovement->Unpark();
+		Flash(TEXT("DIRECT - no assist (press X for STATION)"));
+	}
+}
+
+void AAVSaucer::OnAssistReleased(const FInputActionValue& V)
+{
+	AssistPressTime = -1.0;
+}
+
+void AAVSaucer::Flash(const FString& Message, float Seconds)
+{
+	FlashText = Message;
+	FlashSeconds = Seconds;
+	UE_LOG(LogAVFlight, Log, TEXT("%s: %s"), *GetName(), *Message);
+}
+
+// --- Wormhole ------------------------------------------------------------------------------------
+
+void AAVSaucer::OnJump(const FInputActionValue& V)
+{
+	if (IsJumping())
+	{
+		CancelWormholeJump();
+		return;
+	}
+	StartWormholeJump(NAME_None);
+}
+
+bool AAVSaucer::StartWormholeJump(FName BodyId, FString* OutWhy)
+{
+	const AV::Saucer::SaucerState& St = SaucerMovement->GetState();
+	const AV::Saucer::SaucerControls& C = SaucerMovement->GetControls();
+	IAVOrbitalNavigation* Nav = GetNavigation();
+	FString Why;
+	FName Target = BodyId;
+	if (Target.IsNone() && Nav)
+	{
+		Target = Nav->GetOrbitalState().NavTarget;
+	}
+	if (IsJumping()) { Why = TEXT("JUMP ALREADY CHARGING"); }
+	else if (!Occupant.IsValid()) { Why = TEXT("NOBODY AT THE CONTROLS"); }
+	else if (IsWrecked()) { Why = TEXT("HULL LOST"); }
+	else if (!C.bDriveOn) { Why = TEXT("DRIVE OFF (I)"); }
+	else if (St.Phase != AV::Saucer::SaucerPhase::Airborne) { Why = TEXT("LIFT OFF FIRST"); }
+	else if (!Nav) { Why = TEXT("NO NAVIGATION"); }
+	else if (Target.IsNone()) { Why = TEXT("SELECT A TARGET FIRST (N)"); }
+	else if (SecondsSinceJump < JumpCooldownSeconds) { Why = FString::Printf(TEXT("FIELD RECOVERING %.0f s"), JumpCooldownSeconds - SecondsSinceJump); }
+	else if (St.Hull.ShieldEnergy < JumpEnergy) { Why = TEXT("NOT ENOUGH FIELD ENERGY (SHIELD OFF TO RECHARGE)"); }
+	if (!Why.IsEmpty())
+	{
+		Flash(FString::Printf(TEXT("WORMHOLE: %s"), *Why));
+		if (OutWhy) { *OutWhy = Why; }
+		return false;
+	}
+	JumpTarget = Target;
+	JumpPhase = EAVSaucerJumpPhase::Charging;
+	JumpTimer = 0.0f;
+	Flash(FString::Printf(TEXT("WORMHOLE TO %s - CHARGING (B cancels)"), *Target.ToString().ToUpper()), JumpChargeSeconds);
+	return true;
+}
+
+void AAVSaucer::CancelWormholeJump()
+{
+	if (JumpPhase == EAVSaucerJumpPhase::Charging)
+	{
+		Flash(TEXT("WORMHOLE CANCELLED"), 2.0f);
+	}
+	JumpPhase = EAVSaucerJumpPhase::Idle;
+	JumpTimer = 0.0f;
+	ShowWormhole(0.0f, 0.0f, true);
+}
+
+void AAVSaucer::ShowWormhole(float Open01, float Glow01, bool bAhead)
+{
+	const bool bShow = Open01 > 0.005f;
+	const float Along = (bAhead ? 1.0f : -1.0f) * WormholeDistance * SaucerUUPerMetre;
+	const FVector Scale(FMath::Max(Open01, 0.001f));
+	for (UProceduralMeshComponent* M : {WormholeMouth.Get(), WormholeThroat.Get()})
+	{
+		if (!M)
+		{
+			continue;
+		}
+		M->SetRelativeLocation(FVector(Along, 0.0f, 0.4f * SaucerUUPerMetre));
+		M->SetRelativeScale3D(Scale);
+		if (M->IsVisible() != bShow)
+		{
+			M->SetVisibility(bShow);
+		}
+	}
+	WormholeLight->SetRelativeLocation(FVector(Along * 0.8f, 0.0f, 0.4f * SaucerUUPerMetre));
+	WormholeLight->SetVisibility(bShow);
+	WormholeLight->SetIntensity(4000.0f * Glow01 * Glow01);
+	const FLinearColor Rim = FMath::Lerp(FLinearColor(0.05f, 0.1f, 0.25f), FLinearColor(0.55f, 0.85f, 1.0f), Glow01);
+	const FLinearColor Deep = FMath::Lerp(FLinearColor(0.0f, 0.0f, 0.0f), FLinearColor(0.12f, 0.03f, 0.3f), Glow01);
+	if (MouthMID)
+	{
+		MouthMID->SetVectorParameterValue(TEXT("Color"), Rim);
+		MouthMID->SetScalarParameterValue(TEXT("Glow"), 0.5f + 1.5f * Glow01);
+	}
+	if (ThroatMID)
+	{
+		ThroatMID->SetVectorParameterValue(TEXT("Color"), Deep);
+		ThroatMID->SetScalarParameterValue(TEXT("Glow"), 0.3f * Glow01);
+	}
+}
+
+void AAVSaucer::UpdateWormhole(float DeltaSeconds)
+{
+	SecondsSinceJump += DeltaSeconds;
+	FlashSeconds = FMath::Max(0.0f, FlashSeconds - DeltaSeconds);
+	const float BaseFov = 90.0f, ChaseFov = 80.0f;
+	if (JumpPhase == EAVSaucerJumpPhase::Idle)
+	{
+		return;
+	}
+	JumpTimer += DeltaSeconds;
+	if (JumpPhase == EAVSaucerJumpPhase::Charging)
+	{
+		const AV::Saucer::SaucerState& St = SaucerMovement->GetState();
+		if (!Occupant.IsValid() || IsWrecked() || !SaucerMovement->GetControls().bDriveOn)
+		{
+			CancelWormholeJump();
+			return;
+		}
+		const float T = FMath::Clamp(JumpTimer / FMath::Max(0.5f, JumpChargeSeconds), 0.0f, 1.0f);
+		ShowWormhole(SaucerSmooth(T * 1.25f), T, true);
+		const float Pull = T * T * T;
+		PilotCamera->SetFieldOfView(BaseFov + 28.0f * Pull);
+		ChaseCamera->SetFieldOfView(ChaseFov + 28.0f * Pull);
+		DriveGlow01 = FMath::Max(DriveGlow01, T);
+		if (T < 1.0f || St.Phase == AV::Saucer::SaucerPhase::Destroyed)
+		{
+			return;
+		}
+		IAVOrbitalNavigation* Nav = GetNavigation();
+		FString Message;
+		if (!Nav || !Nav->JumpTo(JumpTarget, Message))
+		{
+			Flash(FString::Printf(TEXT("WORMHOLE COLLAPSED: %s"), Message.IsEmpty() ? TEXT("no navigation") : *Message), 5.0f);
+			JumpPhase = EAVSaucerJumpPhase::Idle;
+			ShowWormhole(0.0f, 0.0f, true);
+			PilotCamera->SetFieldOfView(BaseFov);
+			ChaseCamera->SetFieldOfView(ChaseFov);
+			return;
+		}
+		// Out the other side: pay the field energy and hold this point, facing the planet.
+		AV::Saucer::SaucerState& Mut = SaucerMovement->GetMutableState();
+		Mut.Hull.ShieldEnergy = FMath::Max(0.0, Mut.Hull.ShieldEnergy - JumpEnergy);
+		Mut.LiftSpool = 0.0;      // the old lift and thrust pointed somewhere else: the field starts clean
+		Mut.LateralSpool = {};
+		SetAssist(AV::Saucer::SaucerAssist::Vector);
+		SaucerMovement->GetControls().TargetSpeed = 0.0;
+		AV::Saucer::ResetHolds(Mut);
+		LastJumpTarget = JumpTarget;
+		SecondsSinceJump = 0.0f;
+		JumpPhase = EAVSaucerJumpPhase::Arrival;
+		JumpTimer = 0.0f;
+		HeadYaw = 0.0f;
+		HeadPitch = 0.0f;
+		Flash(FString::Printf(TEXT("ARRIVED AT %s - HOLDING"), *JumpTarget.ToString().ToUpper()), 5.0f);
+		return;
+	}
+	// Arrival: the mouth closes behind the saucer, the view settles.
+	const float T = FMath::Clamp(JumpTimer / 1.6f, 0.0f, 1.0f);
+	ShowWormhole(1.0f - SaucerSmooth(T), 1.0f - T, false);
+	PilotCamera->SetFieldOfView(FMath::Lerp(BaseFov + 28.0f, BaseFov, SaucerSmooth(T)));
+	ChaseCamera->SetFieldOfView(FMath::Lerp(ChaseFov + 28.0f, ChaseFov, SaucerSmooth(T)));
+	if (T >= 1.0f)
+	{
+		JumpPhase = EAVSaucerJumpPhase::Idle;
+		ShowWormhole(0.0f, 0.0f, true);
+	}
 }
 
 void AAVSaucer::UpdateCockpitFocus()
@@ -1224,10 +1535,16 @@ void AAVSaucer::Tick(float DeltaSeconds)
 	AV::Saucer::SaucerControls& C = SaucerMovement->GetControls();
 	if (Occupant.IsValid())
 	{
-		C.Pitch = -ForwardInput; // stick forward = move forward
+		C.Pitch = -ForwardInput; // stick forward = move forward (Vector: nose down)
 		C.Roll = StrafeInput;
 		C.Yaw = YawInput;
 		C.Collective = CollectiveInput;
+		if (C.Assist == AV::Saucer::SaucerAssist::Vector)
+		{
+			// Shift/Space faster, Ctrl slower: the setpoint ladder (x10 per 2 s held, fine near zero).
+			C.TargetSpeed = AV::Saucer::StepSpeedSetpoint(SaucerMovement->GetPureSpec().Vector, C.TargetSpeed, CollectiveInput, DeltaSeconds);
+			C.Collective = 0.0;
+		}
 		if (C.Assist == AV::Saucer::SaucerAssist::Direct)
 		{
 			Throttle = FMath::Clamp(Throttle + CollectiveInput * 0.5f * DeltaSeconds, 0.0f, 1.0f);
@@ -1242,9 +1559,10 @@ void AAVSaucer::Tick(float DeltaSeconds)
 	{
 		// Nobody aboard: hold station (or sit on the legs).
 		C.Pitch = C.Roll = C.Yaw = C.Collective = 0.0;
+		C.TargetSpeed = 0.0; // Vector: hold where it is
 		if (C.Assist == AV::Saucer::SaucerAssist::Direct)
 		{
-			C.Assist = AV::Saucer::SaucerAssist::Station;
+			SetAssist(AV::Saucer::SaucerAssist::Station);
 		}
 	}
 
@@ -1256,6 +1574,7 @@ void AAVSaucer::Tick(float DeltaSeconds)
 	}
 
 	UpdateExitHold(DeltaSeconds);
+	UpdateWormhole(DeltaSeconds);
 	UpdateVisuals(DeltaSeconds);
 	UpdateCockpitFocus();
 
@@ -1292,7 +1611,8 @@ void AAVSaucer::UpdateVisuals(float DeltaSeconds)
 	}
 
 	// Surface state for the materials.
-	DriveGlow01 = FMath::FInterpTo(DriveGlow01, static_cast<float>(FMath::Abs(St.LiftSpool)), DeltaSeconds, 4.0f);
+	const double FieldShare = St.FieldAccel.Length() / FMath::Max(1.0, S.Drive.MaxLift / S.EmptyMass);
+	DriveGlow01 = FMath::FInterpTo(DriveGlow01, static_cast<float>(FMath::Min(1.5, FMath::Max(FMath::Abs(St.LiftSpool), FieldShare))), DeltaSeconds, 4.0f);
 	const float SkinHeat = static_cast<float>(FMath::Clamp((Hull.SkinTemperature - 300.0) / (S.Hull.MaxSkinTemperature - 300.0), 0.0, 1.5));
 	const float Frost = static_cast<float>(FMath::Clamp((273.0 - Hull.SkinTemperature) / 40.0, 0.0, 1.0));
 	Soot01 = FMath::Min(1.0f, Soot01 + DeltaSeconds * static_cast<float>(FMath::Max(0.0, Hull.EntryHeatFlux - 20000.0) / (40000.0 * 120.0)));
@@ -1340,10 +1660,18 @@ void AAVSaucer::UpdateInstruments()
 
 	const bool bGroundKnown = SaucerMovement->GetGroundDistance() < 1.0e8;
 	const FString Agl = bGroundKnown ? FString::Printf(TEXT("%6.0f m"), CS.AltitudeAGL) : FString(TEXT("  none"));
+	FString Vector;
+	if (C.Assist == AV::Saucer::SaucerAssist::Vector)
+	{
+		Vector = St.bPositionHold ? FString(TEXT("<br>HOLDING POSITION"))
+			: FString::Printf(TEXT("<br>SET %s<br>MAX %s %s"), *SaucerKmh(C.TargetSpeed), *SaucerKmh(St.SpeedCap),
+				C.bEnvelope ? UTF8_TO_TCHAR(AV::Saucer::SpeedLimitName(St.SpeedCapReason)) : TEXT("UNPROTECTED"));
+	}
+	const FString Alt = FMath::Abs(CS.AltitudeASL) < 1.0e5 ? FString::Printf(TEXT("%+8.0f m"), CS.AltitudeASL) : FString::Printf(TEXT("%+8.1f km"), CS.AltitudeASL / 1000.0);
 	FlightText->SetText(FText::FromString(FString::Printf(
-		TEXT("SPD %5.0f km/h<br>AIR %5.0f km/h<br>ALT %+8.0f m<br>AGL %s<br>V/S %+6.1f m/s<br>HDG %03.0f  %s"),
-		CS.GroundSpeed * 3.6, CS.TrueAirspeed * 3.6, CS.AltitudeASL, *Agl, CS.VerticalSpeed, CS.HorizonAttitude.Yaw,
-		SaucerAssistName(C.Assist))));
+		TEXT("SPD %s<br>AIR %s<br>ALT %s<br>AGL %s<br>V/S %+6.1f m/s<br>HDG %03.0f  %s%s"),
+		*SaucerKmh(CS.GroundSpeed), *SaucerKmh(CS.TrueAirspeed), *Alt, *Agl, CS.VerticalSpeed, CS.HorizonAttitude.Yaw,
+		SaucerAssistName(C.Assist), *Vector)));
 
 	const FString ShieldState = H.bShieldTripped ? FString(TEXT("TRIPPED")) : (H.bShieldActive ? FString(TEXT("ON")) : FString(TEXT("off")));
 	HullText->SetText(FText::FromString(FString::Printf(
@@ -1390,7 +1718,18 @@ void AAVSaucer::UpdateInstruments()
 	if (!C.bDriveOn) { Warn.Add(TEXT("DRIVE OFF (I)")); }
 	if (St.LegExtension > 0.01 && St.LegExtension < 0.99) { Warn.Add(TEXT("LEGS TRANSIT")); }
 	else if (!CS.bGearDown && bGroundKnown && CS.AltitudeAGL < 30.0) { Warn.Add(TEXT("LEGS UP")); }
-	if (St.bAltitudeHold && C.Assist != AV::Saucer::SaucerAssist::Direct) { Warn.Add(TEXT("ALT HOLD")); }
+	if (St.bAltitudeHold && C.Assist != AV::Saucer::SaucerAssist::Direct && C.Assist != AV::Saucer::SaucerAssist::Vector) { Warn.Add(TEXT("ALT HOLD")); }
+	if (C.Assist == AV::Saucer::SaucerAssist::Vector)
+	{
+		if (St.bPositionHold) { Warn.Add(TEXT("HOLD")); }
+		if (!C.bEnvelope) { Warn.Add(TEXT("PROTECTION OFF")); }
+		else if (C.TargetSpeed > St.SpeedCap + 0.5) { Warn.Add(FString::Printf(TEXT("LIMIT %s"), UTF8_TO_TCHAR(AV::Saucer::SpeedLimitName(St.SpeedCapReason)))); }
+	}
+	if (JumpPhase == EAVSaucerJumpPhase::Charging)
+	{
+		Warn.Add(FString::Printf(TEXT("WORMHOLE %s %.1f s"), *JumpTarget.ToString().ToUpper(), FMath::Max(0.0f, JumpChargeSeconds - JumpTimer)));
+	}
+	if (FlashSeconds > 0.0f && !FlashText.IsEmpty()) { Warn.Add(FlashText); }
 	if (const IAVOrbitalNavigation* Nav = GetNavigation())
 	{
 		const FAVOrbitalState& O = Nav->GetOrbitalState();
@@ -1445,6 +1784,15 @@ void AAVSaucer::CollectOverlay(TArray<FString>& Lines) const
 		St.Air.Pressure / 1.0e5, St.Air.Temperature, St.Air.Density, H.Integrity * 100.0, H.PressureStress * 100.0,
 		H.ThermalStress * 100.0, H.QbarStress * 100.0, H.LoadStress * 100.0, H.SkinTemperature, CS.Fuel01 * 100.0f,
 		H.bShieldActive ? TEXT(" ON") : TEXT(""), UTF8_TO_TCHAR(AV::Saucer::FailureName(H.Failure))));
+	const AV::Saucer::SaucerControls& C = SaucerMovement->GetControls();
+	if (C.Assist == AV::Saucer::SaucerAssist::Vector || IsJumping())
+	{
+		Lines.Add(FString::Printf(TEXT("  VECTOR set %.2f m/s (%s) flown %.2f cap %.0f m/s %s%s  field %.1f m/s^2%s  jump %s"),
+			C.TargetSpeed, *SaucerKmh(C.TargetSpeed), St.CommandedSpeed, St.SpeedCap, UTF8_TO_TCHAR(AV::Saucer::SpeedLimitName(St.SpeedCapReason)),
+			C.bEnvelope ? TEXT("") : TEXT(" (protection off)"), St.FieldAccel.Length(), St.bPositionHold ? TEXT("  HOLD") : TEXT(""),
+			JumpPhase == EAVSaucerJumpPhase::Charging ? *FString::Printf(TEXT("charging %.1f s -> %s"), JumpTimer, *JumpTarget.ToString())
+				: (JumpPhase == EAVSaucerJumpPhase::Arrival ? TEXT("arriving") : TEXT("ready"))));
+	}
 	if (Occupant.IsValid())
 	{
 		// Playtest: after a 40 km dive, V showed only sky. Say where the view really is.

@@ -254,6 +254,22 @@ namespace AV::Tests::Flight
 		R.Near("Horizon: facing the spin axis reads heading 0 (north)", ComputeHorizon(Eq, LevelOrientation(Eq, {0, 0, 1})).Heading, 1e-12);
 		const double East = ComputeHorizon(Eq, LevelOrientation(Eq, Cross(Eq.Normalized(), DVec3{0, 0, 1}))).Heading;
 		R.Near("Horizon: up x north reads heading 90 (east)", std::fabs(East - 0.5 * Pi), 1e-12);
+
+		// Nose straight down (wormhole arrival), canopy top towards north: heading 0 and roll 0,
+		// and a hair of jitter either side must not flip the heading by 180 degrees.
+		const DQuat NorthLevel = LevelOrientation(Eq, {0, 0, 1});
+		double WorstDown = 0.0;
+		for (double Jit : {0.0, 1e-9, -1e-9, 1e-6, -1e-6})
+		{
+			const DQuat Down = NorthLevel * DQuat::FromAxisAngle({0, 1, 0}, 0.5 * Pi + Jit) * DQuat::FromAxisAngle({0, 0, 1}, Jit);
+			const HorizonAttitude H = ComputeHorizon(Eq, Down);
+			const double Hd = H.Heading > Pi ? H.Heading - TwoPi : H.Heading;
+			WorstDown = std::fmax(WorstDown, std::fabs(Hd) + std::fabs(H.Roll));
+			R.Near("Horizon: nose straight down reads pitch -90 (deg)", std::fabs(H.Pitch * RadToDeg + 90.0), 0.01);
+		}
+		R.Near("Horizon: nose down, top north reads heading 0 and roll 0 despite jitter (rad)", WorstDown, 1e-5);
+		const DQuat Up45 = LevelOrientation(Eq, Cross(Eq.Normalized(), DVec3{0, 0, 1})) * DQuat::FromAxisAngle({0, 1, 0}, -0.5 * Pi);
+		R.Near("Horizon: nose straight up after facing east reads heading 90 (deg)", std::fabs(ComputeHorizon(Eq, Up45).Heading * RadToDeg - 90.0), 1e-6);
 	}
 
 	// --- Controls and fly-by-wire ---------------------------------------------------------------

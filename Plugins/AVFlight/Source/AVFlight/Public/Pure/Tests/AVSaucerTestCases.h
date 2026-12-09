@@ -440,6 +440,185 @@ namespace AV::Tests::Saucer
 			&& A.Hull.SkinTemperature == B.Hull.SkinTemperature);
 	}
 
+	// --- Vector mode: point and go, 45,000 km/h, hold in place --------------------------------------
+
+	inline double AngleDeg(const DVec3& A, const DVec3& B)
+	{
+		const double L = A.Length() * B.Length();
+		const double C = L > 0.0 ? Dot(A, B) / L : 1.0;
+		return std::acos(C > 1.0 ? 1.0 : (C < -1.0 ? -1.0 : C)) * RadToDeg;
+	}
+
+	inline void VectorEnvelopeAndLadder(Reporter& R)
+	{
+		const SaucerSpec S = MakeGasGiantSaucerSpec();
+		const BodyEnvironmentModel M;
+		const double KmH = 1.0 / 3.6;
+		R.True("Vector: design ceiling above 30,000 km/h", S.Vector.MaxSpeed > 30000.0 * KmH);
+		const SpeedEnvelope Space = VectorEnvelope(S, 0.0, 0.0, 1.0e9, false);
+		R.True("Vector: in vacuum the ceiling is the only limit", Space.Reason == SpeedLimit::Design && Space.Speed == S.Vector.MaxSpeed);
+		const double Rho0 = M.SeaLevelDensity;
+		const SpeedEnvelope Sea = VectorEnvelope(S, Rho0, M.SeaLevelTemperature, 1.0e9, false);
+		const SpeedEnvelope SeaShield = VectorEnvelope(S, Rho0, M.SeaLevelTemperature, 1.0e9, true);
+		std::printf("  vector envelope: sea level %.0f m/s (%s), shielded %.0f m/s\n", Sea.Speed, SpeedLimitName(Sea.Reason), SeaShield.Speed);
+		R.True("Vector: sea-level air limits it to around Mach 1 (drag load)", Sea.Speed > 250.0 && Sea.Speed < 450.0 && Sea.Reason == SpeedLimit::DragLoad);
+		R.True("Vector: the shield's field sheath raises the limit", SeaShield.Speed > Sea.Speed);
+		const DVec3 Mid{M.Radius + 40000.0, 0.0, 0.0};
+		const SpeedEnvelope MidBare = VectorEnvelope(S, M.AirDensity(Mid), M.Temperature(Mid), 1.0e9, false);
+		const SpeedEnvelope MidShield = VectorEnvelope(S, M.AirDensity(Mid), M.Temperature(Mid), 1.0e9, true);
+		std::printf("  vector envelope at 40 km: %.0f m/s (%s), shielded %.0f m/s (%s)\n", MidBare.Speed, SpeedLimitName(MidBare.Reason), MidShield.Speed, SpeedLimitName(MidShield.Reason));
+		R.True("Vector: up high the sheath opens much more speed (x1.4)", MidShield.Speed > 1.4 * MidBare.Speed);
+		// Envelope respects the hull: at the capped speed the q̄ and nose heat are inside the limits.
+		const double QAtCap = 0.5 * Rho0 * Sea.Speed * Sea.Speed;
+		const double HeatAtCap = EntryHeatFlux(Rho0, Sea.Speed, S.Hull.NoseRadius) * S.Hull.NoseArea;
+		const double DragGAtCap = QAtCap * S.RefArea() * DragCoefficient(S, 0.0, Sea.Speed / AV::Flight::SpeedOfSound(M.SeaLevelTemperature)) / S.EmptyMass / StandardGravity;
+		R.True("Vector: capped speed keeps the drag load below the g limit", DragGAtCap <= S.Hull.MaxLoadFactor * S.Vector.LoadFraction * 1.0001);
+		R.True("Vector: capped speed keeps q below the hull limit", QAtCap <= S.Hull.MaxQbar * S.Vector.QbarFraction * 1.0001);
+		R.True("Vector: capped speed keeps entry heat inside the cooling", HeatAtCap <= S.Hull.CoolingPower * S.Vector.HeatFraction * 1.0001);
+		// High in a home-like atmosphere with the shield on: 30,000 km/h opens up.
+		const DVec3 High{M.Radius + 100000.0, 0.0, 0.0};
+		const SpeedEnvelope Top = VectorEnvelope(S, M.AirDensity(High), M.Temperature(High), 1.0e9, true);
+		R.True("Vector: 30,000+ km/h at 100 km with the shield on", Top.Speed > 30000.0 * KmH);
+		const SpeedEnvelope Low = VectorEnvelope(S, 0.0, 0.0, 20.0, false);
+		R.True("Vector: terrain limit near the ground", Low.Reason == SpeedLimit::Terrain && std::fabs(Low.Speed - 210.0) < 1e-9);
+
+		// Speed ladder: a tap is fine control, a few seconds reach orbital speed, down snaps to 0.
+		double Set = 0.0;
+		for (int I = 0; I < 12; ++I) { Set = StepSpeedSetpoint(S.Vector, Set, 1.0, Dt); }
+		R.True("Vector: a 0.1 s tap sets a fraction of a m/s", Set > 0.05 && Set < 0.5);
+		for (int I = 0; I < 120 * 10; ++I) { Set = StepSpeedSetpoint(S.Vector, Set, 1.0, Dt); }
+		R.True("Vector: 10 s of input passes 30,000 km/h", Set > 30000.0 * KmH);
+		for (int I = 0; I < 120 * 12; ++I) { Set = StepSpeedSetpoint(S.Vector, Set, -1.0, Dt); }
+		R.True("Vector: holding slow-down returns the setpoint to 0", Set == 0.0);
+	}
+
+	inline void VectorThirtyThousand(Reporter& R)
+	{
+		const SaucerSpec S = MakeGasGiantSaucerSpec();
+		const SaucerWorld W = Home();
+		// 300 km up (above the air), hovering in Station, then Vector at 32,400 km/h along the nose.
+		SaucerState St = MakeHovering(S, W, 300000.0, 0.0);
+		SaucerControls C;
+		C.bLegsDown = false;
+		C.bShield = true;
+		Run(S, W, C, St, 2.0);
+		EnterVector(S, C, St);
+		C.TargetSpeed = 9000.0;
+		double MaxLoad = 0.0;
+		double Reached = -1.0;
+		for (int I = 0; I < 120 * 60; ++I)
+		{
+			Step(S, C, W.At(St.Position, St.Time), W.GroundQuery(), Dt, St);
+			MaxLoad = std::fmax(MaxLoad, St.Air.LoadFactor);
+			if (Reached < 0.0 && St.Velocity.Length() > 0.99 * 9000.0) { Reached = St.Time; }
+		}
+		const DVec3 Nose = St.Orientation.Rotate({1.0, 0.0, 0.0});
+		std::printf("  vector: 9000 m/s reached in %.1f s, max load %.3f g\n", Reached - 2.0, MaxLoad);
+		R.True("Vector: reaches 32,400 km/h in under 40 s", Reached > 0.0 && Reached - 2.0 < 40.0);
+		R.Near("Vector: holds the speed setpoint (m/s)", std::fabs(St.Velocity.Length() - 9000.0), 5.0);
+		R.True("Vector: flies where the nose points (< 0.5 deg)", AngleDeg(St.Velocity, Nose) < 0.5);
+		R.True("Vector: inertial field loads nothing (< 0.05 g felt)", MaxLoad < 0.05);
+		R.True("Vector: hull intact at 32,400 km/h in space", St.Hull.Integrity > 0.999 && St.Phase == SaucerPhase::Airborne);
+
+		// Pull the nose up for 10 s: the velocity follows the nose.
+		const DVec3 V0 = St.Velocity;
+		C.Pitch = 1.0;
+		Run(S, W, C, St, 10.0);
+		C.Pitch = 0.0;
+		Run(S, W, C, St, 6.0);
+		const DVec3 Nose2 = St.Orientation.Rotate({1.0, 0.0, 0.0});
+		std::printf("  vector: turned %.1f deg at 9 km/s, velocity %.2f deg off the nose\n", AngleDeg(V0, St.Velocity), AngleDeg(St.Velocity, Nose2));
+		R.True("Vector: turns at speed (> 15 deg in 10 s)", AngleDeg(V0, St.Velocity) > 15.0);
+		R.True("Vector: velocity catches the nose after the turn (< 1 deg)", AngleDeg(St.Velocity, Nose2) < 1.0);
+		R.True("Vector: wings stay level through the pitch-up", std::fabs(AV::Flight::ComputeHorizon(St.Position, St.Orientation).Roll) < 2.0 * DegToRad);
+
+		// All stop: setpoint 0, it brakes and then holds a point of the frame in space.
+		C.TargetSpeed = 0.0;
+		Run(S, W, C, St, 40.0);
+		R.True("Vector: all stop from 9 km/s in 40 s", St.Velocity.Length() < 0.5 && St.bPositionHold);
+		Run(S, W, C, St, 20.0);
+		const DVec3 Held = St.Position;
+		Run(S, W, C, St, 60.0);
+		R.Near("Vector: hovers in place in space, drift over 60 s (m)", (St.Position - Held).Length(), 0.2);
+		R.Near("Vector: at rest relative to the planet (m/s)", St.Velocity.Length(), 0.01);
+	}
+
+	inline void VectorSlowAndHover(Reporter& R)
+	{
+		const SaucerSpec S = MakeGasGiantSaucerSpec();
+		const SaucerWorld W = Home();
+		// Lift off in Vector from the ground: moving keeps 8 m of clearance.
+		SaucerState St = MakeOnGround(S, W);
+		SaucerControls C;
+		Run(S, W, C, St, 2.0);
+		EnterVector(S, C, St);
+		Run(S, W, C, St, 2.0);
+		R.True("Vector: rests on the legs with setpoint 0", St.Phase == SaucerPhase::Grounded && St.LegsOnGround == 3);
+		C.TargetSpeed = 0.3;
+		Run(S, W, C, St, 20.0);
+		const DVec3 Nose = St.Orientation.Rotate({1.0, 0.0, 0.0});
+		const DVec3 Up = St.Position.Normalized();
+		R.True("Vector: lifts off to keep its clearance when moving", St.Phase == SaucerPhase::Airborne && Altitude(W, St) > 8.0);
+		R.Near("Vector: creeps at 0.3 m/s along the nose (m/s)", std::fabs(Dot(St.Velocity, Nose - Up * Dot(Nose, Up)) - 0.3), 0.02);
+		C.TargetSpeed = 0.0;
+		Run(S, W, C, St, 10.0);
+		const DVec3 Held = St.Position;
+		Run(S, W, C, St, 30.0);
+		R.Near("Vector: hovers in place 10 m up (m)", (St.Position - Held).Length(), 0.05);
+		R.True("Vector: no lift drive used (the field holds it)", std::fabs(St.LiftSpool) < 1e-3);
+
+		// Mode changes do not drop or lurch it.
+		const double Alt0 = Altitude(W, St);
+		LeaveVector(S, C, St, SaucerAssist::Station);
+		Run(S, W, C, St, 3.0);
+		R.Near("Vector -> Station: no drop (m)", Altitude(W, St) - Alt0, 0.3);
+		EnterVector(S, C, St);
+		Run(S, W, C, St, 3.0);
+		R.Near("Station -> Vector: no jump (m)", Altitude(W, St) - Alt0, 0.3);
+	}
+
+	inline void VectorHoldInJetAndProtection(Reporter& R)
+	{
+		const SaucerSpec S = MakeGasGiantSaucerSpec();
+		const SaucerWorld G = Giant();
+		// Holding a point in a 110 m/s jet stream 3 km above the giant's deck.
+		SaucerState St = MakeHovering(S, G, 3000.0, 8.0);
+		St.Velocity = {};
+		SaucerControls C;
+		C.bLegsDown = false;
+		EnterVector(S, C, St);
+		Run(S, G, C, St, 20.0);
+		const DVec3 Held = St.Position;
+		Run(S, G, C, St, 60.0);
+		R.True("Vector: holds a point against the jet and its gusts (< 3 m)", (St.Position - Held).Length() < 3.0);
+		R.True("Vector: hull fine while holding in the jet", St.Hull.Integrity > 0.999);
+
+		// Envelope protection in thick air: asks for 9 km/s, gets what the hull allows, survives.
+		const SaucerWorld W = Home();
+		SaucerState A = MakeHovering(S, W, 2000.0, 0.0);
+		SaucerControls P;
+		P.bLegsDown = false;
+		EnterVector(S, P, A);
+		P.TargetSpeed = 9000.0;
+		double MaxStress = 0.0;
+		for (int I = 0; I < 120 * 60; ++I)
+		{
+			Step(S, P, W.At(A.Position, A.Time), W.GroundQuery(), Dt, A);
+			MaxStress = std::fmax(MaxStress, A.Hull.MaxStress());
+		}
+		std::printf("  vector protected at 2 km: %.0f m/s (%s), max hull stress %.2f\n", A.Velocity.Length(), SpeedLimitName(A.SpeedCapReason), MaxStress);
+		R.True("Vector: protection caps the speed in thick air", A.Velocity.Length() < 1000.0 && A.SpeedCapReason == SpeedLimit::DragLoad);
+		R.True("Vector: protected flight keeps every hull stress below its limit", MaxStress < 1.0 && A.Hull.Integrity > 0.999);
+		// Protection off: the hull pays for it.
+		SaucerState B = MakeHovering(S, W, 2000.0, 0.0);
+		SaucerControls U = P;
+		EnterVector(S, U, B);
+		U.TargetSpeed = 3000.0;
+		U.bEnvelope = false;
+		Run(S, W, U, B, 30.0);
+		R.True("Vector: with protection off, Mach 9 at 2 km wrecks the hull", B.Hull.Integrity < 0.5 || B.Phase == SaucerPhase::Destroyed);
+	}
+
 	inline void RunAll(Reporter& R)
 	{
 		DiscAerodynamics(R);
@@ -452,5 +631,9 @@ namespace AV::Tests::Saucer
 		VacuumAndDirect(R);
 		TurbulenceControllable(R);
 		Deterministic(R);
+		VectorEnvelopeAndLadder(R);
+		VectorThirtyThousand(R);
+		VectorSlowAndHover(R);
+		VectorHoldInJetAndProtection(R);
 	}
 } // namespace AV::Tests::Saucer

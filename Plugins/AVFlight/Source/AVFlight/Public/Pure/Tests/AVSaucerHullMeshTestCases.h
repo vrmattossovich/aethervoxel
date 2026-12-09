@@ -220,6 +220,26 @@ namespace AV::Tests::SaucerMesh
 			MaxR = std::hypot(P.X, P.Y) > MaxR ? std::hypot(P.X, P.Y) : MaxR;
 		}
 		R.Near("SaucerMesh: collision hull spans the rim (m)", std::fabs(MaxR - Dimensions().RimRadius), 1e-9);
+
+		// Wormhole mouth and throat.
+		const Section Ring = Torus("Mouth", 8, 18.0, 0.9, 96, 16, true);
+		R.Near("SaucerMesh: wormhole torus winding", 1.0 - WindingAgreement(Ring, Deg), 0.0);
+		bool bRingOut = true;
+		for (const Vertex& V : Ring.Vertices)
+		{
+			const double Rxy = std::hypot(V.Px, V.Py);
+			const DVec3 Tube{V.Px / (Rxy > 0.0 ? Rxy : 1.0) * 18.0, V.Py / (Rxy > 0.0 ? Rxy : 1.0) * 18.0, 0.0};
+			bRingOut = bRingOut && Dot(Nrm(V), Pos(V) - Tube) > 0.0;
+		}
+		R.True("SaucerMesh: wormhole torus normals point out of the tube", bRingOut);
+		const Section Throat = Lens("Throat", 9, 17.5, 0.2, 96, true);
+		R.Near("SaucerMesh: wormhole throat winding", 1.0 - WindingAgreement(Throat, Deg), 0.0);
+		bool bThroatOut = true;
+		for (const Vertex& V : Throat.Vertices)
+		{
+			bThroatOut = bThroatOut && (std::fabs(V.Pz) < 1e-9 || V.Nz * V.Pz > 0.0);
+		}
+		R.True("SaucerMesh: wormhole throat faces both ways", bThroatOut);
 	}
 
 	inline void RunAll(Reporter& R)

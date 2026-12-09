@@ -25,6 +25,12 @@
 //                               bare, 85 km shielded, then 100 km bare where the hull must implode.
 //                               Logs PASS/FAIL per step and a summary line.
 //   AV.Saucer.FlipWinding 0/1   rebuild the hull with the other triangle winding (0 = Unreal's, verified)
+//   AV.Saucer.Vector <km/h>     Vector mode at that speed along the nose (0 = all stop and hold)
+//   AV.Saucer.Hold              all stop and hold position (Vector, setpoint 0)
+//   AV.Saucer.Jump [body]       wormhole jump of the piloted saucer to body (default: the nav target)
+//   AV.Saucer.JumpTour          automatic check: wormhole to Moon, DuneWorld, CloudGiant, HomePlanet
+//                               (hold each 10 s: drift < 5 m), then a 32,400 km/h run and all stop.
+//                               Refills the field energy before each jump. Logs PASS/FAIL per leg.
 //   AV.Saucer.Dive repairs a wrecked hull first (a debug jump); damage taken after it stays.
 
 #pragma once
@@ -35,6 +41,9 @@
 
 class AAVSaucer;
 class APawn;
+
+/** AV.Saucer.JumpTour stages (not reflected). */
+enum class EAVSaucerTourStage : uint8 { Off, LiftOff, Jump, Settle, Measure, SpeedRun, Stop };
 
 UCLASS()
 class AVFLIGHT_API UAVSaucerSubsystem final : public UTickableWorldSubsystem
@@ -59,6 +68,7 @@ public:
 	bool Dive(double DepthKm, FName BodyId, bool bShield);
 
 	void StartSoak();
+	void StartJumpTour();
 
 	static UAVSaucerSubsystem* Get(const UObject* WorldContext);
 
@@ -71,6 +81,8 @@ private:
 	bool TestPad(const FVector& Centre, const FVector& Up, double& OutGroundHeight) const;
 	bool PlaceSaucer(const FVector& Location, const FQuat& Rotation, bool bAirborne, const FString& Why);
 	void TickSoak(float DeltaTime);
+	void TickJumpTour(float DeltaTime);
+	void TourResult(bool bPass, const FString& What);
 	void CollectOverlay(TArray<FString>& Lines) const;
 
 	TWeakObjectPtr<AAVSaucer> Spawned;
@@ -94,4 +106,13 @@ private:
 	int32 SoakPassed = 0;
 	int32 SoakFailed = 0;
 	bool bSoakPendingBoard = false;
+
+	// Jump tour state.
+	EAVSaucerTourStage TourStage = EAVSaucerTourStage::Off;
+	TArray<FName> TourBodies;
+	int32 TourIndex = 0;
+	float TourTimer = 0.0f;
+	double TourStartPos[3] = {0.0, 0.0, 0.0};
+	int32 TourPassed = 0;
+	int32 TourFailed = 0;
 };

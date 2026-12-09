@@ -172,4 +172,15 @@ public:
 	 */
 	virtual bool StartAutopilot(FName BodyId, double ArrivalAltitude) = 0;
 	virtual void StopAutopilot() = 0;
+
+	/**
+	 * Wormhole jump (the saucer's): move the focus vehicle at once to a point in front of BodyId, on
+	 * its day side, at rest in its rotating frame and facing it (AV::Orbital::PlanJumpArrival). Stops
+	 * the autopilot, rails and cruise first. False with a reason in OutMessage if it cannot.
+	 */
+	virtual bool JumpTo(FName BodyId, FString& OutMessage)
+	{
+		OutMessage = TEXT("No orbital navigation service.");
+		return false;
+	}
 };

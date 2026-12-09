@@ -74,6 +74,72 @@ What that means in play (pure tests): unshielded, the saucer is comfortable to ~
 in caution near 75 km, and a slow dive fails at ~80 km (129 bar, 578 K). Shielded it can work at
 85 km for the shield's 10 minutes. At 100 km nothing survives.
 
+## 2b. Anywhere, any speed: VECTOR mode and the inertial field drive
+
+The fourth fly-by-wire mode is for going places. The pilot points the saucer and sets a speed; the
+saucer flies that speed along its nose (body X), from 0.1 m/s to 12.5 km/s (45,000 km/h), or holds a
+fixed point of the planet's frame when the setpoint is 0 — over a city, inside a 150 m/s jet stream,
+or 1,400 km above a gas giant "in the ether".
+
+**Inertial field drive.** It accelerates every mass element of the craft alike, up to 500 m/s², the
+way gravity does. Crew and structure are in free fall inside it, so it loads neither: the felt load
+factor and the hull's g-stress only see aero, buoyancy, lift-drive and contact forces. It cancels
+gravity, the rotating frame's pseudo-forces, buoyancy and the aero force, and closes a velocity loop:
+
+    a_cmd   = Kv (v_cmd − v) + ∫,   |a_cmd| ≤ 500 m/s²        (Kv 2/s, spool 0.25 s)
+    a_field = a_cmd − g − a_pseudo − (F_aero + F_buoy)/m
+    v_cmd   = nose · min(setpoint, envelope)      or   Kp (r_hold − r), Kp 0.5/s, when holding
+
+Turn rates are capped at 0.8 · a_max / |v| so the velocity always keeps up with the nose (50°/s slow,
+2.7°/s at 30,000 km/h): it really goes where it points. Wings level themselves when the roll stick
+is released. Moving, it keeps 8 m off the ground (it lifts off a pad by itself); descending, the
+Station flare limits the sink rate.
+
+**Envelope protection** (on by default, P toggles it) caps the setpoint where the hull survives —
+the field moves the mass, but the air still pushes on the skin:
+
+| Limit | Rule | Home planet, bare / shield on |
+|---|---|---|
+| drag load | ½ρv² S C_D(M) k / m ≤ 0.8 · 8 g (wave drag included) | sea level 295 / 328 m/s |
+| dynamic pressure | ½ρv² k ≤ 0.8 · 300 kPa | |
+| entry heating | Sutton–Graves flux · nose area · k_t ≤ 0.7 · cooling power | 40 km: 1,600 / 2,700 m/s |
+| terrain | 150 m/s + 3/s × height above the ground | 1 km up: 3,150 m/s |
+
+k is the shield's **field sheath**: with the shield on the aero force and the q̄ load fall to 30 %
+(and convective/entry heating to 25 %, as before). So 30,000+ km/h is open in space and above
+~85-100 km of a home-like atmosphere with the shield on; low in thick air the saucer is held near
+Mach 1. With protection off the pilot can push past every limit, and the hull pays (pure test: Mach 9
+at 2 km wrecks it). Speed setpoint ladder: Shift/Space up, Ctrl down, ×10 per 2 s held plus 1 m/s²
+linear, so a tap is a few tenths of a m/s and ~10 s reaches orbital speeds; Z is all stop.
+
+Pure test results: 0 → 32,400 km/h in 18 s in space with 0.000 g felt, velocity 0.00° off the nose
+after a 25° pull-up at 9 km/s, all stop and then < 0.2 m drift in 60 s; creeping at 0.3 m/s 10 m above
+the ground; holding a point in a 110 m/s jet stream on CloudGiant to < 3 m.
+
+## 2c. Wormhole jump
+
+B opens a wormhole to the navigation target (N cycles bodies). The field charges for 4 s while a
+glowing mouth (a procedural torus with a dark throat) opens 45 m ahead and the view stretches, then
+the saucer comes out in front of that body and the mouth closes behind it. A jump costs 300 MJ of
+the 900 MJ shield store and the field needs 8 s to recover. It needs the drive on and the saucer off
+the ground; B again cancels the charge.
+
+Where it comes out (AVOrbital `Pure/AVWormhole.h`, `PlanJumpArrival`):
+
+* distance: 0.6 body radii above the surface (the disc spans 77° of a 90° view), never lower than
+  30 km above the atmosphere top or highest peaks, never past half the body's sphere of influence.
+  Home 300 km, Moon 90 km, DuneWorld 372 km, CloudGiant 1,440 km;
+* on the **day side**: 35° from the sub-solar point, leaning toward the side the saucer came from,
+  so the planet is lit with its terminator on one limb;
+* **at rest** in the body's rotating frame, nose at its centre, disc up toward its north: the
+  saucer arrives in VECTOR with setpoint 0 and holds the point on its field drive (arrival gravity
+  0.6-4.3 m/s², about 1 % of the field).
+
+AVOrbital does the move (`IAVOrbitalNavigation::JumpTo`): it stops the autopilot, cruise and rails,
+teleports the focus into the target's frame (`UAVFrameSubsystem::TeleportFocus`, floating origin
+included) and writes the arrival state through `IAVOrbitalVehicle`. Time warp and the cruise drive
+work as before; the cruise drive (J) is still the way to cross the system at 10^9 m/s without a jump.
+
 ## 3. Unreal side
 
 * `AAVSaucer` (pawn): hull generated from `Pure/AVSaucerHullMesh.h` — the same profile the flight
@@ -91,9 +157,11 @@ in caution near 75 km, and a slow dive fails at ~80 km (129 bar, 578 K). Shielde
   controls. `FAVCockpitState` gained ExternalPressure/Temperature and HullIntegrity01/Stress01.
 * Orbital travel: `IAVOrbitalVehicle` (the field drive is also its vacuum drive, 22 m/s²).
 
-Keys: W/S forward/back, A/D strafe, Q/E yaw, Shift/Space climb, Ctrl descend, X assist, G legs,
-H shield, I drive, L lights, V camera, C recentre, F hold to leave, LMB cockpit control,
-J/N/U/./, orbital.
+Keys: W/S forward/back, A/D strafe, Q/E yaw, Shift/Space climb, Ctrl descend, X assist
+(STATION → DRIFT → VECTOR; hold X 1 s for DIRECT), G legs, H shield, I drive, L lights, V camera, C recentre,
+F hold to leave, LMB cockpit control, J/N/U/./, orbital. In VECTOR: W/S nose down/up, A/D roll,
+Q/E yaw, Shift/Space faster, Ctrl slower, Z all stop and hold, P envelope protection. B wormhole
+jump to the nav target.
 
 ## 4. Testing
 
@@ -105,5 +173,9 @@ J/N/U/./, orbital.
      Walk up to it (anywhere under it or within ~3.5 m of the rim; a floating "[E] Board saucer" shows) and press E (or `AV.Saucer.Board`).
   3. `AV.Saucer.Dive 10` puts you 10 km into CloudGiant riding the jet; `AV.Saucer.Dive 85 CloudGiant 1`
      with the shield; `AV.Saucer.Soak` runs the layer tour and logs PASS/FAIL.
-  4. Winding: Unreal's front faces are the mirror of the pure mesh's right-handed convention (Kanpeki,
+  4. Speed and jumps: `AV.Saucer.Vector 30000` (km/h along the nose), `AV.Saucer.Hold`,
+     `AV.Saucer.Jump CloudGiant`. `AV.Saucer.JumpTour` lifts off, jumps to Moon, DuneWorld, CloudGiant
+     and HomePlanet (holding each 10 s: drift < 5 m), then flies a 32,400 km/h run and an all stop,
+     logging PASS/FAIL per leg.
+  5. Winding: Unreal's front faces are the mirror of the pure mesh's right-handed convention (Kanpeki,
      UE 5.8), so the hull is built with `(c - a) x (b - a)` outward. `AV.Saucer.FlipWinding 1` swaps it.

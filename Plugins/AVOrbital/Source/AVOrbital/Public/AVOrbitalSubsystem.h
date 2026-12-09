@@ -16,6 +16,8 @@
 //   Readout     FAVOrbitalStateEvent every frame, IAVOrbitalNavigation service, debug overlay.
 //   Impostors   every body that is not the active one is drawn as a lit sphere, scaled into a
 //               fixed distance so its angular size is right without huge engine coordinates.
+//               The active body too above 2 radii, and a gas giant above AV.Orbital.GasImpostorAltitude
+//               (150 km), as a cloud-top shell 14 km over the datum that hides its islands and core.
 //
 // Tick order (all on the universal clock):
 //   OnFixedStep     cruise moves the vehicle (before the vehicle's own step, which keeps attitude)
@@ -62,6 +64,7 @@ public:
 	virtual void SetNavTarget(FName BodyId) override;
 	virtual bool StartAutopilot(FName BodyId, double ArrivalAltitude) override;
 	virtual void StopAutopilot() override;
+	virtual bool JumpTo(FName BodyId, FString& OutMessage) override;
 
 	// --- Tools -------------------------------------------------------------------------------------
 	/** Debug: put the focus vehicle in a circular orbit AltitudeM above BodyId. */
