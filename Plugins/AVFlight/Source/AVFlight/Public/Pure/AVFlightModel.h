@@ -216,6 +216,10 @@ namespace AV::Flight
 		// Nose-wheel steering is also capped so full pedal never turns faster than this (yaw rate
 		// = V tan(steer) / wheelbase). Kanpeki: 2 s of full pedal at taxi swung the nose 105 deg.
 		double MaxTaxiTurnRate = 25.0 * DegToRad;
+		// Standing still on all wheels: below this speed and this thrust (fraction of weight) the
+		// tyres hold it like static friction (no creep under wind). Taxi thrust breaks away.
+		double StaticHoldSpeed = 0.05;  // m/s
+		double StaticHoldThrust = 0.06; // x weight
 		double GearTransitTime = 4.0;      // s, up <-> down
 		AeroSpec Aero;
 		EngineSpec Engine;
@@ -754,14 +758,19 @@ namespace AV::Flight
 	inline double GroundHeadingHold(const FbwSpec& F, const Controls& C, bool bOnGround, double Heading, double YawRate,
 		double GroundSpeed, double Dt, State& St)
 	{
-		const bool bActive = F.bGroundHeadingHold && C.Assist == AssistMode::Assist && bOnGround
-			&& std::fabs(C.Yaw) < 0.05 && GroundSpeed > F.GroundHeadingMinSpeed;
-		if (!bActive || !St.bGroundHeadingValid)
+		const bool bEligible = F.bGroundHeadingHold && C.Assist == AssistMode::Assist && bOnGround && std::fabs(C.Yaw) < 0.05;
+		if (!bEligible || !St.bGroundHeadingValid)
 		{
 			St.GroundHeadingRef = Heading;
 			St.GroundTrackOrigin = St.Position;
 			St.GroundHeadingIntegrator = 0.0;
-			St.bGroundHeadingValid = bOnGround && std::fabs(C.Yaw) < 0.05;
+			St.bGroundHeadingValid = bEligible;
+			return 0.0;
+		}
+		if (GroundSpeed <= F.GroundHeadingMinSpeed)
+		{
+			// Too slow to steer: keep the reference (the heading it stood at), do nothing yet.
+			St.GroundHeadingIntegrator = 0.0;
 			return 0.0;
 		}
 		// Cross-track: how far right of the captured line the aircraft is (same north/east as
@@ -1154,8 +1163,22 @@ namespace AV::Flight
 		const DVec3 AngAccel{Net.X / I.X, Net.Y / I.Y, Net.Z / I.Z};
 
 		St.Velocity += Accel * Dt;
-		St.Position += St.Velocity * Dt;
 		St.AngularVelocity += AngAccel * Dt;
+		// Static friction at rest. The tyre model above is a slip-velocity law, so under any steady
+		// moment (a crosswind on the fin) a standing aircraft crept round at ~0.7 deg/s; Kanpeki:
+		// 6 deg between placement and take-off, enough to put a tree on the run. Standing on all
+		// its wheels, below the breakaway thrust and with the pedals centred, it sticks: no
+		// sliding along the ground, no yaw. The struts keep working (vertical motion stays).
+		if (Wheels >= 3 && !bHull && St.Velocity.Length() < S.StaticHoldSpeed && std::fabs(C.Yaw) < 0.05
+			&& Air.Thrust < S.StaticHoldThrust * Mass * GravMag)
+		{
+			const DVec3 LocalUp = St.Position.Normalized();
+			St.Velocity = LocalUp * Dot(St.Velocity, LocalUp);
+			DVec3 BodySpin = St.Orientation.Rotate(St.AngularVelocity);
+			BodySpin = BodySpin - LocalUp * Dot(BodySpin, LocalUp);
+			St.AngularVelocity = St.Orientation.Unrotate(BodySpin);
+		}
+		St.Position += St.Velocity * Dt;
 		const double WMag = St.AngularVelocity.Length();
 		if (WMag > 1e-12)
 		{

@@ -62,6 +62,13 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "AetherVoxel|Flight")
 	bool SpawnNearPlayer();
 
+	/**
+	 * Log every obstacle near the take-off run ahead of Aircraft, twice: from the analytic
+	 * scatter (what the spawn planner sees, LOD 0) and from the vegetation instances actually
+	 * rendered, in run coordinates (metres along / right of the nose line). AV.Flight.RunCheck.
+	 */
+	void LogRunCheck(const AAVAircraft& Aircraft, double LengthM = 400.0, double HalfWidthM = 25.0) const;
+
 	UFUNCTION(BlueprintPure, Category = "AetherVoxel|Flight")
 	AAVAircraft* GetSpawnedAircraft() const { return Spawned.Get(); }
 
