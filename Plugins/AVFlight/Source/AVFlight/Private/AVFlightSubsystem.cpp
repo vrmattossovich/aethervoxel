@@ -14,7 +14,9 @@
 #include "Frames/AVFrameSubsystem.h"
 #include "Pure/AVFlightSpawnPlanner.h"
 #include "Services/AVServiceRegistry.h"
+#include "Components/InstancedStaticMeshComponent.h"
 #include "Engine/Engine.h"
+#include "Engine/StaticMesh.h"
 #include "Engine/World.h"
 #include "EngineUtils.h"
 #include "GameFramework/Pawn.h"
@@ -45,6 +47,21 @@ static FAutoConsoleCommandWithWorld GAVFlightSpawnCmd(
 				UE_LOG(LogAVFlight, Warning, TEXT("AV.Flight.Spawn: no player pawn, or no flat, clear ground near the player yet."));
 			}
 		}
+	}));
+
+static FAutoConsoleCommandWithWorldAndArgs GAVFlightRunCheckCmd(
+	TEXT("AV.Flight.RunCheck"),
+	TEXT("AV.Flight.RunCheck [length m, default 400]: log the trees and rocks near the run ahead of the nearest aircraft, from the scatter and as rendered."),
+	FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& Args, UWorld* World)
+	{
+		UAVFlightSubsystem* Flight = UAVFlightSubsystem::Get(World);
+		const AAVAircraft* Aircraft = Flight ? Flight->FindNearestAircraft() : nullptr;
+		if (!Aircraft)
+		{
+			UE_LOG(LogAVFlight, Warning, TEXT("AV.Flight.RunCheck: no aircraft."));
+			return;
+		}
+		Flight->LogRunCheck(*Aircraft, Args.Num() > 0 ? FMath::Max(50.0, FCString::Atod(*Args[0])) : 400.0);
 	}));
 
 static FAutoConsoleCommandWithWorld GAVFlightRepairCmd(
@@ -676,6 +693,10 @@ void UAVFlightSubsystem::FinishPlan()
 		if (PlaceAircraft(GroundUU + Up * RestUU, Rot, Job->Result.Summary))
 		{
 			bAutoSpawnDone = true;
+			if (Spawned.IsValid())
+			{
+				LogRunCheck(*Spawned.Get(), 400.0, 25.0);
+			}
 			return;
 		}
 	}
@@ -923,4 +944,131 @@ void UAVFlightSubsystem::Tick(float DeltaTime)
 	{
 		bAutoSpawnDone = true; // placed synchronously
 	}
+}
+
+// --- Run check (diagnostic) -------------------------------------------------------------------------
+
+void UAVFlightSubsystem::LogRunCheck(const AAVAircraft& Aircraft, double LengthM, double HalfWidthM) const
+{
+	UWorld* World = GetWorld();
+	const UAVFrameSubsystem* Frames = UAVFrameSubsystem::Get(World);
+	const UAVServiceRegistry* Registry = UAVServiceRegistry::Get(World);
+	const IAVPlanetSurface* Surface = (Frames && Registry) ? Registry->Get<IAVPlanetSurface>(Frames->GetActiveFrameId()) : nullptr;
+	if (!World || !Frames || !Surface)
+	{
+		UE_LOG(LogAVFlight, Warning, TEXT("RunCheck: no planet surface here."));
+		return;
+	}
+	const FVector Origin = Aircraft.GetActorLocation();
+	const AV::DVec3 OriginFl = Frames->EngineToFrameLocal(Origin);
+	const FVector Up = AV::ToFVector(OriginFl.Normalized());
+	const FVector Fwd = FVector::VectorPlaneProject(Aircraft.GetActorForwardVector(), Up).GetSafeNormal();
+	const FVector Right = FVector::CrossProduct(Up, Fwd);
+	auto RunCoords = [&](const FVector& EnginePos, double& Along, double& Lat)
+	{
+		const FVector D = (EnginePos - Origin) * AV::UUToMetres;
+		Along = FVector::DotProduct(D, Fwd);
+		Lat = FVector::DotProduct(D, Right);
+	};
+	struct FHitLine { double Along, Lat, Size; FString What; };
+
+	// 1. The analytic scatter, the planner's source, in 64 m segments (one cube face each).
+	TArray<FHitLine> Scatter;
+	const TConstArrayView<FAVVegetationType> Types = Surface->GetVegetationTypes();
+	int32 Unchecked = 0;
+	for (double A0 = -10.0; A0 < LengthM; A0 += 64.0)
+	{
+		const double A1 = FMath::Min(A0 + 64.0, LengthM);
+		auto Dir = [&](double Along, double Lat)
+		{
+			return Frames->EngineToFrameLocal(Origin + (Fwd * Along + Right * Lat) * AV::MetresToUU).Normalized();
+		};
+		AV::DVec3 C[4] = {Dir(A0, -HalfWidthM), Dir(A0, HalfWidthM), Dir(A1, HalfWidthM), Dir(A1, -HalfWidthM)};
+		if (AV::Dot(AV::Cross(C[0], C[1]), C[2]) < 0.0)
+		{
+			Swap(C[1], C[3]);
+		}
+		const int32 Face = AVFlightSpawnSearch::CubeFace((C[0] + C[1] + C[2] + C[3]).Normalized());
+		bool bOneFace = true;
+		for (const AV::DVec3& D : C)
+		{
+			bOneFace &= AVFlightSpawnSearch::CubeFace(D) == Face;
+		}
+		if (!bOneFace)
+		{
+			++Unchecked;
+			continue;
+		}
+		const FVector3d Corners[4] = {FVector3d(C[0].X, C[0].Y, C[0].Z), FVector3d(C[1].X, C[1].Y, C[1].Z),
+			FVector3d(C[2].X, C[2].Y, C[2].Z), FVector3d(C[3].X, C[3].Y, C[3].Z)};
+		TArray<FAVScatterInstance> Instances;
+		Surface->ScatterVegetation(Corners, 0, Instances);
+		for (const FAVScatterInstance& I : Instances)
+		{
+			const EAVVegetationKind Kind = Types.IsValidIndex(I.Type) ? Types[I.Type].Kind : EAVVegetationKind::Grass;
+			const double Footprint = AVFlightSpawnSearch::FootprintRadius(Kind);
+			if (Footprint <= 0.0 || (Types.IsValidIndex(I.Type) && Types[I.Type].bAquatic))
+			{
+				continue;
+			}
+			double Along, Lat;
+			RunCoords(Frames->FrameLocalToEngine(AV::DVec3{I.Position.X, I.Position.Y, I.Position.Z}), Along, Lat);
+			if (Along >= A0 && Along < A1 && FMath::Abs(Lat) <= HalfWidthM)
+			{
+				Scatter.Add({Along, Lat, Footprint * FMath::Max(0.3, double(I.Scale)),
+					FString::Printf(TEXT("%s (%s, scale %.2f)"), Types.IsValidIndex(I.Type) ? *Types[I.Type].Name.ToString() : TEXT("?"),
+						*UEnum::GetDisplayValueAsText(Kind).ToString(), I.Scale)});
+			}
+		}
+	}
+
+	// 2. What is rendered: every instanced mesh of the vegetation actor inside the same box.
+	TArray<FHitLine> Rendered;
+	const FVector Centre = Origin + Fwd * (0.5 * (LengthM - 10.0)) * AV::MetresToUU;
+	const FBox Box = FBox::BuildAABB(Centre, FVector(0.5 * (LengthM + 10.0) + HalfWidthM, 0.5 * (LengthM + 10.0) + HalfWidthM, 60.0) * AV::MetresToUU);
+	for (TActorIterator<AActor> It(World); It; ++It)
+	{
+		if (!It->GetName().StartsWith(TEXT("AV_Vegetation")))
+		{
+			continue;
+		}
+		TInlineComponentArray<UInstancedStaticMeshComponent*> Ismcs(*It);
+		for (const UInstancedStaticMeshComponent* Ismc : Ismcs)
+		{
+			const UStaticMesh* Mesh = Ismc ? Ismc->GetStaticMesh() : nullptr;
+			if (!Mesh)
+			{
+				continue;
+			}
+			for (const int32 Index : Ismc->GetInstancesOverlappingBox(Box, true))
+			{
+				FTransform T;
+				if (!Ismc->GetInstanceTransform(Index, T, true))
+				{
+					continue;
+				}
+				double Along, Lat;
+				RunCoords(T.GetLocation(), Along, Lat);
+				const double Radius = 0.5 * FMath::Max(T.GetScale3D().X, T.GetScale3D().Y) * Mesh->GetBounds().BoxExtent.X * 2.0 * AV::UUToMetres;
+				if (Along >= -10.0 && Along < LengthM && FMath::Abs(Lat) <= HalfWidthM && Radius > 0.4)
+				{
+					Rendered.Add({Along, Lat, Radius, FString::Printf(TEXT("%s%s"), *Mesh->GetName(), Ismc->GetCollisionEnabled() != ECollisionEnabled::NoCollision ? TEXT(" +collision") : TEXT(""))});
+				}
+			}
+		}
+	}
+
+	auto Print = [](const TCHAR* Title, TArray<FHitLine>& Lines)
+	{
+		Lines.Sort([](const FHitLine& A, const FHitLine& B) { return FMath::Abs(A.Lat) - A.Size < FMath::Abs(B.Lat) - B.Size; });
+		UE_LOG(LogAVFlight, Log, TEXT("RunCheck %s: %d within the box; closest to the nose line:"), Title, Lines.Num());
+		for (int32 I = 0; I < FMath::Min(Lines.Num(), 8); ++I)
+		{
+			UE_LOG(LogAVFlight, Log, TEXT("  %6.0f m along  %+6.1f m right  radius %.1f m  %s"), Lines[I].Along, Lines[I].Lat, Lines[I].Size, *Lines[I].What);
+		}
+	};
+	UE_LOG(LogAVFlight, Log, TEXT("RunCheck for %s at engine %s, heading %.1f deg, %.0f m ahead, +-%.0f m (%d scatter segment(s) cross a cube face, unchecked):"),
+		*Aircraft.GetName(), *Origin.ToCompactString(), Aircraft.GetCockpitState().HorizonAttitude.Yaw, LengthM, HalfWidthM, Unchecked);
+	Print(TEXT("scatter (planner's view, LOD 0)"), Scatter);
+	Print(TEXT("rendered vegetation"), Rendered);
 }
