@@ -1025,7 +1025,8 @@ void UAVFlightSubsystem::LogRunCheck(const AAVAircraft& Aircraft, double LengthM
 	// 2. What is rendered: every instanced mesh of the vegetation actor inside the same box.
 	TArray<FHitLine> Rendered;
 	const FVector Centre = Origin + Fwd * (0.5 * (LengthM - 10.0)) * AV::MetresToUU;
-	const FBox Box = FBox::BuildAABB(Centre, FVector(0.5 * (LengthM + 10.0) + HalfWidthM, 0.5 * (LengthM + 10.0) + HalfWidthM, 60.0) * AV::MetresToUU);
+	// World axes are not the local horizon on a planet: a cube that holds the whole run.
+	const FBox Box = FBox::BuildAABB(Centre, FVector(0.5 * (LengthM + 10.0) + HalfWidthM) * AV::MetresToUU);
 	for (TActorIterator<AActor> It(World); It; ++It)
 	{
 		if (!It->GetName().StartsWith(TEXT("AV_Vegetation")))

@@ -470,13 +470,24 @@ namespace AV::Tests::Flight
 			char Name[160];
 			std::snprintf(Name, sizeof(Name), "Crosswind %+.0f m/s: lifts off without crashing", Wind);
 			R.True(Name, bLifted && St.Phase != FlightPhase::Crashed);
-			// Light on the wheels just before lift-off it skids a little downwind; the spawn planner's
-			// corridor (half-width 10 m = half span + 4.5 m) absorbs that.
-			const double LateralLimit = std::fabs(Wind) > 6.0 ? 6.5 : 3.0;
+			// Static hold until breakaway, then the heading/track hold: it stays on its line.
+			const double LateralLimit = std::fabs(Wind) > 6.0 ? 2.0 : 1.0;
 			std::snprintf(Name, sizeof(Name), "Crosswind %+.0f m/s: stays within %.1f m of the line on the wheels (max %.1f m)", Wind, LateralLimit, MaxLateral);
 			R.True(Name, MaxLateral < LateralLimit);
 			std::snprintf(Name, sizeof(Name), "Crosswind %+.0f m/s: heading within 4 deg on the wheels (max %.1f)", Wind, MaxHeadingErr / DegToRad);
 			R.True(Name, MaxHeadingErr < 4.0 * DegToRad);
+		}
+
+		// Standing in the wind it must not creep round (Kanpeki: 6 deg before take-off, into a tree).
+		{
+			World Wc;
+			Wc.EastWind = 5.0;
+			State Sc = MakeOnGround(S, Wc);
+			Controls Cc; Cc.Assist = AssistMode::Assist;
+			Run(S, Wc, Cc, Sc, 60.0);
+			const double Hc = ComputeHorizon(Sc.Position, Sc.Orientation).Heading;
+			R.Near("Ground: a standing aircraft in a 5 m/s crosswind holds its heading for 60 s (deg)",
+				std::fabs(Hc > Pi ? Hc - TwoPi : Hc) / DegToRad, 0.1);
 		}
 
 		// The pedals still steer: right pedal at taxi speed turns the nose right.
