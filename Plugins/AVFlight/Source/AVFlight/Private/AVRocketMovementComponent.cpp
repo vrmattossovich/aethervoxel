@@ -13,6 +13,7 @@
 #include "Engine/World.h"
 #include "GameFramework/Actor.h"
 #include "HAL/IConsoleManager.h"
+#include "HAL/PlatformTime.h"
 
 static TAutoConsoleVariable<int32> CVarRocketPseudoForces(
 	TEXT("AV.Rocket.PseudoForces"), 1,
@@ -64,6 +65,36 @@ namespace AVRocketMovementLocal
 	constexpr double RocketAnalyticRange = 5000.0;   // m: closer than this, the analytic sphere backs them up
 
 	AV::DVec3 RocketAxis(const AV::DQuat& Q) { return Q.Rotate(AV::DVec3{1.0, 0.0, 0.0}); }
+
+	// Landing-site search.
+	constexpr double RocketSiteSearchRadius = 120.0; // m around the predicted touchdown
+	constexpr double RocketSiteStep = 8.0;           // m between candidates
+	constexpr double RocketSiteClearance = 6.0;      // m from an obstacle's footprint to the stack's axis (legs reach ~4 m)
+	constexpr double RocketSiteMaxSlope = 8.0;       // deg
+	constexpr double RocketSiteMaxSpread = 1.0;      // m of height over the legs' 10 m circle
+	constexpr double RocketSitePickAgl = 1500.0;     // m: pick once the burn is this low
+	constexpr double RocketSitePickHoriz = 25.0;     // m/s: ...and nearly stopped sideways
+
+	double RocketObstacleRadius(EAVVegetationKind Kind)
+	{
+		switch (Kind)
+		{
+		case EAVVegetationKind::Tree: return 3.0;
+		case EAVVegetationKind::Shrub: return 1.0;
+		case EAVVegetationKind::Rock: return 1.1;
+		case EAVVegetationKind::Cactus: return 0.5;
+		case EAVVegetationKind::Crystal: return 0.5;
+		default: return 0.0; // grass, flowers, fungus: the legs stand in them
+		}
+	}
+
+	int32 RocketCubeFace(const AV::DVec3& D)
+	{
+		const double AX = FMath::Abs(D.X), AY = FMath::Abs(D.Y), AZ = FMath::Abs(D.Z);
+		if (AX >= AY && AX >= AZ) { return D.X < 0.0 ? 1 : 0; }
+		if (AY >= AZ) { return D.Y < 0.0 ? 3 : 2; }
+		return D.Z < 0.0 ? 5 : 4;
+	}
 }
 
 using namespace AVRocketMovementLocal;
@@ -289,6 +320,130 @@ double UAVRocketMovementComponent::AnalyticSurfaceRadius(const UAVFrameSubsystem
 	return 0.0;
 }
 
+bool UAVRocketMovementComponent::PickLandingSite(const UAVFrameSubsystem& Frames, const AV::DVec3& Predicted, AV::DVec3& OutSite) const
+{
+	const UAVServiceRegistry* Registry = UAVServiceRegistry::Get(this);
+	const IAVPlanetSurface* Surface = Registry ? Registry->Get<IAVPlanetSurface>(Frames.GetActiveFrameId()) : nullptr;
+	if (!Surface || !Surface->HasSolidSurface())
+	{
+		return false;
+	}
+	const double StartSeconds = FPlatformTime::Seconds();
+	const double R0 = Surface->GetMeanRadius();
+	const AV::DVec3 Up = Predicted.Normalized();
+	AV::DVec3 T1 = AV::Cross(Up, AV::DVec3{0.0, 0.0, 1.0});
+	if (T1.LengthSquared() < 1e-6)
+	{
+		T1 = AV::Cross(Up, AV::DVec3{1.0, 0.0, 0.0});
+	}
+	T1 = T1.Normalized();
+	const AV::DVec3 T2 = AV::Cross(Up, T1);
+	auto DirAt = [&](double A, double B) { return (Up * R0 + T1 * A + T2 * B).Normalized(); };
+
+	// Obstacles from the planet's scatter, one quad per quadrant (a quad must stay on one cube face;
+	// a quadrant that cannot be checked is left out of the search).
+	struct FSiteObstacle { AV::DVec3 P; double R; };
+	TArray<FSiteObstacle> Obstacles;
+	const TConstArrayView<FAVVegetationType> Types = Surface->GetVegetationTypes();
+	const double Half = RocketSiteSearchRadius + RocketSiteClearance + 4.0;
+	bool bQuadrantOk[4] = {false, false, false, false};
+	TArray<FAVScatterInstance> Instances;
+	for (int32 Q = 0; Q < 4; ++Q)
+	{
+		const double SA = (Q & 1) ? 1.0 : -1.0, SB = (Q & 2) ? 1.0 : -1.0;
+		AV::DVec3 C[4] = {DirAt(0.0, 0.0), DirAt(SA * Half, 0.0), DirAt(SA * Half, SB * Half), DirAt(0.0, SB * Half)};
+		if (AV::Dot(AV::Cross(C[1] - C[0], C[3] - C[0]), Up) < 0.0)
+		{
+			Swap(C[1], C[3]); // counter-clockwise seen from outside
+		}
+		const int32 Face = RocketCubeFace(C[0]);
+		if (RocketCubeFace(C[1]) != Face || RocketCubeFace(C[2]) != Face || RocketCubeFace(C[3]) != Face)
+		{
+			continue;
+		}
+		const FVector3d Corners[4] = {FVector3d(C[0].X, C[0].Y, C[0].Z), FVector3d(C[1].X, C[1].Y, C[1].Z),
+			FVector3d(C[2].X, C[2].Y, C[2].Z), FVector3d(C[3].X, C[3].Y, C[3].Z)};
+		Instances.Reset();
+		Surface->ScatterVegetation(Corners, 0, Instances);
+		for (const FAVScatterInstance& I : Instances)
+		{
+			if (!Types.IsValidIndex(I.Type) || Types[I.Type].bAquatic)
+			{
+				continue;
+			}
+			const double R = RocketObstacleRadius(Types[I.Type].Kind) * FMath::Max(0.3, static_cast<double>(I.Scale));
+			if (R > 0.0)
+			{
+				Obstacles.Add({AV::DVec3{I.Position.X, I.Position.Y, I.Position.Z}, R});
+			}
+		}
+		bQuadrantOk[Q] = true;
+	}
+
+	// Candidates in rings, nearest first; the first clear, level, dry one wins.
+	int32 Checked = 0;
+	for (double Ring = 0.0; Ring <= RocketSiteSearchRadius; Ring += RocketSiteStep)
+	{
+		const int32 N = Ring < 1.0 ? 1 : FMath::Max(6, FMath::RoundToInt32(2.0 * PI * Ring / RocketSiteStep));
+		for (int32 K = 0; K < N; ++K)
+		{
+			const double Ang = 2.0 * PI * K / N;
+			const double A = Ring * FMath::Cos(Ang), B = Ring * FMath::Sin(Ang);
+			const int32 Q = (A >= 0.0 ? 1 : 0) | (B >= 0.0 ? 2 : 0);
+			if (!bQuadrantOk[Q])
+			{
+				continue;
+			}
+			++Checked;
+			const AV::DVec3 Dir = DirAt(A, B);
+			const AV::DVec3 Flat = Dir * R0;
+			bool bClear = true;
+			for (const FSiteObstacle& O : Obstacles)
+			{
+				const AV::DVec3 D = O.P.Normalized() * R0 - Flat;
+				if (D.LengthSquared() < FMath::Square(O.R + RocketSiteClearance))
+				{
+					bClear = false;
+					break;
+				}
+			}
+			if (!bClear)
+			{
+				continue;
+			}
+			const FAVSurfacePoint P = Surface->QuerySurface(FVector3d(Dir.X, Dir.Y, Dir.Z), 0);
+			if (P.bUnderwater || P.SlopeDegrees > RocketSiteMaxSlope)
+			{
+				continue;
+			}
+			double Lo = P.Height, Hi = P.Height;
+			for (int32 L = 0; L < 4 && Hi - Lo <= RocketSiteMaxSpread; ++L)
+			{
+				const double LA = 5.0 * FMath::Cos(L * 0.5 * PI), LB = 5.0 * FMath::Sin(L * 0.5 * PI);
+				const AV::DVec3 LD = DirAt(A + LA, B + LB);
+				const FAVSurfacePoint LP = Surface->QuerySurface(FVector3d(LD.X, LD.Y, LD.Z), 0);
+				Lo = FMath::Min(Lo, LP.Height);
+				Hi = FMath::Max(Hi, LP.Height);
+				if (LP.bUnderwater)
+				{
+					Hi = Lo + 2.0 * RocketSiteMaxSpread;
+				}
+			}
+			if (Hi - Lo > RocketSiteMaxSpread)
+			{
+				continue;
+			}
+			OutSite = Dir * (R0 + P.Height);
+			UE_LOG(LogAVFlight, Log, TEXT("Rocket landing site: %.0f m from the predicted touchdown, slope %.1f deg, %d obstacles, %d candidates, %.1f ms."),
+				Ring, P.SlopeDegrees, Obstacles.Num(), Checked, (FPlatformTime::Seconds() - StartSeconds) * 1000.0);
+			return true;
+		}
+	}
+	UE_LOG(LogAVFlight, Warning, TEXT("Rocket landing site: nothing clear and level within %.0f m (%d obstacles, %d candidates); landing where it falls."),
+		RocketSiteSearchRadius, Obstacles.Num(), Checked);
+	return false;
+}
+
 void UAVRocketMovementComponent::CollectIgnoredActors(TArray<AActor*>& Out) const
 {
 	Out.Reset();
@@ -455,6 +610,28 @@ void UAVRocketMovementComponent::OnFixedStep(double UniversalTime, double StepSe
 	const AV::DVec3 Foot = Sim.Position + Axis * AV::Rocket::FootX(Spec, Sim.FirstStage);
 	UpdateGroundProbe(*Frames, Foot, Down);
 	Env.GroundDistance = GroundDistance;
+
+	// Landing site: once per landing burn, low and nearly stopped sideways, pick a clear spot near
+	// where the shuttle would come down and let the guidance divert to it.
+	const AV::Rocket::GuidancePhase GPhase = Sim.Gd.Phase;
+	if (Controls.Guidance == AV::Rocket::RocketGuidance::Land && GPhase == AV::Rocket::GuidancePhase::LandingBurn)
+	{
+		const AV::DVec3 UpNow = -Down;
+		const AV::DVec3 Vh = Sim.Velocity - UpNow * AV::Dot(Sim.Velocity, UpNow);
+		if (!bLandSiteTried && GroundDistance < RocketSitePickAgl && Vh.Length() < RocketSitePickHoriz)
+		{
+			bLandSiteTried = true;
+			const double Tgo = GroundDistance / FMath::Max(5.0, -AV::Dot(Sim.Velocity, UpNow));
+			bLandSite = PickLandingSite(*Frames, Sim.Position + Vh * (0.5 * Tgo), LandSite);
+		}
+	}
+	else if (GPhase != AV::Rocket::GuidancePhase::Touchdown)
+	{
+		bLandSiteTried = false;
+		bLandSite = false;
+	}
+	Env.bLandTarget = bLandSite;
+	Env.LandTarget = LandSite;
 	LastEnv = Env;
 
 	FRocketSceneGround Ground;

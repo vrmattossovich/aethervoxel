@@ -399,7 +399,7 @@ namespace AV::Rocket::Mesh
 
 	/** The cabin windows' centres (vehicle x, angle around +X measured from +Y toward +Z). */
 	constexpr int NumCabinWindows = 5;
-	constexpr double CabinWindowHalfAlong = 0.16;  // m along the hull
+	constexpr double CabinWindowHalfAlong = 0.28;  // m along the hull (tall enough to see out at the rest head pitch)
 	constexpr double CabinWindowHalfAround = 0.22; // m around it
 	inline double CabinWindowAngle(int I) { return 0.5 * Pi + static_cast<double>(I - 2) * 15.0 * DegToRad; }
 

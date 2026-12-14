@@ -252,6 +252,12 @@ namespace AV::Rocket
 		double MaxTilt = 18.0 * DegToRad; // from vertical in the final descent
 		double MaxTiltFast = 60.0 * DegToRad; // while still moving fast sideways
 		double VelocityGain = 0.9;        // 1/s
+		// Divert to a chosen touchdown point (a clearing) during the landing burn.
+		double MaxDivertSpeed = 20.0;     // m/s
+		double DivertSpeedPerMetre = 0.1; // 1/s: sideways speed allowed per metre of height above DivertEndHeight
+		double DivertEndHeight = 10.0;    // m: from here down the reference is a vertical drop
+		double MaxTiltHigh = 35.0 * DegToRad; // from vertical while still high in the burn (room to divert)
+		double TiltHighHeight = 80.0;     // m
 	};
 
 	struct RocketSpec
@@ -494,6 +500,8 @@ namespace AV::Rocket
 		double Mu = 0.0;             // m³/s²; 0 = from |g| r²
 		bool bAtmosphere = true;     // the body has air (entry vs airless landing)
 		double GroundDistance = 1.0e9; // m from the lowest foot down to the ground (radar); 1e9 = unknown
+		bool bLandTarget = false;    // a touchdown point was chosen (a clear, level spot)
+		DVec3 LandTarget;            // frame-local, on the ground
 	};
 
 	// --- State --------------------------------------------------------------------------------------
@@ -1211,6 +1219,8 @@ namespace AV::Rocket
 		bool bAtmosphere = true;
 		double Density = 0.0;
 		OrbitInfo Orbit;
+		bool bLandTarget = false;
+		DVec3 LandTarget;
 	};
 
 	inline DVec3 HeadingDirection(const DVec3& Up, double Azimuth)
@@ -1473,13 +1483,26 @@ namespace AV::Rocket
 			const double Hgt = std::fmax(0.0, G.Agl - 0.3);
 			const double ARef = Clamp(P.ProfileShare * (AMax - G.GMag), 0.5, P.MaxProfileAccel);
 			const double VzRef = -std::sqrt(P.TouchdownSpeed * P.TouchdownSpeed + 2.0 * ARef * Hgt);
-			const DVec3 VRef = G.Up * VzRef;
+			DVec3 VRef = G.Up * VzRef;
+			if (G.bLandTarget)
+			{
+				// Fly over the chosen spot: close the offset over ~60 % of the time left to the ground, with a
+				// speed cap that shrinks with height, so the sideways motion is gone before the legs touch.
+				const DVec3 Off = G.LandTarget - G.Rcm;
+				const DVec3 OffH = Off - G.Up * Dot(Off, G.Up);
+				const double TimeToGo = Hgt / std::fmax(1.0, -VzRef);
+				const double Cap = std::fmin(P.MaxDivertSpeed, P.DivertSpeedPerMetre * std::fmax(0.0, Hgt - P.DivertEndHeight));
+				DVec3 VH = OffH * (1.0 / std::fmax(2.0, 0.6 * TimeToGo));
+				const double VHLen = VH.Length();
+				if (VHLen > Cap) { VH = VH * (Cap / VHLen); }
+				VRef = VRef + VH;
+			}
 			// Track the profile with its own deceleration fed forward: d(VzRef)/dt = ARef · Vz / VzRef.
 			const double Vz = Dot(G.Vsurf, G.Up);
 			const double Feed = Vz < 0.0 ? ARef * Vz / VzRef : 0.0;
 			DVec3 ACmd = (VRef - G.Vsurf) * P.VelocityGain + G.Up * Feed - G.Gravity;
 			const double Horiz = (G.Vsurf - G.Up * Dot(G.Vsurf, G.Up)).Length();
-			const double Tilt = Horiz > 30.0 ? P.MaxTiltFast : P.MaxTilt;
+			const double Tilt = Horiz > 30.0 ? P.MaxTiltFast : (Hgt > P.TiltHighHeight ? P.MaxTiltHigh : P.MaxTilt);
 			const DVec3 Dir = LimitAngle(SafeNormal(ACmd, G.Up), G.Up, Tilt);
 			const double AAlong = Dot(ACmd, Dir);
 			Out.Attitude.Forward = Dir;
@@ -1761,6 +1784,8 @@ namespace AV::Rocket
 		G.bAtmosphere = Env.bAtmosphere;
 		G.Density = Env.Density;
 		G.Orbit = Air.Orbit;
+		G.bLandTarget = Env.bLandTarget;
+		G.LandTarget = Env.LandTarget;
 		St.Air.Pressure = Env.Pressure; // guidance reads last pressure for burn planning
 		GuidanceOutput Gd = (bWreck || bParked) ? GuidanceOutput{} : RunGuidance(S, C, G, St);
 		St.Gd.Timer += Dt;

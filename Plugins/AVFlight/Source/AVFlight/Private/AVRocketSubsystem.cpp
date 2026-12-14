@@ -436,6 +436,7 @@ bool UAVRocketSubsystem::PlaceInOrbit(AAVRocket* Rocket, double AltitudeKm)
 		UE_LOG(LogAVFlight, Warning, TEXT("AV.Rocket.Orbit: the frame system refused the move; placing the rocket directly."));
 	}
 	Move->SetSimKinematics(Position, Velocity, Q, AV::DVec3{});
+	Watched.Reset(); // the phase log restarts from this state instead of reporting the jump as a change
 	UE_LOG(LogAVFlight, Log, TEXT("Rocket: shuttle in a %.0f km circular orbit (%.0f m/s inertial)."), H / 1000.0, Inertial.Length());
 	return true;
 }

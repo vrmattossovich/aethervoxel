@@ -210,7 +210,7 @@ public:
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "AetherVoxel|Rocket") float LookSensitivity = 0.6f;
 	/** Looking down at the panel from the seat (degrees). */
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "AetherVoxel|Rocket") float RestHeadPitch = -32.0f;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "AetherVoxel|Rocket") float RestHeadPitch = -18.0f; // panel low in view, the window band above it
 	/** Throttle change per second with Shift/Ctrl held. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "AetherVoxel|Rocket") float ThrottleRate = 0.6f;
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "AetherVoxel|Rocket") float ExitHoldSeconds = 0.35f;

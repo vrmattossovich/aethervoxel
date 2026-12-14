@@ -15,6 +15,7 @@
 
 #include <cmath>
 #include <cstdio>
+#include <string>
 
 namespace AV::Tests::Rocket
 {
@@ -389,6 +390,57 @@ namespace AV::Tests::Rocket
 		R.True("Rocket/Moon: at rest, engines off", IsAtRest(St, 0.02, 0.002));
 	}
 
+	/** Landing on a chosen spot: once the landing burn starts, a clearing 60 m to the side of the predicted touchdown becomes the
+	 *  target; the shuttle must touch down on it, softly and upright. Run at home (air) and on the Moon. */
+	inline void LandOnTarget(Reporter& R, const RocketWorld& W, const char* Name, double OrbitAltitude, int FirstStage)
+	{
+		const RocketSpec S = MakeKestrelSpec();
+		MissionResult M = AscentToOrbit(S, W, {0.0, 1.0, 0.0}, FirstStage, OrbitAltitude);
+		RocketState St = M.State;
+		RocketControls C;
+		C.Guidance = RocketGuidance::Land;
+		C.bEngineOn = true;
+		bool bTarget = false, bTouch = false;
+		DVec3 Target;
+		double TouchSpeed = 0.0;
+		const int Steps = static_cast<int>(3000.0 / Dt);
+		for (int I = 0; I < Steps && St.Phase != RocketPhase::Destroyed && St.Gd.Phase != GuidancePhase::Touchdown; ++I)
+		{
+			RocketEnvironment E = W.At(S, St);
+			const DVec3 UpNow = St.Position.Normalized();
+			const double HorizNow = (St.Velocity - UpNow * Dot(St.Velocity, UpNow)).Length();
+			// As the game does it: once the burn has the shuttle low and nearly stopped sideways.
+			if (!bTarget && St.Gd.Phase == GuidancePhase::LandingBurn && E.GroundDistance < 1500.0 && HorizNow < 25.0)
+			{
+				bTarget = true;
+				const DVec3 Up = St.Position.Normalized();
+				DVec3 Side = Cross(Up, St.Velocity);
+				Side = Side.LengthSquared() > 1e-6 ? Side.Normalized() : Cross(Up, DVec3{0.0, 0.0, 1.0}).Normalized();
+				// Around the predicted touchdown (the game searches there too), 60 m to the side.
+				const DVec3 Vh = St.Velocity - Up * Dot(St.Velocity, Up);
+				const double Tgo = E.GroundDistance / std::fmax(5.0, -Dot(St.Velocity, Up));
+				const DVec3 Predicted = St.Position + Vh * (0.5 * Tgo);
+				Target = (Predicted.Normalized() * W.Model.Radius + Side * 60.0).Normalized() * W.Model.Radius;
+			}
+			E.bLandTarget = bTarget;
+			E.LandTarget = Target;
+			Step(S, C, E, W.GroundQuery(), Dt, St);
+			if (!bTouch && St.LegsOnGround > 0)
+			{
+				bTouch = true;
+				TouchSpeed = St.Velocity.Length();
+			}
+		}
+		const DVec3 Up = St.Position.Normalized();
+		const DVec3 Off = Target - St.Position;
+		const double Miss = (Off - Up * Dot(Off, Up)).Length();
+		const std::string N = std::string("Rocket/") + Name + ": ";
+		R.True((N + "divert target chosen during the landing burn").c_str(), bTarget);
+		R.True((N + "lands intact on the target (within 6 m)").c_str(), St.Gd.Phase == GuidancePhase::Touchdown && St.Failure == RocketFailure::None && Miss < 6.0);
+		R.True((N + "soft and upright after the divert (< 3 m/s, < 5 deg)").c_str(), bTouch && TouchSpeed < 3.0 && TiltDeg(St) < 5.0);
+		std::printf("    %s miss %.1f m, touchdown %.2f m/s, tilt %.1f deg\n", Name, Miss, TouchSpeed, TiltDeg(St));
+	}
+
 	// --- Staging and debris -------------------------------------------------------------------------
 
 	inline void SeparationAndDebris(Reporter& R)
@@ -573,6 +625,8 @@ namespace AV::Tests::Rocket
 		OrbitCoast(R);
 		HomeReturnAndLanding(R);
 		MoonAscentAndLanding(R);
+		LandOnTarget(R, RocketWorld::Home(), "Divert", 160000.0, 0);
+		LandOnTarget(R, RocketWorld::Moon(), "MoonDivert", 30000.0, 1);
 		SeparationAndDebris(R);
 		HardLandingAndTipOver(R);
 		QAlphaBreakup(R);

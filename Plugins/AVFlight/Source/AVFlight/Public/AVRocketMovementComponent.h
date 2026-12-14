@@ -127,6 +127,10 @@ private:
 	void PlaceActor(float Alpha);
 	void PlaceDebris(const UAVFrameSubsystem& Frames, float Alpha);
 	double AnalyticSurfaceRadius(const UAVFrameSubsystem& Frames, const AV::DVec3& Dir) const;
+	/** A clear, level, dry spot for the legs near Predicted (frame-local): nearest first, out to
+	 *  120 m, away from trees, shrubs and rocks (the planet's own scatter, so it works before
+	 *  vegetation collision has streamed in). False when there is none. */
+	bool PickLandingSite(const UAVFrameSubsystem& Frames, const AV::DVec3& Predicted, AV::DVec3& OutSite) const;
 	void CollectIgnoredActors(TArray<AActor*>& Out) const;
 
 	AV::Rocket::RocketSpec Spec;
@@ -146,6 +150,10 @@ private:
 	double GroundDistance = 1.0e9;
 	double AnalyticGroundRadius = 0.0;
 	bool bAnalyticGround = false;
+	// Landing site chosen once per landing burn (see PickLandingSite).
+	bool bLandSiteTried = false;
+	bool bLandSite = false;
+	AV::DVec3 LandSite;
 	bool bPiloted = false;
 	float RestSeconds = 0.0f;
 	bool bInitialised = false;

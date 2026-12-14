@@ -129,7 +129,7 @@ namespace AVRocketLocal
 	FRocketPanelFrame RocketPanel(const AV::Rocket::RocketSpec& S)
 	{
 		FRocketPanelFrame P;
-		P.Centre = {S.CabinX - 0.42, 0.0, 0.72};
+		P.Centre = {S.CabinX - 0.34, 0.0, 0.72};
 		const AV::DVec3 HeadM{S.CabinX, 0.0, 0.25};
 		P.Face = (HeadM - P.Centre).Normalized();
 		const AV::DVec3 X{1.0, 0.0, 0.0};
