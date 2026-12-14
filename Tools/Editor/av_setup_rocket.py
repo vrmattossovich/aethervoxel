@@ -301,9 +301,11 @@ float n = frac(sin(dot(float2(UV0.x * 24.0, t * 9.0 - TimeS * 30.0), float2(12.9
 float edge = saturate(1.0 - Fres * 1.4);  // soft limb
 float3 hot = lerp(float3(1.0, 0.55, 0.18), float3(0.55, 0.65, 1.0), vac * 0.7);
 float3 white = float3(1.0, 0.92, 0.8);
-float3 col = lerp(hot, white, saturate(core * 1.5 - 0.5) + diamonds);
+// Only the first metre or so goes white; the rest keeps its orange (sea level) or blue-violet (vacuum)
+// hue. Four plumes overlap and each is two-sided, so the gain stays low (30 burned out to a white column).
+float3 col = lerp(hot, white, saturate(saturate(core * 1.6 - 0.9) + diamonds * 0.6));
 float i = g * (core * 1.0 + diamonds) * edge * (0.85 + 0.15 * n) * lerp(1.0, 0.35, vac);
-return col * i * 30.0;
+return col * i * 5.0;
 """
 
 

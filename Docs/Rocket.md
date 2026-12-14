@@ -75,7 +75,7 @@ warp.
 | `AV.Rocket.AutoSpawn`, `AV.Rocket.Class`, `AV.Rocket.PseudoForces`, `AV.Rocket.FlipWinding` | cvars |
 
 Mission PASS rules: ascent needs a closed orbit with PE > 0.75·target (0.6 airless) and AP < 1.4·target + 20 km
-within 1500 s; landing needs 3 s at rest, tilt < 8° and touchdown < 3 m/s within 3000 s.
+within 1500 s; landing needs 3 s at rest on the legs, tilt < 12° from the local vertical (slope included) and touchdown < 3 m/s within 3000 s.
 
 ## 6. Assets
 

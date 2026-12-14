@@ -28,6 +28,7 @@
 #include "Engine/World.h"
 #include "EnhancedInputComponent.h"
 #include "EnhancedInputSubsystems.h"
+#include "GameFramework/GameModeBase.h"
 #include "GameFramework/PlayerController.h"
 #include "GameFramework/SpringArmComponent.h"
 #include "HAL/IConsoleManager.h"
@@ -283,10 +284,14 @@ AAVRocket::AAVRocket(const FObjectInitializer& ObjectInitializer)
 		{
 			UProceduralMeshComponent* E = MakePart(*FString::Printf(TEXT("%sEngine%d"), Prefix, static_cast<int32>(I)), ShipMesh);
 			E->SetRelativeLocation(RocketUU(Mounts[I]));
+			// Gimballed every frame: as dynamic ray-tracing instances they tripped "geometry is evicted"
+			// ensures at altitude; small, so they stay out of the ray-tracing scene (raster and VSM keep them).
+			E->bVisibleInRayTracing = false;
 			Out.Add(E);
 			UProceduralMeshComponent* P = MakePart(*FString::Printf(TEXT("%sPlume%d"), Prefix, static_cast<int32>(I)), E);
 			P->SetRelativeLocation(FVector(St.Engine.ExitX - St.Engine.GimbalX, 0.0, 0.0) * RocketUUPerMetre);
 			P->SetCastShadow(false);
+			P->bVisibleInRayTracing = false;
 			P->SetVisibility(false);
 			Plumes.Add(P);
 		}
@@ -379,8 +384,8 @@ AAVRocket::AAVRocket(const FObjectInitializer& ObjectInitializer)
 	CabinLight->SetupAttachment(ShipMesh);
 	CabinLight->SetRelativeLocation(FVector(Spec.CabinX + 0.6, 0.0, 0.2) * RocketUUPerMetre);
 	CabinLight->SetIntensityUnits(ELightUnits::Candelas);
-	CabinLight->SetIntensity(0.2f);
-	CabinLight->SetAttenuationRadius(1.6f * RocketUUPerMetre);
+	CabinLight->SetIntensity(6.0f);  // a dim, warm cabin: readable instruments and walls, windows still bright
+	CabinLight->SetAttenuationRadius(3.0f * RocketUUPerMetre);
 	CabinLight->SetLightColor(FLinearColor(1.0f, 0.86f, 0.7f));
 	CabinLight->SetCastShadows(false);
 	CabinLight->SetVisibility(false);
@@ -392,7 +397,7 @@ AAVRocket::AAVRocket(const FObjectInitializer& ObjectInitializer)
 	ExhaustLight->SetIntensity(0.0f);
 	ExhaustLight->SetAttenuationRadius(250.0f * RocketUUPerMetre);
 	ExhaustLight->SetLightColor(FLinearColor(1.0f, 0.62f, 0.3f));
-	ExhaustLight->SetCastShadows(true);
+	ExhaustLight->SetCastShadows(false); // a 250 m shadowed point light inside the plume costs more than it shows
 	ExhaustLight->SetVisibility(false);
 }
 
@@ -1252,6 +1257,7 @@ void AAVRocket::Interact_Implementation(AActor* Interactor, EAVInteractionPhase 
 	{
 		Occupant.Reset();
 	}
+	bPilotAboard = Occupant.IsValid();
 }
 
 bool AAVRocket::BoardPawn(APawn* Pawn)
@@ -1303,9 +1309,11 @@ bool AAVRocket::ExitRocket(bool bForce)
 	const FVector LocalM = GetActorTransform().InverseTransformPosition(Exit.GetLocation()) / RocketUUPerMetre;
 	const FVector Inherited = AV::ToUU(AV::Rocket::PointVelocity(RocketMovement->GetState(), RocketDV(LocalM)));
 	Occupant.Reset();
+	bPilotAboard = false;
 	if (!Occ->ExitSeat(Exit, Inherited))
 	{
 		Occupant = OccupantActor;
+		bPilotAboard = true;
 		return false;
 	}
 	UE_LOG(LogAVFlight, Log, TEXT("%s: pilot %s at %.1f m/s"), *GetName(), bForce ? TEXT("bailed out") : TEXT("stepped out"),
@@ -1366,8 +1374,25 @@ void AAVRocket::UpdateBoarding()
 
 void AAVRocket::UpdateExitHold(float DeltaSeconds)
 {
-	if (!bExitHeld || !Occupant.IsValid())
+	if (!bExitHeld)
 	{
+		return;
+	}
+	if (!Occupant.IsValid())
+	{
+		// Possessed with no body in the seat (it was destroyed, or we were possessed directly):
+		// holding F still gets the player out, in a fresh default pawn beside the base.
+		APlayerController* PC = Cast<APlayerController>(Controller);
+		AGameModeBase* Mode = GetWorld() ? GetWorld()->GetAuthGameMode() : nullptr;
+		ExitHeldSeconds += DeltaSeconds;
+		if (PC && Mode && ExitHeldSeconds >= ExitHoldSeconds)
+		{
+			bExitHeld = false;
+			const FTransform Exit = MakeExitTransform();
+			UE_LOG(LogAVFlight, Warning, TEXT("%s: no pilot body in the seat; restarting the player beside the rocket."), *GetName());
+			PC->UnPossess();
+			Mode->RestartPlayerAtTransform(PC, Exit);
+		}
 		return;
 	}
 	ExitHeldSeconds += DeltaSeconds;
@@ -1664,6 +1689,11 @@ void AAVRocket::Tick(float DeltaSeconds)
 		RebuildMeshes();
 	}
 
+	if (bPilotAboard && !Occupant.IsValid())
+	{
+		bPilotAboard = false;
+		UE_LOG(LogAVFlight, Warning, TEXT("%s: the pilot's body is gone (destroyed while seated); hold F to step out with a new one."), *GetName());
+	}
 	AV::Rocket::RocketControls& C = RocketMovement->GetControls();
 	if (Occupant.IsValid())
 	{
@@ -1773,9 +1803,25 @@ void AAVRocket::UpdateVisuals(float DeltaSeconds)
 		}
 	}
 	const bool bExhaust = Thr > 0.02 && St.Phase != AV::Rocket::RocketPhase::Destroyed;
-	ExhaustLight->SetVisibility(bExhaust);
-	ExhaustLight->SetIntensity(bExhaust ? static_cast<float>(4.0e5 * Thr * (bBoosterBurning ? 1.0 : 0.45)) : 0.0f);
-	ExhaustLight->SetRelativeLocation(FVector(E.ExitX - 3.0, 0.0, 0.0) * RocketUUPerMetre); // ExitX is a vehicle x
+	// Touch the light only when something changes: re-sending it every frame churned the GPU-scene light
+	// data (a "GPU Scene Lights is stale" ensure showed up in long runs).
+	if (ExhaustLight->IsVisible() != bExhaust)
+	{
+		ExhaustLight->SetVisibility(bExhaust);
+	}
+	if (bExhaust)
+	{
+		const float Want = static_cast<float>(4.0e5 * Thr * (bBoosterBurning ? 1.0 : 0.45));
+		if (FMath::Abs(Want - ExhaustLight->Intensity) > 0.03f * FMath::Max(Want, 1.0f))
+		{
+			ExhaustLight->SetIntensity(Want);
+		}
+		const FVector Where = FVector(E.ExitX - 3.0, 0.0, 0.0) * RocketUUPerMetre; // ExitX is a vehicle x
+		if (!ExhaustLight->GetRelativeLocation().Equals(Where, 1.0))
+		{
+			ExhaustLight->SetRelativeLocation(Where);
+		}
+	}
 
 	// Surface state for the materials.
 	if (bExhaust)

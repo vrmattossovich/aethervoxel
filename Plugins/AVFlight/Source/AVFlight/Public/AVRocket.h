@@ -127,7 +127,7 @@ public:
 	virtual FAVVehicleStatus GetVehicleStatus() const override;
 
 	virtual void GetCockpitDisplayMounts(TArray<FAVCockpitDisplayMount>& Out) const override;
-	virtual bool IsCockpitOccupied() const override { return Occupant.IsValid(); }
+	virtual bool IsCockpitOccupied() const override { return Occupant.IsValid() || IsPlayerControlled(); }
 	virtual void SetExternalInstrumentsActive(bool bActive) override;
 	virtual void AddCockpitInteractable(UPrimitiveComponent* Control) override;
 	virtual void RemoveCockpitInteractable(UPrimitiveComponent* Control) override;
@@ -333,6 +333,7 @@ private:
 	TWeakObjectPtr<AActor> Occupant;
 	bool bExitHeld = false;
 	float ExitHeldSeconds = 0.0f;
+	bool bPilotAboard = false; // a body sat down and has not left: notices when it vanishes
 	FString FlashText;
 	float FlashSeconds = 0.0f;
 	FString LastFailure;

@@ -8,6 +8,7 @@
 #include "AVSaucer.h"
 #include "AVCoreConversions.h"
 #include "Debug/AVDebugSubsystem.h"
+#include "Frames/AVFrameAnchorComponent.h"
 #include "Frames/AVFrameSubsystem.h"
 
 #include "Engine/Engine.h"
@@ -382,7 +383,7 @@ bool UAVRocketSubsystem::PlaceInOrbit(AAVRocket* Rocket, double AltitudeKm)
 		return false;
 	}
 	UAVRocketMovementComponent* Move = Rocket->GetRocketMovement();
-	const UAVFrameSubsystem* Frames = UAVFrameSubsystem::Get(this);
+	UAVFrameSubsystem* Frames = UAVFrameSubsystem::Get(this);
 	const AV::BodyEnvironmentModel* Model = Frames ? Frames->GetActiveEnvironmentModel() : nullptr;
 	if (!Model || Model->bDeepAtmosphere)
 	{
@@ -427,6 +428,13 @@ bool UAVRocketSubsystem::PlaceInOrbit(AAVRocket* Rocket, double AltitudeKm)
 	C.Guidance = AV::Rocket::RocketGuidance::Prograde;
 	// Nose prograde, belly toward the planet.
 	const AV::DQuat Q = AV::Rocket::LookOrientation(Velocity.Normalized(), Up);
+	// A 160 km jump: when the rocket is the focus, move it through the frame system so the engine
+	// origin comes along (the pilot is attached and would otherwise sit 160 km from the origin).
+	const UAVFrameAnchorComponent* Focus = Frames->GetFocus();
+	if (Focus && Focus->GetOwner() == Rocket && !Frames->TeleportFocus(Frames->GetActiveFrameId(), Position))
+	{
+		UE_LOG(LogAVFlight, Warning, TEXT("AV.Rocket.Orbit: the frame system refused the move; placing the rocket directly."));
+	}
 	Move->SetSimKinematics(Position, Velocity, Q, AV::DVec3{});
 	UE_LOG(LogAVFlight, Log, TEXT("Rocket: shuttle in a %.0f km circular orbit (%.0f m/s inertial)."), H / 1000.0, Inertial.Length());
 	return true;
@@ -609,7 +617,9 @@ void UAVRocketSubsystem::TickMission(float DeltaTime)
 		if (bDestroyed || RestSeconds > 3.0f || StageTimer > 60.0f)
 		{
 			const double Tilt = RocketTiltDeg(St);
-			const bool bPass = !bDestroyed && RestSeconds > 3.0f && Tilt < 8.0 && MaxTouchdownSpeed < 3.0;
+			// Tilt is against the local vertical, so it includes the slope the legs stand on: 12 deg leaves
+			// room for uneven ground while staying far from the legs' tip-over angle (~35 deg).
+			const bool bPass = !bDestroyed && RestSeconds > 3.0f && Tilt < 12.0 && MaxTouchdownSpeed < 3.0;
 			MissionResult(bPass, FString::Printf(TEXT("landing: touchdown %.2f m/s, tilt %.1f deg, %s, integrity %.0f%%, propellant %.0f kg, RCS %.0f kg, peak belly %.0f K"),
 				MaxTouchdownSpeed, Tilt, bDestroyed ? UTF8_TO_TCHAR(AV::Rocket::FailureName(St.Failure)) : TEXT("standing"), St.Integrity * 100.0,
 				St.Propellant[St.FirstStage], St.RcsPropellant, St.Belly.Peak));
@@ -649,11 +659,15 @@ void UAVRocketSubsystem::LogPhaseChanges()
 	if (Gp != LastGuidancePhase || Vp != LastVehiclePhase)
 	{
 		const AV::Rocket::RocketAir& Air = St.Air;
-		UE_LOG(LogAVFlight, Log, TEXT("Rocket %s: %s%s  alt %.1f km  v %.0f m/s (surface %.0f)  AP %.1f PE %.1f km  q %.1f kPa  prop %.0f kg  T+%.0f s"),
+		// Height above the ground under the feet when the probe sees it (alt is above the mean radius,
+		// so it reads below zero over low terrain); speeds are surface-relative, inertial in brackets.
+		const double Agl = Rocket->GetRocketMovement()->GetGroundDistance();
+		const FString AglText = Agl < 1.0e8 ? FString::Printf(TEXT("  AGL %.0f m"), Agl) : FString();
+		UE_LOG(LogAVFlight, Log, TEXT("Rocket %s: %s%s  alt %.1f km%s  v %.0f m/s (inertial %.0f)  AP %.1f PE %.1f km  q %.1f kPa  prop %.0f kg  T+%.0f s"),
 			*Rocket->GetName(), UTF8_TO_TCHAR(AV::Rocket::GuidancePhaseName(St.Gd.Phase)),
-			Vp != LastVehiclePhase ? *FString::Printf(TEXT(" [vehicle %d]"), Vp) : TEXT(""), Air.AltitudeMean / 1000.0, Air.Orbit.Speed,
-			St.Velocity.Length(), Air.Orbit.ApoapsisAltitude / 1000.0, Air.Orbit.PeriapsisAltitude / 1000.0, Air.Qbar / 1000.0,
-			St.Propellant[St.FirstStage], St.Time);
+			Vp != LastVehiclePhase ? *FString::Printf(TEXT(" [vehicle %d]"), Vp) : TEXT(""), Air.AltitudeMean / 1000.0, *AglText,
+			St.Velocity.Length(), Air.Orbit.Speed, Air.Orbit.ApoapsisAltitude / 1000.0, Air.Orbit.PeriapsisAltitude / 1000.0,
+			Air.Qbar / 1000.0, St.Propellant[St.FirstStage], St.Time);
 		LastGuidancePhase = Gp;
 		LastVehiclePhase = Vp;
 	}
