@@ -121,6 +121,7 @@ def finish(mat):
     log("saved " + mat.get_path_name())
 
 
+# The VertexColor node's default output is RGB only (float3), so alpha comes in as its own input VA.
 # Shared HLSL helpers as methods of a local struct (custom-node code allows no free functions).
 COMMON = r"""
 struct AVRocketFns {
@@ -160,7 +161,7 @@ float circ = 6.2831853 * rad;
 float2 p = float2(th * circ, x);     // unrolled skin, metres
 bool cabin = sec > 7.5;
 bool flap = sec > 2.5 && sec < 3.5;
-float tileMask = saturate(VC.a);
+float tileMask = saturate(VA);
 
 // Stainless: 1.8 m tank rings with weld beads, vertical seams every 1/12 turn, brushing along x.
 float ring = frac(x / 1.8);
@@ -252,7 +253,7 @@ return saturate(base);
 
 NOZZLE_CODE = COMMON + r"""
 float th = UV0.x, s = UV0.y;
-float ext = saturate(VC.a);          // 1 on the radiatively cooled extension
+float ext = saturate(VA);          // 1 on the radiatively cooled extension
 float rad = max(UV1.y, 0.05);
 float2 p = float2(th * 6.2831853 * rad, s);
 // Regenerative section: copper alloy with cooling-channel ribs; extension: dark niobium coating.
@@ -316,11 +317,12 @@ def build_hull():
     params = {"Color": vector(mat, "Color", (0.72, 0.73, 0.75), -1500, 0)}
     for i, n in enumerate(names):
         params[n] = scalar(mat, n, 0.0, -1500, 100 + 80 * i)
-    c = custom(mat, -900, 0, "AV rocket hull", HULL_CODE, ["UV0", "UV1", "VC", "Color"] + names, F3,
+    c = custom(mat, -900, 0, "AV rocket hull", HULL_CODE, ["UV0", "UV1", "VC", "VA", "Color"] + names, F3,
                [("Metallic", F1), ("Roughness", F1), ("NormalTS", F3), ("Emissive", F3), ("AO", F1)])
     link(uv0, "", c, "UV0")
     link(uv1, "", c, "UV1")
     link(vc, "", c, "VC")
+    link(vc, "A", c, "VA")
     for k, p in params.items():
         link(p, "", c, k)
     to_prop(c, "", unreal.MaterialProperty.MP_BASE_COLOR)
@@ -341,10 +343,11 @@ def build_nozzle():
     col = vector(mat, "Color", (0.12, 0.11, 0.10), -1300, 100)
     heat = scalar(mat, "NozzleHeat", 0.0, -1300, 200)
     soot = scalar(mat, "Soot", 0.0, -1300, 280)
-    c = custom(mat, -800, 0, "AV rocket nozzle", NOZZLE_CODE, ["UV0", "UV1", "VC", "Color", "NozzleHeat", "Soot"], F3,
+    c = custom(mat, -800, 0, "AV rocket nozzle", NOZZLE_CODE, ["UV0", "UV1", "VC", "VA", "Color", "NozzleHeat", "Soot"], F3,
                [("Metallic", F1), ("Roughness", F1), ("Emissive", F3), ("AO", F1)])
     for src, name in ((uv0, "UV0"), (uv1, "UV1"), (vc, "VC"), (col, "Color"), (heat, "NozzleHeat"), (soot, "Soot")):
         link(src, "", c, name)
+    link(vc, "A", c, "VA")
     to_prop(c, "", unreal.MaterialProperty.MP_BASE_COLOR)
     to_prop(c, "Metallic", unreal.MaterialProperty.MP_METALLIC)
     to_prop(c, "Roughness", unreal.MaterialProperty.MP_ROUGHNESS)
