@@ -1,12 +1,12 @@
 // Copyright AetherVoxel. All rights reserved.
 //
-// IAVPointsOfInterest — places worth finding on a body: ruins and constructed landmarks
+// IAVPointsOfInterest â€” places worth finding on a body: ruins and constructed landmarks
 // (temples, arches, stone circles, towers, monoliths) and the larger natural landmarks (craters,
 // mesas, spires). Provided by AVPlanetGen (one per body, keyed by body id in UAVServiceRegistry);
 // consumed by
-//   * AVUI     — map markers, the HUD's nearest-landmark cue, discovery toasts (planned)
-//   * AVPlayer — debug travel (AV.Player.GotoPOI)
-//   * AVAudio  — later: an ambience or radio cue near a site
+//   * AVUI     â€” map markers, the HUD's nearest-landmark cue, discovery toasts (planned)
+//   * AVPlayer â€” debug travel (AV.Player.GotoPOI)
+//   * AVAudio  â€” later: an ambience or radio cue near a site
 //
 // Contract
 //   * Pure: every answer is a function of (seed, archetype, arguments). A site's Id never changes,
@@ -50,9 +50,9 @@ struct AVCORE_API FAVPointOfInterest
 	/** Archetype layer it comes from, e.g. "Overgrown ruins". */
 	UPROPERTY(BlueprintReadOnly, Category = "AetherVoxel|POI") FName Layer;
 	/** Ground point at the centre, frame-local metres. */
-	UPROPERTY(BlueprintReadOnly, Category = "AetherVoxel|POI") FVector3d Location = FVector3d::ZeroVector;
+	UPROPERTY(BlueprintReadOnly, Category = "AetherVoxel|POI") FVector Location = FVector::ZeroVector; // FVector is double (FVector3d); UHT only accepts this spelling
 	/** Unit radial up at the centre (frame-local). */
-	UPROPERTY(BlueprintReadOnly, Category = "AetherVoxel|POI") FVector3d Up = FVector3d::UnitZ();
+	UPROPERTY(BlueprintReadOnly, Category = "AetherVoxel|POI") FVector Up = FVector::UnitZ();
 	/** Horizontal reach, metres (a marker's footprint; where "arrived" starts). */
 	UPROPERTY(BlueprintReadOnly, Category = "AetherVoxel|POI") double Radius = 0.0;
 	/** Top above the ground, metres (negative for craters: their depth). */
