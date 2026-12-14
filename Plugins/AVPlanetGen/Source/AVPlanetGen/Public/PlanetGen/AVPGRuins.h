@@ -140,7 +140,7 @@ namespace AV::PlanetGen
 				case RuinShape::Box:
 				{
 					Reach = std::sqrt(S.X * S.X + S.Y * S.Y + S.Z * S.Z);
-					P.Thickness = 2.0 * (S.X < S.Z ? S.X : S.Z) * (P.Taper < 1.0 ? P.Taper : 1.0);
+					P.Thickness = 2.0 * (S.X < S.Z ? S.X : S.Z) * (P.Taper < 1.0 ? 0.5 * (1.0 + P.Taper) : 1.0); // mean width
 					P.HalfHeight = S.Y;
 					const double Wide = S.X > S.Z ? S.X : S.Z;
 					const double Slope = (1.0 - P.Taper) * Wide / (2.0 * S.Y);
@@ -534,22 +534,19 @@ namespace AV::PlanetGen
 			B.Category = RuinCategory::Temple;
 			B.NamePattern = "Temple of %";
 			B.Parts = {
-				Box({0.0, 1.5, 0.0}, {13.0, 1.5, 13.0}, G | Br, 0.1),
-				Box({0.0, 4.5, 0.0}, {10.2, 1.5, 10.2}, Br, 0.1),
-				Box({0.0, 7.5, 0.0}, {7.4, 1.5, 7.4}, Br, 0.1),
-				Box({0.0, 10.5, 0.0}, {4.8, 1.5, 4.8}, Br, 0.1),
+				// Stepped tiers: massive, so they stand (decay takes the shrine and the stair).
+				Box({0.0, 1.5, 0.0}, {13.0, 1.5, 13.0}, G, 0.1),
+				Box({0.0, 4.5, 0.0}, {10.2, 1.5, 10.2}, 0, 0.1),
+				Box({0.0, 7.5, 0.0}, {7.4, 1.5, 7.4}, 0, 0.1),
+				Box({0.0, 10.5, 0.0}, {4.8, 1.5, 4.8}, 0, 0.1),
 				Box({0.0, 14.0, 0.0}, {2.8, 2.0, 2.8}, Br | Op, 0.08),
 				Box({0.0, 13.6, 2.6}, {0.8, 1.6, 0.9}, Sub, 0.0),
 				Box({0.0, 6.2, 11.4}, {1.8, 6.2, 1.2}, 0, 0.05), // stair ramp, cut below by the cut planes
 			};
-			B.Parts[1] = Parents(B.Parts[1], 0);
-			B.Parts[2] = Parents(B.Parts[2], 1);
-			B.Parts[3] = Parents(B.Parts[3], 2);
-			B.Parts[4] = Parents(B.Parts[4], 3);
 			B.Parts[5] = Parents(B.Parts[5], 4);
 			// The stair is a slab leaning back onto the faces.
 			B.Parts[6] = Oriented(B.Parts[6], {0.0, 1.0, -0.82}, {1.0, 0.0, 0.0});
-			B.Parts[6].Flags = G | Br;
+			B.Parts[6].Flags = G | Br | Op;
 			return B;
 		}
 
@@ -567,7 +564,7 @@ namespace AV::PlanetGen
 			{
 				const double C = Cos12[Dirs[I]], S = Sin12[Dirs[I]];
 				const double H = 5.5 + 1.5 * ((I * 5) % 4);
-				RuinPart Shard = Box({Ring * C, H, Ring * S}, {0.9, H, 0.35}, G | Br, 0.02);
+				RuinPart Shard = Box({Ring * C, H, Ring * S}, {1.0, H, 0.5}, G | Br, 0.02);
 				Shard.Taper = 0.25;
 				B.Parts.push_back(Oriented(Shard, {C * 0.22, 1.0, S * 0.22}, {-S, 0.0, C}));
 			}

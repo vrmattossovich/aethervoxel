@@ -2159,7 +2159,7 @@ namespace AV::PlanetGen
 				const double Lost = (bCrumbling ? 0.12 : 0.05) + 0.8 * Site.Decay * HashToUnit(Mix64(H ^ 0x2));
 				St.bCut = true;
 				St.CutY = P.HalfHeight * (1.0 - 2.0 * Lost);
-				St.CutN = DVec3{(HashToUnit(Mix64(H ^ 0x3)) - 0.5) * 0.9, 1.0, (HashToUnit(Mix64(H ^ 0x4)) - 0.5) * 0.9}.Normalized();
+				St.CutN = DVec3{(HashToUnit(Mix64(H ^ 0x3)) - 0.5) * 0.5, 1.0, (HashToUnit(Mix64(H ^ 0x4)) - 0.5) * 0.5}.Normalized();
 			}
 			return St;
 		}
@@ -2316,13 +2316,16 @@ namespace AV::PlanetGen
 				{
 					const double* N = States.CutN[I];
 					double Plane = Q.X * N[0] + (Q.Y - States.CutY[I]) * N[1] + Q.Z * N[2];
-					// Jagged break: noise on the cut plane near it (blueprint metres; scaled by 0.6 so
-					// the noisy plane stays a conservative distance).
-					if (Plane > -RuinBreakAmplitude * 1.2 - 0.3 && Plane < RuinBreakAmplitude * 1.2 + 0.3)
+					// Jagged break: noise on the cut plane near it (blueprint metres), faded out over
+					// 1.2 m so the field stays continuous.
+					constexpr double In = RuinBreakAmplitude * 1.2, Out = In + 1.2;
+					const double AbsPlane = Plane < 0.0 ? -Plane : Plane;
+					if (AbsPlane < Out)
 					{
-						const double W = 1.0 - SmoothStep(RuinBreakAmplitude * 1.2, RuinBreakAmplitude * 1.2 + 0.3, Plane < 0.0 ? -Plane : Plane);
-						Plane = 0.6 * (Plane + RuinBreakAmplitude * W * EvalLayer(RuinBreakNoise(), Site.Hash + static_cast<uint64_t>(I), B, MinPart * 2.0).Value);
+						const double W = 1.0 - SmoothStep(In, Out, AbsPlane);
+						Plane += RuinBreakAmplitude * W * EvalLayer(RuinBreakNoise(), Site.Hash + static_cast<uint64_t>(I), B, MinPart * 2.0).Value;
 					}
+					Plane *= 0.45; // keeps the noisy plane a conservative distance (|grad| <= ~1.6)
 					Dp = Dp > Plane ? Dp : Plane;
 				}
 				D = Dp < D ? Dp : D;

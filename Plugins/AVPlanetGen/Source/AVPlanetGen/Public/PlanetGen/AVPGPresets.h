@@ -581,8 +581,8 @@ namespace AV::PlanetGen::Presets
 		{
 			RuinLayer Temples = Ruins("Buried temples", {"StepTemple", "Colonnade", "Monolith"}, 6000.0, 0.5, Mat::SandstoneBlock, Mat::RedSand);
 			Temples.MinAltitude = -1.0e9;
-			Temples.BurialMin = 0.15;
-			Temples.BurialMax = 0.45;
+			Temples.BurialMin = 0.06;
+			Temples.BurialMax = 0.3;
 			Temples.DecayMin = 0.2;
 			Temples.DecayMax = 0.7;
 			Temples.ErosionAmount = 0.2;
