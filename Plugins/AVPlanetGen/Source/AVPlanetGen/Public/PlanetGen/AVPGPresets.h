@@ -294,8 +294,10 @@ namespace AV::PlanetGen::Presets
 		{
 			RuinLayer Old = Ruins("Overgrown ruins", {"ArchGate", "Colonnade", "Hall", "Watchtower", "Aqueduct"}, 2400.0, 0.6, Mat::Masonry, Mat::Moss);
 			Old.DecayMin = 0.25;
-			Old.DecayMax = 0.85;
+			Old.DecayMax = 0.7; // Kanpeki: at 0.85 many sites read as a low wall under the canopy
 			Old.MaxAltitude = 2600.0;
+			Old.GladeClear = 9.0; // a clearing in the forest, so the stones read from afar
+			Old.GladeThin = 14.0;
 			Old.CoverAmount = 0.75;
 			Old.ErosionAmount = 0.15;
 			Old.Biomes = {"Temperate Forest", "Rainforest", "Temperate Grassland", "Mediterranean Scrub", "Savanna", "Boreal Forest", "Wetland", "Desert"};
@@ -306,6 +308,8 @@ namespace AV::PlanetGen::Presets
 			Stones.ScaleMax = 1.25;
 			Stones.CoverAmount = 0.5;
 			Stones.ErosionAmount = 0.18;
+			Stones.GladeClear = 7.0;
+			Stones.GladeThin = 10.0;
 			Stones.Biomes = {"Temperate Grassland", "Tundra", "Alpine", "Boreal Forest", "Temperate Forest", "Mediterranean Scrub", "Wetland"};
 			RuinLayer Mono = Ruins("Monoliths", {"Monolith"}, 14000.0, 0.45, Mat::DarkMonolith, Mat::Moss);
 			Mono.DecayMin = 0.0;
@@ -315,6 +319,8 @@ namespace AV::PlanetGen::Presets
 			Mono.MaxSlope = 0.4;
 			Mono.CoverAmount = 0.35;
 			Mono.ErosionAmount = 0.05;
+			Mono.GladeClear = 12.0;
+			Mono.GladeThin = 16.0;
 			Mono.Biomes = {"Desert", "Savanna", "Tundra", "Alpine", "Temperate Grassland", "Mediterranean Scrub", "Temperate Forest", "Rainforest", "Boreal Forest"};
 			A.Ruins = {Old, Stones, Mono};
 		}

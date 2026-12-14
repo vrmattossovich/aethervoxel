@@ -252,6 +252,10 @@ struct AVPLANETGEN_API FAVRuinLayer
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Ruins", meta = (ClampMin = "0", ClampMax = "1")) double CoverAmount = 0.6;
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Ruins") bool bCoverFollowsMoisture = true;
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Ruins", meta = (Units = "m")) double BlendRadius = 0.8;
+	/** Trees keep this far beyond the footprint (a forest clearing); 0 = no glade. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Ruins", meta = (Units = "m", ClampMin = "0")) double GladeClear = 0.0;
+	/** Then thin back to full density over this distance. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Ruins", meta = (Units = "m", ClampMin = "0")) double GladeThin = 10.0;
 };
 
 /** Lakes: still water in natural hollows on land (see AV::PlanetGen::LakeDef). */

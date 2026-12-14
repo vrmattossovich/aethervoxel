@@ -211,6 +211,8 @@ void UAVPlanetArchetype::ToPure(PG::PlanetArchetype& O) const
 		P.CoverHeight = L.CoverHeight;
 		P.CoverAmount = L.CoverAmount;
 		P.bCoverFollowsMoisture = L.bCoverFollowsMoisture;
+		P.GladeClear = L.GladeClear;
+		P.GladeThin = L.GladeThin;
 		P.BlendRadius = L.BlendRadius;
 		O.Ruins.push_back(P);
 	}
@@ -429,6 +431,8 @@ void UAVPlanetArchetype::FromPure(const PG::PlanetArchetype& In)
 		U.CoverHeight = L.CoverHeight;
 		U.CoverAmount = L.CoverAmount;
 		U.bCoverFollowsMoisture = L.bCoverFollowsMoisture;
+		U.GladeClear = L.GladeClear;
+		U.GladeThin = L.GladeThin;
 		U.BlendRadius = L.BlendRadius;
 	}
 

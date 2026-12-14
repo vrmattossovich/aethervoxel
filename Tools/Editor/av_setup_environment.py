@@ -210,6 +210,59 @@ def srgb_to_linear(c):
     return c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4
 
 
+# Layer "pattern" key: procedural cut-stone looks for ruin materials (see Docs/Ruins.md).
+PATTERNS = {"ashlar": 1, "polished": 2}
+
+# Ruin stone. "Up" is away from the planet centre (MPC_AVSky.PlanetCentre), so block courses are
+# level with the ground, never with +Z. Joints run along a horizontal axis pair (H1, H2) that is
+# fixed over a site: a wall picks the axis it faces least (box projection), a column's joints jump
+# where its facing crosses 45 degrees, which reads as one more vertical joint. Tops are paved.
+# No derivatives (Lumen/HWRT hit shaders have none): fades with the chunk LOD instead.
+CUT_STONE_HLSL = r"""
+if (PatA + PatP > 1e-3 * Wsum)
+{
+    float3 Upv = normalize(WP - Centre.xyz);
+    float Fade = saturate(Detail * 1.5);
+    if (PatA > 1e-3 * Wsum)
+    {
+        float a = PatA / Wsum * Fade;
+        float3 H1 = normalize(cross(Upv, abs(Upv.z) < 0.9 ? float3(0, 0, 1) : float3(1, 0, 0)));
+        float3 H2 = cross(Upv, H1);
+        bool Top = abs(dot(Nv, Upv)) > 0.7;
+        float3 Ta = Top ? H1 : (abs(dot(Nv, H1)) > abs(dot(Nv, H2)) ? H2 : H1);
+        float3 Tb = Top ? H2 : Upv;
+        float Ch = Top ? 0.9 : 0.55;              // course height (paving width on tops), m
+        const float Bl = 1.15;                     // block length, m
+        float v = dot(Pm, Tb) / Ch;
+        float ci = floor(v);
+        float u = dot(Pm, Ta) / Bl + Nz.Hash(float3(ci, 7.0, 3.0), 65536.0);   // running bond
+        float bi = floor(u);
+        float fu = u - bi, fv = v - ci;
+        float du = min(fu, 1.0 - fu) * Bl, dv = min(fv, 1.0 - fv) * Ch;
+        float e = min(du, dv);
+        float Joint = 1.0 - smoothstep(0.012, 0.04, e);
+        float Bevel = 1.0 - smoothstep(0.0, 0.07, e);
+        float Rnd = Nz.Hash(float3(bi, ci, 11.0), 65536.0);
+        // Chamfer: the face rolls away towards its nearest joint.
+        float3 Tilt = du < dv ? Ta * (fu < 0.5 ? -1.0 : 1.0) : Tb * (fv < 0.5 ? -1.0 : 1.0);
+        Alb *= lerp(1.0, (0.84 + 0.32 * Rnd) * lerp(1.0, 0.42, Joint), a);
+        Rgh = lerp(Rgh, saturate(Rgh + 0.12 * Joint + (Rnd - 0.5) * 0.12), a);
+        Occ *= lerp(1.0, 1.0 - 0.5 * Joint, a);
+        Nw = normalize(Nw + Tilt * (0.6 * Bevel * a));
+    }
+    if (PatP > 1e-3 * Wsum)
+    {
+        // Polished dark stone: pale hairline veins, glossy faces with dull worn patches.
+        float b = PatP / Wsum;
+        float Vn = Nz.At(Pm + float3(13.0, 7.0, 3.0), 0.5) * 0.65 + Nz.At(Pm + float3(5.0, 11.0, 17.0), 2.0) * 0.35;
+        float Vein = (1.0 - smoothstep(0.0, 0.02, abs(Vn - 0.5))) * Fade;
+        Alb = lerp(Alb, Alb * (1.0 + 2.2 * Vein) + 0.015 * Vein, b);
+        Rgh = lerp(Rgh, 0.18 + 0.25 * smoothstep(0.55, 0.8, Macro) + 0.15 * Vein, b);
+    }
+}
+"""
+
+
 def terrain_hlsl(layers, slices):
     """slices[id] = texture-array slice of that material id, or -1 for procedural."""
     n = len(layers)
@@ -220,6 +273,7 @@ def terrain_hlsl(layers, slices):
     tables += hlsl_array("float", "Bump", [L["bumpiness"] for L in layers], lambda v: "%.3f" % v)
     tables += hlsl_array("float", "Tile", [float(L["tiling_m"]) for L in layers], lambda v: "%.1f" % v)
     tables += hlsl_array("int", "Slice", slices, lambda v: "%d" % v)
+    tables += hlsl_array("int", "Pattern", [PATTERNS.get(L.get("pattern", ""), 0) for L in layers], lambda v: "%d" % v)
     tables += hlsl_array("float", "OrmBIsHeight", [1.0 if L.get("textures", {}).get("orm_b_is_height", True) else 0.0 for L in layers],
                          lambda v: "%.1f" % v)
     use_arrays = any(s >= 0 for s in slices)
@@ -258,6 +312,8 @@ float3 Alb = 0;
 float Rgh = 0;
 float Bmp = 0;
 float Occ = 0;
+float PatA = 0;
+float PatP = 0;
 [unroll] for (int k2 = 0; k2 < 8; ++k2)
 {
     float w = max(H[k2] - (Hmax - 0.2), 0.0);
@@ -268,10 +324,15 @@ float Occ = 0;
     Bmp += Bump[id] * w;
     Occ += lerp(1.0, 0.75 + 0.25 * Fine, Bump[id]) * w;
     Wsum += w;
+    // Procedural cut-stone patterns; a layer with scanned textures draws its own.
+    bool Proc = Slice[id] < 0;
+    PatA += (Pattern[id] == 1 && Proc) ? w : 0.0;
+    PatP += (Pattern[id] == 2 && Proc) ? w : 0.0;
 }
 Wsum = max(Wsum, 1e-4);
 Alb /= Wsum; Rgh /= Wsum; Bmp /= Wsum; Occ /= Wsum;
 float3 Nw = normalize(Nv - G * (0.12 * Bmp * Detail));
+""" + CUT_STONE_HLSL + r"""
 """ % n
 
     if use_arrays:
@@ -369,7 +430,11 @@ def build_terrain(layers):
     palette = [cpd_scalar(mat, "Palette%d" % k, k, 2.0, -1600, 820 + 80 * k) for k in range(8)]
     lod = cpd_scalar(mat, "ChunkLod", 11, 0.0, -1600, 1500)
 
-    inputs = ["LocalCm", "Org", "N", "VC", "W45", "W67"] + ["P%d" % k for k in range(8)] + ["Lod"]
+    mpc = av_mpc.ensure_sky_mpc()
+    wp = node(mat, unreal.MaterialExpressionWorldPosition, -600, 900)
+    centre = av_mpc.collection_param(MEL, mat, mpc, "PlanetCentre", -600, 1000)
+
+    inputs = ["LocalCm", "Org", "N", "VC", "W45", "W67"] + ["P%d" % k for k in range(8)] + ["Lod", "WP", "Centre"]
     if have_arrays:
         inputs += ["TexBC", "TexN", "TexORM"]
     c = custom(mat, -900, 200, "AV terrain (triplanar, palette blend)", terrain_hlsl(layers, slices), inputs, F3,
@@ -383,6 +448,8 @@ def build_terrain(layers):
     for k in range(8):
         link(palette[k], "", c, "P%d" % k)
     link(lod, "", c, "Lod")
+    link(wp, "", c, "WP")
+    link(centre, "", c, "Centre")
     if have_arrays:
         samplers = {"BaseColor": unreal.MaterialSamplerType.SAMPLERTYPE_COLOR,
                     "Normal": unreal.MaterialSamplerType.SAMPLERTYPE_NORMAL,
@@ -394,9 +461,6 @@ def build_terrain(layers):
 
     # Weather on the ground (UAVWeatherSubsystem via MPC_AVSky): wet darkening and glossy puddles
     # on flats, snow cover on up-facing surfaces. "Up" is away from the planet centre, never +Z.
-    mpc = av_mpc.ensure_sky_mpc()
-    wp = node(mat, unreal.MaterialExpressionWorldPosition, -600, 900)
-    centre = av_mpc.collection_param(MEL, mat, mpc, "PlanetCentre", -600, 1000)
     weather = av_mpc.collection_param(MEL, mat, mpc, "Weather", -600, 1100)
     w = custom(mat, -300, 300, "AV wetness and snow cover", TERRAIN_WEATHER_HLSL,
                ["BaseColor", "Rough", "NormalWS", "WP", "Centre", "Weather"], F3, [("RoughOut", F1)])

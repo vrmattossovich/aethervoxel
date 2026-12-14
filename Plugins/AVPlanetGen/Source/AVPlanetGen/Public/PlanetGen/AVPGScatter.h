@@ -292,6 +292,11 @@ namespace AV::PlanetGen
 			// Decided on the LOD-3 ground with LOD-0 stones, so it never depends on the chunk's LOD.
 			if (G.NumRuinLayers() > 0)
 			{
+				// Forest opens into a glade around each site, so ruins read from a distance.
+				if (V->Kind == VegetationKind::Tree && HashToUnit(Mix64(H ^ 0xA)) >= G.RuinGladeSurvival(Dir, Ctx))
+				{
+					continue;
+				}
 				const double Need = RuinClearanceFor(V->Kind) * (V->MaxScale > 1.0 ? V->MaxScale : 1.0);
 				if (G.RuinClearance(Dir * (R + S.Height + 1.0), Ctx) < Need)
 				{

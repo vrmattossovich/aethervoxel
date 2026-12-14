@@ -37,6 +37,11 @@ archetype asset). Per layer:
 New terrain materials (`Pure/AVTerrainMaterials.h`, `av_terrain_layers.json`): 26 Masonry,
 27 DarkMonolith, 28 SandstoneBlock. Run `av_setup_environment.py` once in the editor to add them to
 the terrain material; until scanned textures are bound they use the procedural fallback colours.
+Their layers carry a `pattern` key: Masonry and SandstoneBlock draw **ashlar** (running-bond
+blocks, 0.55 m courses levelled to the planet's up from `MPC_AVSky.PlanetCentre`, dark recessed
+joints, chamfered edges in the normal, per-block tint), DarkMonolith draws **polished** stone
+(glossy with pale hairline veins and dull worn patches). A layer with scanned textures skips its
+pattern. The pattern fades with chunk LOD; it uses no derivatives, so Lumen/HWRT hit shaders build.
 
 ### Contracts kept
 
@@ -49,6 +54,10 @@ the terrain material; until scanned textures are bound they use the procedural f
   distance is capped at 8.25 voxels plus margins (AVVoxel clamps at 8), which bounds the cost; past
   the footprint the ruin fades out so the field stays continuous where its influence ends.
 * Vegetation keeps trunks 1.8 m, shrubs and rocks 0.6 m clear of stone (grass grows up to it).
+* Glades: a layer's `GladeClear` keeps trees that many metres beyond the footprint, thinning back
+  to full density over `GladeThin` (home: ruins 9 + 14 m, stones 7 + 10 m, monoliths 12 + 16 m), so
+  a site reads as a clearing instead of hiding under the canopy. Vegetation only; the field is
+  unchanged.
   The spawn search never starts inside a wall.
 
 ## Points of interest
@@ -62,7 +71,7 @@ layer, ground location, up, radius and height. Pure version: `AVPGPointsOfIntere
 In game:
 
 * `AV.POI.List [Km=15] [natural 0|1]` logs nearby points of interest with distance and bearing.
-* `AV.Player.GotoPOI [Index=0]` stands you just south of the Index-th nearest site, looking north.
+* `AV.Player.GotoPOI [Index=0]` stands you just south of the Index-th nearest site and turns the view to face it (held until you settle or look around).
 * `AV.Debug.Overlay 1` shows the nearest landmark, its distance and bearing (search cached, rerun
   after 300 m of travel).
 

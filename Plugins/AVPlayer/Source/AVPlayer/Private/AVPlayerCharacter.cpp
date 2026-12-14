@@ -374,6 +374,7 @@ void AAVPlayerCharacter::UpdateBodyFrame(float DeltaSeconds)
 			Basis.Transport(AV::ToDVec(-G.GetSafeNormal()));
 		}
 		Basis.AddYaw(DeltaYaw);
+		UpdateFaceTarget(DeltaSeconds, !Look.IsNearlyZero());
 		GravityMovement->SetDesiredBodyRotation(AV::ToFQuat(Basis.Orientation));
 	}
 
@@ -383,6 +384,40 @@ void AAVPlayerCharacter::UpdateBodyFrame(float DeltaSeconds)
 	{
 		Controller->SetControlRotation(GetViewQuat().Rotator());
 	}
+}
+
+void AAVPlayerCharacter::UpdateFaceTarget(float DeltaSeconds, bool bLooked)
+{
+	if (FaceTargetBody.IsNone())
+	{
+		return;
+	}
+	UAVFrameSubsystem* Frames = UAVFrameSubsystem::Get(this);
+	// Any look input hands the view back; so does leaving the body or a full settle.
+	if (bLooked || !Frames || Frames->GetActiveFrameId() != FaceTargetBody)
+	{
+		FaceTargetBody = NAME_None;
+		return;
+	}
+	if (!bAwaitingGround)
+	{
+		FaceTargetSettle += DeltaSeconds;
+		if (FaceTargetSettle > 0.75f)
+		{
+			FaceTargetBody = NAME_None;
+			return;
+		}
+	}
+	// Yaw about the gravity-aligned up so the site is dead ahead; AddYaw(a) maps Forward to
+	// Forward cos a + Right sin a, so the angle is atan2 of the target's right/forward parts.
+	const AV::DVec3 To = AV::ToDVec(Frames->FrameLocalToEngine(FaceTargetLocal) - GetActorLocation());
+	const double F = AV::Dot(To, Basis.Forward());
+	const double R = AV::Dot(To, Basis.Right());
+	if (F * F + R * R > 1e-6)
+	{
+		Basis.AddYaw(FMath::Atan2(R, F));
+	}
+	PitchRad = 0.0;
 }
 
 FQuat AAVPlayerCharacter::GetViewQuat() const
@@ -987,7 +1022,12 @@ bool AAVPlayerCharacter::GotoPointOfInterest(int32 Index)
 		return false;
 	}
 	bSpawnRelocated = true;
-	UE_LOG(LogAVPlayer, Log, TEXT("AV.Player.GotoPOI: at %s (%s), %.0f m south of its centre; it lies due north."),
+	// Face the site: aim at a point a third of the way up it, re-aimed until we settle.
+	FaceTargetBody = BodyId;
+	const FVector3d Aim = Poi.Location + Up * (Poi.Height * 0.33);
+	FaceTargetLocal = AV::DVec3{Aim.X, Aim.Y, Aim.Z};
+	FaceTargetSettle = 0.0f;
+	UE_LOG(LogAVPlayer, Log, TEXT("AV.Player.GotoPOI: at %s (%s), %.0f m south of its centre, facing it (north)."),
 		*Poi.DisplayName, *Poi.Layer.ToString(), Poi.Radius + 12.0);
 	return true;
 }

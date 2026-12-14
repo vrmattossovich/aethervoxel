@@ -294,6 +294,13 @@ namespace AV::PlanetGen
 		double CoverAmount = 0.6;   // 0..1
 		/** Scale the cover by the site's moisture (moss); off for sand drifts and dust. */
 		bool bCoverFollowsMoisture = true;
+		/**
+		 * Glade: trees stay this many metres clear of the footprint, then thin back to full density
+		 * over GladeThin metres, so a site reads as a clearing in forest (0 = trees only keep
+		 * RuinClearanceFor from the stones). Vegetation only: the terrain field never sees it.
+		 */
+		double GladeClear = 0.0;
+		double GladeThin = 10.0;
 		/** Smooth-union radius into the terrain, m. */
 		double BlendRadius = 0.8;
 
@@ -506,6 +513,10 @@ namespace AV::PlanetGen
 				if (L.InfluenceRadius() * 4.0 > L.CellSize)
 				{
 					Errors.push_back("Ruin layer '" + L.Name + "': influence radius exceeds CellSize / 4");
+				}
+				if (L.GladeClear < 0.0 || L.GladeThin < 0.0 || (L.InfluenceRadius() + L.GladeClear + L.GladeThin) * 4.0 > L.CellSize)
+				{
+					Errors.push_back("Ruin layer '" + L.Name + "': glade must be >= 0 and influence + glade within CellSize / 4");
 				}
 				if (L.ScaleMin <= 0.0 || L.ScaleMin > L.ScaleMax || L.DecayMin > L.DecayMax || L.BurialMin > L.BurialMax || L.BurialMax >= 0.9)
 				{

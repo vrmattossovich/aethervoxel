@@ -1157,6 +1157,36 @@ namespace AV::PlanetGen::Tests
 		}
 		R.True("Ruins: no tree trunk grows inside ruin stone", bClear);
 		(void)Trees;
+
+		// Glades: no tree within GladeClear of the footprint, but the forest comes back beyond it.
+		int InGlade = 0, Outside = 0, Glades = 0;
+		for (const RuinSite& S : Sites)
+		{
+			const RuinLayer& L = G.Archetype().Ruins[static_cast<size_t>(S.Layer)];
+			if (L.GladeClear <= 0.0)
+			{
+				continue;
+			}
+			++Glades;
+			const double Foot = RuinLibrary()[static_cast<size_t>(S.Blueprint)].FootprintRadius * S.Scale;
+			const DVec3 Centre = S.Up * G.GetRadius();
+			DVec3 Q[4];
+			QuadAround(S.Up, Foot + L.GladeClear + L.GladeThin + 25.0, G.GetRadius(), Q);
+			std::vector<ScatterInstance> Out;
+			ScatterQuad(G, Cat, Q, 0, Out);
+			for (const ScatterInstance& I : Out)
+			{
+				if (Cat.Types[static_cast<size_t>(I.Type)].Entry->Kind != VegetationKind::Tree)
+				{
+					continue;
+				}
+				const double D = (I.Position.Normalized() * G.GetRadius() - Centre).Length();
+				InGlade += D < Foot + L.GladeClear - 0.01 ? 1 : 0;
+				Outside += D > Foot + L.GladeClear + L.GladeThin ? 1 : 0;
+			}
+		}
+		R.True("Ruins: sites with a glade have no trees inside it", Glades > 0 && InGlade == 0);
+		R.True("Ruins: trees grow again beyond the glade", Outside > 0);
 	}
 
 	inline void PreviewRenders(Reporter& R)

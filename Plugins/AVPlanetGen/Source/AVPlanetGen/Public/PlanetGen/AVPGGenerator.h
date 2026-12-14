@@ -1044,6 +1044,72 @@ namespace AV::PlanetGen
 			return Best;
 		}
 
+		/**
+		 * Tree survival near ruins, 0..1: 0 inside a site's glade (GladeClear metres beyond its
+		 * footprint), rising linearly to 1 over GladeThin. Dir is a unit direction. The glade may
+		 * cross the site's lattice cell, so neighbouring cells are checked; sites are decided on
+		 * the LOD-3 ground (shared with FindRuinSite's per-call memo).
+		 */
+		double RuinGladeSurvival(const DVec3& Dir, SampleContext* Ctx = nullptr) const
+		{
+			double Best = 1.0;
+			const DVec3 Q = Dir * Radius;
+			for (int32_t L = 0; L < NumRuinLayers(); ++L)
+			{
+				const RuinLayer& Layer = Arch.Ruins[static_cast<size_t>(L)];
+				const double Glade = Layer.GladeClear + Layer.GladeThin;
+				if (Layer.GladeClear <= 0.0 || Glade <= 0.0)
+				{
+					continue;
+				}
+				const double Cell = Layer.CellSize;
+				const double Reach = RuinRt[static_cast<size_t>(L)].Influence + Glade;
+				const int64_t X0 = static_cast<int64_t>(FastFloor((Q.X - Reach) / Cell)), X1 = static_cast<int64_t>(FastFloor((Q.X + Reach) / Cell));
+				const int64_t Y0 = static_cast<int64_t>(FastFloor((Q.Y - Reach) / Cell)), Y1 = static_cast<int64_t>(FastFloor((Q.Y + Reach) / Cell));
+				const int64_t Z0 = static_cast<int64_t>(FastFloor((Q.Z - Reach) / Cell)), Z1 = static_cast<int64_t>(FastFloor((Q.Z + Reach) / Cell));
+				for (int64_t X = X0; X <= X1; ++X)
+				{
+					for (int64_t Y = Y0; Y <= Y1; ++Y)
+					{
+						for (int64_t Z = Z0; Z <= Z1; ++Z)
+						{
+							DVec3 Centre;
+							uint64_t H = 0;
+							if (!RuinCandidate(L, X, Y, Z, Centre, H) || (Q - Centre).LengthSquared() > Reach * Reach)
+							{
+								continue;
+							}
+							RuinSite Site;
+							bool bFound = false;
+							RuinSite* Slot = Ctx ? Ctx->Ruins.FindOrClaim(H ^ LodSalt(3), bFound) : nullptr;
+							if (Slot && bFound)
+							{
+								Site = *Slot;
+							}
+							else
+							{
+								Site = EvaluateRuinSite(L, H, Centre, 3);
+								if (Slot)
+								{
+									*Slot = Site;
+								}
+							}
+							if (!Site.bValid)
+							{
+								continue;
+							}
+							const double Foot = RuinLibrary()[static_cast<size_t>(Site.Blueprint)].FootprintRadius * Site.Scale;
+							const double D = (Q - Centre).Length() - Foot - Layer.GladeClear;
+							const double T = Layer.GladeThin > 0.0 ? D / Layer.GladeThin : (D > 0.0 ? 1.0 : 0.0);
+							const double Clamped = T < 0.0 ? 0.0 : (T > 1.0 ? 1.0 : T);
+							Best = Clamped < Best ? Clamped : Best;
+						}
+					}
+				}
+			}
+			return Best;
+		}
+
 		/** A natural landmark (crater, mesa, spire) for maps: layer and hit. */
 		struct LandmarkPoi
 		{
