@@ -88,6 +88,11 @@ by world XY, which only works on a flat world. `M_AVClouds` works in planet-rela
   cores over about a fifth of the raining area, stretched ~10x along local up, thinning to 60% at
   the ground. Cells that do not rain exit
   after one atlas sample. `AV.Clouds.RainShafts 0` restores the plain layer.
+* **Cloud shadows from orbit**: the sun's cloud shadow map (`CloudShadowExtent`) grows with altitude
+  to the horizon distance + 50 km (150 km on the ground, at most `AV.Clouds.ShadowExtentMaxKm`
+  1,500 km) in 20% steps; at the fixed 150 km the shadowed ground ended in a straight-edged square.
+  More than `AV.Clouds.AirShadowsAboveKm` (15 km) above the cloud tops, clouds stop shadowing the
+  atmosphere: seen from orbit those shadows were dark streaks and jagged fins across the disc.
 * **Tracing**: the start distance grows with altitude to the horizon distance
   `√(h² + 2Rh)` plus 200 km (350–4,000 km), so the clouds are seen across the disc from orbit.
 

@@ -65,6 +65,13 @@ namespace AV::PlanetGen
 		double LakeT = 4.0;
 		uint64_t LakeId = 0;
 		bool bLakeFrozen = false;
+		/**
+		 * Share of this point's ground cell covered by a lake too small for the LOD (0..1). Such a
+		 * lake is not carved: its bed would alias into node-sized pits, dark spots from orbit and
+		 * holes down to the ocean cap. It is drawn as flat ground at the water level with the Water
+		 * material blended in by coverage instead.
+		 */
+		double LakeCover = 0.0;
 	};
 
 	constexpr double NoWater = -1.0e30;
@@ -584,7 +591,7 @@ namespace AV::PlanetGen
 			LakeSite Lake;
 			if (FindLakeSite(Q, Ctx, Lake))
 			{
-				ApplyLake(Lake, Q, H, G, S);
+				ApplyLake(Lake, Q, Lod, H, G, S);
 			}
 
 			S.Height = H;
@@ -653,6 +660,7 @@ namespace AV::PlanetGen
 				S.StrataOffset += Nd.StrataOffset * W;
 				S.CaveRegion += Nd.CaveRegion * W;
 				S.LakeT += Nd.LakeT * W;
+				S.LakeCover += Nd.LakeCover * W;
 				Dominant = W > Cell.W[Dominant] ? K : Dominant;
 				Wettest = Nd.WaterLevel > Nodes[Wettest]->WaterLevel ? K : Wettest;
 			}
@@ -1333,14 +1341,27 @@ namespace AV::PlanetGen
 		 *   W(t) = 1 for t <= 1, 1 - s(t) beyond        H' = H + W (B - H)
 		 * Continuous everywhere, equal to H outside the bank zone, gradient by the product rule.
 		 */
-		void ApplyLake(const LakeSite& Lake, const DVec3& Q, double& H, DVec3& G, SurfaceInfo& S) const
+		/** Coarse LODs: a lake narrower than two voxels is drawn flat with the Water material (SurfaceInfo::LakeCover). */
+		static bool LakeBelowVoxel(const LakeSite& Lake, int32_t Lod) { return Lake.Radius < 2.0 * VoxelSize(Lod); }
+
+		void ApplyLake(const LakeSite& Lake, const DVec3& Q, int32_t Lod, double& H, DVec3& G, SurfaceInfo& S) const
 		{
 			const LakeDef& L = Arch.Lakes;
 			const DVec3 Off = Q - Lake.Centre;
 			const double Dist = Off.Length();
 			const double Tn = Dist / Lake.Radius;
 			double B = 0.0, DBdt = 0.0, W = 1.0, DWdt = 0.0;
-			if (Tn < 1.0)
+			const bool bSubVoxel = LakeBelowVoxel(Lake, Lod);
+			if (Tn < 1.0 && bSubVoxel)
+			{
+				// Just under the water level: a lake cap drawn nearby still covers it, and the bed
+				// never dips below the sea for the ocean cap to show through.
+				B = Lake.Level - 1.0;
+				const double V = VoxelSize(Lod);
+				const double Cover = Pi * Lake.Radius * Lake.Radius / (V * V);
+				S.LakeCover = Cover < 1.0 ? Cover : 1.0;
+			}
+			else if (Tn < 1.0)
 			{
 				B = Lake.Level - Lake.Depth * (1.0 - Tn * Tn);
 				DBdt = 2.0 * Lake.Depth * Tn;
@@ -1362,7 +1383,9 @@ namespace AV::PlanetGen
 			const double Diff = B - H;
 			G = G * (1.0 - W) + GradT * (W * DBdt + Diff * DWdt);
 			H = H + W * Diff;
-			S.LakeT = Tn < 4.0 ? Tn : 4.0;
+			// A sub-voxel lake gets no bed or shore band: at node spacing they would draw sand
+			// rings kilometres wide around every pond.
+			S.LakeT = bSubVoxel ? S.LakeT : (Tn < 4.0 ? Tn : 4.0);
 			S.LakeId = Lake.Id;
 			S.bLakeFrozen = Lake.bFrozen;
 			if (Tn < 1.0 && Lake.Level > S.WaterLevel)
@@ -1776,6 +1799,16 @@ namespace AV::PlanetGen
 			}
 			const bool bCliff = S.Slope > B1.CliffSlope;
 			const LakeDef& Lk = Arch.Lakes;
+			if (Lk.bEnabled && S.LakeCover > 0.0 && Depth < Topsoil)
+			{
+				// A lake below the voxel size: the ground's own surface with water blended in by the
+				// share of the cell the lake covers, so a 120 m pond is a faint tint on a 1 km cell.
+				Out.Material = bCliff ? B1.CliffMaterial : B1.SurfaceMaterial;
+				Out.SecondaryMaterial = S.bLakeFrozen ? Mat::Ice : Mat::Water;
+				const double C = S.LakeCover < 1.0 ? S.LakeCover : 1.0;
+				Out.Blend = static_cast<uint8_t>(C * 255.0 + 0.5);
+				return;
+			}
 			if (Lk.bEnabled && S.LakeT < 1.0 + Lk.ShoreBand && !bCliff)
 			{
 				// Lake bed (silt) and a sandy shore ring; below the topsoil the biome subsurface.

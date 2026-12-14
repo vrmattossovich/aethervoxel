@@ -49,6 +49,8 @@ namespace AV
 		constexpr uint8_t Permafrost = 23;
 		constexpr uint8_t SkyLoam = 24;
 		constexpr uint8_t Pumice = 25;
+		/** Open water seen from far away: lakes smaller than the voxel size (AVPlanetGen, coarse LODs). */
+		constexpr uint8_t Water = 26;
 	} // namespace Mat
 
 	inline constexpr TerrainMaterialInfo DefaultMaterialTable[] = {
@@ -78,6 +80,7 @@ namespace AV
 		{Mat::Permafrost, "Permafrost", 132, 140, 146},
 		{Mat::SkyLoam, "SkyLoam", 96, 160, 110},
 		{Mat::Pumice, "Pumice", 186, 180, 170},
+		{Mat::Water, "Water", 24, 48, 66},
 	};
 
 	constexpr int32_t DefaultMaterialCount = static_cast<int32_t>(sizeof(DefaultMaterialTable) / sizeof(DefaultMaterialTable[0]));
