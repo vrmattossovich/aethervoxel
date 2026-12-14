@@ -8,6 +8,7 @@
 #include "Pure/Tests/AVFlightTestCases.h"
 #include "Pure/Tests/AVSaucerTestCases.h"
 #include "Pure/Tests/AVSaucerHullMeshTestCases.h"
+#include "Pure/Tests/AVWormholeFxTestCases.h"
 
 #include <cstdio>
 
@@ -41,6 +42,7 @@ int main()
 	AV::Tests::Flight::RunAll(R);
 	AV::Tests::Saucer::RunAll(R);
 	AV::Tests::SaucerMesh::RunAll(R);
+	AV::Tests::WormholeFx::RunAll(R);
 	std::printf("\n%d passed, %d failed\n", R.Passed, R.Failed);
 	return R.Failed == 0 ? 0 : 1;
 }
