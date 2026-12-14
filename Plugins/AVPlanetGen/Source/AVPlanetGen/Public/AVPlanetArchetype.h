@@ -218,6 +218,42 @@ struct AVPLANETGEN_API FAVLandmarkLayer
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Landmark") uint8 Material = 0;
 };
 
+/** Ruins and constructed landmarks (see AV::PlanetGen::RuinLayer and AVPGRuins.h for the blueprints). */
+USTRUCT(BlueprintType)
+struct AVPLANETGEN_API FAVRuinLayer
+{
+	GENERATED_BODY()
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Ruins") FName Name;
+	/** Library blueprints: ArchGate, Colonnade, StoneCircle, Watchtower, Hall, Aqueduct, Monolith, StepTemple, ShardRing. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Ruins") TArray<FName> Blueprints;
+	/** The largest blueprint's reach must stay <= CellSize / 4 (validated). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Ruins", meta = (Units = "m")) double CellSize = 3000.0;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Ruins", meta = (ClampMin = "0", ClampMax = "1")) double Probability = 0.4;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Ruins", meta = (ClampMin = "0.1")) double ScaleMin = 0.9;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Ruins", meta = (ClampMin = "0.1")) double ScaleMax = 1.2;
+	/** 0 = pristine, 1 = rubble. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Ruins", meta = (ClampMin = "0", ClampMax = "1")) double DecayMin = 0.2;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Ruins", meta = (ClampMin = "0", ClampMax = "1")) double DecayMax = 0.7;
+	/** Fraction of the blueprint height sunk into the ground. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Ruins", meta = (ClampMin = "0", ClampMax = "0.89")) double BurialMin = 0.0;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Ruins", meta = (ClampMin = "0", ClampMax = "0.89")) double BurialMax = 0.05;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Ruins", meta = (Units = "m")) double ErosionAmount = 0.12;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Ruins") double MaxSlope = 0.3;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Ruins", meta = (Units = "m")) double MinAltitude = 3.0;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Ruins", meta = (Units = "m")) double MaxAltitude = 1.0e9;
+	/** Allowed biomes (empty = any). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Ruins") TArray<FName> Biomes;
+	/** AV terrain material ids (Pure/AVTerrainMaterials.h): 26 Masonry, 27 DarkMonolith, 28 SandstoneBlock. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Ruins") uint8 StoneMaterial = 26;
+	/** Creeps up from the ground: 21 Moss, 4 Sand, 8 Regolith ... 0 = none. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Ruins") uint8 CoverMaterial = 21;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Ruins", meta = (Units = "m")) double CoverHeight = 1.6;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Ruins", meta = (ClampMin = "0", ClampMax = "1")) double CoverAmount = 0.6;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Ruins") bool bCoverFollowsMoisture = true;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Ruins", meta = (Units = "m")) double BlendRadius = 0.8;
+};
+
 /** Lakes: still water in natural hollows on land (see AV::PlanetGen::LakeDef). */
 USTRUCT(BlueprintType)
 struct AVPLANETGEN_API FAVLakeDef
@@ -342,6 +378,7 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Underground", meta = (EditCondition = "Kind == EAVWorldKind::Rocky")) FAVStrataDef Strata;
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Underground", meta = (EditCondition = "Kind == EAVWorldKind::Rocky")) FAVCaveDef Caves;
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Landmarks", meta = (EditCondition = "Kind == EAVWorldKind::Rocky")) TArray<FAVLandmarkLayer> Landmarks;
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Ruins", meta = (EditCondition = "Kind == EAVWorldKind::Rocky")) TArray<FAVRuinLayer> Ruins;
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Water", meta = (EditCondition = "Kind == EAVWorldKind::Rocky")) FAVLakeDef Lakes;
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Gas World", meta = (EditCondition = "Kind == EAVWorldKind::GasGiant")) FAVGasWorldDef Gas;
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Atmosphere") FAVAtmosphereDef Atmosphere;

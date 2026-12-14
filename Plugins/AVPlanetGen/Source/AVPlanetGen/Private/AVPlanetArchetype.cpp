@@ -182,6 +182,39 @@ void UAVPlanetArchetype::ToPure(PG::PlanetArchetype& O) const
 		O.Landmarks.push_back(P);
 	}
 
+	for (const FAVRuinLayer& L : Ruins)
+	{
+		PG::RuinLayer P;
+		P.Name = ToStd(L.Name);
+		for (const FName& N : L.Blueprints)
+		{
+			P.Blueprints.push_back(ToStd(N));
+		}
+		P.CellSize = L.CellSize;
+		P.Probability = L.Probability;
+		P.ScaleMin = L.ScaleMin;
+		P.ScaleMax = L.ScaleMax;
+		P.DecayMin = L.DecayMin;
+		P.DecayMax = L.DecayMax;
+		P.BurialMin = L.BurialMin;
+		P.BurialMax = L.BurialMax;
+		P.ErosionAmount = L.ErosionAmount;
+		P.MaxSlope = L.MaxSlope;
+		P.MinAltitude = L.MinAltitude;
+		P.MaxAltitude = L.MaxAltitude;
+		for (const FName& N : L.Biomes)
+		{
+			P.Biomes.push_back(ToStd(N));
+		}
+		P.StoneMaterial = L.StoneMaterial;
+		P.CoverMaterial = L.CoverMaterial;
+		P.CoverHeight = L.CoverHeight;
+		P.CoverAmount = L.CoverAmount;
+		P.bCoverFollowsMoisture = L.bCoverFollowsMoisture;
+		P.BlendRadius = L.BlendRadius;
+		O.Ruins.push_back(P);
+	}
+
 	PG::LakeDef& Lk = O.Lakes;
 	Lk.bEnabled = Lakes.bEnabled;
 	Lk.CellSize = Lakes.CellSize;
@@ -364,6 +397,39 @@ void UAVPlanetArchetype::FromPure(const PG::PlanetArchetype& In)
 		U.DepthRatio = L.DepthRatio;
 		U.RimRatio = L.RimRatio;
 		U.Material = L.Material;
+	}
+
+	Ruins.Reset();
+	for (const PG::RuinLayer& L : In.Ruins)
+	{
+		FAVRuinLayer& U = Ruins.AddDefaulted_GetRef();
+		U.Name = ToFName(L.Name);
+		for (const std::string& N : L.Blueprints)
+		{
+			U.Blueprints.Add(ToFName(N));
+		}
+		U.CellSize = L.CellSize;
+		U.Probability = L.Probability;
+		U.ScaleMin = L.ScaleMin;
+		U.ScaleMax = L.ScaleMax;
+		U.DecayMin = L.DecayMin;
+		U.DecayMax = L.DecayMax;
+		U.BurialMin = L.BurialMin;
+		U.BurialMax = L.BurialMax;
+		U.ErosionAmount = L.ErosionAmount;
+		U.MaxSlope = L.MaxSlope;
+		U.MinAltitude = L.MinAltitude;
+		U.MaxAltitude = L.MaxAltitude;
+		for (const std::string& N : L.Biomes)
+		{
+			U.Biomes.Add(ToFName(N));
+		}
+		U.StoneMaterial = L.StoneMaterial;
+		U.CoverMaterial = L.CoverMaterial;
+		U.CoverHeight = L.CoverHeight;
+		U.CoverAmount = L.CoverAmount;
+		U.bCoverFollowsMoisture = L.bCoverFollowsMoisture;
+		U.BlendRadius = L.BlendRadius;
 	}
 
 	const PG::LakeDef& Lk = In.Lakes;

@@ -14,7 +14,7 @@
 //   b   = argmin over biomes of niche score   two best biomes + blend weight
 //   h   = h0 + blend(relief_b) + detail + craters + mesas
 //   d   = (|P| - R - h) / sqrt(1 + |grad_t h|^2)        heightfield -> approximate SDF
-//   d   = smin(d, spires) ; smax(d, -caves)
+//   d   = smin(d, spires) ; smax(d, -caves) ; smin(d, ruins)   (ruins: AVPGRuins.h blueprints)
 //   mat = surface / subsurface / cliff (by slope) / strata (by warped depth)
 //
 // The gradient of h is carried analytically through every layer (noise derivatives, product rule
@@ -352,6 +352,41 @@ namespace AV::PlanetGen
 		uint32_t Count = 0;
 	};
 
+	/**
+	 * A validated ruin site (see RuinLayer): a pure function of (seed, archetype, layer, lattice
+	 * cell) except BaseRadius, which follows the ground at the LOD it was evaluated for.
+	 */
+	struct RuinSite
+	{
+		bool bValid = false;
+		int32_t Layer = -1;
+		int32_t Blueprint = -1;  // index into RuinLibrary()
+		uint64_t Hash = 0;       // stable id
+		DVec3 Up;                // unit, radial at the centre
+		DVec3 East;              // blueprint +X
+		DVec3 North;             // blueprint +Z
+		double Ground = 0.0;     // ground height at the centre, m above the mean radius
+		double BaseRadius = 0.0; // radius of the blueprint origin (ground minus burial)
+		double Scale = 1.0;
+		double Decay = 0.0;
+		double Burial = 0.0;     // m sunk
+		double Found = 0.0;      // foundation depth in blueprint metres
+		double Cover = 0.0;      // 0..1 cover strength
+		double Erosion = 0.0;    // m
+	};
+
+	/** Decay state of every part of one ruin site (see PlanetGenerator::PartState), computed once per call. */
+	struct RuinPartStates
+	{
+		static constexpr int32_t MaxParts = 64;
+		uint64_t Key = 0;      // site hash; 0 = empty
+		uint64_t Present = 0;  // bit per part
+		uint64_t Cut = 0;      // bit per part
+		// Plain arrays (no member initialisers): a stack instance costs nothing until filled.
+		double CutY[MaxParts];
+		double CutN[MaxParts][3];
+	};
+
 	/** Caches shared by every sample of one SampleBlock / SampleColumns call. Pass nullptr for one-off queries. */
 	struct SampleContext
 	{
@@ -362,6 +397,9 @@ namespace AV::PlanetGen
 		NodeCache<MacroInfo> Macro{9, true};
 		NodeCache<CavePacked> Caves{12};
 		NodeCache<LakeSite> Lakes{7, true};
+		NodeCache<RuinSite> Ruins{7, true};
+		RuinPartStates RuinStates[4];
+		uint32_t RuinStatesNext = 0;
 		CaveGrid CaveBlock;
 
 		// Consecutive samples usually fall in the same lattice cell: remember the last one.
@@ -377,6 +415,12 @@ namespace AV::PlanetGen
 			Macro.Reset(Owner);
 			Caves.Reset(Owner);
 			Lakes.Reset(Owner);
+			Ruins.Reset(Owner);
+			for (RuinPartStates& St : RuinStates)
+			{
+				St.Key = 0; // part states depend on the generator: never carry them across calls
+			}
+			RuinStatesNext = 0;
 			CaveBlock.End();
 			LastSurfaceKey = ~0ull;
 			LastCaveKey = ~0ull;
@@ -459,6 +503,37 @@ namespace AV::PlanetGen
 			for (const LandmarkLayer& L : Arch.Landmarks)
 			{
 				NumSpireLayers += L.Kind == LandmarkKind::Spire ? 1 : 0;
+			}
+			if (Arch.Kind == WorldKind::Rocky)
+			{
+				const size_t NumRuin = Arch.Ruins.size() < static_cast<size_t>(MaxRuinLayers) ? Arch.Ruins.size() : static_cast<size_t>(MaxRuinLayers);
+				for (size_t I = 0; I < NumRuin; ++I)
+				{
+					const RuinLayer& L = Arch.Ruins[I];
+					RuinLayerRt Rt;
+					for (const std::string& N : L.Blueprints)
+					{
+						const int32_t B = FindRuinBlueprint(N);
+						if (B >= 0)
+						{
+							Rt.Blueprints.push_back(B);
+						}
+					}
+					for (const std::string& N : L.Biomes)
+					{
+						for (size_t B = 0; B < Arch.Biomes.size(); ++B)
+						{
+							if (Arch.Biomes[B].Name == N)
+							{
+								Rt.Biomes.push_back(static_cast<int32_t>(B));
+							}
+						}
+					}
+					Rt.bAnyBiome = L.Biomes.empty();
+					Rt.Influence = L.InfluenceRadius();
+					Rt.MaxHeight = L.MaxHeight();
+					RuinRt.push_back(Rt);
+				}
 			}
 			ComputeBounds();
 		}
@@ -717,8 +792,21 @@ namespace AV::PlanetGen
 			const double Cell = L.CellSize;
 			const double Infl = L.InfluenceRadius();
 			const double CX = FastFloor(Q.X / Cell), CY = FastFloor(Q.Y / Cell), CZ = FastFloor(Q.Z / Cell);
-			const uint64_t H = CornerHash(SubSeed(Seed, 0x1A4D3A2Cull + LayerIndex),
-				static_cast<int64_t>(CX), static_cast<int64_t>(CY), static_cast<int64_t>(CZ));
+			if (!LandmarkInCell(LayerIndex, static_cast<int64_t>(CX), static_cast<int64_t>(CY), static_cast<int64_t>(CZ), Out))
+			{
+				return false;
+			}
+			return (Q - Out.Center).LengthSquared() <= Infl * Infl;
+		}
+
+		/** The landmark of layer LayerIndex placed in lattice cell (IX, IY, IZ), if any. */
+		bool LandmarkInCell(size_t LayerIndex, int64_t IX, int64_t IY, int64_t IZ, LandmarkHit& Out) const
+		{
+			const LandmarkLayer& L = Arch.Landmarks[LayerIndex];
+			const double Cell = L.CellSize;
+			const double Infl = L.InfluenceRadius();
+			const double CX = static_cast<double>(IX), CY = static_cast<double>(IY), CZ = static_cast<double>(IZ);
+			const uint64_t H = CornerHash(SubSeed(Seed, 0x1A4D3A2Cull + LayerIndex), IX, IY, IZ);
 			if (HashToUnit(H) >= L.Probability)
 			{
 				return false;
@@ -734,10 +822,6 @@ namespace AV::PlanetGen
 			if (Cs.X < Min.X + Infl || Cs.X > Min.X + Cell - Infl ||
 				Cs.Y < Min.Y + Infl || Cs.Y > Min.Y + Cell - Infl ||
 				Cs.Z < Min.Z + Infl || Cs.Z > Min.Z + Cell - Infl)
-			{
-				return false;
-			}
-			if ((Q - Cs).LengthSquared() > Infl * Infl)
 			{
 				return false;
 			}
@@ -834,6 +918,177 @@ namespace AV::PlanetGen
 			}
 		}
 
+		// --- Ruins and points of interest ---------------------------------------------------
+
+		static constexpr int32_t MaxRuinLayers = 8;
+		/** Inside a ruin's influence, air distances are capped at this many voxels (meshers clamp at 8). */
+		static constexpr double RuinBandVoxels = 8.25;
+
+		/** Number of active ruin layers (rocky worlds; capped at MaxRuinLayers). */
+		int32_t NumRuinLayers() const { return static_cast<int32_t>(RuinRt.size()); }
+
+		/**
+		 * The ruin site of layer LayerIndex whose influence covers reference-sphere point Q, with its
+		 * base on the LOD's ground. False when the cell has no site, the site failed its ground
+		 * checks, or Q is outside its influence.
+		 */
+		bool FindRuinSite(int32_t LayerIndex, const DVec3& Q, int32_t Lod, SampleContext* Ctx, RuinSite& Out) const
+		{
+			const RuinLayerRt& Rt = RuinRt[static_cast<size_t>(LayerIndex)];
+			const double Cell = Arch.Ruins[static_cast<size_t>(LayerIndex)].CellSize;
+			const int64_t CX = static_cast<int64_t>(FastFloor(Q.X / Cell));
+			const int64_t CY = static_cast<int64_t>(FastFloor(Q.Y / Cell));
+			const int64_t CZ = static_cast<int64_t>(FastFloor(Q.Z / Cell));
+			DVec3 Centre;
+			uint64_t H = 0;
+			if (!RuinCandidate(LayerIndex, CX, CY, CZ, Centre, H))
+			{
+				return false;
+			}
+			if ((Q - Centre).LengthSquared() > Rt.Influence * Rt.Influence)
+			{
+				return false;
+			}
+			if (Ctx)
+			{
+				bool bFound = false;
+				if (RuinSite* Slot = Ctx->Ruins.FindOrClaim(H ^ LodSalt(Lod), bFound))
+				{
+					if (!bFound)
+					{
+						*Slot = EvaluateRuinSite(LayerIndex, H, Centre, Lod);
+					}
+					Out = *Slot;
+					return Out.bValid;
+				}
+			}
+			Out = EvaluateRuinSite(LayerIndex, H, Centre, Lod);
+			return Out.bValid;
+		}
+
+		/** Every valid ruin site (bases on the LOD 0 ground) within SearchRadius metres of P. */
+		void RuinsNear(const DVec3& P, double SearchRadius, std::vector<RuinSite>& Out) const
+		{
+			if (RuinRt.empty() || P.LengthSquared() < 1.0)
+			{
+				return;
+			}
+			const DVec3 Q = P.Normalized() * Radius;
+			for (int32_t L = 0; L < NumRuinLayers(); ++L)
+			{
+				const double Cell = Arch.Ruins[static_cast<size_t>(L)].CellSize;
+				const double Reach = SearchRadius + RuinRt[static_cast<size_t>(L)].Influence;
+				const int64_t X0 = static_cast<int64_t>(std::floor((Q.X - Reach) / Cell)), X1 = static_cast<int64_t>(std::floor((Q.X + Reach) / Cell));
+				const int64_t Y0 = static_cast<int64_t>(std::floor((Q.Y - Reach) / Cell)), Y1 = static_cast<int64_t>(std::floor((Q.Y + Reach) / Cell));
+				const int64_t Z0 = static_cast<int64_t>(std::floor((Q.Z - Reach) / Cell)), Z1 = static_cast<int64_t>(std::floor((Q.Z + Reach) / Cell));
+				for (int64_t Z = Z0; Z <= Z1; ++Z)
+				{
+					for (int64_t Y = Y0; Y <= Y1; ++Y)
+					{
+						for (int64_t X = X0; X <= X1; ++X)
+						{
+							DVec3 Centre;
+							uint64_t H = 0;
+							if (!RuinCandidate(L, X, Y, Z, Centre, H) || (Centre - Q).Length() > SearchRadius)
+							{
+								continue;
+							}
+							const RuinSite Site = EvaluateRuinSite(L, H, Centre, 0);
+							if (Site.bValid)
+							{
+								Out.push_back(Site);
+							}
+						}
+					}
+				}
+			}
+		}
+
+		/** Display name of a site, e.g. "Temple of Velmaris". */
+		std::string RuinSiteName(const RuinSite& Site) const
+		{
+			if (Site.Blueprint < 0)
+			{
+				return std::string();
+			}
+			return FormatRuinName(RuinLibrary()[static_cast<size_t>(Site.Blueprint)].NamePattern, Site.Hash);
+		}
+
+		/** Ground point at the centre of a site, frame-local metres. */
+		DVec3 RuinSiteGroundPoint(const RuinSite& Site) const { return Site.Up * (Radius + Site.Ground); }
+
+		/**
+		 * Distance from P to the nearest ruin stone (no erosion relief, LOD 0 geometry, bases on the
+		 * LOD-3 ground). Large when no ruin is near. Vegetation uses it to keep trunks out of walls,
+		 * so it never depends on the viewing LOD.
+		 */
+		double RuinClearance(const DVec3& P, SampleContext* Ctx = nullptr) const
+		{
+			double Best = 1e9;
+			const double R = P.Length();
+			if (RuinRt.empty() || R < 1.0)
+			{
+				return Best;
+			}
+			const DVec3 Q = P / R * Radius;
+			for (int32_t L = 0; L < NumRuinLayers(); ++L)
+			{
+				RuinSite Site;
+				if (FindRuinSite(L, Q, 3, Ctx, Site))
+				{
+					RuinPartStates Local;
+					const double D = RuinSiteDistance(Site, P, 0, Best, PartStatesFor(Site, Ctx, Local));
+					Best = D < Best ? D : Best;
+				}
+			}
+			return Best;
+		}
+
+		/** A natural landmark (crater, mesa, spire) for maps: layer and hit. */
+		struct LandmarkPoi
+		{
+			int32_t Layer = -1;
+			LandmarkHit Hit;
+		};
+
+		/** Natural landmarks of layers with cells of at least MinCellSize metres within SearchRadius of P. */
+		void LandmarksNear(const DVec3& P, double SearchRadius, double MinCellSize, std::vector<LandmarkPoi>& Out) const
+		{
+			if (Arch.Kind != WorldKind::Rocky || P.LengthSquared() < 1.0)
+			{
+				return;
+			}
+			const DVec3 Q = P.Normalized() * Radius;
+			for (size_t I = 0; I < Arch.Landmarks.size(); ++I)
+			{
+				const LandmarkLayer& L = Arch.Landmarks[I];
+				if (L.CellSize < MinCellSize)
+				{
+					continue;
+				}
+				const double Cell = L.CellSize;
+				const double Reach = SearchRadius + L.InfluenceRadius();
+				const int64_t X0 = static_cast<int64_t>(std::floor((Q.X - Reach) / Cell)), X1 = static_cast<int64_t>(std::floor((Q.X + Reach) / Cell));
+				const int64_t Y0 = static_cast<int64_t>(std::floor((Q.Y - Reach) / Cell)), Y1 = static_cast<int64_t>(std::floor((Q.Y + Reach) / Cell));
+				const int64_t Z0 = static_cast<int64_t>(std::floor((Q.Z - Reach) / Cell)), Z1 = static_cast<int64_t>(std::floor((Q.Z + Reach) / Cell));
+				for (int64_t Z = Z0; Z <= Z1; ++Z)
+				{
+					for (int64_t Y = Y0; Y <= Y1; ++Y)
+					{
+						for (int64_t X = X0; X <= X1; ++X)
+						{
+							LandmarkHit Hit;
+							if (!LandmarkInCell(I, X, Y, Z, Hit) || (Hit.Center - Q).Length() > SearchRadius)
+							{
+								continue;
+							}
+							Out.push_back({static_cast<int32_t>(I), Hit});
+						}
+					}
+				}
+			}
+		}
+
 		/**
 		 * Radial columns (AVVoxel's chunk layout): Out[R * NumDirs + D] = f(Dirs[D], Radii[R], Lod).
 		 *
@@ -871,6 +1126,17 @@ namespace AV::PlanetGen
 		double MacroLimit = 1.0e9;
 		double CaveLimit = 1.0e9;
 		int32_t NumSpireLayers = 0;
+
+		/** Per ruin layer, resolved once at construction. */
+		struct RuinLayerRt
+		{
+			std::vector<int32_t> Blueprints; // library indices
+			std::vector<int32_t> Biomes;     // archetype biome indices
+			bool bAnyBiome = true;
+			double Influence = 0.0;
+			double MaxHeight = 0.0;
+		};
+		std::vector<RuinLayerRt> RuinRt;
 		uint32_t Id = NextCacheId();
 
 		static uint32_t NextCacheId()
@@ -1434,6 +1700,20 @@ namespace AV::PlanetGen
 					break;
 				}
 			}
+			double RuinTop = 0.0;
+			for (const RuinLayerRt& Rt : RuinRt)
+			{
+				RuinTop = Rt.MaxHeight > RuinTop ? Rt.MaxHeight : RuinTop;
+			}
+			Hi += RuinTop;
+			double RuinDeep = 0.0;
+			for (size_t I = 0; I < RuinRt.size(); ++I)
+			{
+				const RuinLayer& L = Arch.Ruins[I];
+				const double Deep = L.MaxSlope * RuinRt[I].Influence + 2.0 + L.BurialMax * RuinRt[I].MaxHeight;
+				RuinDeep = Deep > RuinDeep ? Deep : RuinDeep;
+			}
+			Lo -= RuinDeep;
 			if (Arch.Lakes.bEnabled)
 			{
 				// Beds sit at most MaxDepth below a level that is above 0.5 * MinAltitude - 0.5;
@@ -1578,6 +1858,15 @@ namespace AV::PlanetGen
 			double Ground[MaxSpireLayers] = {};
 		};
 
+		/** Ruins found for one column (one per layer at most). */
+		struct RuinSet
+		{
+			int32_t Num = 0;
+			RuinSite Sites[MaxRuinLayers];
+			/** Parts whose bounds come within reach of this column at any radius (bit per part). */
+			uint64_t PartMask[MaxRuinLayers];
+		};
+
 		/** One column's ground, computed on first use and shared by every radius of that column. */
 		struct ColumnGround
 		{
@@ -1586,6 +1875,7 @@ namespace AV::PlanetGen
 			double SlopeNorm = 1.0; // sqrt(1 + slope^2), the heightfield -> SDF correction
 			double CaveRegionFade = 0.0; // smoothstep of the cave-region mask; 0 = no caves in this column
 			SpireSet Spires;
+			RuinSet Ruins;
 		};
 
 		/** Everything about a direction that does not depend on the radius. Bit-identical for both paths. */
@@ -1614,6 +1904,16 @@ namespace AV::PlanetGen
 					const int32_t K = Out.Spires.Num++;
 					Out.Spires.Hits[K] = Hit;
 					Out.Spires.Ground[K] = QuerySurface(Hit.Center / Radius, Lod).Height;
+				}
+			}
+			Out.Ruins.Num = 0;
+			for (int32_t L = 0; L < NumRuinLayers(); ++L)
+			{
+				RuinSite& Site = Out.Ruins.Sites[Out.Ruins.Num];
+				if (FindRuinSite(L, Dir * Radius, Lod, Ctx, Site))
+				{
+					Out.Ruins.PartMask[Out.Ruins.Num] = ColumnPartMask(Site, Dir, Lod);
+					++Out.Ruins.Num;
 				}
 			}
 			Out.bValid = true;
@@ -1705,9 +2005,469 @@ namespace AV::PlanetGen
 				}
 			}
 
+			// Ruins and constructed landmarks: blueprints smooth-unioned into the ground.
+			int32_t RuinWinner = -1;
+			double RuinAbove = 0.0, RuinNoise = 0.0;
+			if (Column->Ruins.Num > 0)
+			{
+				RuinWinner = ApplyRuins(Column->Ruins, P, Lod, Ctx, D, RuinAbove, RuinNoise);
+			}
+
 			Out.Distance = static_cast<float>(D);
 			AssignMaterial(S, Depth, bSpire, bCave, Lod, Out);
+			if (RuinWinner >= 0 && D < 2.0 * VoxelSize(Lod))
+			{
+				AssignRuinMaterial(Column->Ruins.Sites[RuinWinner], RuinAbove, RuinNoise, Out);
+			}
 			return Out;
+		}
+
+		// --- Ruins --------------------------------------------------------------------------
+
+		/** The candidate centre of ruin layer L in a lattice cell (before ground checks). */
+		bool RuinCandidate(int32_t L, int64_t CX, int64_t CY, int64_t CZ, DVec3& OutCentre, uint64_t& OutHash) const
+		{
+			const RuinLayer& Layer = Arch.Ruins[static_cast<size_t>(L)];
+			const RuinLayerRt& Rt = RuinRt[static_cast<size_t>(L)];
+			if (Rt.Blueprints.empty())
+			{
+				return false;
+			}
+			const double Cell = Layer.CellSize;
+			const double Infl = Rt.Influence;
+			const uint64_t H = CornerHash(SubSeed(Seed, 0x7B1A5000ull + static_cast<uint64_t>(L)), CX, CY, CZ);
+			if (HashToUnit(H) >= Layer.Probability)
+			{
+				return false;
+			}
+			const double Span = Cell - 2.0 * Infl;
+			const DVec3 Min{static_cast<double>(CX) * Cell, static_cast<double>(CY) * Cell, static_cast<double>(CZ) * Cell};
+			const DVec3 C3{
+				Min.X + Infl + Span * HashToUnit(Mix64(H ^ 0x11)),
+				Min.Y + Infl + Span * HashToUnit(Mix64(H ^ 0x22)),
+				Min.Z + Infl + Span * HashToUnit(Mix64(H ^ 0x33))};
+			const DVec3 Cs = C3.Normalized() * Radius;
+			if (Cs.X < Min.X + Infl || Cs.X > Min.X + Cell - Infl ||
+				Cs.Y < Min.Y + Infl || Cs.Y > Min.Y + Cell - Infl ||
+				Cs.Z < Min.Z + Infl || Cs.Z > Min.Z + Cell - Infl)
+			{
+				return false;
+			}
+			OutCentre = Cs;
+			OutHash = H;
+			return true;
+		}
+
+		/** Ground checks, hashed attributes and the LOD's base for one candidate. */
+		RuinSite EvaluateRuinSite(int32_t L, uint64_t H, const DVec3& Centre, int32_t Lod) const
+		{
+			RuinSite Site;
+			const RuinLayer& Layer = Arch.Ruins[static_cast<size_t>(L)];
+			const RuinLayerRt& Rt = RuinRt[static_cast<size_t>(L)];
+			const DVec3 Up = Centre / Radius;
+			// Decide on the LOD-3 surface so a site never depends on the viewing LOD.
+			const SurfaceInfo S = QuerySurface(Up, 3);
+			if (S.bUnderwater || S.Biome < 0 || S.Slope > Layer.MaxSlope || S.LakeT < 1.5 ||
+				S.Height < Layer.MinAltitude || S.Height > Layer.MaxAltitude)
+			{
+				return Site;
+			}
+			if (!Rt.bAnyBiome)
+			{
+				bool bOk = false;
+				for (const int32_t B : Rt.Biomes)
+				{
+					bOk = bOk || B == S.Biome;
+				}
+				if (!bOk)
+				{
+					return Site;
+				}
+			}
+			const size_t Pick = static_cast<size_t>(Mix64(H ^ 0xB1) % static_cast<uint64_t>(Rt.Blueprints.size()));
+			const RuinBlueprint& Bp = RuinLibrary()[static_cast<size_t>(Rt.Blueprints[Pick])];
+			Site.Layer = L;
+			Site.Blueprint = Rt.Blueprints[Pick];
+			Site.Hash = H;
+			Site.Up = Up;
+			// Yaw: a hashed direction projected onto the tangent plane (no trigonometry).
+			DVec3 Pk{HashToUnit(Mix64(H ^ 0xB2)) - 0.5, HashToUnit(Mix64(H ^ 0xB3)) - 0.5, HashToUnit(Mix64(H ^ 0xB4)) - 0.5};
+			DVec3 E = Pk - Up * Dot(Pk, Up);
+			if (E.LengthSquared() < 1e-6)
+			{
+				E = Cross(Up, DVec3{0.0, 0.0, 1.0});
+				if (E.LengthSquared() < 1e-6)
+				{
+					E = DVec3{1.0, 0.0, 0.0};
+				}
+			}
+			Site.East = E.Normalized();
+			Site.North = Cross(Site.East, Up);
+			Site.Scale = Lerp(Layer.ScaleMin, Layer.ScaleMax, HashToUnit(Mix64(H ^ 0xB5)));
+			Site.Decay = Lerp(Layer.DecayMin, Layer.DecayMax, HashToUnit(Mix64(H ^ 0xB6)));
+			Site.Burial = Lerp(Layer.BurialMin, Layer.BurialMax, HashToUnit(Mix64(H ^ 0xB7))) * Bp.Height * Site.Scale;
+			Site.Found = (S.Slope * Bp.FootprintRadius * Site.Scale + 1.5) / Site.Scale;
+			Site.Erosion = Layer.ErosionAmount * (0.5 + Site.Decay);
+			if (Layer.CoverMaterial != Mat::None)
+			{
+				Site.Cover = Layer.CoverAmount * (Layer.bCoverFollowsMoisture ? Saturate(S.Moisture * 1.4) : 1.0);
+			}
+			Site.Ground = Lod == 3 ? S.Height : QuerySurface(Up, Lod).Height;
+			Site.BaseRadius = Radius + Site.Ground - Site.Burial;
+			Site.bValid = true;
+			return Site;
+		}
+
+		struct RuinPartState
+		{
+			bool bPresent = true;
+			bool bCut = false;
+			double CutY = 0.0;
+			DVec3 CutN;
+		};
+
+		/** Decay of one part of a site: present, and where it snapped (parents before children). */
+		static RuinPartState PartState(const RuinSite& Site, const RuinBlueprint& Bp, int32_t I, int32_t Depth = 0)
+		{
+			RuinPartState St;
+			const RuinPart& P = Bp.Parts[static_cast<size_t>(I)];
+			const uint64_t H = Mix64(Site.Hash ^ (0x9E3779B97F4A7C15ull * static_cast<uint64_t>(I + 1)));
+			if (P.Is(RuinFlag::Optional) && HashToUnit(H) < Site.Decay * 0.7)
+			{
+				St.bPresent = false;
+				return St;
+			}
+			if (Depth < 4)
+			{
+				for (const int16_t Parent : {P.ParentA, P.ParentB})
+				{
+					if (Parent >= 0 && Parent < I)
+					{
+						const RuinPartState Ps = PartState(Site, Bp, Parent, Depth + 1);
+						if (!Ps.bPresent || Ps.bCut)
+						{
+							St.bPresent = false;
+							return St;
+						}
+					}
+				}
+			}
+			const bool bCrumbling = P.Is(RuinFlag::Crumbling);
+			if ((P.Is(RuinFlag::Breakable) || bCrumbling) && (bCrumbling || HashToUnit(Mix64(H ^ 0x1)) < Site.Decay * 0.9))
+			{
+				// Lose 5% .. 85% of the height (scaled by decay) along a tilted, jagged plane.
+				const double Lost = (bCrumbling ? 0.12 : 0.05) + 0.8 * Site.Decay * HashToUnit(Mix64(H ^ 0x2));
+				St.bCut = true;
+				St.CutY = P.HalfHeight * (1.0 - 2.0 * Lost);
+				St.CutN = DVec3{(HashToUnit(Mix64(H ^ 0x3)) - 0.5) * 0.9, 1.0, (HashToUnit(Mix64(H ^ 0x4)) - 0.5) * 0.9}.Normalized();
+			}
+			return St;
+		}
+
+		/**
+		 * Signed distance from P to the site's stones in metres, without erosion relief, as
+		 * min(Cap, true distance): parts that cannot come closer than Cap are skipped, so callers
+		 * pass the largest distance that can still change their result.
+		 */
+		/** Largest raw-distance cap ApplyRuins ever passes for a site at an LOD (see the band clamp there). */
+		double RuinMaxCap(const RuinSite& Site, int32_t Lod) const
+		{
+			const double Kb = Arch.Ruins[static_cast<size_t>(Site.Layer)].BlendRadius * Site.Scale;
+			return RuinBandVoxels * VoxelSize(Lod) + 1.25 * Kb + 2.2 * Site.Erosion;
+		}
+
+		/**
+		 * Parts of Site that can matter anywhere on the radial line Dir (all of them when the line
+		 * does not pass through the site). Over a footprint of tens of metres the line is vertical
+		 * in blueprint space to well under a millimetre, so a horizontal test with a margin is exact.
+		 */
+		uint64_t ColumnPartMask(const RuinSite& Site, const DVec3& Dir, int32_t Lod) const
+		{
+			const RuinBlueprint& Bp = RuinLibrary()[static_cast<size_t>(Site.Blueprint)];
+			const double Inv = 1.0 / Site.Scale;
+			const DVec3 Rel = Dir * Site.BaseRadius - Site.Up * Site.BaseRadius;
+			const double BX = Dot(Rel, Site.East) * Inv, BZ = Dot(Rel, Site.North) * Inv;
+			const double Reach = RuinMaxCap(Site, Lod) * Inv + 0.05;
+			uint64_t Mask = 0;
+			const int32_t N = static_cast<int32_t>(Bp.Parts.size()) < RuinPartStates::MaxParts ? static_cast<int32_t>(Bp.Parts.size()) : RuinPartStates::MaxParts;
+			for (int32_t I = 0; I < N; ++I)
+			{
+				const RuinPart& Pt = Bp.Parts[static_cast<size_t>(I)];
+				const double R = Pt.BoundR + (Pt.Is(RuinFlag::Grounded) ? Site.Found : 0.0) + Reach;
+				const double DX = BX - Pt.Centre.X, DZ = BZ - Pt.Centre.Z;
+				if (DX * DX + DZ * DZ < R * R)
+				{
+					Mask |= 1ull << static_cast<uint32_t>(I);
+				}
+			}
+			return Mask;
+		}
+
+		/** Index of the lowest set bit (Mask != 0). Portable, branch-light. */
+		static int32_t LowestBit(uint64_t Mask)
+		{
+			int32_t I = 0;
+			if ((Mask & 0xFFFFFFFFull) == 0) { Mask >>= 32; I += 32; }
+			if ((Mask & 0xFFFFull) == 0) { Mask >>= 16; I += 16; }
+			if ((Mask & 0xFFull) == 0) { Mask >>= 8; I += 8; }
+			if ((Mask & 0xFull) == 0) { Mask >>= 4; I += 4; }
+			if ((Mask & 0x3ull) == 0) { Mask >>= 2; I += 2; }
+			if ((Mask & 0x1ull) == 0) { I += 1; }
+			return I;
+		}
+
+		/** Fill States with every part's decay state of Site. */
+		static void BuildPartStates(const RuinSite& Site, RuinPartStates& States)
+		{
+			const RuinBlueprint& Bp = RuinLibrary()[static_cast<size_t>(Site.Blueprint)];
+			States.Key = Site.Hash;
+			States.Present = 0;
+			States.Cut = 0;
+			const int32_t N = static_cast<int32_t>(Bp.Parts.size()) < RuinPartStates::MaxParts ? static_cast<int32_t>(Bp.Parts.size()) : RuinPartStates::MaxParts;
+			for (int32_t I = 0; I < N; ++I)
+			{
+				const RuinPartState St = PartState(Site, Bp, I);
+				const uint64_t Bit = 1ull << static_cast<uint32_t>(I);
+				States.Present |= St.bPresent ? Bit : 0ull;
+				States.Cut |= St.bCut ? Bit : 0ull;
+				States.CutY[I] = St.CutY;
+				States.CutN[I][0] = St.CutN.X;
+				States.CutN[I][1] = St.CutN.Y;
+				States.CutN[I][2] = St.CutN.Z;
+			}
+		}
+
+		/** The call's part states of Site (built on first use), or a fresh build into Local without a context. */
+		static const RuinPartStates& PartStatesFor(const RuinSite& Site, SampleContext* Ctx, RuinPartStates& Local)
+		{
+			if (Ctx)
+			{
+				for (RuinPartStates& St : Ctx->RuinStates)
+				{
+					if (St.Key == Site.Hash)
+					{
+						return St;
+					}
+				}
+				RuinPartStates& Slot = Ctx->RuinStates[Ctx->RuinStatesNext++ & 3u];
+				BuildPartStates(Site, Slot);
+				return Slot;
+			}
+			BuildPartStates(Site, Local);
+			return Local;
+		}
+
+		/** Blueprint-space position of P for a site. */
+		static DVec3 ToBlueprint(const RuinSite& Site, const DVec3& P)
+		{
+			const double Inv = 1.0 / Site.Scale;
+			const DVec3 Rel = P - Site.Up * Site.BaseRadius;
+			return {Dot(Rel, Site.East) * Inv, Dot(Rel, Site.Up) * Inv, Dot(Rel, Site.North) * Inv};
+		}
+
+		double RuinSiteDistance(const RuinSite& Site, const DVec3& P, int32_t Lod, double Cap, const RuinPartStates& States, uint64_t Mask = ~0ull) const
+		{
+			return RuinBlueprintDistance(Site, ToBlueprint(Site, P), Lod, Cap, States, Mask);
+		}
+
+		double RuinBlueprintDistance(const RuinSite& Site, const DVec3& B, int32_t Lod, double Cap, const RuinPartStates& States, uint64_t Mask) const
+		{
+			const RuinBlueprint& Bp = RuinLibrary()[static_cast<size_t>(Site.Blueprint)];
+			const double Inv = 1.0 / Site.Scale;
+			const double CapB = Cap * Inv;
+			// Whole-blueprint bound: a cylinder from -Found to Height around the footprint.
+			{
+				const double Rh = std::sqrt(B.X * B.X + B.Z * B.Z) - Bp.FootprintRadius;
+				const double Hy = B.Y > Bp.Height ? B.Y - Bp.Height : (B.Y < -Site.Found - 1.0 ? -Site.Found - 1.0 - B.Y : 0.0);
+				const double Lb = std::sqrt((Rh > 0.0 ? Rh * Rh : 0.0) + Hy * Hy);
+				if (Lb >= CapB)
+				{
+					return Cap;
+				}
+			}
+			const double MinPart = 0.6 * VoxelSize(Lod) * Inv; // parts thinner than this vanish at this LOD
+			double D = CapB;
+			const uint64_t Live = Mask & States.Present;
+			uint64_t Subtracts = 0;
+			for (uint64_t M = Live; M != 0; M &= M - 1)
+			{
+				const int32_t I = LowestBit(M);
+				const RuinPart& Pt = Bp.Parts[static_cast<size_t>(I)];
+				const uint64_t Bit = 1ull << static_cast<uint32_t>(I);
+				if (Pt.Is(RuinFlag::Subtract))
+				{
+					Subtracts |= Bit;
+					continue;
+				}
+				if (Pt.Thickness < MinPart)
+				{
+					continue;
+				}
+				const double F = Pt.Is(RuinFlag::Grounded) ? Site.Found : 0.0;
+				// Bounding sphere: skip unless |B - C| < D + BoundR + F (squared, no root).
+				const double Reach = D + Pt.BoundR + F;
+				if (Reach <= 0.0 || (B - Pt.Centre).LengthSquared() >= Reach * Reach)
+				{
+					continue;
+				}
+				const DVec3 Q = RuinSdf::ToPart(Pt, B);
+				double Dp = RuinSdf::Part(Pt, Q, F);
+				if ((States.Cut & Bit) != 0)
+				{
+					const double* N = States.CutN[I];
+					double Plane = Q.X * N[0] + (Q.Y - States.CutY[I]) * N[1] + Q.Z * N[2];
+					// Jagged break: noise on the cut plane near it (blueprint metres; scaled by 0.6 so
+					// the noisy plane stays a conservative distance).
+					if (Plane > -RuinBreakAmplitude * 1.2 - 0.3 && Plane < RuinBreakAmplitude * 1.2 + 0.3)
+					{
+						const double W = 1.0 - SmoothStep(RuinBreakAmplitude * 1.2, RuinBreakAmplitude * 1.2 + 0.3, Plane < 0.0 ? -Plane : Plane);
+						Plane = 0.6 * (Plane + RuinBreakAmplitude * W * EvalLayer(RuinBreakNoise(), Site.Hash + static_cast<uint64_t>(I), B, MinPart * 2.0).Value);
+					}
+					Dp = Dp > Plane ? Dp : Plane;
+				}
+				D = Dp < D ? Dp : D;
+			}
+			if (D >= CapB)
+			{
+				return Cap;
+			}
+			for (uint64_t M = Subtracts; M != 0; M &= M - 1)
+			{
+				const RuinPart& Pt = Bp.Parts[static_cast<size_t>(LowestBit(M))];
+				if (Pt.Thickness < MinPart)
+				{
+					continue;
+				}
+				// Subtracting S changes D only where S < -D, i.e. |B - C| < BoundR - D.
+				const double Reach = Pt.BoundR - D;
+				if (Reach <= 0.0 || (B - Pt.Centre).LengthSquared() >= Reach * Reach)
+				{
+					continue;
+				}
+				const double Sd = RuinSdf::Part(Pt, RuinSdf::ToPart(Pt, B), 0.0);
+				D = -Sd > D ? -Sd : D;
+			}
+			return D * Site.Scale;
+		}
+
+		/** Jagged relief of snapped tops, blueprint metres. */
+		static constexpr double RuinBreakAmplitude = 0.45;
+		static const NoiseLayer& RuinBreakNoise()
+		{
+			static const NoiseLayer L{NoiseKind::Fbm, 1.7, 2, 2.0, 0.5, 0.0, 0x7B1A5F}; // NOLINT
+			return L;
+		}
+
+		/** Erosion relief noise of ruin stone (one layer for every world; amplitude per site). */
+		static const NoiseLayer& RuinErosionNoise()
+		{
+			static const NoiseLayer L{NoiseKind::Fbm, 2.4, 3, 2.0, 0.5, 0.0, 0x7B1A5E}; // NOLINT
+			return L;
+		}
+
+		/**
+		 * Smooth-union the column's ruins into distance D at P. Returns the index into Set of the
+		 * site whose stone is nearest when it is nearer than the ground (else -1); OutHeightAbove is
+		 * the sample's height above that site's ground and OutNoise its erosion noise (0 if unused).
+		 */
+		int32_t ApplyRuins(const RuinSet& Set, const DVec3& P, int32_t Lod, SampleContext* Ctx, double& D, double& OutHeightAbove, double& OutNoise) const
+		{
+			int32_t Winner = -1;
+			const double Vox = VoxelSize(Lod);
+			for (int32_t K = 0; K < Set.Num; ++K)
+			{
+				const RuinSite& Site = Set.Sites[K];
+				const RuinLayer& Layer = Arch.Ruins[static_cast<size_t>(Site.Layer)];
+				const RuinBlueprint& Bp = RuinLibrary()[static_cast<size_t>(Site.Blueprint)];
+				if (Bp.Height * Site.Scale < 1.5 * Vox)
+				{
+					continue; // the whole site is below this LOD's resolution
+				}
+				const double Kb = Layer.BlendRadius * Site.Scale;
+				const double Amp = Site.Erosion;
+				// Fade out towards the edge of the layer's influence so the field stays continuous
+				// where the column stops finding this site: past the footprint (plus blend and
+				// relief) the ruin distance is pushed up, reaching infinity at the influence edge.
+				// Only air above the ground beyond the stones is affected; the surface never is.
+				const DVec3 B = ToBlueprint(Site, P);
+				const double Horiz = std::sqrt(B.X * B.X + B.Z * B.Z) * Site.Scale;
+				const double Foot = Bp.FootprintRadius * Site.Scale + Kb + 2.0 * Amp;
+				const double Infl = RuinRt[static_cast<size_t>(Site.Layer)].Influence;
+				double Fade = 0.0;
+				if (Horiz > Foot)
+				{
+					const double U = (Horiz - Foot) / (Infl - Foot);
+					if (U >= 1.0)
+					{
+						continue;
+					}
+					Fade = 10.0 * U / (1.0 - U);
+				}
+				// Distances past ClampVoxels voxels are clamped by every mesher (AVVoxel keeps +-8), so
+				// inside a site's influence the air distance is capped at Clamp (+ the fade, which keeps
+				// the cap continuous at the influence edge). Signs stay exact everywhere; the stones
+				// only need evaluating within that band, which bounds the cost of a chunk of air.
+				// SmoothMin dips at most Kb / 4 below the smaller input, so with both inputs past this
+				// clamp the result is past RuinBandVoxels voxels too. RuinMaxCap = Clamp + Kb + 1.1 Amp - Fade.
+				const double Clamp = RuinBandVoxels * Vox + 0.25 * Kb + 1.1 * Amp + Fade;
+				if (D > Clamp)
+				{
+					D = Clamp;
+				}
+				const double Cap = D + Kb + 1.1 * Amp - Fade;
+				if (Cap <= 0.0)
+				{
+					continue; // past the footprint there is no stone, so Dr > 0 >= Cap
+				}
+				RuinPartStates Local;
+				double Dr = RuinBlueprintDistance(Site, B, Lod, Cap, PartStatesFor(Site, Ctx, Local), Set.PartMask[K]);
+				if (Dr >= Cap)
+				{
+					continue; // cannot change D
+				}
+				double Noise = 0.0;
+				if (Amp > 0.0)
+				{
+					const double Band = 1.1 * Amp + Vox;
+					const double AbsD = Dr < 0.0 ? -Dr : Dr;
+					if (AbsD < Band + Vox)
+					{
+						Noise = EvalLayer(RuinErosionNoise(), Site.Hash, P, 2.0 * Vox).Value;
+						const double W = 1.0 - SmoothStep(Band, Band + Vox, AbsD);
+						Dr += Amp * Noise * W;
+					}
+				}
+				Dr += Fade;
+				if (Dr < D)
+				{
+					Winner = K;
+					OutHeightAbove = Dot(P, Site.Up) - (Radius + Site.Ground);
+					OutNoise = Noise;
+				}
+				D = SmoothMin(D, Dr, Kb);
+			}
+			return Winner;
+		}
+
+		/** Stone and cover material of a ruin sample. */
+		void AssignRuinMaterial(const RuinSite& Site, double HeightAbove, double Noise, VoxelSample& Out) const
+		{
+			const RuinLayer& Layer = Arch.Ruins[static_cast<size_t>(Site.Layer)];
+			Out.Material = Layer.StoneMaterial;
+			Out.SecondaryMaterial = 0;
+			Out.Blend = 0;
+			if (Site.Cover <= 0.0 || Layer.CoverMaterial == Mat::None)
+			{
+				return;
+			}
+			// Creeps up from the ground, collects in patches where the erosion noise is high.
+			const double Base = 1.0 - SmoothStep(0.0, Layer.CoverHeight, HeightAbove);
+			const double W = Saturate((Base * 1.3 + Noise * 0.9 - 0.25) * Site.Cover);
+			if (W > 0.02)
+			{
+				Out.SecondaryMaterial = Layer.CoverMaterial;
+				Out.Blend = static_cast<uint8_t>(W * 255.0 + 0.5);
+			}
 		}
 
 		double SpireDistance(const LandmarkHit& Hit, double Ground, const DVec3& P) const

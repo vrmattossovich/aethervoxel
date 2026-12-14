@@ -69,6 +69,13 @@ public:
 	 */
 	bool GotoBody(FName BodyId);
 
+	/**
+	 * Debug travel: stand at the edge of the Index-th nearest point of interest (IAVPointsOfInterest
+	 * of the current body, nearest first, within 40 km), at rest, on its south side so it lies due
+	 * north. Console: AV.Player.GotoPOI [Index].
+	 */
+	bool GotoPointOfInterest(int32 Index);
+
 	AAVPlayerCharacter(const FObjectInitializer& ObjectInitializer);
 
 	// --- AActor / APawn / ACharacter -----------------------------------------------------------

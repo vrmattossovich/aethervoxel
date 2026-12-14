@@ -16,6 +16,8 @@
 #pragma once
 
 #include "AVPGNoise.h"
+#include "AVPGRuins.h"
+#include "Pure/AVTerrainMaterials.h"
 
 #include <cstdint>
 #include <string>
@@ -249,6 +251,86 @@ namespace AV::PlanetGen
 	};
 
 	/**
+	 * One layer of ruins and constructed landmarks (see AVPGRuins.h for the blueprints).
+	 *
+	 * Placement works like the natural landmark layers: at most one site per CellSize^3 lattice
+	 * cell, placed so its influence never leaves the cell, so a sample needs one cell lookup per
+	 * layer. A site is kept only where the ground at its centre (decided on the LOD-3 surface, so it
+	 * never depends on the viewing LOD) is dry land, gentle enough and inside the altitude band and
+	 * biome list. Each site then hashes its blueprint, yaw, scale, decay and burial.
+	 *
+	 * Weathering: decay snaps breakable parts and drops optional ones; erosion noise roughens every
+	 * surface; burial sinks the blueprint (sand seas); a cover material (moss, drifted sand, dust)
+	 * creeps up from the ground and collects in patches. The ruin is smooth-unioned into the ground
+	 * with BlendRadius, which reads as soil settled against the stones.
+	 */
+	struct RuinLayer
+	{
+		std::string Name;
+		/** Library blueprint names; each site picks one by hash. */
+		std::vector<std::string> Blueprints;
+		double CellSize = 3000.0;   // m
+		double Probability = 0.4;   // per cell crossing the surface (before ground checks)
+		double ScaleMin = 0.9;
+		double ScaleMax = 1.2;
+		/** 0 = pristine, 1 = rubble. */
+		double DecayMin = 0.2;
+		double DecayMax = 0.7;
+		/** Fraction of the blueprint height sunk into the ground. */
+		double BurialMin = 0.0;
+		double BurialMax = 0.05;
+		/** Weathering relief, metres (grows with decay). */
+		double ErosionAmount = 0.12;
+		/** Ground filter at the site centre. */
+		double MaxSlope = 0.3;
+		double MinAltitude = 3.0;   // m above sea level
+		double MaxAltitude = 1.0e9;
+		/** Biome names allowed (empty = any). */
+		std::vector<std::string> Biomes;
+		uint8_t StoneMaterial = AV::Mat::Masonry;
+		/** Secondary material that creeps up from the ground (0 = none). */
+		uint8_t CoverMaterial = AV::Mat::Moss;
+		double CoverHeight = 1.6;   // m above the ground where the cover fades out
+		double CoverAmount = 0.6;   // 0..1
+		/** Scale the cover by the site's moisture (moss); off for sand drifts and dust. */
+		bool bCoverFollowsMoisture = true;
+		/** Smooth-union radius into the terrain, m. */
+		double BlendRadius = 0.8;
+
+		/** Farthest horizontal reach of any site of this layer from its centre, m (needs the library). */
+		double InfluenceRadius() const
+		{
+			double Reach = 0.0;
+			for (const std::string& N : Blueprints)
+			{
+				const int32_t I = FindRuinBlueprint(N);
+				if (I >= 0)
+				{
+					const double R = RuinLibrary()[static_cast<size_t>(I)].FootprintRadius;
+					Reach = R > Reach ? R : Reach;
+				}
+			}
+			return Reach * ScaleMax + BlendRadius + ErosionAmount * 2.0 + 2.0;
+		}
+
+		/** Tallest site above its base, m. */
+		double MaxHeight() const
+		{
+			double H = 0.0;
+			for (const std::string& N : Blueprints)
+			{
+				const int32_t I = FindRuinBlueprint(N);
+				if (I >= 0)
+				{
+					const double T = RuinLibrary()[static_cast<size_t>(I)].Height;
+					H = T > H ? T : H;
+				}
+			}
+			return H * ScaleMax + ErosionAmount * 2.0 + BlendRadius;
+		}
+	};
+
+	/**
 	 * Lakes: still water in natural hollows on land, at most one per CellSize^3 lattice cell.
 	 *
 	 * A lake is a cap of a sphere (flat water at a constant radius). Its level is the lowest of the
@@ -372,6 +454,8 @@ namespace AV::PlanetGen
 		StrataDef Strata;
 		CaveDef Caves;
 		std::vector<LandmarkLayer> Landmarks;
+		/** Ruins and constructed landmarks (rocky worlds only). */
+		std::vector<RuinLayer> Ruins;
 		LakeDef Lakes;
 		GasWorldDef Gas;
 		AtmosphereDef Atmosphere;
@@ -400,6 +484,32 @@ namespace AV::PlanetGen
 				if (L.RadiusMin > L.RadiusMax || L.HeightMin > L.HeightMax)
 				{
 					Errors.push_back("Landmark layer '" + L.Name + "': min > max");
+				}
+			}
+			if (Ruins.size() > 8)
+			{
+				Errors.push_back("At most 8 ruin layers per world");
+			}
+			for (const RuinLayer& L : Ruins)
+			{
+				if (L.Blueprints.empty())
+				{
+					Errors.push_back("Ruin layer '" + L.Name + "': no blueprints");
+				}
+				for (const std::string& N : L.Blueprints)
+				{
+					if (FindRuinBlueprint(N) < 0)
+					{
+						Errors.push_back("Ruin layer '" + L.Name + "': unknown blueprint '" + N + "'");
+					}
+				}
+				if (L.InfluenceRadius() * 4.0 > L.CellSize)
+				{
+					Errors.push_back("Ruin layer '" + L.Name + "': influence radius exceeds CellSize / 4");
+				}
+				if (L.ScaleMin <= 0.0 || L.ScaleMin > L.ScaleMax || L.DecayMin > L.DecayMax || L.BurialMin > L.BurialMax || L.BurialMax >= 0.9)
+				{
+					Errors.push_back("Ruin layer '" + L.Name + "': invalid scale, decay or burial range");
 				}
 			}
 			if (Lakes.bEnabled && (Lakes.InfluenceRadius() * 4.0 > Lakes.CellSize || Lakes.RadiusMin > Lakes.RadiusMax || Lakes.RadiusMin <= 0.0))

@@ -39,6 +39,12 @@ void UAVPlanetGenSubsystem::Initialize(FSubsystemCollectionBase& Collection)
 	Collection.InitializeDependency<UAVFrameSubsystem>();
 	Collection.InitializeDependency<UAVDebugSubsystem>();
 
+	PoiCommand = IConsoleManager::Get().RegisterConsoleCommand(
+		TEXT("AV.POI.List"),
+		TEXT("AV.POI.List [RadiusKm=15] [natural 0|1]: log ruins and landmarks near the frame focus, nearest first, with distance and bearing."),
+		FConsoleCommandWithArgsDelegate::CreateUObject(this, &UAVPlanetGenSubsystem::ListPointsOfInterest),
+		ECVF_Default);
+
 	PreviewCommand = IConsoleManager::Get().RegisterConsoleCommand(
 		TEXT("AV.PlanetGen.Preview"),
 		TEXT("AV.PlanetGen.Preview <BodyId> [Width]: write height and biome maps to Saved/PlanetPreviews."),
@@ -53,6 +59,11 @@ void UAVPlanetGenSubsystem::Deinitialize()
 		IConsoleManager::Get().UnregisterConsoleObject(PreviewCommand);
 		PreviewCommand = nullptr;
 	}
+	if (PoiCommand)
+	{
+		IConsoleManager::Get().UnregisterConsoleObject(PoiCommand);
+		PoiCommand = nullptr;
+	}
 	if (UAVDebugSubsystem* Debug = GetWorld() ? GetWorld()->GetSubsystem<UAVDebugSubsystem>() : nullptr)
 	{
 		Debug->OnCollectOverlayLines.Remove(OverlayHandle);
@@ -64,6 +75,7 @@ void UAVPlanetGenSubsystem::Deinitialize()
 			Registry->Unregister<IAVDensitySource>(Pair.Value, Pair.Key);
 			Registry->Unregister<IAVPlanetSurface>(Pair.Value, Pair.Key);
 			Registry->Unregister<IAVPlanetDescription>(Pair.Value, Pair.Key);
+			Registry->Unregister<IAVPointsOfInterest>(Pair.Value, Pair.Key);
 		}
 	}
 	Planets.Reset();
@@ -122,6 +134,7 @@ void UAVPlanetGenSubsystem::OnWorldBeginPlay(UWorld& InWorld)
 		Registry->Register<IAVDensitySource>(Source, Binding.BodyId, AV::DefaultServicePriority);
 		Registry->Register<IAVPlanetSurface>(Source, Binding.BodyId, AV::DefaultServicePriority);
 		Registry->Register<IAVPlanetDescription>(Source, Binding.BodyId, AV::DefaultServicePriority);
+		Registry->Register<IAVPointsOfInterest>(Source, Binding.BodyId, AV::DefaultServicePriority);
 
 		double Min = 0.0, Max = 0.0;
 		Generator->GetRadiusBounds(Min, Max);
@@ -166,6 +179,81 @@ void UAVPlanetGenSubsystem::CollectOverlayLines(TArray<FString>& Lines)
 	{
 		Lines.Add(FString::Printf(TEXT("Ground    %s  h %.1f m  slope %.0f deg  %.1f C  moisture %.2f%s"),
 			*S.Biome.ToString(), S.Height, S.SlopeDegrees, S.TemperatureC, S.Moisture, S.bUnderwater ? TEXT("  (sea)") : TEXT("")));
+	}
+
+	// Nearest ruin or landmark. The search costs a few ms, so it reruns only after moving 300 m
+	// (or changing body); distance and bearing are recomputed every frame from the cached site.
+	const FVector3d Here(P.X, P.Y, P.Z);
+	if (PoiCacheBody != Frames->GetActiveFrameId() || FVector3d::DistSquared(Here, PoiCacheCentre) > 300.0 * 300.0)
+	{
+		PoiCacheBody = Frames->GetActiveFrameId();
+		PoiCacheCentre = Here;
+		PoiCache.Reset();
+		Planet->GetPointsOfInterest(Here, 20000.0, false, PoiCache);
+	}
+	if (PoiCache.Num() > 0)
+	{
+		const FAVPointOfInterest* Best = nullptr;
+		double BestD = 1e30;
+		for (const FAVPointOfInterest& Poi : PoiCache)
+		{
+			const double D = FVector3d::Dist(Poi.Location, Here);
+			if (D < BestD)
+			{
+				BestD = D;
+				Best = &Poi;
+			}
+		}
+		Lines.Add(FString::Printf(TEXT("Landmark  %s (%s)  %.2f km  bearing %.0f deg  [AV.POI.List / AV.Player.GotoPOI]"),
+			*Best->DisplayName, *Best->Layer.ToString(), BestD / 1000.0, BearingDegrees(Here, Best->Location)));
+	}
+	else
+	{
+		Lines.Add(TEXT("Landmark  none within 20 km"));
+	}
+}
+
+double UAVPlanetGenSubsystem::BearingDegrees(const FVector3d& From, const FVector3d& To)
+{
+	// Compass bearing on the body: 0 = towards the +Z spin pole, 90 = east.
+	const FVector3d Up = From.GetSafeNormal();
+	FVector3d East = FVector3d::CrossProduct(FVector3d::UnitZ(), Up);
+	if (East.SizeSquared() < 1e-12)
+	{
+		East = FVector3d::UnitX();
+	}
+	East.Normalize();
+	const FVector3d North = FVector3d::CrossProduct(Up, East);
+	const FVector3d D = To - From;
+	double Deg = FMath::RadiansToDegrees(FMath::Atan2(FVector3d::DotProduct(D, East), FVector3d::DotProduct(D, North)));
+	return Deg < 0.0 ? Deg + 360.0 : Deg;
+}
+
+void UAVPlanetGenSubsystem::ListPointsOfInterest(const TArray<FString>& Args)
+{
+	const UAVFrameSubsystem* Frames = UAVFrameSubsystem::Get(this);
+	const UAVFrameAnchorComponent* Focus = Frames ? Frames->GetFocus() : nullptr;
+	const UAVPlanetDensitySource* Planet = Frames ? GetPlanet(Frames->GetActiveFrameId()) : nullptr;
+	if (!Planet || !Focus || !Focus->GetOwner())
+	{
+		UE_LOG(LogAVPlanetGen, Warning, TEXT("AV.POI.List: no planet under the frame focus."));
+		return;
+	}
+	const double RadiusKm = Args.Num() > 0 ? FMath::Clamp(FCString::Atod(*Args[0]), 0.5, 60.0) : 15.0;
+	const bool bNatural = Args.Num() > 1 ? FCString::Atoi(*Args[1]) != 0 : true;
+	const AV::DVec3 P = Frames->EngineToFrameLocal(Focus->GetOwner()->GetActorLocation());
+	const FVector3d Here(P.X, P.Y, P.Z);
+	const double T0 = FPlatformTime::Seconds();
+	TArray<FAVPointOfInterest> List;
+	Planet->GetPointsOfInterest(Here, RadiusKm * 1000.0, bNatural, List);
+	UE_LOG(LogAVPlanetGen, Display, TEXT("AV.POI.List: %d points of interest within %.1f km of the focus on %s (%.1f ms):"),
+		List.Num(), RadiusKm, *Frames->GetActiveFrameId().ToString(), (FPlatformTime::Seconds() - T0) * 1000.0);
+	for (int32 I = 0; I < List.Num(); ++I)
+	{
+		const FAVPointOfInterest& Poi = List[I];
+		UE_LOG(LogAVPlanetGen, Display, TEXT("  [%2d] %-28s %-22s %6.2f km  bearing %3.0f  r %.0f m  h %.0f m  id 0x%016llx"),
+			I, *Poi.DisplayName, *Poi.Layer.ToString(), FVector3d::Dist(Here, Poi.Location) / 1000.0, BearingDegrees(Here, Poi.Location),
+			Poi.Radius, Poi.Height, static_cast<unsigned long long>(Poi.Id));
 	}
 }
 
