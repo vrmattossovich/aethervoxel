@@ -25,6 +25,12 @@ while the booster separates; the booster becomes a debris actor with its own sim
 apoapsis + circularisation burn), Land (deorbit burn, 70° belly-flop entry on the flaps, flip at
 6 s, hover-slam with a profile feed-forward, engine cut on leg contact). Below 1.5 km the game picks a clear, level, dry spot within 120 m of the predicted touchdown from the planet's own vegetation scatter and slope, and the landing burn diverts to it (log "Rocket landing site: ...").
 
+**Deorbit planning** (`Pure/AVRocketPlanner.h`). On a world with oceans, LAND first flies the whole
+profile once at a coarse step (≈60 ms, ≈1 km from the real flight) to find where it comes down, then
+scans burn delays over two orbits (the touchdown moves around the orbit normal by n·τ while the planet
+turns by ω·τ) for one whose touchdown and 4/10 km rings are dry land. The shuttle coasts prograde until
+then ("DEORBIT BURN IN m:ss"; log "Rocket deorbit plan: ..."). Any guidance key cancels the wait.
+
 Default orbit: H·ln(ρ0/1e−7) + 20 km (≈ 160 km at home), 30 km on airless bodies.
 
 Scratch-sim results: orbit 160 km at 405 s with ≈ 3 t left; home landing 1.1 m/s upright; Moon

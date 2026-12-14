@@ -10,6 +10,7 @@
 #pragma once
 
 #include "Pure/AVRocketModel.h"
+#include "Pure/AVRocketPlanner.h"
 #include "Pure/AVEnvironmentModel.h"
 #include "Pure/Tests/AVCoreTestCases.h" // Reporter
 
@@ -441,6 +442,51 @@ namespace AV::Tests::Rocket
 		std::printf("    %s miss %.1f m, touchdown %.2f m/s, tilt %.1f deg\n", Name, Miss, TouchSpeed, TiltDeg(St));
 	}
 
+	/** Deorbit planning: the coarse prediction matches the flight, and a delayed burn lands where
+	 *  ShiftTouchdown says (what the game uses to put the touchdown on land). */
+	inline void DeorbitPlanning(Reporter& R)
+	{
+		const RocketSpec S = MakeKestrelSpec();
+		const RocketWorld W = RocketWorld::Home();
+		const RocketState Orbit = AscentToOrbit(S, W, {0.0, 1.0, 0.0}, 0, 160000.0).State;
+		const LandingPrediction P = PredictLanding(S, Orbit, W.Model, W.Spin);
+		auto FlyLand = [&](RocketState St)
+		{
+			RocketControls C;
+			C.Guidance = RocketGuidance::Land;
+			C.bEngineOn = true;
+			const int Steps = static_cast<int>(4000.0 / Dt);
+			for (int I = 0; I < Steps && St.Phase != RocketPhase::Destroyed && St.Gd.Phase != GuidancePhase::Touchdown; ++I)
+			{
+				Step(S, C, W.At(S, St), W.GroundQuery(), Dt, St);
+			}
+			return St;
+		};
+		const RocketState Now = FlyLand(Orbit);
+		const double NowMiss = (Now.Position - P.Touchdown).Length();
+		R.True("Rocket/Plan: coarse prediction lands within 5 km of the flight", P.bLanded && NowMiss < 5000.0);
+
+		// Coast 600 s, then land: compare with the shifted prediction.
+		RocketState Later = Orbit;
+		RocketControls Coast;
+		Coast.Guidance = RocketGuidance::Prograde;
+		const double Delay = 600.0;
+		for (int I = 0; I < static_cast<int>(Delay / Dt); ++I)
+		{
+			Step(S, Coast, W.At(S, Later), W.GroundQuery(), Dt, Later);
+		}
+		const RocketState Landed = FlyLand(Later);
+		const DVec3 Vi = Orbit.Velocity + Cross(W.Spin, Orbit.Position);
+		const DVec3 Normal = Cross(Orbit.Position, Vi).Normalized();
+		const double N = Vi.Length() / Orbit.Position.Length();
+		const DVec3 Shifted = ShiftTouchdown(P, Normal, N, W.Spin, Delay);
+		const double LaterMiss = (Landed.Position - Shifted).Length();
+		R.True("Rocket/Plan: a burn 600 s later lands within 25 km of the shifted prediction",
+			Landed.Gd.Phase == GuidancePhase::Touchdown && LaterMiss < 25000.0);
+		std::printf("    plan: now miss %.1f km, 600 s later miss %.1f km (downrange %.0f km, %.0f s)\n", NowMiss / 1000.0, LaterMiss / 1000.0,
+			std::acos(Dot(Orbit.Position.Normalized(), P.Touchdown.Normalized())) * W.Model.Radius / 1000.0, P.Seconds);
+	}
+
 	// --- Staging and debris -------------------------------------------------------------------------
 
 	inline void SeparationAndDebris(Reporter& R)
@@ -627,6 +673,7 @@ namespace AV::Tests::Rocket
 		MoonAscentAndLanding(R);
 		LandOnTarget(R, RocketWorld::Home(), "Divert", 160000.0, 0);
 		LandOnTarget(R, RocketWorld::Moon(), "MoonDivert", 30000.0, 1);
+		DeorbitPlanning(R);
 		SeparationAndDebris(R);
 		HardLandingAndTipOver(R);
 		QAlphaBreakup(R);

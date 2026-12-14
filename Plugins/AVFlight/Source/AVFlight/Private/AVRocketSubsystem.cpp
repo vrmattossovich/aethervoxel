@@ -596,6 +596,10 @@ void UAVRocketSubsystem::TickMission(float DeltaTime)
 			EndMission();
 			return;
 		}
+		if (Rocket->GetDeorbitWaitSeconds() >= 0.0)
+		{
+			StageTimer = 0.0f; // coasting to the planned burn point: the landing clock starts at the burn
+		}
 		if (St.LegsOnGround > 0)
 		{
 			MissionStage = EAVRocketMissionStage::Settle;

@@ -13,6 +13,7 @@
 #include "Frames/AVFrameAnchorComponent.h"
 #include "Frames/AVFrameSubsystem.h"
 #include "Pure/AVRocketMesh.h"
+#include "Pure/AVRocketPlanner.h"
 #include "Services/AVServiceRegistry.h"
 #include "Time/AVUniversalClockSubsystem.h"
 
@@ -32,6 +33,7 @@
 #include "GameFramework/PlayerController.h"
 #include "GameFramework/SpringArmComponent.h"
 #include "HAL/IConsoleManager.h"
+#include "HAL/PlatformTime.h"
 #include "InputAction.h"
 #include "InputCoreTypes.h"
 #include "InputMappingContext.h"
@@ -1422,6 +1424,7 @@ void AAVRocket::Flash(const FString& Message, float Seconds)
 
 void AAVRocket::SetGuidance(AV::Rocket::RocketGuidance Mode)
 {
+	bDeorbitPending = false; // the pilot's choice replaces a planned burn
 	AV::Rocket::RocketControls& C = RocketMovement->GetControls();
 	C.Guidance = Mode;
 	RocketMovement->Unpark();
@@ -1443,6 +1446,7 @@ double AAVRocket::DefaultOrbitAltitude() const
 
 void AAVRocket::StartAscent(double TargetKm)
 {
+	bDeorbitPending = false;
 	AV::Rocket::RocketControls& C = RocketMovement->GetControls();
 	C.TargetApoapsis = TargetKm > 0.0 ? TargetKm * 1000.0 : DefaultOrbitAltitude();
 	C.bEngineOn = true;
@@ -1456,9 +1460,115 @@ void AAVRocket::StartLanding()
 {
 	AV::Rocket::RocketControls& C = RocketMovement->GetControls();
 	C.bEngineOn = true;
-	C.Guidance = AV::Rocket::RocketGuidance::Land;
 	RocketMovement->Unpark();
+	double Delay = 0.0;
+	if (PlanDeorbit(Delay) && Delay > 1.0)
+	{
+		// Coast nose-forward until the burn point; Tick switches to Land then.
+		C.Guidance = AV::Rocket::RocketGuidance::Prograde;
+		C.Throttle = 0.0;
+		bDeorbitPending = true;
+		DeorbitAtSimTime = RocketMovement->GetState().Time + Delay;
+		const int32 Secs = FMath::RoundToInt32(Delay);
+		Flash(FString::Printf(TEXT("LAND: DEORBIT BURN IN %d:%02d (TOUCHDOWN ON LAND)"), Secs / 60, Secs % 60), 6.0f);
+		return;
+	}
+	bDeorbitPending = false;
+	C.Guidance = AV::Rocket::RocketGuidance::Land;
 	Flash(TEXT("LAND: DEORBIT, ENTRY, LANDING BURN"), 3.0f);
+}
+
+double AAVRocket::GetDeorbitWaitSeconds() const
+{
+	return bDeorbitPending ? FMath::Max(0.0, DeorbitAtSimTime - RocketMovement->GetState().Time) : -1.0;
+}
+
+bool AAVRocket::PlanDeorbit(double& OutDelaySeconds)
+{
+	OutDelaySeconds = 0.0;
+	const UAVFrameSubsystem* Frames = UAVFrameSubsystem::Get(this);
+	const UAVServiceRegistry* Registry = UAVServiceRegistry::Get(this);
+	const AV::BodyEnvironmentModel* Model = Frames ? Frames->GetActiveEnvironmentModel() : nullptr;
+	const IAVPlanetSurface* Surface = (Registry && Frames) ? Registry->Get<IAVPlanetSurface>(Frames->GetActiveFrameId()) : nullptr;
+	double SeaRadius = 0.0;
+	if (!Model || !Surface || !Surface->HasSolidSurface() || !Surface->GetSeaLevelRadius(SeaRadius))
+	{
+		return false; // no ocean to miss: land wherever the profile comes down
+	}
+	const AV::Rocket::RocketState& St = RocketMovement->GetState();
+	const AV::Rocket::OrbitInfo& Orbit = St.Air.Orbit;
+	if (!Orbit.bClosed || Orbit.PeriapsisAltitude < 60000.0 || Orbit.Eccentricity > 0.05)
+	{
+		return false; // not a settled, near-circular orbit: the shift model does not hold
+	}
+	const double Start = FPlatformTime::Seconds();
+	const AV::FrameState& F = Frames->GetActiveFrameState();
+	const AV::DVec3 Spin = F.Orientation.Unrotate(F.AngularVelocity);
+	AV::BodyEnvironmentModel M = *Model;
+	M.Radius = Surface->GetMeanRadius();
+	const AV::Rocket::RocketSpec& S = RocketMovement->GetPureSpec();
+	const AV::Rocket::LandingPrediction P = AV::Rocket::PredictLanding(S, St, M, Spin);
+	if (!P.bLanded)
+	{
+		UE_LOG(LogAVFlight, Warning, TEXT("Rocket deorbit plan: the predicted profile does not land; burning now."));
+		return false;
+	}
+	const AV::DVec3 Vi = St.Velocity + AV::Cross(Spin, St.Position);
+	const AV::DVec3 Normal = AV::Cross(St.Position, Vi).Normalized();
+	const double MeanMotion = Vi.Length() / FMath::Max(1.0, St.Position.Length());
+	const double Mean = Surface->GetMeanRadius();
+
+	// Land around a touchdown direction: the centre and two rings (4 and 10 km) all dry, so the
+	// prediction's few kilometres of error and the 120 m site search still end on land.
+	auto DryAround = [Surface, Mean](const AV::DVec3& Dir) -> bool
+	{
+		AV::DVec3 T1 = AV::Cross(Dir, AV::DVec3{0.0, 0.0, 1.0});
+		if (T1.LengthSquared() < 1e-6)
+		{
+			T1 = AV::Cross(Dir, AV::DVec3{1.0, 0.0, 0.0});
+		}
+		T1 = T1.Normalized();
+		const AV::DVec3 T2 = AV::Cross(Dir, T1);
+		auto Dry = [Surface](const AV::DVec3& D)
+		{
+			const FAVSurfacePoint Pt = Surface->QuerySurface(FVector3d(D.X, D.Y, D.Z), 2);
+			return !Pt.bUnderwater && Pt.Height > 5.0;
+		};
+		if (!Dry(Dir))
+		{
+			return false;
+		}
+		for (const double Ring : {4000.0, 10000.0})
+		{
+			for (int32 K = 0; K < 8; ++K)
+			{
+				const double Ang = K * 0.25 * PI;
+				if (!Dry((Dir * Mean + (T1 * FMath::Cos(Ang) + T2 * FMath::Sin(Ang)) * Ring).Normalized()))
+				{
+					return false;
+				}
+			}
+		}
+		return true;
+	};
+
+	const double Horizon = 2.0 * FMath::Max(Orbit.Period, 600.0);
+	int32 Tried = 0;
+	for (double Delay = 0.0; Delay <= Horizon; Delay += 15.0)
+	{
+		++Tried;
+		const AV::DVec3 Td = AV::Rocket::ShiftTouchdown(P, Normal, MeanMotion, Spin, Delay).Normalized();
+		if (DryAround(Td))
+		{
+			OutDelaySeconds = Delay;
+			UE_LOG(LogAVFlight, Log, TEXT("Rocket deorbit plan: burn in %.0f s, touchdown %.0f km downrange on land (%.0f s descent, %d burn times tried, %.0f ms)."),
+				Delay, FMath::Acos(FMath::Clamp(AV::Dot(St.Position.Normalized(), P.Touchdown.Normalized()), -1.0, 1.0)) * Mean / 1000.0,
+				P.Seconds, Tried, (FPlatformTime::Seconds() - Start) * 1000.0);
+			return true;
+		}
+	}
+	UE_LOG(LogAVFlight, Warning, TEXT("Rocket deorbit plan: no burn time in the next %.0f s comes down on land (%d tried); burning now."), Horizon, Tried);
+	return false;
 }
 
 bool AAVRocket::StageNow()
@@ -1715,6 +1825,15 @@ void AAVRocket::Tick(float DeltaSeconds)
 		C.Pitch = C.Yaw = C.Roll = 0.0;
 	}
 
+	if (bDeorbitPending && RocketMovement->GetState().Time >= DeorbitAtSimTime)
+	{
+		bDeorbitPending = false;
+		C.Guidance = AV::Rocket::RocketGuidance::Land;
+		C.bEngineOn = true;
+		RocketMovement->Unpark();
+		Flash(TEXT("LAND: DEORBIT BURN"), 3.0f);
+		UE_LOG(LogAVFlight, Log, TEXT("%s: planned deorbit burn starts."), *GetName());
+	}
 	StageArmedSeconds = FMath::Max(0.0f, StageArmedSeconds - DeltaSeconds);
 	FlashSeconds = FMath::Max(0.0f, FlashSeconds - DeltaSeconds);
 	const AV::Rocket::RocketState& St = RocketMovement->GetState();

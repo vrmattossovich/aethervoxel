@@ -165,6 +165,9 @@ public:
 	/** Automatic deorbit (if in orbit), entry and powered landing. */
 	UFUNCTION(BlueprintCallable, Category = "AetherVoxel|Rocket")
 	void StartLanding();
+	/** Seconds until a planned deorbit burn (StartLanding over a world with oceans waits for a burn
+	 *  time whose touchdown is on land), or -1 when none is pending. */
+	double GetDeorbitWaitSeconds() const;
 
 	/** Drop the bottom stage now (false when only the shuttle is left). */
 	bool StageNow();
@@ -315,6 +318,10 @@ private:
 	bool bLights = false;
 	/** Stage control: the first press arms it, a second within 3 s fires. */
 	float StageArmedSeconds = 0.0f;
+	bool bDeorbitPending = false;
+	double DeorbitAtSimTime = 0.0;
+	/** Plans the deorbit burn time (see AVRocketPlanner.h). False: burn now. */
+	bool PlanDeorbit(double& OutDelaySeconds);
 	TWeakObjectPtr<UPrimitiveComponent> FocusedControl;
 	TArray<TWeakObjectPtr<UPrimitiveComponent>> ExternalControls;
 	bool bExternalInstruments = false;
