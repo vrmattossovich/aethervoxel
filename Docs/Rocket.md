@@ -1,0 +1,93 @@
+# Rockets and orbital shuttles (AVFlight)
+
+The **Kestrel** is a two-stage launcher: an expendable booster and a reusable crewed shuttle that
+reaches orbit, re-enters belly-first on four flaps, flips and lands propulsively on four legs.
+It flies on any solid body (home planet, Moon). Gas giants stay saucer-only.
+
+## 1. Vehicle (`Pure/AVRocketModel.h`, `AV::Rocket::MakeKestrelSpec`)
+
+| Stage | Length | Engines | Propellant | Dry |
+|---|---|---|---|---|
+| 0 Booster | 25 m, Ø3 m, 4 base fins | 4 on a ring, 720 kN vac, Isp 285/312 s | 20 t | 3.2 t |
+| 1 Shuttle | 16 m, ogive nose, cabin, belly tiles, 4 flaps, 4 legs | 3, 200 kN vac, Isp 300/340 s | 10 t + 400 kg RCS | |
+
+Liftoff mass is about 40.6 t. Body axes: +X up the stack, +Y right, +Z dorsal; the tiled belly is
+−Z. Position is the reference point x = 0 (shuttle base, also the actor origin); the integrator
+works on the centre of mass, which moves as tanks drain.
+
+**Physics.** ṁ = T_vac·τ/(Isp_vac·g0) with a first-order spool lag on τ, T = τ(T_vac − (T_vac − T_sl)p/p0),
+so a vacuum burn gives exactly Δv = Isp·g0·ln(m0/m1) (pure test). Gimballed engines (roll by
+differential gimbal on rings), RCS, body-axis aerodynamics with flaps, Sutton–Graves stagnation
+heating on the nose and tiles, leg contacts with StaticHold on rest. Hot staging: the shuttle lights
+while the booster separates; the booster becomes a debris actor with its own simulation.
+
+**Guidance.** Hold, Prograde, Retrograde, Vertical, Ascent (gravity turn to a circular orbit with
+apoapsis + circularisation burn), Land (deorbit burn, 70° belly-flop entry on the flaps, flip at
+6 s, hover-slam with a profile feed-forward, engine cut on leg contact).
+
+Default orbit: H·ln(ρ0/1e−7) + 20 km (≈ 160 km at home), 30 km on airless bodies.
+
+Scratch-sim results: orbit 160 km at 405 s with ≈ 3 t left; home landing 1.1 m/s upright; Moon
+ascent to 30 km plus landing at 0.05 m/s.
+
+## 2. Mesh (`Pure/AVRocketMesh.h`)
+
+Procedural, hard-surface, never voxel: tank barrels with weld rings, ogive nose, interstage, fins,
+regen-cooled bells with niobium extensions, entry flaps, legs, hex tile patch (vertex colour A),
+plus an inward cabin lining with five window cut-outs, so the pilot sees out only through the
+windows. Sections carry a SectionId so one hull material can tell tiles, steel, cabin and soot
+zones apart. Winding follows the saucer rule: UE front face is the mirror of the pure winding
+(`AV.Rocket.FlipWinding`).
+
+## 3. Unreal side
+
+- `AAVRocket` (pawn): IAVCockpitBus, IAVCockpitDisplayHost (PFD, MFD and radio on the panel),
+  IAVInteractable (board with E at the base), IAVOrbitalVehicle (rails, warp, autopilot),
+  IAVStreamingFocus, IAVListenerContextProvider. Flaps, gimbals, plumes, exhaust light and material
+  heat/soot/frost follow the simulation.
+- `UAVRocketMovementComponent`: 120 Hz fixed step on the universal clock, frame-local doubles,
+  ground probe from the lowest foot, sweep-sphere impact test, frame hand-offs, debris stepping
+  (at most 4, culled after 600 s / 20 km), parks when unpiloted at rest.
+- `AAVRocketDebris`: spent booster, procedural mesh plus convex collision.
+- `UAVRocketSubsystem`: pad search 60–250 m from the player (level, clear 45 m up, 30 m from other
+  craft), auto-spawn after 6 s standing still, mission checker.
+- `UAVCockpitControlComponent`: adds RCS and stage (press twice) switches.
+- Stats: `STAT_AV_RocketStep`, `STAT_AV_RocketTick` (stat AVFlight).
+
+## 4. Controls
+
+W/S pitch, A/D yaw, Q/E roll, Shift/Ctrl throttle, X full, Z cut, Space ignite or stage, T RCS,
+L lights, 1–7 guidance (MANUAL, HOLD, PROGRADE, RETROGRADE, VERTICAL, ASCENT, LAND), V camera,
+C recentre, hold F to exit, LMB clicks panel switches, J/N/U cruise, nav target, autopilot, . and ,
+warp.
+
+## 5. Commands
+
+| Command | Does |
+|---|---|
+| `AV.Rocket.Spawn` | Stand the full stack on a clear pad near the player |
+| `AV.Rocket.Board` | Board the nearest rocket |
+| `AV.Rocket.Repair [ship]` | Refit in place: full stack, or the shuttle alone |
+| `AV.Rocket.Launch [km]` | Automatic ascent to a circular orbit |
+| `AV.Rocket.Land` | Automatic deorbit, entry and landing |
+| `AV.Rocket.Orbit [km]` | Debug: shuttle alone in a circular orbit overhead |
+| `AV.Rocket.Mission [full\|ascent\|land]` | Automatic check, logs `Rocket mission PASS/FAIL` |
+| `AV.Rocket.AutoSpawn`, `AV.Rocket.Class`, `AV.Rocket.PseudoForces`, `AV.Rocket.FlipWinding` | cvars |
+
+Mission PASS rules: ascent needs a closed orbit with PE > 0.75·target (0.6 airless) and AP < 1.4·target + 20 km
+within 1500 s; landing needs 3 s at rest, tilt < 8° and touchdown < 3 m/s within 3000 s.
+
+## 6. Assets
+
+`Tools/Editor/av_setup_rocket.py` builds `/Game/AVFlight/Rocket/M_AVRocketHull`, `M_AVRocketNozzle`,
+`M_AVRocketGlass` and `M_AVRocketPlume`. Without them the pawn falls back to BasicShapeMaterial.
+
+## 7. Tests
+
+- Pure: `AVRocketTestCases.h` (model, guidance, ascent, entry, landing, Moon) and
+  `AVRocketMeshTestCases.h` (closure, winding, cabin view). CI job `flight`; also run as UE
+  automation tests.
+- Kanpeki plan: run the setup script; `AV.Rocket.Spawn`, board, check cabin windows and panel;
+  `AV.Rocket.Mission full` at home and on the Moon; watch flaps, gimbals, plumes, staging debris,
+  winding (`AV.Rocket.FlipWinding`), frame rate with `stat AVFlight`; exit on the ground and in
+  orbit (inherited velocity).

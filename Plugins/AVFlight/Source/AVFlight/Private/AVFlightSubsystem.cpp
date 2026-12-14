@@ -2,6 +2,7 @@
 
 #include "AVFlightSubsystem.h"
 #include "AVAircraft.h"
+#include "AVRocket.h"
 #include "AVAircraftSpec.h"
 #include "AVFlightModule.h"
 #include "AVFlightMovementComponent.h"
@@ -919,7 +920,7 @@ void UAVFlightSubsystem::Tick(float DeltaTime)
 	}
 	const APlayerController* PC = GetWorld()->GetFirstPlayerController();
 	const APawn* Pawn = PC ? PC->GetPawn() : nullptr;
-	if (!Pawn || Pawn->IsA<AAVAircraft>())
+	if (!Pawn || Pawn->IsA<AAVAircraft>() || Pawn->IsA<AAVRocket>())
 	{
 		StillSeconds = 0.0f;
 		return;

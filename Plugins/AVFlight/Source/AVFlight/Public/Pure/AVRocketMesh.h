@@ -52,6 +52,7 @@ namespace AV::Rocket::Mesh
 		Fin = 5,          // booster fins
 		Leg = 6,          // landing legs and pads
 		Plume = 7,        // exhaust (emissive, translucent)
+		Cabin = 8,        // crew cabin lining, seen from inside (inward normals, a hole at each window)
 	};
 
 	inline DVec3 PosOf(const Vertex& V) { return {V.Px, V.Py, V.Pz}; }
@@ -396,6 +397,12 @@ namespace AV::Rocket::Mesh
 		return S;
 	}
 
+	/** The cabin windows' centres (vehicle x, angle around +X measured from +Y toward +Z). */
+	constexpr int NumCabinWindows = 5;
+	constexpr double CabinWindowHalfAlong = 0.16;  // m along the hull
+	constexpr double CabinWindowHalfAround = 0.22; // m around it
+	inline double CabinWindowAngle(int I) { return 0.5 * Pi + static_cast<double>(I - 2) * 15.0 * DegToRad; }
+
 	/** Cabin windows on the dorsal side at the cabin, set on the hull's slope (5 small ports). */
 	inline Section CabinWindows(const RocketSpec& S, bool bRightHanded)
 	{
@@ -407,14 +414,14 @@ namespace AV::Rocket::Mesh
 		const double Rr = ShipRadiusAt(Sh, X);
 		double Nx = 0.0, Nr = 1.0;
 		ShipSlopeAt(Sh, X, Nx, Nr);
-		for (int I = -2; I <= 2; ++I)
+		for (int I = 0; I < NumCabinWindows; ++I)
 		{
-			const double Theta = 0.5 * Pi + static_cast<double>(I) * 15.0 * DegToRad; // around +Z
+			const double Theta = CabinWindowAngle(I); // around +X, from +Y toward +Z
 			const DVec3 Radial{0.0, std::cos(Theta), std::sin(Theta)};
 			const DVec3 N = (DVec3{Nx, 0.0, 0.0} + Radial * Nr).Normalized();
 			const DVec3 Around = Cross(DVec3{1.0, 0.0, 0.0}, Radial).Normalized();
 			const DVec3 Up = Cross(Around, N).Normalized(); // along the hull (Up x Around = N: right-handed)
-			Section W = HM::RoundedBox("Window", Glass, 0.16, 0.22, 0.03, 5.0, 10, bRightHanded);
+			Section W = HM::RoundedBox("Window", Glass, CabinWindowHalfAlong, CabinWindowHalfAround, 0.03, 5.0, 10, bRightHanded);
 			// Window local X = along the hull, Y = around, Z = out of the hull.
 			Transform(W, BasisToQuat(Up, Around, N), DVec3{X, 0.0, 0.0} + Radial * Rr + N * 0.005);
 			Append(Out, W);
@@ -423,11 +430,106 @@ namespace AV::Rocket::Mesh
 		return Out;
 	}
 
+	/** Cabin extent along x (from the floor bulkhead to the ceiling) and the lining's inset. */
+	constexpr double CabinBelow = 1.4, CabinAbove = 1.2, CabinInset = 0.06;
+
+	/**
+	 * The cabin lining: the inside of the hull between the floor and ceiling bulkheads, facing the
+	 * axis, with a hole where each window is (the hull itself is single-sided, so from inside the
+	 * holes look out through the glass). Floor and ceiling discs face into the cabin.
+	 */
+	inline Section CabinShell(const RocketSpec& S, bool bRightHanded)
+	{
+		const StageSpec& Sh = S.Stages[S.ShipIndex()];
+		Section Out;
+		Out.Name = "Cabin";
+		Out.Id = Cabin;
+		const double X0 = S.CabinX - CabinBelow, X1 = S.CabinX + CabinAbove;
+		const int NA = 96;
+		const int NX = static_cast<int>(std::ceil((X1 - X0) / 0.04));
+		auto Radius = [&Sh](double X) { return std::fmax(0.05, ShipRadiusAt(Sh, X) - CabinInset); };
+		auto InWindow = [&S, &Sh](double X, double Theta)
+		{
+			if (std::fabs(X - S.CabinX) >= CabinWindowHalfAlong) { return false; }
+			const double Rr = ShipRadiusAt(Sh, S.CabinX);
+			for (int I = 0; I < NumCabinWindows; ++I)
+			{
+				double D = Theta - CabinWindowAngle(I);
+				while (D > Pi) { D -= TwoPi; }
+				while (D < -Pi) { D += TwoPi; }
+				if (std::fabs(D) * Rr < CabinWindowHalfAround) { return true; }
+			}
+			return false;
+		};
+		auto Push = [&Out](const DVec3& P, const DVec3& N, const DVec3& T, double U, double V, float Cavity)
+		{
+			Vertex Vx;
+			Vx.Px = static_cast<float>(P.X); Vx.Py = static_cast<float>(P.Y); Vx.Pz = static_cast<float>(P.Z);
+			Vx.Nx = static_cast<float>(N.X); Vx.Ny = static_cast<float>(N.Y); Vx.Nz = static_cast<float>(N.Z);
+			Vx.Tx = static_cast<float>(T.X); Vx.Ty = static_cast<float>(T.Y); Vx.Tz = static_cast<float>(T.Z);
+			Vx.U0 = static_cast<float>(U); Vx.V0 = static_cast<float>(V);
+			Vx.U1 = static_cast<float>(P.X);
+			Vx.V1 = static_cast<float>(std::sqrt(P.Y * P.Y + P.Z * P.Z));
+			Vx.R = 0.0f; Vx.G = Cavity; Vx.B = static_cast<float>(Cabin) / 8.0f; Vx.A = 0.0f;
+			Out.Vertices.push_back(Vx);
+			return static_cast<int32_t>(Out.Vertices.size() - 1);
+		};
+		// Emit a triangle whose front faces along N (right-handed: (b-a)x(c-a) = +N).
+		auto Tri = [&Out, bRightHanded](int32_t A, int32_t B, int32_t C, const DVec3& N)
+		{
+			const DVec3 Pa = PosOf(Out.Vertices[static_cast<size_t>(A)]);
+			const DVec3 Pb = PosOf(Out.Vertices[static_cast<size_t>(B)]);
+			const DVec3 Pc = PosOf(Out.Vertices[static_cast<size_t>(C)]);
+			const bool bAlong = Dot(Cross(Pb - Pa, Pc - Pa), N) >= 0.0;
+			if (bAlong == bRightHanded) { Out.Triangles.insert(Out.Triangles.end(), {A, B, C}); }
+			else { Out.Triangles.insert(Out.Triangles.end(), {A, C, B}); }
+		};
+		// Lining: a grid in (x, angle) with its own vertices per quad (flat, cheap: ~6k triangles).
+		for (int I = 0; I < NX; ++I)
+		{
+			const double Xa = X0 + (X1 - X0) * I / NX, Xb = X0 + (X1 - X0) * (I + 1) / NX;
+			for (int J = 0; J < NA; ++J)
+			{
+				const double Ta = TwoPi * J / NA, Tb = TwoPi * (J + 1) / NA;
+				if (InWindow(0.5 * (Xa + Xb), 0.5 * (Ta + Tb))) { continue; }
+				const double Xm = 0.5 * (Xa + Xb);
+				double Nx = 0.0, Nr = 1.0;
+				ShipSlopeAt(Sh, Xm, Nx, Nr);
+				const double Tm = 0.5 * (Ta + Tb);
+				const DVec3 Inward = -(DVec3{Nx, 0.0, 0.0} + DVec3{0.0, std::cos(Tm), std::sin(Tm)} * Nr).Normalized();
+				const DVec3 Tangent{0.0, -std::sin(Tm), std::cos(Tm)};
+				auto P = [&Radius](double X, double T) { const double R = Radius(X); return DVec3{X, R * std::cos(T), R * std::sin(T)}; };
+				const int32_t A = Push(P(Xa, Ta), Inward, Tangent, Ta / TwoPi, Xa, 0.8f);
+				const int32_t B = Push(P(Xb, Ta), Inward, Tangent, Ta / TwoPi, Xb, 0.8f);
+				const int32_t C = Push(P(Xa, Tb), Inward, Tangent, Tb / TwoPi, Xa, 0.8f);
+				const int32_t D = Push(P(Xb, Tb), Inward, Tangent, Tb / TwoPi, Xb, 0.8f);
+				Tri(A, B, C, Inward);
+				Tri(B, D, C, Inward);
+			}
+		}
+		// Floor (faces +X, up into the cabin) and ceiling (faces -X).
+		for (int K = 0; K < 2; ++K)
+		{
+			const double X = K == 0 ? X0 : X1;
+			const DVec3 N{K == 0 ? 1.0 : -1.0, 0.0, 0.0};
+			const double R = Radius(X);
+			const int32_t Centre = Push(DVec3{X, 0.0, 0.0}, N, DVec3{0.0, 1.0, 0.0}, 0.5, 0.5, 0.6f);
+			for (int J = 0; J < NA; ++J)
+			{
+				const double Ta = TwoPi * J / NA, Tb = TwoPi * (J + 1) / NA;
+				const int32_t A = Push(DVec3{X, R * std::cos(Ta), R * std::sin(Ta)}, N, DVec3{0.0, 1.0, 0.0}, 0.5 + 0.5 * std::cos(Ta), 0.5 + 0.5 * std::sin(Ta), 0.6f);
+				const int32_t B = Push(DVec3{X, R * std::cos(Tb), R * std::sin(Tb)}, N, DVec3{0.0, 1.0, 0.0}, 0.5 + 0.5 * std::cos(Tb), 0.5 + 0.5 * std::sin(Tb), 0.6f);
+				Tri(Centre, A, B, N);
+			}
+		}
+		return Out;
+	}
+
 	/** Everything the renderer needs, in the frames listed in the header comment. */
 	struct RocketMeshSet
 	{
 		// Static, in vehicle coordinates (one section per material slot).
-		Section ShipHull, ShipGlass, ShipLegs;
+		Section ShipHull, ShipGlass, ShipLegs, ShipCabin;
 		Section BoosterHull, BoosterFins, BoosterFeet;
 		// Moving parts in their pivot frames.
 		Section ShipEngine, BoosterEngine, Plume;
@@ -447,6 +549,7 @@ namespace AV::Rocket::Mesh
 		StackUv1(M.ShipHull);
 		ShipTileMask(Sh, M.ShipHull);
 		M.ShipGlass = CabinWindows(S, bRightHanded);
+		M.ShipCabin = CabinShell(S, bRightHanded);
 		M.ShipLegs.Name = "ShipLegs";
 		M.ShipLegs.Id = Leg;
 		for (int I = 0; I < Sh.NumContacts; ++I)

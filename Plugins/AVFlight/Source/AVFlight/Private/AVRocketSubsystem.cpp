@@ -1,0 +1,719 @@
+// Copyright AetherVoxel. All rights reserved.
+
+#include "AVRocketSubsystem.h"
+#include "AVAircraft.h"
+#include "AVFlightModule.h"
+#include "AVRocket.h"
+#include "AVRocketMovementComponent.h"
+#include "AVSaucer.h"
+#include "AVCoreConversions.h"
+#include "Debug/AVDebugSubsystem.h"
+#include "Frames/AVFrameSubsystem.h"
+
+#include "Engine/Engine.h"
+#include "Engine/World.h"
+#include "EngineUtils.h"
+#include "GameFramework/Pawn.h"
+#include "GameFramework/PlayerController.h"
+#include "HAL/IConsoleManager.h"
+
+static TAutoConsoleVariable<int32> CVarRocketAutoSpawn(
+	TEXT("AV.Rocket.AutoSpawn"), 1,
+	TEXT("1 = stand a Kestrel rocket up on a clear pad near the player once they stand still (once per session)."));
+
+static TAutoConsoleVariable<FString> CVarRocketClass(
+	TEXT("AV.Rocket.Class"), TEXT("/Game/AVFlight/BP_AVRocket.BP_AVRocket_C"),
+	TEXT("Class to spawn for the rocket (falls back to AAVRocket)."));
+
+static UAVRocketSubsystem* AVRocketSubsystemFor(UWorld* World)
+{
+	return World ? World->GetSubsystem<UAVRocketSubsystem>() : nullptr;
+}
+
+static AAVRocket* AVRocketForCommand(UWorld* World, const TCHAR* Cmd)
+{
+	UAVRocketSubsystem* S = AVRocketSubsystemFor(World);
+	AAVRocket* Rocket = S ? S->GetCommandRocket() : nullptr;
+	if (!Rocket)
+	{
+		UE_LOG(LogAVFlight, Warning, TEXT("%s: no rocket (AV.Rocket.Spawn)."), Cmd);
+	}
+	return Rocket;
+}
+
+static FAutoConsoleCommandWithWorld GAVRocketSpawnCmd(TEXT("AV.Rocket.Spawn"), TEXT("Stand the Kestrel rocket up on a clear pad near the player."),
+	FConsoleCommandWithWorldDelegate::CreateLambda([](UWorld* World)
+	{
+		if (UAVRocketSubsystem* S = AVRocketSubsystemFor(World)) { S->SpawnNearPlayer(); }
+	}));
+
+static FAutoConsoleCommandWithWorld GAVRocketBoardCmd(TEXT("AV.Rocket.Board"), TEXT("Board the nearest rocket (on foot)."),
+	FConsoleCommandWithWorldDelegate::CreateLambda([](UWorld* World)
+	{
+		UAVRocketSubsystem* S = AVRocketSubsystemFor(World);
+		AAVRocket* Rocket = S ? S->FindNearestRocket() : nullptr;
+		APlayerController* PC = World ? World->GetFirstPlayerController() : nullptr;
+		APawn* Pawn = PC ? PC->GetPawn() : nullptr;
+		if (!Rocket || !Pawn || !Rocket->BoardPawn(Pawn))
+		{
+			UE_LOG(LogAVFlight, Warning, TEXT("AV.Rocket.Board: needs a rocket (AV.Rocket.Spawn) and the player on foot."));
+		}
+	}));
+
+static FAutoConsoleCommandWithWorldAndArgs GAVRocketRepairCmd(TEXT("AV.Rocket.Repair"),
+	TEXT("AV.Rocket.Repair [ship]: refit where it stands - the full stack on its clamps, or the shuttle alone (ship)."),
+	FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& Args, UWorld* World)
+	{
+		if (AAVRocket* Rocket = AVRocketForCommand(World, TEXT("AV.Rocket.Repair")))
+		{
+			Rocket->Refit(!(Args.Num() > 0 && Args[0].Equals(TEXT("ship"), ESearchCase::IgnoreCase)));
+		}
+	}));
+
+static FAutoConsoleCommandWithWorldAndArgs GAVRocketLaunchCmd(TEXT("AV.Rocket.Launch"),
+	TEXT("AV.Rocket.Launch [km]: automatic ascent to a circular orbit (default: above the air; 30 km on airless worlds)."),
+	FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& Args, UWorld* World)
+	{
+		if (AAVRocket* Rocket = AVRocketForCommand(World, TEXT("AV.Rocket.Launch")))
+		{
+			Rocket->StartAscent(Args.Num() > 0 ? FCString::Atod(*Args[0]) : 0.0);
+		}
+	}));
+
+static FAutoConsoleCommandWithWorld GAVRocketLandCmd(TEXT("AV.Rocket.Land"), TEXT("Automatic deorbit, entry and powered landing."),
+	FConsoleCommandWithWorldDelegate::CreateLambda([](UWorld* World)
+	{
+		if (AAVRocket* Rocket = AVRocketForCommand(World, TEXT("AV.Rocket.Land")))
+		{
+			Rocket->StartLanding();
+		}
+	}));
+
+static FAutoConsoleCommandWithWorldAndArgs GAVRocketOrbitCmd(TEXT("AV.Rocket.Orbit"),
+	TEXT("AV.Rocket.Orbit [km]: debug - the shuttle alone in a circular orbit over the current body (default: the body's orbit)."),
+	FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& Args, UWorld* World)
+	{
+		UAVRocketSubsystem* S = AVRocketSubsystemFor(World);
+		AAVRocket* Rocket = AVRocketForCommand(World, TEXT("AV.Rocket.Orbit"));
+		if (S && Rocket)
+		{
+			S->PlaceInOrbit(Rocket, Args.Num() > 0 ? FCString::Atod(*Args[0]) : 0.0);
+		}
+	}));
+
+static FAutoConsoleCommandWithWorldAndArgs GAVRocketMissionCmd(TEXT("AV.Rocket.Mission"),
+	TEXT("AV.Rocket.Mission [full|ascent|land]: automatic launch-orbit-landing check, logs PASS/FAIL per leg."),
+	FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& Args, UWorld* World)
+	{
+		if (UAVRocketSubsystem* S = AVRocketSubsystemFor(World))
+		{
+			S->StartMission(Args.Num() > 0 ? Args[0].ToLower() : FString(TEXT("full")));
+		}
+	}));
+
+namespace AVRocketSubsystemLocal
+{
+	constexpr double RocketPadInner = 2.0;        // m
+	constexpr double RocketPadOuter = 4.0;        // m: fin feet at 2.7 m, plus margin
+	constexpr double RocketPadTolerance = 0.6;    // m of height spread the feet can take
+	constexpr double RocketPadMinUp = 0.97;       // cos 14 deg
+	constexpr double RocketPadClearHeight = 45.0; // m swept above the pad
+	constexpr double RocketVehicleClearance = 30.0;
+	constexpr double RocketSearchMin = 60.0, RocketSearchMax = 250.0, RocketSearchStep = 15.0;
+
+	double RocketTiltDeg(const AV::Rocket::RocketState& St)
+	{
+		const double C = AV::Dot(St.Orientation.Rotate(AV::DVec3{1.0, 0.0, 0.0}), St.Position.Normalized());
+		return FMath::RadiansToDegrees(FMath::Acos(FMath::Clamp(C, -1.0, 1.0)));
+	}
+}
+
+using namespace AVRocketSubsystemLocal;
+
+UAVRocketSubsystem* UAVRocketSubsystem::Get(const UObject* WorldContext)
+{
+	const UWorld* World = GEngine ? GEngine->GetWorldFromContextObject(WorldContext, EGetWorldErrorMode::ReturnNull) : nullptr;
+	return World ? World->GetSubsystem<UAVRocketSubsystem>() : nullptr;
+}
+
+bool UAVRocketSubsystem::DoesSupportWorldType(const EWorldType::Type WorldType) const
+{
+	return WorldType == EWorldType::Game || WorldType == EWorldType::PIE;
+}
+
+TStatId UAVRocketSubsystem::GetStatId() const
+{
+	RETURN_QUICK_DECLARE_CYCLE_STAT(UAVRocketSubsystem, STATGROUP_Tickables);
+}
+
+void UAVRocketSubsystem::OnWorldBeginPlay(UWorld& InWorld)
+{
+	Super::OnWorldBeginPlay(InWorld);
+	if (UAVDebugSubsystem* Debug = InWorld.GetSubsystem<UAVDebugSubsystem>())
+	{
+		OverlayHandle = Debug->OnCollectOverlayLines.AddUObject(this, &UAVRocketSubsystem::CollectOverlay);
+	}
+}
+
+void UAVRocketSubsystem::Deinitialize()
+{
+	if (UAVDebugSubsystem* Debug = GetWorld() ? GetWorld()->GetSubsystem<UAVDebugSubsystem>() : nullptr)
+	{
+		Debug->OnCollectOverlayLines.Remove(OverlayHandle);
+	}
+	Super::Deinitialize();
+}
+
+UClass* UAVRocketSubsystem::ResolveRocketClass() const
+{
+	const FString Path = CVarRocketClass.GetValueOnGameThread();
+	if (!Path.IsEmpty())
+	{
+		if (UClass* Cls = LoadClass<AAVRocket>(nullptr, *Path, nullptr, LOAD_Quiet | LOAD_NoWarn))
+		{
+			return Cls;
+		}
+	}
+	return AAVRocket::StaticClass();
+}
+
+AAVRocket* UAVRocketSubsystem::FindNearestRocket() const
+{
+	const APlayerController* PC = GetWorld()->GetFirstPlayerController();
+	const FVector From = PC && PC->GetPawn() ? PC->GetPawn()->GetActorLocation() : FVector::ZeroVector;
+	AAVRocket* Best = nullptr;
+	double BestD = TNumericLimits<double>::Max();
+	for (TActorIterator<AAVRocket> It(GetWorld()); It; ++It)
+	{
+		const double D = FVector::DistSquared(From, It->GetActorLocation());
+		if (D < BestD)
+		{
+			BestD = D;
+			Best = *It;
+		}
+	}
+	return Best;
+}
+
+AAVRocket* UAVRocketSubsystem::GetPilotedRocket() const
+{
+	const APlayerController* PC = GetWorld() ? GetWorld()->GetFirstPlayerController() : nullptr;
+	return PC ? Cast<AAVRocket>(PC->GetPawn()) : nullptr;
+}
+
+AAVRocket* UAVRocketSubsystem::GetCommandRocket() const
+{
+	if (AAVRocket* Piloted = GetPilotedRocket())
+	{
+		return Piloted;
+	}
+	if (AAVRocket* Mission = MissionRocket.Get())
+	{
+		return Mission;
+	}
+	return FindNearestRocket();
+}
+
+// --- Placement -----------------------------------------------------------------------------------
+
+bool UAVRocketSubsystem::TestPad(const FVector& Centre, const FVector& Up, double& OutGroundHeight) const
+{
+	const FVector E1 = FVector::VectorPlaneProject(FMath::Abs(Up.Z) < 0.9 ? FVector::UpVector : FVector::ForwardVector, Up).GetSafeNormal();
+	const FVector E2 = FVector::CrossProduct(Up, E1);
+	FCollisionObjectQueryParams Objects;
+	Objects.AddObjectTypesToQuery(ECC_WorldStatic);
+	Objects.AddObjectTypesToQuery(ECC_WorldDynamic);
+	FCollisionQueryParams Params(SCENE_QUERY_STAT(AVRocketPad), false);
+	if (const APlayerController* PC = GetWorld()->GetFirstPlayerController())
+	{
+		Params.AddIgnoredActor(PC->GetPawn());
+	}
+	if (AAVRocket* Old = Spawned.Get())
+	{
+		Params.AddIgnoredActor(Old);
+	}
+
+	double MinH = 1.0e9, MaxH = -1.0e9;
+	auto Probe = [&](const FVector& At) -> bool
+	{
+		const FVector From = At + Up * (50.0 * AV::MetresToUU);
+		const FVector To = At - Up * (60.0 * AV::MetresToUU);
+		FHitResult Hit;
+		if (!GetWorld()->LineTraceSingleByObjectType(Hit, From, To, Objects, Params) || Hit.bStartPenetrating)
+		{
+			return false;
+		}
+		if (FVector::DotProduct(Hit.ImpactNormal, Up) < RocketPadMinUp)
+		{
+			return false;
+		}
+		const double H = FVector::DotProduct(Hit.ImpactPoint - Centre, Up) * AV::UUToMetres;
+		MinH = FMath::Min(MinH, H);
+		MaxH = FMath::Max(MaxH, H);
+		return MaxH - MinH <= RocketPadTolerance;
+	};
+	if (!Probe(Centre))
+	{
+		return false;
+	}
+	for (const double Ring : {RocketPadInner, RocketPadOuter})
+	{
+		for (int32 K = 0; K < 12; ++K)
+		{
+			const double A = (K + (Ring > 3.0 ? 0.5 : 0.0)) * (2.0 * PI / 12.0);
+			const FVector At = Centre + (E1 * FMath::Cos(A) + E2 * FMath::Sin(A)) * (Ring * AV::MetresToUU);
+			if (!Probe(At))
+			{
+				return false;
+			}
+		}
+	}
+	// Nothing overhead: a sphere of the stack's radius plus a margin swept up its height.
+	const FVector Base = Centre + Up * ((MaxH + 3.5) * AV::MetresToUU);
+	FHitResult Hit;
+	if (GetWorld()->SweepSingleByObjectType(Hit, Base, Base + Up * (RocketPadClearHeight * AV::MetresToUU), FQuat::Identity, Objects,
+		FCollisionShape::MakeSphere(2.6f * AV::MetresToUU), Params))
+	{
+		return false;
+	}
+	OutGroundHeight = MaxH;
+	return true;
+}
+
+bool UAVRocketSubsystem::FindPad(const APawn& Pawn, FVector& OutGround, FVector& OutUp, FVector& OutDorsal) const
+{
+	const UAVFrameSubsystem* Frames = UAVFrameSubsystem::Get(this);
+	if (!Frames)
+	{
+		return false;
+	}
+	const FVector P = Pawn.GetActorLocation();
+	const AV::DVec3 UpD = Frames->EngineToFrameLocal(P).Normalized();
+	const FVector Up(UpD.X, UpD.Y, UpD.Z);
+	const FVector E1 = FVector::VectorPlaneProject(Pawn.GetActorForwardVector(), Up).GetSafeNormal();
+	const FVector E2 = FVector::CrossProduct(Up, E1);
+
+	TArray<FVector> Others;
+	for (TActorIterator<AAVAircraft> It(GetWorld()); It; ++It) { Others.Add(It->GetActorLocation()); }
+	for (TActorIterator<AAVSaucer> It(GetWorld()); It; ++It) { Others.Add(It->GetActorLocation()); }
+
+	for (double R = RocketSearchMin; R <= RocketSearchMax; R += RocketSearchStep)
+	{
+		const int32 Headings = 16 + static_cast<int32>(R / 25.0) * 2;
+		for (int32 K = 0; K < Headings; ++K)
+		{
+			const double A = (K + 0.5 * FMath::Fmod(R / RocketSearchStep, 2.0)) * (2.0 * PI / Headings);
+			const FVector Dir = E1 * FMath::Cos(A) + E2 * FMath::Sin(A);
+			const FVector C = P + Dir * (R * AV::MetresToUU);
+			bool bNear = false;
+			for (const FVector& O : Others)
+			{
+				bNear |= FVector::Dist(O, C) < RocketVehicleClearance * AV::MetresToUU;
+			}
+			double Ground = 0.0;
+			if (bNear || !TestPad(C, Up, Ground))
+			{
+				continue;
+			}
+			OutGround = C + Up * (Ground * AV::MetresToUU);
+			OutUp = Up;
+			OutDorsal = -Dir; // windows and the exit side toward the player
+			return true;
+		}
+	}
+	return false;
+}
+
+bool UAVRocketSubsystem::PlaceRocket(const FVector& Ground, const FVector& Up, const FVector& Dorsal, const FString& Why)
+{
+	const UAVFrameSubsystem* Frames = UAVFrameSubsystem::Get(this);
+	if (!Frames)
+	{
+		return false;
+	}
+	AAVRocket* Rocket = Spawned.Get();
+	if (Rocket && Rocket->IsOccupied())
+	{
+		UE_LOG(LogAVFlight, Warning, TEXT("AV.Rocket.Spawn: the rocket is being flown."));
+		return false;
+	}
+	const FQuat Upright = FRotationMatrix::MakeFromXZ(Up, Dorsal).ToQuat();
+	if (!Rocket)
+	{
+		FActorSpawnParameters Params;
+		Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+		Rocket = GetWorld()->SpawnActor<AAVRocket>(ResolveRocketClass(), Ground, Upright.Rotator(), Params);
+		Spawned = Rocket;
+	}
+	if (!Rocket)
+	{
+		return false;
+	}
+	UAVRocketMovementComponent* Move = Rocket->GetRocketMovement();
+	Rocket->Refit(true); // fresh tanks, look state and no debris...
+	Move->PlaceOnGround(Frames->EngineToFrameLocal(Ground), AV::ToDVec(Dorsal), true); // ...standing on this pad
+	const APlayerController* PC = GetWorld()->GetFirstPlayerController();
+	UE_LOG(LogAVFlight, Log, TEXT("Rocket placed %.0f m from the player (%s)."),
+		PC && PC->GetPawn() ? FVector::Dist(PC->GetPawn()->GetActorLocation(), Ground) * AV::UUToMetres : 0.0, *Why);
+	return true;
+}
+
+bool UAVRocketSubsystem::SpawnNearPlayer()
+{
+	const APlayerController* PC = GetWorld()->GetFirstPlayerController();
+	const APawn* Pawn = PC ? PC->GetPawn() : nullptr;
+	if (!Pawn)
+	{
+		return false;
+	}
+	FVector Ground, Up, Dorsal;
+	if (FindPad(*Pawn, Ground, Up, Dorsal))
+	{
+		return PlaceRocket(Ground, Up, Dorsal, TEXT("clear pad"));
+	}
+	UE_LOG(LogAVFlight, Warning, TEXT("AV.Rocket.Spawn: no clear, level pad 60-250 m from the player (try open ground)."));
+	return false;
+}
+
+bool UAVRocketSubsystem::PlaceInOrbit(AAVRocket* Rocket, double AltitudeKm)
+{
+	if (!Rocket)
+	{
+		return false;
+	}
+	UAVRocketMovementComponent* Move = Rocket->GetRocketMovement();
+	const UAVFrameSubsystem* Frames = UAVFrameSubsystem::Get(this);
+	const AV::BodyEnvironmentModel* Model = Frames ? Frames->GetActiveEnvironmentModel() : nullptr;
+	if (!Model || Model->bDeepAtmosphere)
+	{
+		UE_LOG(LogAVFlight, Warning, TEXT("AV.Rocket.Orbit: needs a solid body in the active frame."));
+		return false;
+	}
+	const double R = Model->Radius;
+	const double H = AltitudeKm > 0.0 ? AltitudeKm * 1000.0 : Rocket->DefaultOrbitAltitude();
+	const double Mu = Model->SurfaceGravity * R * R;
+	// Over the rocket's current place, heading east (with the spin), frame-relative velocity.
+	AV::DVec3 Up = Move->GetState().Position.Normalized();
+	if (Up.LengthSquared() < 0.5)
+	{
+		Up = {1.0, 0.0, 0.0};
+	}
+	const AV::FrameState& F = Frames->GetActiveFrameState();
+	AV::DVec3 Spin = F.Orientation.Unrotate(F.AngularVelocity);
+	AV::DVec3 Axis = Spin.LengthSquared() > 1e-18 ? Spin.Normalized() : AV::DVec3{0.0, 0.0, 1.0};
+	AV::DVec3 East = AV::Cross(Axis, Up);
+	if (East.LengthSquared() < 1e-6)
+	{
+		East = AV::Cross(AV::DVec3{1.0, 0.0, 0.0}, Up);
+	}
+	East = East.Normalized();
+	const AV::DVec3 Position = Up * (R + H);
+	const AV::DVec3 Inertial = East * FMath::Sqrt(Mu / (R + H));
+	const AV::DVec3 Velocity = Inertial - AV::Cross(Spin, Position);
+
+	AV::Rocket::RocketState& St = Move->GetMutableState();
+	const AV::Rocket::RocketSpec& S = Move->GetPureSpec();
+	Move->ClearDebris();
+	AV::Rocket::ResetVehicle(S, St);
+	for (int32 I = 0; I < S.ShipIndex(); ++I)
+	{
+		St.Propellant[I] = 0.0;
+	}
+	St.FirstStage = S.ShipIndex();
+	St.Phase = AV::Rocket::RocketPhase::Flying;
+	AV::Rocket::RocketControls& C = Move->GetControls();
+	C.bEngineOn = false;
+	C.Throttle = 0.0;
+	C.Guidance = AV::Rocket::RocketGuidance::Prograde;
+	// Nose prograde, belly toward the planet.
+	const AV::DQuat Q = AV::Rocket::LookOrientation(Velocity.Normalized(), Up);
+	Move->SetSimKinematics(Position, Velocity, Q, AV::DVec3{});
+	UE_LOG(LogAVFlight, Log, TEXT("Rocket: shuttle in a %.0f km circular orbit (%.0f m/s inertial)."), H / 1000.0, Inertial.Length());
+	return true;
+}
+
+// --- Mission check -------------------------------------------------------------------------------
+
+void UAVRocketSubsystem::StartMission(const FString& Part)
+{
+	MissionPart = Part == TEXT("ascent") || Part == TEXT("land") ? Part : FString(TEXT("full"));
+	AAVRocket* Rocket = GetPilotedRocket();
+	if (!Rocket)
+	{
+		Rocket = FindNearestRocket();
+		if (!Rocket && SpawnNearPlayer())
+		{
+			Rocket = Spawned.Get();
+		}
+	}
+	if (!Rocket)
+	{
+		UE_LOG(LogAVFlight, Warning, TEXT("Rocket mission: ABORTED (no rocket and no pad for one)."));
+		return;
+	}
+	MissionRocket = Rocket;
+	MissionPassed = MissionFailed = 0;
+	MissionTimer = 0.0f;
+	StageTimer = 0.0f;
+	MaxTouchdownSpeed = 0.0;
+	RestSeconds = 0.0f;
+	// Fly it from the seat: the vehicle becomes the streaming focus, so the ground it lands on is loaded.
+	if (!Rocket->IsOccupied())
+	{
+		const APlayerController* PC = GetWorld()->GetFirstPlayerController();
+		if (APawn* Pawn = PC ? PC->GetPawn() : nullptr)
+		{
+			if (Pawn != Rocket && !Rocket->BoardPawn(Pawn))
+			{
+				UE_LOG(LogAVFlight, Log, TEXT("Rocket mission: could not board (flying unmanned; distant terrain uses the analytic surface)."));
+			}
+		}
+	}
+	MissionStage = EAVRocketMissionStage::Board;
+	UE_LOG(LogAVFlight, Log, TEXT("Rocket mission (%s): starting with %s."), *MissionPart, *Rocket->GetName());
+}
+
+void UAVRocketSubsystem::MissionResult(bool bPass, const FString& What)
+{
+	(bPass ? MissionPassed : MissionFailed)++;
+	UE_LOG(LogAVFlight, Log, TEXT("Rocket mission %s: %s"), bPass ? TEXT("PASS") : TEXT("FAIL"), *What);
+}
+
+void UAVRocketSubsystem::EndMission()
+{
+	UE_LOG(LogAVFlight, Log, TEXT("Rocket mission (%s): %s (%d passed, %d failed, %.0f s)."), *MissionPart,
+		MissionFailed == 0 && MissionPassed > 0 ? TEXT("PASS") : TEXT("FAIL"), MissionPassed, MissionFailed, MissionTimer);
+	MissionStage = EAVRocketMissionStage::Off;
+}
+
+void UAVRocketSubsystem::TickMission(float DeltaTime)
+{
+	if (MissionStage == EAVRocketMissionStage::Off)
+	{
+		return;
+	}
+	AAVRocket* Rocket = MissionRocket.Get();
+	if (!Rocket)
+	{
+		MissionResult(false, TEXT("the rocket is gone"));
+		EndMission();
+		return;
+	}
+	MissionTimer += DeltaTime;
+	StageTimer += DeltaTime;
+	UAVRocketMovementComponent* Move = Rocket->GetRocketMovement();
+	const AV::Rocket::RocketState& St = Move->GetState();
+	const AV::Rocket::RocketSpec& S = Move->GetPureSpec();
+	const bool bDestroyed = St.Phase == AV::Rocket::RocketPhase::Destroyed;
+	const double Target = Move->GetControls().TargetApoapsis;
+
+	switch (MissionStage)
+	{
+	case EAVRocketMissionStage::Board:
+		if (StageTimer < 1.5f)
+		{
+			return; // the seat blend; the frame focus moves to the vehicle
+		}
+		if (MissionPart == TEXT("land"))
+		{
+			PlaceInOrbit(Rocket, 0.0);
+			Rocket->StartLanding();
+			MissionStage = EAVRocketMissionStage::Land;
+		}
+		else
+		{
+			if (St.Phase != AV::Rocket::RocketPhase::Clamped)
+			{
+				Rocket->Refit(true);
+			}
+			Rocket->StartAscent(0.0);
+			MissionStage = EAVRocketMissionStage::Ascent;
+		}
+		StageTimer = 0.0f;
+		return;
+
+	case EAVRocketMissionStage::Ascent:
+		if (bDestroyed)
+		{
+			MissionResult(false, FString::Printf(TEXT("ascent: vehicle lost (%s) at %.1f km, %.0f m/s"), UTF8_TO_TCHAR(AV::Rocket::FailureName(St.Failure)),
+				St.Air.AltitudeMean / 1000.0, St.Air.Orbit.Speed));
+			EndMission();
+			return;
+		}
+		if (St.Gd.Phase == AV::Rocket::GuidancePhase::Orbit)
+		{
+			const AV::Rocket::OrbitInfo& O = St.Air.Orbit;
+			const bool bAir = Move->GetLastEnvironment().bAtmosphere;
+			const double MinPe = bAir ? 0.75 * Target : 0.6 * Target;
+			const bool bPass = O.bClosed && O.PeriapsisAltitude > MinPe && O.ApoapsisAltitude < 1.4 * Target + 20000.0;
+			MissionResult(bPass, FString::Printf(TEXT("ascent: orbit %.1f x %.1f km (target %.0f), e %.4f, %.0f s, shuttle propellant %.0f kg, separations %d"),
+				O.PeriapsisAltitude / 1000.0, O.ApoapsisAltitude / 1000.0, Target / 1000.0, O.Eccentricity, StageTimer,
+				St.Propellant[S.ShipIndex()], St.Separations));
+			if (MissionPart == TEXT("ascent") || !bPass)
+			{
+				EndMission();
+				return;
+			}
+			MissionStage = EAVRocketMissionStage::Coast;
+			StageTimer = 0.0f;
+			return;
+		}
+		if (StageTimer > 1500.0f)
+		{
+			MissionResult(false, FString::Printf(TEXT("ascent: no orbit after %.0f s (phase %s, AP %.1f km, PE %.1f km)"), StageTimer,
+				UTF8_TO_TCHAR(AV::Rocket::GuidancePhaseName(St.Gd.Phase)), St.Air.Orbit.ApoapsisAltitude / 1000.0, St.Air.Orbit.PeriapsisAltitude / 1000.0));
+			EndMission();
+		}
+		return;
+
+	case EAVRocketMissionStage::Coast:
+		if (StageTimer < 30.0f)
+		{
+			return;
+		}
+		MissionResult(St.Air.Orbit.bClosed && !bDestroyed, FString::Printf(TEXT("coast: still in orbit after 30 s (PE %.1f km, AP %.1f km)"),
+			St.Air.Orbit.PeriapsisAltitude / 1000.0, St.Air.Orbit.ApoapsisAltitude / 1000.0));
+		Rocket->StartLanding();
+		MissionStage = EAVRocketMissionStage::Land;
+		StageTimer = 0.0f;
+		return;
+
+	case EAVRocketMissionStage::Land:
+		MaxTouchdownSpeed = FMath::Max(MaxTouchdownSpeed, Move->GetLastDiagnostics().MaxImpactSpeed);
+		if (bDestroyed)
+		{
+			MissionResult(false, FString::Printf(TEXT("landing: vehicle lost (%s) at %.1f km, %.0f m/s, phase %s"), UTF8_TO_TCHAR(AV::Rocket::FailureName(St.Failure)),
+				St.Air.AltitudeMean / 1000.0, St.Velocity.Length(), UTF8_TO_TCHAR(AV::Rocket::GuidancePhaseName(St.Gd.Phase))));
+			EndMission();
+			return;
+		}
+		if (St.LegsOnGround > 0)
+		{
+			MissionStage = EAVRocketMissionStage::Settle;
+			StageTimer = 0.0f;
+			return;
+		}
+		if (StageTimer > 3000.0f)
+		{
+			MissionResult(false, FString::Printf(TEXT("landing: not down after %.0f s (phase %s, %.1f km)"), StageTimer,
+				UTF8_TO_TCHAR(AV::Rocket::GuidancePhaseName(St.Gd.Phase)), St.Air.AltitudeMean / 1000.0));
+			EndMission();
+		}
+		return;
+
+	case EAVRocketMissionStage::Settle:
+	{
+		MaxTouchdownSpeed = FMath::Max(MaxTouchdownSpeed, Move->GetLastDiagnostics().MaxImpactSpeed);
+		const bool bStill = !bDestroyed && St.LegsOnGround >= 3 && St.Velocity.Length() < 0.2 && St.AngularVelocity.Length() < 0.05;
+		RestSeconds = bStill ? RestSeconds + DeltaTime : 0.0f;
+		if (bDestroyed || RestSeconds > 3.0f || StageTimer > 60.0f)
+		{
+			const double Tilt = RocketTiltDeg(St);
+			const bool bPass = !bDestroyed && RestSeconds > 3.0f && Tilt < 8.0 && MaxTouchdownSpeed < 3.0;
+			MissionResult(bPass, FString::Printf(TEXT("landing: touchdown %.2f m/s, tilt %.1f deg, %s, integrity %.0f%%, propellant %.0f kg, RCS %.0f kg, peak belly %.0f K"),
+				MaxTouchdownSpeed, Tilt, bDestroyed ? UTF8_TO_TCHAR(AV::Rocket::FailureName(St.Failure)) : TEXT("standing"), St.Integrity * 100.0,
+				St.Propellant[St.FirstStage], St.RcsPropellant, St.Belly.Peak));
+			EndMission();
+		}
+		return;
+	}
+	default:
+		return;
+	}
+}
+
+// --- Phase log -----------------------------------------------------------------------------------
+
+void UAVRocketSubsystem::LogPhaseChanges()
+{
+	AAVRocket* Rocket = GetPilotedRocket();
+	if (!Rocket)
+	{
+		Rocket = MissionRocket.Get();
+	}
+	if (!Rocket)
+	{
+		Watched.Reset();
+		return;
+	}
+	const AV::Rocket::RocketState& St = Rocket->GetRocketMovement()->GetState();
+	if (Watched.Get() != Rocket)
+	{
+		Watched = Rocket;
+		LastGuidancePhase = static_cast<uint8>(St.Gd.Phase);
+		LastVehiclePhase = static_cast<uint8>(St.Phase);
+		return;
+	}
+	const uint8 Gp = static_cast<uint8>(St.Gd.Phase);
+	const uint8 Vp = static_cast<uint8>(St.Phase);
+	if (Gp != LastGuidancePhase || Vp != LastVehiclePhase)
+	{
+		const AV::Rocket::RocketAir& Air = St.Air;
+		UE_LOG(LogAVFlight, Log, TEXT("Rocket %s: %s%s  alt %.1f km  v %.0f m/s (surface %.0f)  AP %.1f PE %.1f km  q %.1f kPa  prop %.0f kg  T+%.0f s"),
+			*Rocket->GetName(), UTF8_TO_TCHAR(AV::Rocket::GuidancePhaseName(St.Gd.Phase)),
+			Vp != LastVehiclePhase ? *FString::Printf(TEXT(" [vehicle %d]"), Vp) : TEXT(""), Air.AltitudeMean / 1000.0, Air.Orbit.Speed,
+			St.Velocity.Length(), Air.Orbit.ApoapsisAltitude / 1000.0, Air.Orbit.PeriapsisAltitude / 1000.0, Air.Qbar / 1000.0,
+			St.Propellant[St.FirstStage], St.Time);
+		LastGuidancePhase = Gp;
+		LastVehiclePhase = Vp;
+	}
+}
+
+// --- Tick ----------------------------------------------------------------------------------------
+
+void UAVRocketSubsystem::Tick(float DeltaTime)
+{
+	TickMission(DeltaTime);
+	LogPhaseChanges();
+	if (bAutoSpawnDone || CVarRocketAutoSpawn.GetValueOnGameThread() == 0)
+	{
+		return;
+	}
+	const APlayerController* PC = GetWorld()->GetFirstPlayerController();
+	const APawn* Pawn = PC ? PC->GetPawn() : nullptr;
+	if (!Pawn || Pawn->IsA<AAVAircraft>() || Pawn->IsA<AAVSaucer>() || Pawn->IsA<AAVRocket>())
+	{
+		StillSeconds = 0.0f;
+		return;
+	}
+	StillSeconds = Pawn->GetVelocity().Size() < 50.0 ? StillSeconds + DeltaTime : 0.0f;
+	RetrySeconds -= DeltaTime;
+	// After the aircraft (2 s) and the saucer (4 s): their pads are taken into account here.
+	if (StillSeconds < 6.0f || RetrySeconds > 0.0f)
+	{
+		return;
+	}
+	if (TActorIterator<AAVRocket>(GetWorld()))
+	{
+		bAutoSpawnDone = true; // one is already in the level
+		return;
+	}
+	FVector Ground, Up, Dorsal;
+	if (FindPad(*Pawn, Ground, Up, Dorsal))
+	{
+		bAutoSpawnDone = PlaceRocket(Ground, Up, Dorsal, TEXT("auto"));
+	}
+	RetrySeconds = 4.0f;
+	if (++AutoTries >= 8 && !bAutoSpawnDone)
+	{
+		UE_LOG(LogAVFlight, Log, TEXT("Rocket: no clear pad near the player after %d tries; AV.Rocket.Spawn tries again from elsewhere."), AutoTries);
+		bAutoSpawnDone = true;
+	}
+}
+
+void UAVRocketSubsystem::CollectOverlay(TArray<FString>& Lines) const
+{
+	if (MissionStage != EAVRocketMissionStage::Off)
+	{
+		static const TCHAR* Names[] = {TEXT("off"), TEXT("boarding"), TEXT("ascent"), TEXT("coast"), TEXT("landing"), TEXT("settling")};
+		Lines.Add(FString::Printf(TEXT("Rocket mission (%s): %s  %.0f s  passed %d failed %d"), *MissionPart,
+			Names[static_cast<int32>(MissionStage)], MissionTimer, MissionPassed, MissionFailed));
+	}
+	const AAVRocket* Rocket = Spawned.Get();
+	const APlayerController* PC = GetWorld() ? GetWorld()->GetFirstPlayerController() : nullptr;
+	if (Rocket && PC && PC->GetPawn() && PC->GetPawn() != Rocket)
+	{
+		Lines.Add(FString::Printf(TEXT("Rocket: %.0f m away (E at its base, AV.Rocket.Board)"),
+			FVector::Dist(PC->GetPawn()->GetActorLocation(), Rocket->GetActorLocation()) * AV::UUToMetres));
+	}
+}

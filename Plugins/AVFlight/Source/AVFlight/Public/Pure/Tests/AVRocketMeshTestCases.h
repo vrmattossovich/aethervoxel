@@ -68,7 +68,7 @@ namespace AV::Tests::RocketMesh
 	{
 		const RocketSpec S = MakeKestrelSpec();
 		const RocketMeshSet M = BuildRocketMeshes(S, 128, true);
-		const Section* All[] = {&M.ShipHull, &M.ShipGlass, &M.ShipLegs, &M.BoosterHull, &M.BoosterFins, &M.BoosterFeet,
+		const Section* All[] = {&M.ShipHull, &M.ShipGlass, &M.ShipLegs, &M.ShipCabin, &M.BoosterHull, &M.BoosterFins, &M.BoosterFeet,
 			&M.ShipEngine, &M.BoosterEngine, &M.Plume, &M.Flaps[0], &M.Flaps[1], &M.Flaps[2], &M.Flaps[3]};
 		double WorstWinding = 1.0, WorstUnit = 0.0;
 		bool bIdx = true;
@@ -152,9 +152,63 @@ namespace AV::Tests::RocketMesh
 		R.True("RocketMesh: cabin windows at the cabin, on the dorsal side", std::fabs(0.5 * (MinX + MaxX) - S.CabinX) < 0.3 && MinZ > 0.0);
 	}
 
+	/** Does the ray from O along unit D hit any triangle of S (Möller–Trumbore, both sides)? */
+	inline bool RayHits(const Section& S, const DVec3& O, const DVec3& D, double MaxT)
+	{
+		for (size_t T = 0; T + 2 < S.Triangles.size(); T += 3)
+		{
+			const DVec3 A = PosOf(S.Vertices[static_cast<size_t>(S.Triangles[T])]);
+			const DVec3 E1 = PosOf(S.Vertices[static_cast<size_t>(S.Triangles[T + 1])]) - A;
+			const DVec3 E2 = PosOf(S.Vertices[static_cast<size_t>(S.Triangles[T + 2])]) - A;
+			const DVec3 P = Cross(D, E2);
+			const double Det = Dot(E1, P);
+			if (std::fabs(Det) < 1e-12) { continue; }
+			const DVec3 Tv = O - A;
+			const double U = Dot(Tv, P) / Det;
+			if (U < 0.0 || U > 1.0) { continue; }
+			const DVec3 Qv = Cross(Tv, E1);
+			const double V = Dot(D, Qv) / Det;
+			if (V < 0.0 || U + V > 1.0) { continue; }
+			const double Hit = Dot(E2, Qv) / Det;
+			if (Hit > 1e-6 && Hit < MaxT) { return true; }
+		}
+		return false;
+	}
+
+	/** From the pilot's head the lining faces inward, closes the cabin and is open at every window. */
+	inline void CabinView(Reporter& R)
+	{
+		const RocketSpec S = MakeKestrelSpec();
+		const Section Cab = CabinShell(S, true);
+		const DVec3 Head{S.CabinX, 0.0, 0.3};
+		int Facing = 0, Total = 0;
+		for (size_t T = 0; T + 2 < Cab.Triangles.size(); T += 3)
+		{
+			const Vertex& A = Cab.Vertices[static_cast<size_t>(Cab.Triangles[T])];
+			Facing += Dot(NrmOf(A), Head - PosOf(A)) > 0.0 ? 1 : 0;
+			++Total;
+		}
+		R.True("RocketMesh: cabin lining faces the pilot", Total > 1000 && Facing == Total);
+		const StageSpec& Sh = S.Stages[S.ShipIndex()];
+		const double Rr = ShipRadiusAt(Sh, S.CabinX);
+		bool bOpen = true;
+		for (int I = 0; I < NumCabinWindows; ++I)
+		{
+			const double Th = CabinWindowAngle(I);
+			const DVec3 W{S.CabinX, Rr * std::cos(Th), Rr * std::sin(Th)};
+			bOpen = bOpen && !RayHits(Cab, Head, (W - Head).Normalized(), 3.0);
+		}
+		R.True("RocketMesh: every window is open from the seat", bOpen);
+		const DVec3 Closed[] = {{0.0, 0.0, -1.0}, {0.0, 1.0, 0.0}, {0.0, -1.0, 0.0}, {1.0, 0.0, 0.0}, {-1.0, 0.0, 0.0}};
+		bool bWalls = true;
+		for (int I = 0; I < 5; ++I) { bWalls = bWalls && RayHits(Cab, Head, Closed[I], 5.0); }
+		R.True("RocketMesh: floor, ceiling and walls close the cabin elsewhere", bWalls);
+	}
+
 	inline void RunAll(Reporter& R)
 	{
 		Sections(R);
 		MatchesTheFlightModel(R);
+		CabinView(R);
 	}
 } // namespace AV::Tests::RocketMesh
