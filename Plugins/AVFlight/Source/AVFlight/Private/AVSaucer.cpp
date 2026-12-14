@@ -753,7 +753,23 @@ void AAVSaucer::OnCruise(const FInputActionValue& V)
 
 void AAVSaucer::OnNavTarget(const FInputActionValue& V)
 {
-	if (IAVOrbitalNavigation* Nav = GetNavigation()) { Nav->CycleNavTarget(); }
+	IAVOrbitalNavigation* Nav = GetNavigation();
+	if (!Nav)
+	{
+		Flash(TEXT("NAV: NO NAVIGATION"));
+		return;
+	}
+	// Skip the body the saucer is already at: a wormhole to it would only hop 0.6 radii up.
+	// The cycle is HomePlanet, Moon, DuneWorld, CloudGiant, none: bounded, so this always ends.
+	const UAVFrameSubsystem* Frames = UAVFrameSubsystem::Get(this);
+	const FName Here = Frames ? Frames->GetActiveFrameId() : NAME_None;
+	FName Target = Nav->CycleNavTarget();
+	for (int32 Guard = 0; Guard < 16 && !Target.IsNone() && Target == Here; ++Guard)
+	{
+		Target = Nav->CycleNavTarget();
+	}
+	Flash(Target.IsNone() ? FString(TEXT("NAV TARGET NONE (N cycles)"))
+		: FString::Printf(TEXT("NAV TARGET %s - B OPENS A WORMHOLE"), *Target.ToString().ToUpper()), 3.0f);
 }
 
 void AAVSaucer::OnAutopilot(const FInputActionValue& V)

@@ -118,7 +118,7 @@ the ground; holding a point in a 110 m/s jet stream on CloudGiant to < 3 m.
 
 ## 2c. Wormhole jump
 
-B opens a wormhole to the navigation target (N cycles bodies). The field charges for 4 s while a
+B opens a wormhole to the navigation target (N cycles bodies, skipping the one the saucer is at, and flashes the pick). The field charges for 4 s while a
 glowing mouth (a procedural torus with a dark throat) opens 45 m ahead and the view stretches, then
 the saucer comes out in front of that body and the mouth closes behind it. A jump costs 300 MJ of
 the 900 MJ shield store and the field needs 8 s to recover. It needs the drive on and the saucer off
