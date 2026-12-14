@@ -17,3 +17,7 @@ Plugins/*/Intermediate/
 # Local builds
 build/
 Build/
+
+# Python bytecode
+__pycache__/
+*.pyc
