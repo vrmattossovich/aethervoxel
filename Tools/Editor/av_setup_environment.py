@@ -332,8 +332,9 @@ float PatP = 0;
 Wsum = max(Wsum, 1e-4);
 Alb /= Wsum; Rgh /= Wsum; Bmp /= Wsum; Occ /= Wsum;
 float3 Nw = normalize(Nv - G * (0.12 * Bmp * Detail));
-""" + CUT_STONE_HLSL + r"""
-""" % n
+""" + CUT_STONE_HLSL + "\n"
+    # Fill NUM by name: "A + B + C % n" formats only C, and CUT_STONE_HLSL may hold '%' (HLSL modulo).
+    code = code.replace("const int NUM = %d;", "const int NUM = %d;" % n, 1)
 
     if use_arrays:
         code += r"""
