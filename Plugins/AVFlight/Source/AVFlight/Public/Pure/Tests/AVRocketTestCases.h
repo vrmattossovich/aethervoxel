@@ -1,0 +1,582 @@
+// Copyright AetherVoxel. All rights reserved.
+//
+// AVRocketTestCases.h — the Kestrel rocket and orbital shuttle (Pure/AVRocketModel.h).
+//
+// Run by the same two harnesses as the aircraft and saucer cases (Tests/FlightMathTests in CI, and
+// the AetherVoxel.Flight.Math automation test). Missions fly on the WS0 home planet (R 500 km,
+// g 9.81, 12 h day) and on its Moon (R 150 km, g 1.62, airless) at 120 Hz, the game's fixed step.
+// A full ground -> orbit -> ground mission is ~190,000 steps and runs in well under a second.
+
+#pragma once
+
+#include "Pure/AVRocketModel.h"
+#include "Pure/AVEnvironmentModel.h"
+#include "Pure/Tests/AVCoreTestCases.h" // Reporter
+
+#include <cmath>
+#include <cstdio>
+
+namespace AV::Tests::Rocket
+{
+	using namespace AV::Rocket;
+	using AV::Flight::SphereGround;
+
+	constexpr double Dt = 1.0 / 120.0;
+
+	/** One body: environment model, frame spin and analytic ground. */
+	struct RocketWorld
+	{
+		BodyEnvironmentModel Model;
+		DVec3 Spin;
+		SphereGround Ground{500000.0};
+		bool bHasGround = true;
+
+		static RocketWorld Home()
+		{
+			RocketWorld W;
+			W.Spin = {0.0, 0.0, TwoPi / 43200.0};
+			return W;
+		}
+
+		static RocketWorld Moon()
+		{
+			RocketWorld W;
+			W.Model.Radius = 150000.0;
+			W.Model.SurfaceGravity = 1.62;
+			W.Model.SeaLevelDensity = 0.0;
+			W.Model.SeaLevelPressure = 0.0;
+			W.Spin = {0.0, 0.0, TwoPi / (6.0 * 86400.0)};
+			W.Ground = SphereGround(W.Model.Radius);
+			return W;
+		}
+
+		/** Deep space: no gravity, no air, no spin, no ground (engine and control checks). */
+		static RocketWorld Void()
+		{
+			RocketWorld W;
+			W.Model.SurfaceGravity = 0.0;
+			W.Model.SeaLevelDensity = 0.0;
+			W.Model.SeaLevelPressure = 0.0;
+			W.bHasGround = false;
+			return W;
+		}
+
+		RocketEnvironment At(const RocketSpec& S, const RocketState& St) const
+		{
+			RocketEnvironment E;
+			const MassProperties MP = ComputeMass(S, St);
+			const DVec3 P = St.Position + St.Orientation.Rotate({MP.CmX, 0.0, 0.0});
+			const bool bAir = Model.SeaLevelDensity > 0.0;
+			E.Gravity = Model.SurfaceGravity > 0.0 ? Model.Gravity(P) : DVec3{};
+			E.Density = bAir ? Model.AirDensity(P) : 0.0;
+			E.Pressure = bAir ? Model.Pressure(P) : 0.0;
+			E.Temperature = bAir ? Model.Temperature(P) : 0.0;
+			E.FrameSpin = Spin;
+			E.BodyRadius = Model.Radius;
+			E.Mu = Model.SurfaceGravity * Model.Radius * Model.Radius;
+			E.bAtmosphere = bAir;
+			if (bHasGround)
+			{
+				const DVec3 Foot = St.Position + St.Orientation.Rotate({FootX(S, St.FirstStage), 0.0, 0.0});
+				E.GroundDistance = Foot.Length() - Model.Radius;
+			}
+			return E;
+		}
+
+		const IGroundQuery* GroundQuery() const { return bHasGround ? &Ground : nullptr; }
+	};
+
+	/** Standing on the ground at the given point (frame-local direction), full tanks, clamped. */
+	inline RocketState OnPad(const RocketSpec& S, const RocketWorld& W, const DVec3& Direction, int FirstStage = 0)
+	{
+		RocketState St;
+		const DVec3 Pad = Direction.Normalized() * W.Model.Radius;
+		St.Orientation = UprightOrientation(Pad, std::fabs(Direction.Normalized().Z) > 0.9 ? DVec3{1.0, 0.0, 0.0} : DVec3{0.0, 0.0, 1.0});
+		St.Position = Pad + Pad.Normalized() * StandingHeight(S, FirstStage, W.Model.SurfaceGravity);
+		ResetVehicle(S, St);
+		if (FirstStage > 0)
+		{
+			for (int I = 0; I < FirstStage; ++I) { St.Propellant[I] = 0.0; }
+			St.FirstStage = FirstStage;
+			St.Phase = RocketPhase::Grounded;
+		}
+		return St;
+	}
+
+	inline double TiltDeg(const RocketState& St)
+	{
+		const double C = Dot(St.Orientation.Rotate({1.0, 0.0, 0.0}), St.Position.Normalized());
+		return std::acos(Clamp(C, -1.0, 1.0)) * RadToDeg;
+	}
+
+	/** Steps until Done(St) or the time runs out; true if Done was reached. */
+	template <typename FDone>
+	inline bool Fly(const RocketSpec& S, const RocketControls& C, const RocketWorld& W, RocketState& St, double Seconds, FDone&& Done)
+	{
+		const int Steps = static_cast<int>(Seconds / Dt);
+		for (int I = 0; I < Steps; ++I)
+		{
+			const RocketEnvironment E = W.At(S, St);
+			Step(S, C, E, W.GroundQuery(), Dt, St);
+			if (Done(St))
+			{
+				return true;
+			}
+			if (St.Phase == RocketPhase::Destroyed)
+			{
+				return false;
+			}
+		}
+		return false;
+	}
+
+	// --- Propulsion and mass ------------------------------------------------------------------------
+
+	/** A vacuum burn of the shuttle gives exactly the rocket equation, and the budget predicts it. */
+	inline void RocketEquation(Reporter& R)
+	{
+		const RocketSpec S = MakeKestrelSpec();
+		const RocketWorld W = RocketWorld::Void();
+		RocketState St;
+		St.Orientation = DQuat();
+		ResetVehicle(S, St);
+		St.FirstStage = 1;
+		St.Propellant[0] = 0.0;
+		St.Phase = RocketPhase::Flying;
+		double Budget = 0.0, Total = 0.0;
+		DeltaVBudget(S, St, 0.0, Budget, Total);
+		const double M0 = ComputeMass(S, St).Mass;
+		const double M1 = M0 - S.Stages[1].PropMass;
+		const double Expected = S.Stages[1].Engine.IspVac * G0 * std::log(M0 / M1);
+
+		RocketControls C;
+		C.Guidance = RocketGuidance::Off;
+		C.bEngineOn = true;
+		C.Throttle = 1.0;
+		C.bRcs = false;
+		C.bAutoStage = false;
+		const DVec3 V0 = St.Velocity;
+		Fly(S, C, W, St, 200.0, [](const RocketState& X) { return X.Propellant[1] <= 0.0 && X.ThrottleActual < 1e-3; });
+		// The reference point and the CoM differ only by rotation (none here): compare reference speeds.
+		const double Dv = (St.Velocity - V0).Length();
+		R.Near("Rocket: vacuum burn matches Isp g0 ln(m0/m1)", std::fabs(Dv - Expected) / Expected, 0.01);
+		R.Near("Rocket: DeltaVBudget predicts the burn", std::fabs(Budget - Expected) / Expected, 0.005);
+		R.True("Rocket: tanks run dry and the engines stop", St.Propellant[1] <= 0.0 && !St.bEngineRunning);
+	}
+
+	/** Mass bookkeeping and the centre of mass moving as the tanks drain. */
+	inline void MassAndCentreOfMass(Reporter& R)
+	{
+		const RocketSpec S = MakeKestrelSpec();
+		RocketState St;
+		ResetVehicle(S, St);
+		const MassProperties Full = ComputeMass(S, St);
+		double Sum = S.Rcs.PropMass;
+		for (int I = 0; I < S.NumStages; ++I) { Sum += S.Stages[I].DryMass + S.Stages[I].PropMass; }
+		R.Near("Rocket: lift-off mass is the sum of the parts", std::fabs(Full.Mass - Sum), 1e-6);
+		St.Propellant[0] = 0.0;
+		const MassProperties Burnt = ComputeMass(S, St);
+		R.True("Rocket: booster burn-out moves the CoM up the stack", Burnt.CmX > Full.CmX + 2.0);
+		St.FirstStage = 1;
+		const MassProperties Ship = ComputeMass(S, St);
+		R.True("Rocket: shuttle alone has its CoM inside its own length", Ship.CmX > 0.0 && Ship.CmX < S.Stages[1].TopX);
+		R.True("Rocket: inertia positive and pitch >> roll", Ship.Inertia.X > 0.0 && Ship.Inertia.Y > 4.0 * Ship.Inertia.X);
+	}
+
+	/** The pad clamps hold until thrust beats 1.12 x weight for 0.25 s. */
+	inline void PadClamps(Reporter& R)
+	{
+		const RocketSpec S = MakeKestrelSpec();
+		const RocketWorld W = RocketWorld::Home();
+		RocketState St = OnPad(S, W, {1.0, 0.0, 0.0});
+		const DVec3 P0 = St.Position;
+		RocketControls C;
+		C.Guidance = RocketGuidance::Hold;
+		C.bEngineOn = true;
+		C.Throttle = 0.6; // ~0.99 x weight at sea level
+		Fly(S, C, W, St, 3.0, [](const RocketState&) { return false; });
+		R.True("Rocket: clamped at 60 % throttle", St.Phase == RocketPhase::Clamped && (St.Position - P0).Length() < 1e-9);
+		R.True("Rocket: engines run on the pad", St.bEngineRunning && St.ThrottleActual > 0.55);
+		C.Throttle = 1.0;
+		const bool bFree = Fly(S, C, W, St, 3.0, [](const RocketState& X) { return X.Phase == RocketPhase::Flying; });
+		R.True("Rocket: full throttle releases the clamps", bFree);
+		Fly(S, C, W, St, 5.0, [](const RocketState&) { return false; });
+		R.True("Rocket: climbs off the pad upright", St.Position.Length() - P0.Length() > 20.0 && TiltDeg(St) < 3.0);
+	}
+
+	/** Pitch up with the engine gimbals, then with the RCS alone: same sense as the stick. */
+	inline void ControlSigns(Reporter& R)
+	{
+		const RocketSpec S = MakeKestrelSpec();
+		const RocketWorld W = RocketWorld::Void();
+		for (int Pass = 0; Pass < 2; ++Pass)
+		{
+			RocketState St;
+			ResetVehicle(S, St);
+			St.FirstStage = 1;
+			St.Propellant[0] = 0.0;
+			St.Phase = RocketPhase::Flying;
+			const DVec3 Z0 = St.Orientation.Rotate({0.0, 0.0, 1.0});
+			const DVec3 Y0 = St.Orientation.Rotate({0.0, 1.0, 0.0});
+			RocketControls C;
+			C.Guidance = RocketGuidance::Off;
+			C.bEngineOn = Pass == 0;
+			C.Throttle = Pass == 0 ? 0.5 : 0.0;
+			C.bRcs = Pass == 1;
+			C.Pitch = 1.0;
+			C.Yaw = 0.0;
+			Fly(S, C, W, St, 1.5, [](const RocketState&) { return false; });
+			const DVec3 Nose = St.Orientation.Rotate({1.0, 0.0, 0.0});
+			const double TowardDorsal = Dot(Nose, Z0);
+			R.True(Pass == 0 ? "Rocket: gimbals pitch the nose toward the dorsal side" : "Rocket: RCS pitches the nose toward the dorsal side",
+				TowardDorsal > 0.02 && std::fabs(Dot(Nose, Y0)) < 0.25 * TowardDorsal);
+			C.Pitch = 0.0;
+			C.Yaw = 1.0;
+			RocketState St2;
+			ResetVehicle(S, St2);
+			St2.FirstStage = 1;
+			St2.Propellant[0] = 0.0;
+			St2.Phase = RocketPhase::Flying;
+			Fly(S, C, W, St2, 1.5, [](const RocketState&) { return false; });
+			R.True(Pass == 0 ? "Rocket: gimbals yaw the nose to the right" : "Rocket: RCS yaws the nose to the right",
+				Dot(St2.Orientation.Rotate({1.0, 0.0, 0.0}), Y0) > 0.02);
+		}
+	}
+
+	// --- Missions -----------------------------------------------------------------------------------
+
+	struct MissionResult
+	{
+		bool bOrbit = false;
+		double OrbitTime = 0.0;
+		double ShipPropAtOrbit = 0.0;
+		OrbitInfo Orbit;
+		double MaxQ = 0.0, MaxG = 0.0;
+		int Separations = 0;
+		RocketFailure Failure = RocketFailure::None;
+		RocketState State;
+	};
+
+	inline MissionResult AscentToOrbit(const RocketSpec& S, const RocketWorld& W, const DVec3& Site, int FirstStage, double Apoapsis)
+	{
+		MissionResult M;
+		M.State = OnPad(S, W, Site, FirstStage);
+		RocketControls C;
+		C.Guidance = RocketGuidance::Ascent;
+		C.bEngineOn = true;
+		C.TargetApoapsis = Apoapsis;
+		M.bOrbit = Fly(S, C, W, M.State, 900.0, [](const RocketState& X) { return X.Gd.Phase == GuidancePhase::Orbit; });
+		M.OrbitTime = M.State.Time;
+		M.ShipPropAtOrbit = M.State.Propellant[S.ShipIndex()];
+		M.Orbit = M.State.Air.Orbit;
+		M.MaxQ = M.State.MaxQbar;
+		M.MaxG = M.State.MaxLoadG;
+		M.Separations = M.State.Separations;
+		M.Failure = M.State.Failure;
+		return M;
+	}
+
+	/** Home planet: lift-off, staging, pitch program, circularisation at 160 km. */
+	inline void HomeAscent(Reporter& R)
+	{
+		const RocketSpec S = MakeKestrelSpec();
+		const RocketWorld W = RocketWorld::Home();
+		const MissionResult M = AscentToOrbit(S, W, {1.0, 0.0, 0.0}, 0, 160000.0);
+		R.True("Rocket/Home: reaches orbit in under 8 minutes", M.bOrbit && M.OrbitTime < 480.0);
+		R.True("Rocket/Home: periapsis above the air (> 140 km)", M.Orbit.bValid && M.Orbit.PeriapsisAltitude > 140000.0);
+		R.Near("Rocket/Home: apoapsis on target", std::fabs(M.Orbit.ApoapsisAltitude - 160000.0), 8000.0);
+		R.True("Rocket/Home: one stage dropped", M.Separations == 1 && M.State.FirstStage == 1);
+		R.True("Rocket/Home: max-Q under 32 kPa, under 4.5 g", M.MaxQ < 32000.0 && M.MaxG < 4.5);
+		R.True("Rocket/Home: shuttle keeps > 1.5 t for the way down", M.ShipPropAtOrbit > 1500.0);
+		R.True("Rocket/Home: intact", M.Failure == RocketFailure::None && M.State.Integrity > 0.95);
+		// A high-latitude site, flying north: still orbits (plane follows the launch azimuth).
+		const DVec3 Site{std::cos(50.0 * DegToRad), 0.0, std::sin(50.0 * DegToRad)};
+		const MissionResult M2 = AscentToOrbit(S, W, Site, 0, 160000.0);
+		R.True("Rocket/Home: orbit from 50 deg latitude too", M2.bOrbit && M2.Orbit.PeriapsisAltitude > 140000.0);
+	}
+
+	/** One full orbit with the engines off: the orbit holds (integration drift < 1 km). */
+	inline void OrbitCoast(Reporter& R)
+	{
+		const RocketSpec S = MakeKestrelSpec();
+		const RocketWorld W = RocketWorld::Home();
+		MissionResult M = AscentToOrbit(S, W, {1.0, 0.0, 0.0}, 0, 160000.0);
+		RocketState St = M.State;
+		RocketControls C;
+		C.Guidance = RocketGuidance::Prograde;
+		C.bEngineOn = false;
+		// Let the circularisation tail-off finish before taking the reference.
+		Fly(S, C, W, St, 5.0, [](const RocketState&) { return false; });
+		const OrbitInfo O0 = St.Air.Orbit;
+		Fly(S, C, W, St, O0.Period, [](const RocketState&) { return false; });
+		const OrbitInfo O1 = St.Air.Orbit;
+		R.True("Rocket/Orbit: closed orbit with a period", O0.bClosed && O0.Period > 1500.0);
+		R.Near("Rocket/Orbit: apoapsis holds over one orbit", std::fabs(O1.ApoapsisAltitude - O0.ApoapsisAltitude), 1000.0);
+		R.Near("Rocket/Orbit: periapsis holds over one orbit", std::fabs(O1.PeriapsisAltitude - O0.PeriapsisAltitude), 1000.0);
+		R.True("Rocket/Orbit: no failure in vacuum", St.Failure == RocketFailure::None);
+	}
+
+	/** Orbit -> deorbit -> belly-flop entry -> flip -> landing burn -> standing on the legs. */
+	inline void HomeReturnAndLanding(Reporter& R)
+	{
+		const RocketSpec S = MakeKestrelSpec();
+		const RocketWorld W = RocketWorld::Home();
+		MissionResult M = AscentToOrbit(S, W, {1.0, 0.0, 0.0}, 0, 160000.0);
+		RocketState St = M.State;
+		RocketControls C;
+		C.Guidance = RocketGuidance::Land;
+		C.bEngineOn = true;
+		double MaxEntryFlow = 0.0, MinEntryFlow = 180.0;
+		double TouchSpeed = 0.0;
+		bool bTouch = false;
+		const int Steps = static_cast<int>(2400.0 / Dt);
+		for (int I = 0; I < Steps && St.Phase != RocketPhase::Destroyed; ++I)
+		{
+			const RocketEnvironment E = W.At(S, St);
+			Step(S, C, E, W.GroundQuery(), Dt, St);
+			if (St.Gd.Phase == GuidancePhase::Entry && St.Air.Qbar > 500.0)
+			{
+				MaxEntryFlow = std::fmax(MaxEntryFlow, St.Air.FlowAngle * RadToDeg);
+				MinEntryFlow = std::fmin(MinEntryFlow, St.Air.FlowAngle * RadToDeg);
+			}
+			if (!bTouch && St.LegsOnGround > 0)
+			{
+				bTouch = true;
+				TouchSpeed = St.Velocity.Length();
+			}
+			if (St.Gd.Phase == GuidancePhase::Touchdown)
+			{
+				break;
+			}
+		}
+		R.True("Rocket/Land: touched down", St.Gd.Phase == GuidancePhase::Touchdown && St.Failure == RocketFailure::None);
+		R.True("Rocket/Land: belly first through the air (flow 60-85 deg)", MinEntryFlow > 60.0 && MaxEntryFlow < 85.0);
+		R.True("Rocket/Land: legs touch slower than 3 m/s", bTouch && TouchSpeed < 3.0);
+		R.True("Rocket/Land: upright within 5 deg", TiltDeg(St) < 5.0);
+		R.True("Rocket/Land: tiles and steel within limits", St.Belly.Peak < S.Thermal.BellyLimit && St.Dorsal.Peak < S.Thermal.DorsalLimit);
+		R.True("Rocket/Land: RCS propellant to spare (flaps fly the entry)", St.RcsPropellant > 100.0);
+		Fly(S, C, W, St, 15.0, [](const RocketState&) { return false; });
+		R.True("Rocket/Land: comes to rest on its legs (no rocking)", IsAtRest(St, 0.02, 0.002) && St.Phase != RocketPhase::Destroyed);
+	}
+
+	/** The Moon: shuttle alone, up to a 30 km orbit and back down without air. */
+	inline void MoonAscentAndLanding(Reporter& R)
+	{
+		const RocketSpec S = MakeKestrelSpec();
+		const RocketWorld W = RocketWorld::Moon();
+		MissionResult M = AscentToOrbit(S, W, {0.0, 1.0, 0.0}, 1, 30000.0);
+		R.True("Rocket/Moon: shuttle alone reaches a 30 km orbit", M.bOrbit && M.Orbit.PeriapsisAltitude > 20000.0);
+		RocketState St = M.State;
+		RocketControls C;
+		C.Guidance = RocketGuidance::Land;
+		C.bEngineOn = true;
+		double TouchSpeed = 0.0;
+		bool bTouch = false;
+		const int Steps = static_cast<int>(3000.0 / Dt);
+		for (int I = 0; I < Steps && St.Phase != RocketPhase::Destroyed && St.Gd.Phase != GuidancePhase::Touchdown; ++I)
+		{
+			const RocketEnvironment E = W.At(S, St);
+			Step(S, C, E, W.GroundQuery(), Dt, St);
+			if (!bTouch && St.LegsOnGround > 0)
+			{
+				bTouch = true;
+				TouchSpeed = St.Velocity.Length();
+			}
+		}
+		R.True("Rocket/Moon: landed intact", St.Gd.Phase == GuidancePhase::Touchdown && St.Failure == RocketFailure::None);
+		R.True("Rocket/Moon: soft touchdown (< 2 m/s), upright", bTouch && TouchSpeed < 2.0 && TiltDeg(St) < 5.0);
+		Fly(S, C, W, St, 10.0, [](const RocketState&) { return false; });
+		R.True("Rocket/Moon: at rest, engines off", IsAtRest(St, 0.02, 0.002));
+	}
+
+	// --- Staging and debris -------------------------------------------------------------------------
+
+	inline void SeparationAndDebris(Reporter& R)
+	{
+		const RocketSpec S = MakeKestrelSpec();
+		const RocketWorld W = RocketWorld::Home();
+		// Momentum: a spinning, moving stack splits; the parts carry the whole momentum.
+		RocketState St;
+		ResetVehicle(S, St);
+		St.Phase = RocketPhase::Flying;
+		St.Position = {W.Model.Radius + 40000.0, 0.0, 0.0};
+		St.Orientation = UprightOrientation(St.Position, {0.0, 0.0, 1.0});
+		St.Velocity = {300.0, 900.0, 0.0};
+		St.AngularVelocity = {0.0, 0.03, -0.01};
+		St.Propellant[0] = 1200.0;
+		const MassProperties Before = ComputeMass(S, St);
+		const DVec3 Axis = St.Orientation.Rotate({1.0, 0.0, 0.0});
+		const DVec3 OmegaF = St.Orientation.Rotate(St.AngularVelocity);
+		const DVec3 P0 = (St.Velocity + Cross(OmegaF, Axis * Before.CmX)) * Before.Mass;
+		const bool bSep = SeparateStage(S, St);
+		const MassProperties After = ComputeMass(S, St);
+		const DVec3 VcmUp = St.Velocity + Cross(OmegaF, Axis * After.CmX);
+		const DVec3 P1 = VcmUp * After.Mass + St.LastDebris.Velocity * St.LastDebris.Mass;
+		R.True("Rocket: separation drops the booster", bSep && St.FirstStage == 1 && St.Separations == 1);
+		R.Near("Rocket: separation conserves momentum", (P1 - P0).Length() / P0.Length(), 1e-9);
+		R.Near("Rocket: masses add up", std::fabs(After.Mass + St.LastDebris.Mass - Before.Mass), 1e-6);
+		R.True("Rocket: the springs push the parts apart", Dot(VcmUp - St.LastDebris.Velocity, Axis) > 1.0);
+		R.True("Rocket: the shuttle cannot drop itself", !SeparateStage(S, St));
+
+		// The booster from a real ascent falls back and comes to rest on the ground (or breaks).
+		MissionResult M;
+		M.State = OnPad(S, W, {1.0, 0.0, 0.0});
+		RocketControls C;
+		C.Guidance = RocketGuidance::Ascent;
+		C.bEngineOn = true;
+		Fly(S, C, W, M.State, 400.0, [](const RocketState& X) { return X.Separations > 0; });
+		DebrisState D = M.State.LastDebris;
+		R.True("Rocket: ascent stages once, debris recorded", M.State.Separations == 1 && D.Stage == 0);
+		RocketEnvironment E;
+		E.FrameSpin = W.Spin;
+		E.BodyRadius = W.Model.Radius;
+		E.bAtmosphere = true;
+		const int Steps = static_cast<int>(900.0 / Dt);
+		for (int I = 0; I < Steps && !D.bLanded && !D.bDestroyed; ++I)
+		{
+			E.Gravity = W.Model.Gravity(D.Position);
+			E.Density = W.Model.AirDensity(D.Position);
+			E.Pressure = W.Model.Pressure(D.Position);
+			E.Temperature = W.Model.Temperature(D.Position);
+			StepDebris(S, E, W.GroundQuery(), Dt, D);
+		}
+		R.True("Rocket: the spent booster comes down", D.bLanded || D.bDestroyed);
+		R.True("Rocket: debris ends on the ground", std::fabs(D.Position.Length() - W.Model.Radius) < 30.0);
+	}
+
+	// --- Failures -----------------------------------------------------------------------------------
+
+	/** Engines off from 40 m: an impact. Standing tilted 35 deg: it falls over. */
+	inline void HardLandingAndTipOver(Reporter& R)
+	{
+		const RocketSpec S = MakeKestrelSpec();
+		const RocketWorld W = RocketWorld::Home();
+		RocketControls C;
+		C.Guidance = RocketGuidance::Off;
+		C.bEngineOn = false;
+		{
+			RocketState St = OnPad(S, W, {1.0, 0.0, 0.0}, 1);
+			St.Position += St.Position.Normalized() * 40.0;
+			St.Phase = RocketPhase::Flying;
+			Fly(S, C, W, St, 10.0, [](const RocketState&) { return false; });
+			R.True("Rocket: a 28 m/s drop is an impact", St.Phase == RocketPhase::Destroyed && St.Failure == RocketFailure::Impact);
+		}
+		{
+			RocketState St = OnPad(S, W, {1.0, 0.0, 0.0}, 1);
+			const DVec3 Up = St.Position.Normalized();
+			const DQuat Tilt = DQuat::FromAxisAngle(DVec3{0.0, 0.0, 1.0}, 35.0 * DegToRad);
+			const DVec3 Base = St.Position;
+			St.Orientation = (Tilt * St.Orientation).Normalized();
+			St.Position = Base + Up * 0.5;
+			St.Phase = RocketPhase::Flying;
+			Fly(S, C, W, St, 30.0, [](const RocketState&) { return false; });
+			// A 16 m ship falling over hits the ground with its top at ~10 m/s: wrecked either way.
+			R.True("Rocket: tilted 35 deg on its legs, it falls over and is wrecked", St.Phase == RocketPhase::Destroyed
+				&& (St.Failure == RocketFailure::TippedOver || St.Failure == RocketFailure::Impact) && TiltDeg(St) > 60.0);
+		}
+	}
+
+	/** The full stack turned 25 deg off the flow at 9 km and Mach 1.3: a structural breakup. */
+	inline void QAlphaBreakup(Reporter& R)
+	{
+		const RocketSpec S = MakeKestrelSpec();
+		const RocketWorld W = RocketWorld::Home();
+		RocketState St;
+		ResetVehicle(S, St);
+		St.Propellant[0] = 8000.0;
+		St.Phase = RocketPhase::Flying;
+		St.Position = {W.Model.Radius + 9000.0, 0.0, 0.0};
+		const DVec3 Up = St.Position.Normalized();
+		const DVec3 Flow = (Up * std::cos(20.0 * DegToRad) + DVec3{0.0, 1.0, 0.0} * std::sin(20.0 * DegToRad)).Normalized();
+		St.Velocity = Flow * 400.0;
+		const DVec3 Nose = (Up * std::cos(45.0 * DegToRad) + DVec3{0.0, 1.0, 0.0} * std::sin(45.0 * DegToRad)).Normalized();
+		St.Orientation = LookOrientation(Nose, {0.0, 0.0, 1.0});
+		RocketControls C;
+		C.Guidance = RocketGuidance::Hold;
+		C.bEngineOn = true;
+		C.Throttle = 1.0;
+		Fly(S, C, W, St, 6.0, [](const RocketState&) { return false; });
+		R.True("Rocket: qα far past the limit breaks the stack up", St.Phase == RocketPhase::Destroyed && St.Failure == RocketFailure::Breakup);
+	}
+
+	/** A hyperbolic (5 km/s) return, 15 deg down from 70 km, attitude held: belly first the tiles
+	 *  take ~950 K; dorsal first the bare steel goes past its limit and is damaged. */
+	inline void FastEntryHeating(Reporter& R)
+	{
+		const RocketSpec S = MakeKestrelSpec();
+		const RocketWorld W = RocketWorld::Home();
+		double BellyIntegrity = 0.0;
+		for (int Pass = 0; Pass < 2; ++Pass)
+		{
+			const bool bBelly = Pass == 0;
+			RocketState St;
+			ResetVehicle(S, St);
+			St.FirstStage = 1;
+			St.Propellant[0] = 0.0;
+			St.Propellant[1] = 1500.0;
+			St.Phase = RocketPhase::Flying;
+			St.Position = {W.Model.Radius + 70000.0, 0.0, 0.0};
+			const DVec3 Up = St.Position.Normalized();
+			const DVec3 Along{0.0, 1.0, 0.0};
+			const DVec3 Inertial = (Along * std::cos(15.0 * DegToRad) - Up * std::sin(15.0 * DegToRad)) * 5000.0;
+			St.Velocity = Inertial - Cross(W.Spin, St.Position);
+			// Flow angle 70 deg either way: belly (-Z) into the flow, or dorsal (+Z) into it.
+			const DVec3 Vh = St.Velocity.Normalized();
+			const DVec3 N = (Up - Vh * Dot(Up, Vh)).Normalized();
+			const double A = 70.0 * DegToRad;
+			const DVec3 Fwd = Vh * std::cos(A) + N * std::sin(A);
+			const DVec3 Dorsal = Vh * -std::sin(A) + N * std::cos(A);
+			St.Orientation = LookOrientation(Fwd, bBelly ? Dorsal : Dorsal * -1.0);
+			RocketControls C;
+			C.Guidance = RocketGuidance::Hold;
+			C.bEngineOn = false;
+			Fly(S, C, W, St, 240.0, [](const RocketState&) { return false; });
+			if (bBelly)
+			{
+				// The ~9 g peak deceleration (limit 8 g) costs a little integrity; the heat costs none.
+				BellyIntegrity = St.Integrity;
+				R.True("Rocket/Heat: belly-first 5 km/s entry survives", St.Failure == RocketFailure::None && St.Integrity > 0.85);
+				R.True("Rocket/Heat: the tiled belly takes the heat (> 900 K), the dorsal steel stays cool",
+					St.Belly.Peak > 900.0 && St.Belly.Peak < S.Thermal.BellyLimit && St.Dorsal.Peak < 400.0);
+			}
+			else
+			{
+				R.True("Rocket/Heat: dorsal-first 5 km/s entry takes the steel past its limit",
+					St.Dorsal.Peak > S.Thermal.DorsalLimit && St.Integrity < BellyIntegrity - 0.1);
+			}
+		}
+	}
+
+	/** Two identical runs are bit-identical (replays, network, tests). */
+	inline void Deterministic(Reporter& R)
+	{
+		const RocketSpec S = MakeKestrelSpec();
+		const RocketWorld W = RocketWorld::Home();
+		RocketState A = OnPad(S, W, {1.0, 0.0, 0.0});
+		RocketState B = A;
+		RocketControls C;
+		C.Guidance = RocketGuidance::Ascent;
+		C.bEngineOn = true;
+		Fly(S, C, W, A, 200.0, [](const RocketState&) { return false; });
+		Fly(S, C, W, B, 200.0, [](const RocketState&) { return false; });
+		R.True("Rocket: deterministic", A.Position.X == B.Position.X && A.Position.Y == B.Position.Y && A.Position.Z == B.Position.Z
+			&& A.Orientation.W == B.Orientation.W && A.Propellant[1] == B.Propellant[1] && A.Separations == B.Separations);
+	}
+
+	inline void RunAll(Reporter& R)
+	{
+		RocketEquation(R);
+		MassAndCentreOfMass(R);
+		PadClamps(R);
+		ControlSigns(R);
+		HomeAscent(R);
+		OrbitCoast(R);
+		HomeReturnAndLanding(R);
+		MoonAscentAndLanding(R);
+		SeparationAndDebris(R);
+		HardLandingAndTipOver(R);
+		QAlphaBreakup(R);
+		FastEntryHeating(R);
+		Deterministic(R);
+	}
+} // namespace AV::Tests::Rocket

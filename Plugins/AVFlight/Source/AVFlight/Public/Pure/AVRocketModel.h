@@ -45,8 +45,9 @@
 // Thermal protection: four thermal nodes (nose cap, tiled belly, steel dorsal skin, engine base),
 // each C dT/dt = q_in − εσ(T⁴ − T_bg⁴), with the Sutton–Graves flux q = k √(ρ/r_n) V³ shared by the
 // faces that see the flow (∝ (n·u)^1.5, 4 % on the lee side). Entry from low orbit around a 500 km
-// world (2 km/s) is mild (belly ~700 K); a fast return (5 km/s) cooks bare steel (> 1,000 K) and
-// only the tiles survive it — fly belly first.
+// world (2 km/s) is mild (belly ~500 K); a hyperbolic return (5 km/s) heats whatever faces the flow
+// to ~950 K: tiles shrug that off, bare steel goes past its limit and loses integrity — fly belly
+// first.
 //
 // Structure: q̄·sin α_t (qα) above the configuration's limit, the load factor above 8 g and any
 // node above its temperature limit wear integrity (0.08(s−1) + 0.5(s−1)² per second); qα beyond
@@ -197,7 +198,7 @@ namespace AV::Rocket
 		double SteelEmissivity = 0.5;
 		double NoseLimit = 1650.0;        // K: tiles (nose cap, belly)
 		double BellyLimit = 1650.0;
-		double DorsalLimit = 1000.0;      // K: bare stainless skin
+		double DorsalLimit = 900.0;       // K: bare stainless skin (304L has lost half its strength by ~870 K)
 		double BaseLimit = 1200.0;
 		double LeeFraction = 0.04;        // share of the flux the lee faces still get
 		double PlumeBaseHeating = 12000.0; // W/m² on the base at full thrust (plume radiation)
