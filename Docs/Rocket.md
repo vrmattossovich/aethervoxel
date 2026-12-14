@@ -52,7 +52,7 @@ zones apart. Winding follows the saucer rule: UE front face is the mirror of the
 - `UAVRocketSubsystem`: pad search 60–250 m from the player (level, clear 45 m up, 30 m from other
   craft), auto-spawn after 6 s standing still, mission checker.
 - `UAVCockpitControlComponent`: adds RCS and stage (press twice) switches.
-- Stats: `STAT_AV_RocketStep`, `STAT_AV_RocketTick` (stat AVFlight).
+- Stats: `STAT_AV_RocketStep`, `STAT_AV_RocketTick` (`stat AetherVoxel`).
 
 ## 4. Controls
 
@@ -89,5 +89,5 @@ within 1500 s; landing needs 3 s at rest on the legs, tilt < 12° from the local
   automation tests.
 - Kanpeki plan: run the setup script; `AV.Rocket.Spawn`, board, check cabin windows and panel;
   `AV.Rocket.Mission full` at home and on the Moon; watch flaps, gimbals, plumes, staging debris,
-  winding (`AV.Rocket.FlipWinding`), frame rate with `stat AVFlight`; exit on the ground and in
+  winding (`AV.Rocket.FlipWinding`), frame rate with `stat AetherVoxel` (Rocket: rows); exit on the ground and in
   orbit (inherited velocity).
