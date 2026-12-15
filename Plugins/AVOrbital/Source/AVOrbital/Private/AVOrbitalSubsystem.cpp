@@ -132,6 +132,11 @@ static FAutoConsoleCommandWithWorldAndArgs GAVOrbitalWarpCmd(TEXT("AV.Orbital.Wa
 		}
 	}));
 
+static FAutoConsoleCommandWithWorld GAVOrbitalGasStormsCmd(TEXT("AV.Orbital.GasStorms"),
+	TEXT("Log where the active gas giant's named storms are relative to the camera: latitude, longitude, bearing and distance "
+		 "along the cloud tops from the point below you (fly that heading in VECTOR to see them)."),
+	FConsoleCommandWithWorldDelegate::CreateLambda([](UWorld* World) { if (UAVOrbitalSubsystem* O = OrbitalFor(World)) { O->LogGasStorms(); } }));
+
 static FAutoConsoleCommandWithWorld GAVOrbitalWarpUpCmd(TEXT("AV.Orbital.WarpUp"), TEXT("One time-warp level up."),
 	FConsoleCommandWithWorldDelegate::CreateLambda([](UWorld* World) { if (UAVOrbitalSubsystem* O = OrbitalFor(World)) { O->StepWarp(1); } }));
 
@@ -1187,10 +1192,56 @@ static TAutoConsoleVariable<float> CVarGasRim(
 	TEXT("AV.Orbital.GasRim"), 1.0f,
 	TEXT("Brightness of a gas giant's atmospheric rim against space (0 = off; 1 = physical single scattering)."));
 
+static TAutoConsoleVariable<FString> CVarGasHandoffTint(
+	TEXT("AV.Orbital.GasHandoffTint"), TEXT("0.74 0.68 0.6"),
+	TEXT("Linear RGB gain the gas-giant impostor eases into as it fades out, matching the volumetric deck it hands over to "
+		 "(Kanpeki PR 26 round 3: the deck read ~20 sRGB levels darker and warmer). 1 1 1 = no match."));
+
 static const TCHAR* GasDiscMaterialPath = TEXT("/Game/AVOrbital/Materials/M_AVGasGiant.M_AVGasGiant");
 static const TCHAR* GasRimMaterialPath = TEXT("/Game/AVOrbital/Materials/M_AVGasGiantRim.M_AVGasGiantRim");
 // The engine sphere is a polygon: the analytic sphere the materials trace must fit inside it.
 static constexpr double GasProxyMargin = 1.03;
+
+void UAVOrbitalSubsystem::LogGasStorms()
+{
+	const UAVFrameSubsystem* Frames = UAVFrameSubsystem::Get(this);
+	UAVGasGiantLookSubsystem* Looks = UAVGasGiantLookSubsystem::Get(this);
+	const UWorld* World = GetWorld();
+	const APlayerController* PC = World ? World->GetFirstPlayerController() : nullptr;
+	if (!Frames || !Looks || !PC || !PC->PlayerCameraManager)
+	{
+		return;
+	}
+	const FName Body = Frames->GetActiveFrameId();
+	const AV::GasGiant::Look* Look = Looks->GetLook(Body);
+	if (!Look)
+	{
+		UE_LOG(LogAVOrbital, Display, TEXT("AV.Orbital.GasStorms: %s is not a gas giant (jump to one first: AV.Saucer.Jump CloudGiant)."), *Body.ToString());
+		return;
+	}
+	// The active frame is the body's own rotating frame: frame-local directions are planet-fixed.
+	const AV::DVec3 Cam = Frames->EngineToFrameLocal(PC->PlayerCameraManager->GetCameraLocation());
+	const AV::DVec3 Up = Cam.Normalized();
+	AV::DVec3 Unused, East, North;
+	AV::GasGiant::LocalAxes(Cam, Unused, East, North);
+	const double R = Look->Haze.DeckRadius;
+	UE_LOG(LogAVOrbital, Display, TEXT("AV.Orbital.GasStorms: below you lat %.1f lon %.1f, altitude %.0f km."),
+		FMath::RadiansToDegrees(FMath::Asin(Up.Z)), FMath::RadiansToDegrees(FMath::Atan2(Up.Y, Up.X)), (Cam.Length() - R) / 1000.0);
+	for (const AV::GasGiant::Vortex& V : Look->Vortices)
+	{
+		if (V.Kind == AV::GasGiant::VortexKind::Eddy || V.Kind == AV::GasGiant::VortexKind::PolarCyclone)
+		{
+			continue;
+		}
+		const double Arc = FMath::Acos(FMath::Clamp(AV::Dot(Up, V.Centre), -1.0, 1.0));
+		const AV::DVec3 T = V.Centre - Up * AV::Dot(Up, V.Centre);
+		const double Bearing = FMath::RadiansToDegrees(FMath::Atan2(AV::Dot(T, East), AV::Dot(T, North)));
+		const TCHAR* Kind = V.Kind == AV::GasGiant::VortexKind::GreatOval ? TEXT("great oval") : (V.Kind == AV::GasGiant::VortexKind::WhiteOval ? TEXT("white oval") : TEXT("barge"));
+		UE_LOG(LogAVOrbital, Display, TEXT("  %-10s lat %6.1f lon %7.1f  %5.0f km across  bearing %03.0f  %6.0f km away%s"), Kind,
+			FMath::RadiansToDegrees(V.Lat), FMath::RadiansToDegrees(V.Lon), 2.0 * V.HalfLon * R / 1000.0,
+			Bearing < 0.0 ? Bearing + 360.0 : Bearing, Arc * R / 1000.0, Arc < 1.0 ? TEXT("  (on the visible face)") : TEXT(""));
+	}
+}
 
 float UAVOrbitalSubsystem::SunIlluminance()
 {
@@ -1390,7 +1441,23 @@ void UAVOrbitalSubsystem::UpdateImpostors(double T)
 		const AV::DVec3 BodySys = System->StateInSystem(I, T).Position;
 		const FVector SunDir = AV::ToFVector(Fs.Orientation.Unrotate(BodySys * -1.0).Normalized());
 		const float E = SunIlluminance();
-		const FLinearColor Sun = SunColour * E;
+		FLinearColor Sun = SunColour * E;
+		if (I == Active && Opacity < 1.0)
+		{
+			// Ease into the deck's brightness and warmth while dithering out, so the near deck and the
+			// far impostor read as one surface across the hand-off.
+			FVector3f Gain(1.0f);
+			TArray<FString> Parts;
+			CVarGasHandoffTint.GetValueOnGameThread().ParseIntoArrayWS(Parts);
+			for (int32 K = 0; K < 3 && K < Parts.Num(); ++K)
+			{
+				Gain[K] = FMath::Clamp(FCString::Atof(*Parts[K]), 0.0f, 2.0f);
+			}
+			const float W = static_cast<float>(1.0 - Opacity);
+			Sun.R *= FMath::Lerp(1.0f, Gain.X, W);
+			Sun.G *= FMath::Lerp(1.0f, Gain.Y, W);
+			Sun.B *= FMath::Lerp(1.0f, Gain.Z, W);
+		}
 		UTexture2D* Map = Looks ? Looks->GetMap(BodyName(I)) : nullptr;
 		const double* Col = System->Body(I).Colour;
 		const FLinearColor Flat(static_cast<float>(Col[0]), static_cast<float>(Col[1]), static_cast<float>(Col[2]));

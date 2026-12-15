@@ -166,6 +166,10 @@ private:
 	FLinearColor SunColour = FLinearColor::White;
 	FString GasStatus;                 // overlay
 	float SunIlluminance();
+public:
+	/** AV.Orbital.GasStorms: log the active gas giant's storms relative to the camera. */
+	void LogGasStorms();
+private:
 
 	// Soak.
 	int32 SoakStep = -1;

@@ -226,6 +226,8 @@ const float ST = 130.0;
 float2 Px = float2(float(F % 3) * ST + 1.0 + (Wc + 1.0) * 0.5 * FS, float(F / 3) * ST + 1.0 + (Vc + 1.0) * 0.5 * FS);
 float4 Wx = WeatherTex.SampleLevel(WeatherTexSampler, Px / float2(3.0 * ST, 2.0 * ST), 0);
 float Cover = saturate(Wx.r + Layer.z);
+// A gas giant's deck is unbroken from above (gaps showed as dark blotches against the impostor).
+Cover = max(Cover, GasLook.x);
 float Conv = Wx.g;
 float Rain = Wx.b;
 
