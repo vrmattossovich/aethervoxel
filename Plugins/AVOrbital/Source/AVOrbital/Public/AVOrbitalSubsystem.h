@@ -18,6 +18,11 @@
 //               fixed distance so its angular size is right without huge engine coordinates.
 //               The active body too above 2 radii, and a gas giant above AV.Orbital.GasImpostorAltitude
 //               (150 km), as a cloud-top shell 14 km over the datum that hides its islands and core.
+//               Gas giants are analytic spheres (M_AVGasGiant traces the view ray against the true
+//               deck: a perfect limb at any size) shaded with the shared albedo map of
+//               UAVGasGiantLookSubsystem and the haze optics of Pure/AVGasGiantLook.h, plus a thin
+//               additive atmospheric rim (M_AVGasGiantRim). Over AV.Orbital.GasImpostorFade (60 km)
+//               above the hide altitude the impostor dithers out and the tinted cloud deck takes over.
 //
 // Tick order (all on the universal clock):
 //   OnFixedStep     cruise moves the vehicle (before the vehicle's own step, which keeps attitude)
@@ -155,6 +160,12 @@ private:
 	// Impostors.
 	UPROPERTY() TObjectPtr<AActor> ImpostorActor;
 	UPROPERTY() TArray<TObjectPtr<UStaticMeshComponent>> Impostors;
+	UPROPERTY() TArray<TObjectPtr<UStaticMeshComponent>> GasRims;   // per body; null unless a gas giant with M_AVGasGiantRim
+	TWeakObjectPtr<class UDirectionalLightComponent> SceneSun;
+	float SunIlluminanceMax = 0.0f;
+	FLinearColor SunColour = FLinearColor::White;
+	FString GasStatus;                 // overlay
+	float SunIlluminance();
 
 	// Soak.
 	int32 SoakStep = -1;

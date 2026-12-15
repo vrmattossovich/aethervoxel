@@ -567,6 +567,27 @@ namespace
 	}
 } // namespace
 
+namespace
+{
+	void PrecipitationStopsAboveTheClouds()
+	{
+		using namespace AV::Render::Weather;
+		Check(PrecipitationAltitudeFade(0.0, 9500.0) == 1.0, "full precipitation at the ground");
+		Check(PrecipitationAltitudeFade(9500.0, 9500.0) == 1.0, "full precipitation at the cloud tops");
+		Check(PrecipitationAltitudeFade(12500.0, 9500.0) == 0.0, "none 3 km above the cloud tops");
+		Check(PrecipitationAltitudeFade(1440000.0, 20000.0) == 0.0, "none from orbit (the CloudGiant dark-dot bug)");
+		double Prev = 1.0;
+		bool bMonotonic = true;
+		for (int I = 0; I <= 100; ++I)
+		{
+			const double F = PrecipitationAltitudeFade(9000.0 + 40.0 * I, 9500.0);
+			bMonotonic = bMonotonic && F <= Prev + 1e-12 && F >= 0.0 && F <= 1.0;
+			Prev = F;
+		}
+		Check(bMonotonic, "fade is monotonic and within 0..1");
+	}
+}
+
 int main()
 {
 	const std::pair<const char*, std::function<void()>> Tests[] = {
@@ -582,6 +603,7 @@ int main()
 		{"WindGustsAndStorms", WindGustsAndStorms},
 		{"ForceZone", ForceZone},
 		{"AtlasFillSmoke", AtlasFillSmoke},
+		{"PrecipitationStopsAboveTheClouds", PrecipitationStopsAboveTheClouds},
 	};
 	for (const auto& T : Tests)
 	{

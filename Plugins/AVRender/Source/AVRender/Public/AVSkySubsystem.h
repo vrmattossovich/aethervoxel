@@ -17,6 +17,8 @@
 //     material samples UAVWeatherSubsystem's cube-sphere weather atlas by direction from the
 //     planet centre (never by world XY, which only works on a flat world). Layer base/thickness
 //     and tint are archetype data. Tracing distances grow with altitude for views from orbit.
+//     On a gas giant the deck takes its colours from the body's cloud-top map
+//     (UAVGasGiantLookSubsystem, MPC GasLook), the same map AVOrbital's impostor shows from orbit.
 //   * Stars: an after-tonemapping post-process on sky pixels (scene depth); view directions turn
 //     into System axes, so the sky turns as the planet spins. Faded by daylight, airmass, cloud.
 //   * Night fill: a dim, shadowless zenith light (starlight, airglow) when the moon is down.
@@ -93,6 +95,9 @@ private:
 	UPROPERTY(Transient) TObjectPtr<UMaterialInstanceDynamic> CloudMID = nullptr;
 	UPROPERTY(Transient) TObjectPtr<UMaterialParameterCollection> Parameters = nullptr;
 	UPROPERTY(Transient) TObjectPtr<UTexture> BoundWeatherTexture = nullptr;
+	UPROPERTY(Transient) TObjectPtr<UTexture> BoundGasMap = nullptr;
+	float GasLookAmount = 0.0f;  // MPC GasLook.x: gas-giant deck tint from the cloud-top map
+	float GasZoneInv = 1.0f;     // MPC GasLook.y: 1 / brightest zone albedo
 
 	TWeakObjectPtr<UVolumetricCloudComponent> MaterialAppliedTo;
 	int32 AppliedQuality = -1;

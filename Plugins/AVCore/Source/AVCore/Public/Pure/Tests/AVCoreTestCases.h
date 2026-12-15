@@ -18,6 +18,7 @@
 #include "../AVHash.h"
 #include "../AVSolar.h"
 #include "../AVGasGiantAtmosphere.h"
+#include "../AVGasGiantLook.h"
 
 #include <cmath>
 #include <cstdint>
@@ -470,6 +471,212 @@ namespace AV::Tests
 		R.True("GasGiant: wind is deterministic", A.X == B.X && A.Y == B.Y && A.Z == B.Z);
 	}
 
+	/** The look from orbit (Pure/AVGasGiantLook.h): map, storms, optics, hand-off. */
+	inline void GasGiantLook(Reporter& R)
+	{
+		using namespace GasGiant;
+		const Params G;
+		const Look L = MakeLook(G, {}, 27000.0, 2414000.0);
+		auto Dir = [](double LatDeg, double LonDeg)
+		{
+			const double La = LatDeg * Pi / 180.0, Lo = LonDeg * Pi / 180.0;
+			return DVec3{std::cos(La) * std::cos(Lo), std::cos(La) * std::sin(Lo), std::sin(La)};
+		};
+
+		// Deterministic, and unique per body.
+		const Look L2 = MakeLook(G, {}, 27000.0, 2414000.0);
+		const AlbedoSample A1 = AlbedoAt(L, Dir(12.0, 40.0)), A2 = AlbedoAt(L2, Dir(12.0, 40.0));
+		R.True("GasGiantLook: deterministic", A1.Albedo.R == A2.Albedo.R && A1.Albedo.G == A2.Albedo.G && A1.Height == A2.Height
+			&& L.Vortices.size() == L2.Vortices.size());
+		Params Other = G;
+		Other.Seed = 0x5EEDull;
+		const Look Lo = MakeLook(Other, {}, 27000.0, 2414000.0);
+		R.True("GasGiantLook: another body gets other storms", std::fabs(Lo.Vortices[0].Lon - L.Vortices[0].Lon) > 1e-6);
+
+		// One great oval, in a southern low-latitude zone edge; polar cyclones near both poles.
+		int Great = 0, PolarN = 0, PolarS = 0;
+		double GreatLat = 0.0, GreatLon = 0.0;
+		for (const Vortex& V : L.Vortices)
+		{
+			if (V.Kind == VortexKind::GreatOval) { ++Great; GreatLat = V.Lat; GreatLon = V.Lon; }
+			if (V.Kind == VortexKind::PolarCyclone) { (V.Lat > 1.3 ? PolarN : (V.Lat < -1.3 ? PolarS : Great)) += 1; }
+		}
+		R.True("GasGiantLook: exactly one great oval", Great == 1);
+		R.True("GasGiantLook: great oval at 15-30 deg south", GreatLat < -15.0 * Pi / 180.0 && GreatLat > -30.0 * Pi / 180.0);
+		R.True("GasGiantLook: polar cyclone clusters at both poles", PolarN >= 5 && PolarS >= 5);
+		const Rgb Oval = AlbedoAt(L, Dir(GreatLat * 180.0 / Pi, GreatLon * 180.0 / Pi)).Albedo;
+		R.True("GasGiantLook: the great oval is redder than its surroundings",
+			Oval.R / Oval.B > 1.15 * (AlbedoAt(L, Dir(GreatLat * 180.0 / Pi, GreatLon * 180.0 / Pi + 90.0)).Albedo.R
+				/ AlbedoAt(L, Dir(GreatLat * 180.0 / Pi, GreatLon * 180.0 / Pi + 90.0)).Albedo.B));
+
+		// Belts and zones follow the jets: zone where the shear is anticyclonic (sign(lat) dU/dlat > 0).
+		bool bSign = true;
+		for (double LatDeg = 4.0; LatDeg < 60.0; LatDeg += 1.0)
+		{
+			for (double S : {1.0, -1.0})
+			{
+				const double Lat = S * LatDeg * Pi / 180.0;
+				double DU = 0.0;
+				ZonalShape(G, Lat, &DU);
+				const double Anti = S * DU / (0.6 * G.JetBands);
+				if (std::fabs(Anti) > 0.3 && std::fabs(Lat) > 0.12)
+				{
+					bSign = bSign && ((ZoneIndex(G, Lat) > 0.0) == (Anti > 0.0));
+				}
+			}
+		}
+		R.True("GasGiantLook: zones sit where the jets' shear is anticyclonic, belts where cyclonic", bSign);
+		auto Transitions = [](const Params& P)
+		{
+			int N = 0;
+			double Prev = ZoneIndex(P, -1.2);
+			for (int I = 1; I <= 2400; ++I)
+			{
+				const double Z = ZoneIndex(P, -1.2 + 2.4 * I / 2400.0);
+				N += (Z > 0.0) != (Prev > 0.0) ? 1 : 0;
+				Prev = Z;
+			}
+			return N;
+		};
+		Params Many = G;
+		Many.JetBands = 10;
+		R.True("GasGiantLook: more jets, more bands", Transitions(Many) > Transitions(G));
+
+		// Zones are brighter than belts on the map itself (not just the index), by about 2x.
+		double ZoneLum = 0.0, BeltLum = 0.0, MinLum = 1.0, MaxLum = 0.0, Sum = 0.0;
+		int Zn = 0, Bn = 0, Count = 0;
+		for (double LatDeg = -54.0; LatDeg <= 54.0; LatDeg += 0.75)
+		{
+			const double Z = ZoneIndex(G, LatDeg * Pi / 180.0);
+			for (double LonDeg = -180.0; LonDeg < 180.0; LonDeg += 7.5)
+			{
+				const double Lum = AlbedoAt(L, Dir(LatDeg, LonDeg)).Albedo.Luminance();
+				MinLum = std::fmin(MinLum, Lum);
+				MaxLum = std::fmax(MaxLum, Lum);
+				Sum += Lum;
+				++Count;
+				if (Z > 0.6) { ZoneLum += Lum; ++Zn; }
+				if (Z < -0.6) { BeltLum += Lum; ++Bn; }
+			}
+		}
+		R.True("GasGiantLook: zones at least 1.4x brighter than belts", Zn > 0 && Bn > 0 && (ZoneLum / Zn) > 1.4 * (BeltLum / Bn));
+		R.True("GasGiantLook: physical cloud-top albedos (0.05..0.9, mean 0.3..0.65)",
+			MinLum > 0.05 && MaxLum < 0.9 && Sum / Count > 0.3 && Sum / Count < 0.65);
+
+		// No seam at the map's longitude wrap; poles are continuous too.
+		double Seam = 0.0, Interior = 0.0;
+		for (double LatDeg = -85.0; LatDeg <= 85.0; LatDeg += 1.0)
+		{
+			const Rgb W = AlbedoAt(L, Dir(LatDeg, 179.99)).Albedo, E = AlbedoAt(L, Dir(LatDeg, -179.99)).Albedo;
+			Seam = std::fmax(Seam, std::fabs(W.Luminance() - E.Luminance()));
+			const Rgb A = AlbedoAt(L, Dir(LatDeg, 0.01)).Albedo, B = AlbedoAt(L, Dir(LatDeg, -0.01)).Albedo;
+			Interior = std::fmax(Interior, std::fabs(A.Luminance() - B.Luminance()));
+		}
+		// The map has real detail at this 0.02 deg spacing: compare with the same step at 0 deg.
+		R.True("GasGiantLook: no seam at 180 deg longitude (step no larger than across 0 deg)", Seam <= 1.5 * Interior + 0.005);
+		double Pole = 0.0;
+		const Rgb P0 = AlbedoAt(L, Dir(89.999, 0.0)).Albedo;
+		for (double LonDeg = 0.0; LonDeg < 360.0; LonDeg += 30.0)
+		{
+			Pole = std::fmax(Pole, std::fabs(AlbedoAt(L, Dir(89.999, LonDeg)).Albedo.Luminance() - P0.Luminance()));
+		}
+		R.Near("GasGiantLook: continuous at the pole (albedo spread)", Pole, 0.03);
+
+		// Baked map rows wrap: the first and last columns match like any neighbouring columns do.
+		const int W = 256, H = 128;
+		std::vector<uint8_t> Map(static_cast<size_t>(W) * H * 4);
+		BakeRows(L, W, H, 0, H, Map.data());
+		double WrapDiff = 0.0, NeighbourDiff = 0.0;
+		for (int Y = 0; Y < H; ++Y)
+		{
+			const uint8_t* Row = Map.data() + static_cast<size_t>(Y) * W * 4;
+			WrapDiff += std::fabs(double(Row[0]) - double(Row[(W - 1) * 4]));
+			NeighbourDiff += std::fabs(double(Row[(W / 2) * 4]) - double(Row[(W / 2 - 1) * 4]));
+		}
+		R.True("GasGiantLook: baked map wraps in longitude like any interior column pair", WrapDiff <= 2.0 * NeighbourDiff + H);
+
+		// Mip chain: a flat colour stays the same colour; 2x2 averages in linear light and wraps.
+		std::vector<uint8_t> Flat(4 * 2 * 4, 0), Half(2 * 1 * 4);
+		for (size_t I = 0; I < Flat.size(); I += 4) { Flat[I] = 200; Flat[I + 1] = 120; Flat[I + 2] = 40; Flat[I + 3] = 77; }
+		DownsampleRgba8(Flat.data(), 4, 2, Half.data());
+		R.True("GasGiantLook: mip of a flat colour is the same colour", Half[0] == 200 && Half[1] == 120 && Half[2] == 40 && Half[3] == 77);
+		std::vector<uint8_t> Checker = {0, 0, 0, 0, 255, 255, 255, 255, 255, 255, 255, 255, 0, 0, 0, 0};
+		uint8_t One[4];
+		DownsampleRgba8(Checker.data(), 2, 2, One);
+		R.True("GasGiantLook: mips average in linear light (black/white -> sRGB 188)", One[0] >= 186 && One[0] <= 189);
+
+		// Optics. Night side and backside are black; limb darkening on the day side.
+		const Optics& O = L.Haze;
+		const Rgb Grey{0.5, 0.5, 0.5};
+		const Rgb Night = DiscRadiance(O, Grey, -0.2, 0.8, 0.0);
+		R.True("GasGiantLook: night side is dark", Night.R == 0.0 && Night.G == 0.0 && Night.B == 0.0);
+		Optics Clear = O;
+		Clear.Tau = {0.0, 0.0, 0.0};
+		double Prev = 1e9;
+		bool bDarkens = true;
+		for (int I = 0; I <= 20; ++I)
+		{
+			const double Mu = 1.0 - 0.045 * I;               // zero phase: mu0 = mu, centre to limb
+			const double Lr = DiscRadiance(Clear, Grey, Mu, Mu, 1.0).G;
+			bDarkens = bDarkens && Lr < Prev;
+			Prev = Lr;
+		}
+		R.True("GasGiantLook: Minnaert limb darkening at full phase", bDarkens);
+		// The haze tints the limb with phase: at low phase its blue extinction reddens and dims the
+		// edge (as in true-colour images of real giants); at high phase forward scattering makes the
+		// limb glow brighter and bluer than the disc centre.
+		const Rgb LowC = DiscRadiance(O, Grey, 0.5, 1.0, -0.9), LowL = DiscRadiance(O, Grey, 0.5, 0.03, -0.9);
+		R.True("GasGiantLook: low phase: limb redder than the centre", LowL.B / LowL.R < 0.8 * (LowC.B / LowC.R));
+		const Rgb HiC = DiscRadiance(O, Grey, 0.5, 1.0, 0.9), HiL = DiscRadiance(O, Grey, 0.5, 0.03, 0.9);
+		R.True("GasGiantLook: high phase: limb glows brighter and bluer than the centre", HiL.G > 2.0 * HiC.G && HiL.B / HiL.R > HiC.B / HiC.R);
+		// Directional-hemispherical reflectance of the brightest map albedo stays below 1.
+		double Refl = 0.0;
+		const int NMu = 400;
+		for (int I = 0; I < NMu; ++I)
+		{
+			const double Mu = (I + 0.5) / NMu;
+			Refl += DiscRadiance(O, Rgb{0.8, 0.8, 0.8}, 1.0, Mu, -Mu).G * Mu * TwoPi / NMu;
+		}
+		R.True("GasGiantLook: reflectance of an overhead-lit deck below 1 (energy)", Refl < 1.0 && Refl > 0.5);
+		// Forward scattering: the crescent's haze glows more looking toward the sun.
+		R.True("GasGiantLook: forward-scattering haze (crescent glow)",
+			DiscRadiance(O, Grey, 0.2, 0.1, 0.9).B > 2.0 * DiscRadiance(O, Grey, 0.2, 0.1, -0.9).B);
+
+		// Rim against space: of the same order as the limb glow at the edge, fading out above it,
+		// dark where the tangent point is in the planet's shadow.
+		const Rgb Edge = RimRadiance(O, O.DeckRadius * (1.0 + 1e-6), 1.0, 0.0);
+		const Rgb LimbGlow = DiscRadiance(O, Rgb{0.0, 0.0, 0.0}, 0.5, 1e-3, 0.0);
+		R.True("GasGiantLook: rim meets the limb glow (within 3x) at the edge",
+			Edge.B > LimbGlow.B / 3.0 && Edge.B < LimbGlow.B * 3.0 && Edge.R > LimbGlow.R / 3.0 && Edge.R < LimbGlow.R * 3.0);
+		bool bFalls = true;
+		double PrevRim = 1e9;
+		for (int I = 0; I <= 40; ++I)
+		{
+			const double Br = RimRadiance(O, O.DeckRadius + 5000.0 * I, 1.0, 0.0).B;
+			bFalls = bFalls && Br < PrevRim;
+			PrevRim = Br;
+		}
+		R.True("GasGiantLook: rim fades with height", bFalls);
+		const double Top = RimTopHeight(O);
+		R.True("GasGiantLook: rim top a few scale heights up (2..12 H)", Top > 2.0 * O.HazeScaleHeight && Top < 12.0 * O.HazeScaleHeight);
+		R.True("GasGiantLook: rim negligible at its top", RimRadiance(O, O.DeckRadius + Top, 1.0, 0.0).B < 2e-3 * Edge.B);
+		R.True("GasGiantLook: rim dark in the planet's shadow", RimRadiance(O, O.DeckRadius + 10000.0, -0.5, 0.0).B == 0.0);
+		R.True("GasGiantLook: rim zero over the disc", RimRadiance(O, O.DeckRadius * 0.99, 1.0, 0.0).B == 0.0);
+
+		// Hand-off opacity.
+		R.True("GasGiantLook: impostor hidden at the hand-off altitude", HandoffOpacity(150000.0, 150000.0, 60000.0) == 0.0);
+		R.True("GasGiantLook: impostor opaque above the fade band", HandoffOpacity(210000.0, 150000.0, 60000.0) == 1.0);
+		bool bMono = true;
+		double PrevO = -1.0;
+		for (int I = 0; I <= 120; ++I)
+		{
+			const double Op = HandoffOpacity(140000.0 + 1000.0 * I, 150000.0, 60000.0);
+			bMono = bMono && Op >= PrevO && Op >= 0.0 && Op <= 1.0;
+			PrevO = Op;
+		}
+		R.True("GasGiantLook: hand-off opacity rises smoothly", bMono);
+	}
+
 	inline void RunAll(Reporter& R)
 	{
 		UniverseAccumulation(R);
@@ -487,5 +694,6 @@ namespace AV::Tests
 		SolarTime(R);
 		GasGiantDeepAtmosphere(R);
 		GasGiantWinds(R);
+		GasGiantLook(R);
 	}
 } // namespace AV::Tests

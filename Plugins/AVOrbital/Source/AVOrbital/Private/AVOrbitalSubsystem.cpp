@@ -17,8 +17,13 @@
 #include "Services/AVServiceRegistry.h"
 #include "Stubs/AVStubServices.h"
 #include "Time/AVUniversalClockSubsystem.h"
+#include "Render/AVGasGiantLookSubsystem.h"
+#include "Pure/AVGasGiantLook.h"
 
 #include "Camera/PlayerCameraManager.h"
+#include "Components/DirectionalLightComponent.h"
+#include "Engine/Texture2D.h"
+#include "UObject/UObjectIterator.h"
 #include "Components/StaticMeshComponent.h"
 #include "Engine/Engine.h"
 #include "Engine/StaticMesh.h"
@@ -1143,6 +1148,10 @@ void UAVOrbitalSubsystem::CollectOverlayLines(TArray<FString>& Lines)
 	{
 		Lines.Add(FString::Printf(TEXT("Sun       %s"), *SunInfo));
 	}
+	if (!GasStatus.IsEmpty())
+	{
+		Lines.Add(FString::Printf(TEXT("Giant     %s"), *GasStatus));
+	}
 	if (R.bInAtmosphere && R.HeatFlux > 1000.0)
 	{
 		Lines.Add(FString::Printf(TEXT("Entry     heat %.0f kW/m2  plasma %.0f%%%s"), R.HeatFlux / 1000.0, R.Plasma01 * 100.0, R.bRadioBlackout ? TEXT("  RADIO BLACKOUT") : TEXT("")));
@@ -1170,9 +1179,46 @@ void UAVOrbitalSubsystem::LogStatus() const
 
 // --- Impostors -----------------------------------------------------------------------------------------
 
-// Cloud-top shell of a gas-giant impostor above the datum: above the highest floating islands
-// (CloudGiant preset: 2-12 km), so none of them pokes through it as a speck.
-static constexpr double GasCloudTopHeight = 14000.0;
+static TAutoConsoleVariable<float> CVarGasImpostorFade(
+	TEXT("AV.Orbital.GasImpostorFade"), 60000.0f,
+	TEXT("Altitude band (m) above AV.Orbital.GasImpostorAltitude over which a gas giant's orbital impostor dithers out and "
+		 "its volumetric cloud deck (tinted from the same map) takes over."));
+static TAutoConsoleVariable<float> CVarGasRim(
+	TEXT("AV.Orbital.GasRim"), 1.0f,
+	TEXT("Brightness of a gas giant's atmospheric rim against space (0 = off; 1 = physical single scattering)."));
+
+static const TCHAR* GasDiscMaterialPath = TEXT("/Game/AVOrbital/Materials/M_AVGasGiant.M_AVGasGiant");
+static const TCHAR* GasRimMaterialPath = TEXT("/Game/AVOrbital/Materials/M_AVGasGiantRim.M_AVGasGiantRim");
+// The engine sphere is a polygon: the analytic sphere the materials trace must fit inside it.
+static constexpr double GasProxyMargin = 1.03;
+
+float UAVOrbitalSubsystem::SunIlluminance()
+{
+	// The atmosphere sun light (index 0) is the scene's sun; AVRender fades and hides it with the
+	// local day at the camera, but a planet seen from orbit is lit regardless, so keep the brightest
+	// value seen (the unfaded intensity).
+	UDirectionalLightComponent* L = SceneSun.Get();
+	if (!L || L->GetAtmosphereSunLightIndex() != 0)
+	{
+		L = nullptr;
+		for (TObjectIterator<UDirectionalLightComponent> It; It; ++It)
+		{
+			if (It->GetWorld() == GetWorld() && It->IsUsedAsAtmosphereSunLight() && It->GetAtmosphereSunLightIndex() == 0)
+			{
+				L = *It;
+				break;
+			}
+		}
+		SceneSun = L;
+	}
+	if (L && L->IsVisible())
+	{
+		const FLinearColor C = L->GetLightColor();
+		SunIlluminanceMax = FMath::Max(SunIlluminanceMax, L->Intensity * FMath::Max3(C.R, C.G, C.B));
+		SunColour = C;
+	}
+	return SunIlluminanceMax > 0.0f ? SunIlluminanceMax : 10.0f; // engine default sun until one is seen
+}
 
 void UAVOrbitalSubsystem::UpdateImpostors(double T)
 {
@@ -1187,6 +1233,8 @@ void UAVOrbitalSubsystem::UpdateImpostors(double T)
 	{
 		UStaticMesh* Sphere = LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Sphere.Sphere"));
 		UMaterialInterface* Base = LoadObject<UMaterialInterface>(nullptr, TEXT("/Engine/BasicShapes/BasicShapeMaterial.BasicShapeMaterial"));
+		UMaterialInterface* GasDisc = LoadObject<UMaterialInterface>(nullptr, GasDiscMaterialPath, nullptr, LOAD_NoWarn | LOAD_Quiet);
+		UMaterialInterface* GasRim = LoadObject<UMaterialInterface>(nullptr, GasRimMaterialPath, nullptr, LOAD_NoWarn | LOAD_Quiet);
 		if (!Sphere)
 		{
 			return;
@@ -1201,9 +1249,9 @@ void UAVOrbitalSubsystem::UpdateImpostors(double T)
 #if WITH_EDITOR
 		ImpostorActor->SetActorLabel(TEXT("AV_BodyImpostors"));
 #endif
-		for (int32 I = 0; I < System->NumBodies(); ++I)
+		auto MakeShell = [&](const FString& Name)
 		{
-			UStaticMeshComponent* C = NewObject<UStaticMeshComponent>(ImpostorActor, *FString::Printf(TEXT("Impostor_%s"), *BodyName(I).ToString()));
+			UStaticMeshComponent* C = NewObject<UStaticMeshComponent>(ImpostorActor, *Name);
 			C->SetMobility(EComponentMobility::Movable);
 			C->SetStaticMesh(Sphere);
 			C->SetCollisionEnabled(ECollisionEnabled::NoCollision);
@@ -1212,8 +1260,34 @@ void UAVOrbitalSubsystem::UpdateImpostors(double T)
 			C->SetUsingAbsoluteLocation(true);
 			C->SetUsingAbsoluteRotation(true);
 			C->SetUsingAbsoluteScale(true);
-			if (Base)
+			return C;
+		};
+		bool bWarnedGas = false;
+		for (int32 I = 0; I < System->NumBodies(); ++I)
+		{
+			UStaticMeshComponent* C = MakeShell(FString::Printf(TEXT("Impostor_%s"), *BodyName(I).ToString()));
+			UStaticMeshComponent* Rim = nullptr;
+			const bool bGas = !System->Body(I).bSolidSurface;
+			if (bGas && GasDisc)
 			{
+				// Analytic sphere: the material traces the view ray against the true deck, so the limb
+				// is a perfect circle at any size, and shades it with the baked map and haze optics.
+				C->SetMaterial(0, UMaterialInstanceDynamic::Create(GasDisc, C));
+				C->SetTranslucentSortPriority(0);
+				if (GasRim)
+				{
+					Rim = MakeShell(FString::Printf(TEXT("ImpostorRim_%s"), *BodyName(I).ToString()));
+					Rim->SetMaterial(0, UMaterialInstanceDynamic::Create(GasRim, Rim));
+					Rim->RegisterComponent();
+				}
+			}
+			else if (Base)
+			{
+				if (bGas && !bWarnedGas)
+				{
+					UE_LOG(LogAVOrbital, Warning, TEXT("AVOrbital: no %s; gas giants draw as flat spheres. Run Tools/Editor/av_setup_orbital.py."), GasDiscMaterialPath);
+					bWarnedGas = true;
+				}
 				UMaterialInstanceDynamic* Mid = UMaterialInstanceDynamic::Create(Base, C);
 				const double* Col = System->Body(I).Colour;
 				Mid->SetVectorParameterValue(TEXT("Color"), FLinearColor(static_cast<float>(Col[0]), static_cast<float>(Col[1]), static_cast<float>(Col[2])));
@@ -1221,6 +1295,7 @@ void UAVOrbitalSubsystem::UpdateImpostors(double T)
 			}
 			C->RegisterComponent();
 			Impostors.Add(C);
+			GasRims.Add(Rim);
 		}
 	}
 	if (!ImpostorActor)
@@ -1237,11 +1312,16 @@ void UAVOrbitalSubsystem::UpdateImpostors(double T)
 	const AV::FrameState& Fs = Frames->GetActiveFrameState();
 	const double MaxDistUU = static_cast<double>(CVarImpostorDistance.GetValueOnGameThread()) * AV::MetresToUU;
 	const double ActiveAltitudeRadii = static_cast<double>(CVarActiveImpostorAltitude.GetValueOnGameThread());
+	const double GasHide = static_cast<double>(CVarGasImpostorAltitude.GetValueOnGameThread());
+	const double GasFade = static_cast<double>(CVarGasImpostorFade.GetValueOnGameThread());
 	const AV::DVec3 CameraLocal = Frames->EngineToFrameLocal(Camera);
+	UAVGasGiantLookSubsystem* Looks = UAVGasGiantLookSubsystem::Get(this);
+	GasStatus.Reset();
 
 	for (int32 I = 0; I < Impostors.Num(); ++I)
 	{
 		UStaticMeshComponent* C = Impostors[I];
+		UStaticMeshComponent* Rim = GasRims.IsValidIndex(I) ? GasRims[I].Get() : nullptr;
 		if (!C)
 		{
 			continue;
@@ -1253,16 +1333,29 @@ void UAVOrbitalSubsystem::UpdateImpostors(double T)
 		const double Dist = ToBody.Length();
 		bool bShow = bEnabled && Dist > R * 1.02;
 		// A gas giant has no terrain worth streaming from orbit: its impostor sits just above the
-		// highest sky islands and hides them and the core under a clean cloud-top sphere.
+		// highest sky islands and hides them and the core under the cloud-top deck.
 		const bool bGas = !System->Body(I).bSolidSurface;
-		const double ShellR = bGas ? R + GasCloudTopHeight : R;
+		const double ShellR = bGas ? R + AV::GasGiant::ImpostorDeckHeight : R;
+		double Opacity = 1.0;
 		if (I == Active)
 		{
-			const double MinAlt = bGas ? FMath::Min(ActiveAltitudeRadii * R, static_cast<double>(CVarGasImpostorAltitude.GetValueOnGameThread()))
-				: ActiveAltitudeRadii * R;
-			bShow = bShow && (Dist - R) > MinAlt; // terrain draws it nearer than this
+			if (bGas)
+			{
+				// Fades out over the band above the hide altitude while the cloud deck takes over.
+				const double Hide = FMath::Min(ActiveAltitudeRadii * R, GasHide);
+				Opacity = AV::GasGiant::HandoffOpacity(Dist - R, Hide, GasFade);
+				bShow = bShow && Opacity > 0.0;
+			}
+			else
+			{
+				bShow = bShow && (Dist - R) > ActiveAltitudeRadii * R; // terrain draws it nearer than this
+			}
 		}
 		C->SetVisibility(bShow);
+		if (Rim)
+		{
+			Rim->SetVisibility(bShow && CVarGasRim.GetValueOnGameThread() > 0.0f);
+		}
 		if (!bShow)
 		{
 			continue;
@@ -1272,9 +1365,65 @@ void UAVOrbitalSubsystem::UpdateImpostors(double T)
 		const FVector Dir = AV::ToFVector(ToBody / Dist);
 		const FVector Pos = Camera + Dir * (DistUU * Scale);
 		const double RadiusUU = ShellR * AV::MetresToUU * Scale * (I == Active && !bGas ? 0.995 : 1.0);
+		const FQuat Rot = AV::ToFQuat(Fs.Orientation.Conjugate() * System->BodyFrame(I, T).Orientation);
 		C->SetWorldLocation(Pos);
-		C->SetWorldRotation(AV::ToFQuat(Fs.Orientation.Conjugate() * System->BodyFrame(I, T).Orientation));
-		C->SetWorldScale3D(FVector(RadiusUU / 50.0)); // the engine sphere is 100 UU across
+		C->SetWorldRotation(Rot);
+		UMaterialInstanceDynamic* Mid = Cast<UMaterialInstanceDynamic>(C->GetMaterial(0));
+		const AV::GasGiant::Look* Look = (bGas && Looks) ? Looks->GetLook(BodyName(I)) : nullptr;
+		if (!bGas || !Rim || !Mid)
+		{
+			// Rocky body, or a gas giant without the gas materials: a plain lit sphere.
+			C->SetWorldScale3D(FVector(RadiusUU / 50.0)); // the engine sphere is 100 UU across
+			continue;
+		}
+
+		// --- Gas giant: analytic deck + rim ---------------------------------------------------------
+		AV::GasGiant::Optics O = Look ? Look->Haze : AV::GasGiant::Optics{};
+		O.DeckRadius = ShellR;
+		const double RimTop = AV::GasGiant::RimTopHeight(O);
+		C->SetWorldScale3D(FVector(RadiusUU * GasProxyMargin / 50.0));
+		Rim->SetWorldLocation(Pos);
+		Rim->SetWorldRotation(Rot);
+		Rim->SetWorldScale3D(FVector(RadiusUU * (1.0 + RimTop / ShellR) * GasProxyMargin / 50.0));
+
+		// Sun direction from the body centre (the star is the System origin), in engine axes.
+		const AV::DVec3 BodySys = System->StateInSystem(I, T).Position;
+		const FVector SunDir = AV::ToFVector(Fs.Orientation.Unrotate(BodySys * -1.0).Normalized());
+		const float E = SunIlluminance();
+		const FLinearColor Sun = SunColour * E;
+		UTexture2D* Map = Looks ? Looks->GetMap(BodyName(I)) : nullptr;
+		const double* Col = System->Body(I).Colour;
+		const FLinearColor Flat(static_cast<float>(Col[0]), static_cast<float>(Col[1]), static_cast<float>(Col[2]));
+		const float Rim01 = CVarGasRim.GetValueOnGameThread();
+		auto Vec = [](const FVector& V) { return FLinearColor(static_cast<float>(V.X), static_cast<float>(V.Y), static_cast<float>(V.Z), 0.0f); };
+		for (UMaterialInstanceDynamic* M : {Mid, Cast<UMaterialInstanceDynamic>(Rim->GetMaterial(0))})
+		{
+			if (!M)
+			{
+				continue;
+			}
+			M->SetScalarParameterValue(TEXT("DeckRadius"), static_cast<float>(RadiusUU));
+			M->SetVectorParameterValue(TEXT("AxisX"), Vec(Rot.GetAxisX()));
+			M->SetVectorParameterValue(TEXT("AxisY"), Vec(Rot.GetAxisY()));
+			M->SetVectorParameterValue(TEXT("AxisZ"), Vec(Rot.GetAxisZ()));
+			M->SetVectorParameterValue(TEXT("SunDir"), Vec(SunDir));
+			M->SetVectorParameterValue(TEXT("Sun"), Sun);
+			M->SetVectorParameterValue(TEXT("Tau"), FLinearColor(float(O.Tau.R), float(O.Tau.G), float(O.Tau.B)));
+			M->SetVectorParameterValue(TEXT("Omega"), FLinearColor(float(O.Omega.R), float(O.Omega.G), float(O.Omega.B)));
+			// g, Minnaert k, scale height / deck radius, rim top / deck radius
+			M->SetVectorParameterValue(TEXT("Optics"), FLinearColor(float(O.G), float(O.MinnaertK), float(O.HazeScaleHeight / ShellR), float(RimTop / ShellR)));
+			M->SetScalarParameterValue(TEXT("Opacity"), static_cast<float>(Opacity));
+			M->SetScalarParameterValue(TEXT("RimGain"), Rim01);
+			M->SetVectorParameterValue(TEXT("Color"), Flat);
+			M->SetScalarParameterValue(TEXT("MapReady"), Map ? 1.0f : 0.0f);
+			if (Map)
+			{
+				M->SetTextureParameterValue(TEXT("Map"), Map);
+				M->SetScalarParameterValue(TEXT("MapWidth"), static_cast<float>(Map->GetSizeX()));
+			}
+		}
+		GasStatus += FString::Printf(TEXT("%s %s, opacity %.2f, rim top %.0f km, sun %.0f lx  "),
+			*BodyName(I).ToString(), Looks ? *Looks->Describe(BodyName(I)) : TEXT("-"), Opacity, RimTop / 1000.0, E);
 	}
 }
 

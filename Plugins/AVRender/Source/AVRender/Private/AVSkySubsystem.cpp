@@ -1,6 +1,8 @@
 // Copyright AetherVoxel. All rights reserved.
 
 #include "AVSkySubsystem.h"
+#include "Render/AVGasGiantLookSubsystem.h"
+#include "Engine/Texture2D.h"
 #include "AVRenderSettings.h"
 #include "AVWeatherSubsystem.h"
 
@@ -36,6 +38,10 @@
 #include "RHI.h"
 
 DECLARE_CYCLE_STAT(TEXT("Sky update"), STAT_AV_SkyUpdate, STATGROUP_AetherVoxel);
+
+static TAutoConsoleVariable<float> CVarGasDeckTint(
+	TEXT("AV.Sky.GasDeckTint"), 1.0f,
+	TEXT("How much a gas giant's cloud deck takes its colours from the body's cloud-top map (0..1); keeps the hand-off from orbit seamless."));
 
 static TAutoConsoleVariable<bool> CVarSkyEnable(TEXT("AV.Sky.Enable"), true,
 	TEXT("Drive the sun, night light, stars, clouds and exposure from the frames (day/night on the universal clock)."));
@@ -676,6 +682,29 @@ void UAVSkySubsystem::UpdateClouds(const FVector& CamEngine, double AltitudeM, d
 			BoundWeatherTexture = Tex;
 		}
 	}
+	// Gas giant: tint the deck from the shared cloud-top map (same belts and storms as from orbit).
+	GasLookAmount = 0.0f;
+	if (UAVGasGiantLookSubsystem* Looks = UAVGasGiantLookSubsystem::Get(this))
+	{
+		const FName Body = UAVFrameSubsystem::Get(this)->GetActiveFrameId();
+		const AV::GasGiant::Look* Look = Looks->GetLook(Body);
+		UTexture2D* Map = Look ? Looks->GetMap(Body) : nullptr;
+		if (Map)
+		{
+			if (BoundGasMap != Map)
+			{
+				CloudMID->SetTextureParameterValue(TEXT("GasMap"), Map);
+				BoundGasMap = Map;
+			}
+			double ZoneMax = 0.05;
+			for (const AV::GasGiant::Rgb& Z : Look->Zone)
+			{
+				ZoneMax = FMath::Max(ZoneMax, Z.Max());
+			}
+			GasLookAmount = CVarGasDeckTint.GetValueOnGameThread();
+			GasZoneInv = float(1.0 / ZoneMax);
+		}
+	}
 	(void)CamEngine;
 }
 
@@ -775,6 +804,7 @@ void UAVSkySubsystem::UpdateParameters(const FVector& CamEngine, double BottomRa
 	const float Gust = L ? float(FMath::Clamp(0.15 + L->Cell.Storm * 0.7 + L->Cell.Dust * 0.5, 0.0, 1.0)) : 0.0f;
 	I->SetVectorParameterValue(TEXT("Wind"), FLinearColor(float(SurfaceWind.X), float(SurfaceWind.Y), float(SurfaceWind.Z), Gust));
 	I->SetVectorParameterValue(TEXT("CloudTint"), Info.CloudTint);
+	I->SetVectorParameterValue(TEXT("GasLook"), FLinearColor(GasLookAmount, GasZoneInv, 0.0f, 0.0f));
 	// Columns of the frame-local -> System rotation, so stars stay fixed while the planet turns.
 	const AV::DVec3 CX = State.DirectionToParent({1, 0, 0}), CY = State.DirectionToParent({0, 1, 0}), CZ = State.DirectionToParent({0, 0, 1});
 	I->SetVectorParameterValue(TEXT("FrameToSystemX"), FLinearColor(float(CX.X), float(CX.Y), float(CX.Z), 0.0f));

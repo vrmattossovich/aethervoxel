@@ -15,6 +15,7 @@ writes these every frame; the cloud, star, precipitation and terrain materials r
     StarParams       visibility, brightness, airmass (density / Earth), cloud cover at camera
     Weather          ground wetness, snow cover, precipitation, dust (camera)
     Wind             surface wind at the camera, engine axes m/s (xyz), gustiness (w): foliage sway
+    GasLook          gas giants: cloud-deck tint from the body's cloud-top map (x amount, y 1/zone albedo)
   Scalars
     Lightning        lightning glow luminance (flash x fraction of the sun)
     RainGlow         luminance of rain curtains under the deck (diffuse daylight they scatter)
@@ -41,6 +42,7 @@ VECTORS = {
     "StarParams": (0.0, 1.0, 1.0, 0.0),
     "Weather": (0.0, 0.0, 0.0, 0.0),
     "Wind": (0.0, 0.0, 0.0, 0.0),
+    "GasLook": (0.0, 1.0, 0.0, 0.0),
 }
 SCALARS = {
     "Lightning": 0.0,

@@ -146,6 +146,11 @@ struct AVCORE_API FAVAtmosphereInfo
 	UPROPERTY(BlueprintReadOnly, Category = "AetherVoxel|Atmosphere") FLinearColor DustColor = FLinearColor(0.75f, 0.55f, 0.35f);
 	/** Typical jet wind at cloud level, m/s (zonal bands follow the spin). */
 	UPROPERTY(BlueprintReadOnly, Category = "AetherVoxel|Atmosphere") double WindSpeed = 12.0;
+	/**
+	 * Gas giants: the cloud-band palette (linear), any order; empty = AV::GasGiant::DefaultPalette.
+	 * Pure/AVGasGiantLook.h sorts it into zone and belt colours for the albedo map.
+	 */
+	UPROPERTY(BlueprintReadOnly, Category = "AetherVoxel|Atmosphere") TArray<FLinearColor> BandColors;
 };
 
 UINTERFACE(MinimalAPI, meta = (CannotImplementInterfaceInBlueprint))
