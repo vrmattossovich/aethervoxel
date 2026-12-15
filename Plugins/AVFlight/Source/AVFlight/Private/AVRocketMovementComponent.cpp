@@ -73,7 +73,7 @@ namespace AVRocketMovementLocal
 	constexpr double RocketSiteMaxSlope = 8.0;       // deg
 	constexpr double RocketSiteMaxSpread = 1.0;      // m of height over the legs' 10 m circle
 	constexpr double RocketSitePickAgl = 1500.0;     // m: pick once the burn is this low
-	constexpr double RocketSitePickHoriz = 25.0;     // m/s: ...and nearly stopped sideways
+	constexpr double RocketSitePickHoriz = 60.0;     // m/s: ...and slow enough sideways for the prediction to hold
 
 	double RocketObstacleRadius(EAVVegetationKind Kind)
 	{

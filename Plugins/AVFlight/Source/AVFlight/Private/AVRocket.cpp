@@ -1530,9 +1530,21 @@ bool AAVRocket::PlanDeorbit(double& OutDelaySeconds)
 	const double MeanMotion = Vi.Length() / FMath::Max(1.0, St.Position.Length());
 	const double Mean = Surface->GetMeanRadius();
 
-	// Land around a touchdown direction: the centre and two rings (4 and 10 km) all dry, so the
-	// prediction's few kilometres of error and the 120 m site search still end on land.
-	auto DryAround = [Surface, Mean](const AV::DVec3& Dir) -> bool
+	// Biomes where trees grow: the landing wants open ground (meadow, steppe, desert, beach, tundra),
+	// because the last-minute site search only reaches about 120 m.
+	TSet<FName> TreeBiomes;
+	for (const FAVVegetationType& T : Surface->GetVegetationTypes())
+	{
+		if (T.Kind == EAVVegetationKind::Tree && !T.bAquatic)
+		{
+			TreeBiomes.Add(T.Biome);
+		}
+	}
+
+	// Ground around a touchdown direction: 0 = water somewhere, 1 = dry, 2 = dry and open. The centre
+	// and rings at 4 and 10 km must be dry (the prediction's few kilometres of error); the centre
+	// and the 4 km ring must also be outside tree biomes for "open".
+	auto Score = [Surface, Mean, &TreeBiomes](const AV::DVec3& Dir) -> int32
 	{
 		AV::DVec3 T1 = AV::Cross(Dir, AV::DVec3{0.0, 0.0, 1.0});
 		if (T1.LengthSquared() < 1e-6)
@@ -1541,43 +1553,62 @@ bool AAVRocket::PlanDeorbit(double& OutDelaySeconds)
 		}
 		T1 = T1.Normalized();
 		const AV::DVec3 T2 = AV::Cross(Dir, T1);
-		auto Dry = [Surface](const AV::DVec3& D)
+		bool bOpen = true;
+		auto Check = [Surface, &TreeBiomes, &bOpen](const AV::DVec3& D, bool bNeedOpen)
 		{
 			const FAVSurfacePoint Pt = Surface->QuerySurface(FVector3d(D.X, D.Y, D.Z), 2);
+			if (bNeedOpen && TreeBiomes.Contains(Pt.Biome))
+			{
+				bOpen = false;
+			}
 			return !Pt.bUnderwater && Pt.Height > 5.0;
 		};
-		if (!Dry(Dir))
+		if (!Check(Dir, true))
 		{
-			return false;
+			return 0;
 		}
 		for (const double Ring : {4000.0, 10000.0})
 		{
 			for (int32 K = 0; K < 8; ++K)
 			{
 				const double Ang = K * 0.25 * PI;
-				if (!Dry((Dir * Mean + (T1 * FMath::Cos(Ang) + T2 * FMath::Sin(Ang)) * Ring).Normalized()))
+				if (!Check((Dir * Mean + (T1 * FMath::Cos(Ang) + T2 * FMath::Sin(Ang)) * Ring).Normalized(), Ring < 5000.0))
 				{
-					return false;
+					return 0;
 				}
 			}
 		}
-		return true;
+		return bOpen ? 2 : 1;
 	};
 
 	const double Horizon = 2.0 * FMath::Max(Orbit.Period, 600.0);
 	int32 Tried = 0;
+	double FirstDry = -1.0;
 	for (double Delay = 0.0; Delay <= Horizon; Delay += 15.0)
 	{
 		++Tried;
 		const AV::DVec3 Td = AV::Rocket::ShiftTouchdown(P, Normal, MeanMotion, Spin, Delay).Normalized();
-		if (DryAround(Td))
+		const int32 Sc = Score(Td);
+		if (Sc == 1 && FirstDry < 0.0)
+		{
+			FirstDry = Delay;
+		}
+		if (Sc == 2)
 		{
 			OutDelaySeconds = Delay;
-			UE_LOG(LogAVFlight, Log, TEXT("Rocket deorbit plan: burn in %.0f s, touchdown %.0f km downrange on land (%.0f s descent, %d burn times tried, %.0f ms)."),
+			const FAVSurfacePoint Pt = Surface->QuerySurface(FVector3d(Td.X, Td.Y, Td.Z), 2);
+			UE_LOG(LogAVFlight, Log, TEXT("Rocket deorbit plan: burn in %.0f s, touchdown %.0f km downrange on open land (%s, %.0f m; %.0f s descent, %d burn times tried, %.0f ms)."),
 				Delay, FMath::Acos(FMath::Clamp(AV::Dot(St.Position.Normalized(), P.Touchdown.Normalized()), -1.0, 1.0)) * Mean / 1000.0,
-				P.Seconds, Tried, (FPlatformTime::Seconds() - Start) * 1000.0);
+				*Pt.Biome.ToString(), Pt.Height, P.Seconds, Tried, (FPlatformTime::Seconds() - Start) * 1000.0);
 			return true;
 		}
+	}
+	if (FirstDry >= 0.0)
+	{
+		OutDelaySeconds = FirstDry;
+		UE_LOG(LogAVFlight, Log, TEXT("Rocket deorbit plan: no open ground in reach; burn in %.0f s for dry land among trees (%d tried, %.0f ms)."),
+			FirstDry, Tried, (FPlatformTime::Seconds() - Start) * 1000.0);
+		return true;
 	}
 	UE_LOG(LogAVFlight, Warning, TEXT("Rocket deorbit plan: no burn time in the next %.0f s comes down on land (%d tried); burning now."), Horizon, Tried);
 	return false;

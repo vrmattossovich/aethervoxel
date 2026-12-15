@@ -78,7 +78,8 @@ protected:
 private:
 	UClass* ResolveRocketClass() const;
 	bool FindPad(const APawn& Pawn, FVector& OutGround, FVector& OutUp, FVector& OutDorsal) const;
-	bool TestPad(const FVector& Centre, const FVector& Up, double& OutGroundHeight) const;
+	/** OutReason on failure: 0 no ground hit, 1 too steep, 2 too uneven, 3 something overhead. */
+	bool TestPad(const FVector& Centre, const FVector& Up, double& OutGroundHeight, int32& OutReason) const;
 	bool PlaceRocket(const FVector& Ground, const FVector& Up, const FVector& Dorsal, const FString& Why);
 	void TickMission(float DeltaTime);
 	void MissionResult(bool bPass, const FString& What);

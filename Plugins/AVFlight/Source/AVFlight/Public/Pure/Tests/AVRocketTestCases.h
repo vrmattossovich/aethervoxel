@@ -393,7 +393,7 @@ namespace AV::Tests::Rocket
 
 	/** Landing on a chosen spot: once the landing burn starts, a clearing 60 m to the side of the predicted touchdown becomes the
 	 *  target; the shuttle must touch down on it, softly and upright. Run at home (air) and on the Moon. */
-	inline void LandOnTarget(Reporter& R, const RocketWorld& W, const char* Name, double OrbitAltitude, int FirstStage)
+	inline void LandOnTarget(Reporter& R, const RocketWorld& W, const char* Name, double OrbitAltitude, int FirstStage, double Offset = 60.0)
 	{
 		const RocketSpec S = MakeKestrelSpec();
 		MissionResult M = AscentToOrbit(S, W, {0.0, 1.0, 0.0}, FirstStage, OrbitAltitude);
@@ -411,7 +411,7 @@ namespace AV::Tests::Rocket
 			const DVec3 UpNow = St.Position.Normalized();
 			const double HorizNow = (St.Velocity - UpNow * Dot(St.Velocity, UpNow)).Length();
 			// As the game does it: once the burn has the shuttle low and nearly stopped sideways.
-			if (!bTarget && St.Gd.Phase == GuidancePhase::LandingBurn && E.GroundDistance < 1500.0 && HorizNow < 25.0)
+			if (!bTarget && St.Gd.Phase == GuidancePhase::LandingBurn && E.GroundDistance < 1500.0 && HorizNow < 60.0)
 			{
 				bTarget = true;
 				const DVec3 Up = St.Position.Normalized();
@@ -421,7 +421,7 @@ namespace AV::Tests::Rocket
 				const DVec3 Vh = St.Velocity - Up * Dot(St.Velocity, Up);
 				const double Tgo = E.GroundDistance / std::fmax(5.0, -Dot(St.Velocity, Up));
 				const DVec3 Predicted = St.Position + Vh * (0.5 * Tgo);
-				Target = (Predicted.Normalized() * W.Model.Radius + Side * 60.0).Normalized() * W.Model.Radius;
+				Target = (Predicted.Normalized() * W.Model.Radius + Side * Offset).Normalized() * W.Model.Radius;
 			}
 			E.bLandTarget = bTarget;
 			E.LandTarget = Target;
@@ -673,6 +673,7 @@ namespace AV::Tests::Rocket
 		MoonAscentAndLanding(R);
 		LandOnTarget(R, RocketWorld::Home(), "Divert", 160000.0, 0);
 		LandOnTarget(R, RocketWorld::Moon(), "MoonDivert", 30000.0, 1);
+		LandOnTarget(R, RocketWorld::Home(), "FarDivert", 160000.0, 0, 65.0); // a late, low burn still reaches 65 m
 		DeorbitPlanning(R);
 		SeparationAndDebris(R);
 		HardLandingAndTipOver(R);

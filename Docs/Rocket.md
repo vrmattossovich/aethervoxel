@@ -28,7 +28,8 @@ apoapsis + circularisation burn), Land (deorbit burn, 70° belly-flop entry on t
 **Deorbit planning** (`Pure/AVRocketPlanner.h`). On a world with oceans, LAND first flies the whole
 profile once at a coarse step (≈60 ms, ≈1 km from the real flight) to find where it comes down, then
 scans burn delays over two orbits (the touchdown moves around the orbit normal by n·τ while the planet
-turns by ω·τ) for one whose touchdown and 4/10 km rings are dry land. The shuttle coasts prograde until
+turns by ω·τ) for one whose touchdown and 4/10 km rings are dry land, preferring open ground (no tree biome at the
+centre or the 4 km ring) and falling back to dry land among trees. The shuttle coasts prograde until
 then ("DEORBIT BURN IN m:ss"; log "Rocket deorbit plan: ..."). Any guidance key cancels the wait.
 
 Default orbit: H·ln(ρ0/1e−7) + 20 km (≈ 160 km at home), 30 km on airless bodies.
@@ -55,7 +56,7 @@ zones apart. Winding follows the saucer rule: UE front face is the mirror of the
   ground probe from the lowest foot, sweep-sphere impact test, frame hand-offs, debris stepping
   (at most 4, culled after 600 s / 20 km), parks when unpiloted at rest.
 - `AAVRocketDebris`: spent booster, procedural mesh plus convex collision.
-- `UAVRocketSubsystem`: pad search 60–250 m from the player (level, clear 45 m up, 30 m from other
+- `UAVRocketSubsystem`: pad search 60–400 m from the player (level, clear 45 m up, 30 m from other
   craft), auto-spawn after 6 s standing still, mission checker.
 - `UAVCockpitControlComponent`: adds RCS and stage (press twice) switches.
 - Stats: `STAT_AV_RocketStep`, `STAT_AV_RocketTick` (`stat AetherVoxel`).

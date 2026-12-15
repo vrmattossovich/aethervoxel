@@ -116,11 +116,13 @@ namespace AVRocketSubsystemLocal
 {
 	constexpr double RocketPadInner = 2.0;        // m
 	constexpr double RocketPadOuter = 4.0;        // m: fin feet at 2.7 m, plus margin
-	constexpr double RocketPadTolerance = 0.6;    // m of height spread the feet can take
-	constexpr double RocketPadMinUp = 0.97;       // cos 14 deg
+	constexpr double RocketPadTolerance = 0.8;    // m of height spread the feet can take (fins and legs level it)
+	constexpr double RocketPadMinUp = 0.966;      // cos 15 deg
+	constexpr double RocketPadProbeAbove = 150.0; // m: the ground 60-400 m away can sit well above or below the player
+	constexpr double RocketPadProbeBelow = 250.0; // (crater rims and floors on the Moon)
 	constexpr double RocketPadClearHeight = 45.0; // m swept above the pad
 	constexpr double RocketVehicleClearance = 30.0;
-	constexpr double RocketSearchMin = 60.0, RocketSearchMax = 250.0, RocketSearchStep = 15.0;
+	constexpr double RocketSearchMin = 60.0, RocketSearchMax = 400.0, RocketSearchStep = 15.0;
 
 	double RocketTiltDeg(const AV::Rocket::RocketState& St)
 	{
@@ -217,8 +219,9 @@ AAVRocket* UAVRocketSubsystem::GetCommandRocket() const
 
 // --- Placement -----------------------------------------------------------------------------------
 
-bool UAVRocketSubsystem::TestPad(const FVector& Centre, const FVector& Up, double& OutGroundHeight) const
+bool UAVRocketSubsystem::TestPad(const FVector& Centre, const FVector& Up, double& OutGroundHeight, int32& OutReason) const
 {
+	OutReason = 0;
 	const FVector E1 = FVector::VectorPlaneProject(FMath::Abs(Up.Z) < 0.9 ? FVector::UpVector : FVector::ForwardVector, Up).GetSafeNormal();
 	const FVector E2 = FVector::CrossProduct(Up, E1);
 	FCollisionObjectQueryParams Objects;
@@ -237,20 +240,23 @@ bool UAVRocketSubsystem::TestPad(const FVector& Centre, const FVector& Up, doubl
 	double MinH = 1.0e9, MaxH = -1.0e9;
 	auto Probe = [&](const FVector& At) -> bool
 	{
-		const FVector From = At + Up * (50.0 * AV::MetresToUU);
-		const FVector To = At - Up * (60.0 * AV::MetresToUU);
+		const FVector From = At + Up * (RocketPadProbeAbove * AV::MetresToUU);
+		const FVector To = At - Up * (RocketPadProbeBelow * AV::MetresToUU);
 		FHitResult Hit;
 		if (!GetWorld()->LineTraceSingleByObjectType(Hit, From, To, Objects, Params) || Hit.bStartPenetrating)
 		{
+			OutReason = 0;
 			return false;
 		}
 		if (FVector::DotProduct(Hit.ImpactNormal, Up) < RocketPadMinUp)
 		{
+			OutReason = 1;
 			return false;
 		}
 		const double H = FVector::DotProduct(Hit.ImpactPoint - Centre, Up) * AV::UUToMetres;
 		MinH = FMath::Min(MinH, H);
 		MaxH = FMath::Max(MaxH, H);
+		OutReason = 2;
 		return MaxH - MinH <= RocketPadTolerance;
 	};
 	if (!Probe(Centre))
@@ -275,6 +281,7 @@ bool UAVRocketSubsystem::TestPad(const FVector& Centre, const FVector& Up, doubl
 	if (GetWorld()->SweepSingleByObjectType(Hit, Base, Base + Up * (RocketPadClearHeight * AV::MetresToUU), FQuat::Identity, Objects,
 		FCollisionShape::MakeSphere(2.6f * AV::MetresToUU), Params))
 	{
+		OutReason = 3;
 		return false;
 	}
 	OutGroundHeight = MaxH;
@@ -298,6 +305,7 @@ bool UAVRocketSubsystem::FindPad(const APawn& Pawn, FVector& OutGround, FVector&
 	for (TActorIterator<AAVAircraft> It(GetWorld()); It; ++It) { Others.Add(It->GetActorLocation()); }
 	for (TActorIterator<AAVSaucer> It(GetWorld()); It; ++It) { Others.Add(It->GetActorLocation()); }
 
+	int32 Rejects[5] = {0, 0, 0, 0, 0}; // no ground, steep, uneven, overhead, near another craft
 	for (double R = RocketSearchMin; R <= RocketSearchMax; R += RocketSearchStep)
 	{
 		const int32 Headings = 16 + static_cast<int32>(R / 25.0) * 2;
@@ -312,8 +320,10 @@ bool UAVRocketSubsystem::FindPad(const APawn& Pawn, FVector& OutGround, FVector&
 				bNear |= FVector::Dist(O, C) < RocketVehicleClearance * AV::MetresToUU;
 			}
 			double Ground = 0.0;
-			if (bNear || !TestPad(C, Up, Ground))
+			int32 Reason = 4;
+			if (bNear || !TestPad(C, Up, Ground, Reason))
 			{
+				++Rejects[bNear ? 4 : FMath::Clamp(Reason, 0, 3)];
 				continue;
 			}
 			OutGround = C + Up * (Ground * AV::MetresToUU);
@@ -322,6 +332,8 @@ bool UAVRocketSubsystem::FindPad(const APawn& Pawn, FVector& OutGround, FVector&
 			return true;
 		}
 	}
+	UE_LOG(LogAVFlight, Warning, TEXT("Rocket pad search %.0f-%.0f m: rejected %d no ground, %d steep, %d uneven, %d obstructed overhead, %d near other craft."),
+		RocketSearchMin, RocketSearchMax, Rejects[0], Rejects[1], Rejects[2], Rejects[3], Rejects[4]);
 	return false;
 }
 
@@ -372,7 +384,7 @@ bool UAVRocketSubsystem::SpawnNearPlayer()
 	{
 		return PlaceRocket(Ground, Up, Dorsal, TEXT("clear pad"));
 	}
-	UE_LOG(LogAVFlight, Warning, TEXT("AV.Rocket.Spawn: no clear, level pad 60-250 m from the player (try open ground)."));
+	UE_LOG(LogAVFlight, Warning, TEXT("AV.Rocket.Spawn: no clear, level pad 60-400 m from the player (try open ground)."));
 	return false;
 }
 
