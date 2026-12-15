@@ -69,6 +69,13 @@ public:
 	 */
 	bool GotoBody(FName BodyId);
 
+	/**
+	 * Debug travel: stand at the edge of the Index-th nearest point of interest (IAVPointsOfInterest
+	 * of the current body, nearest first, within 40 km), at rest, on its south side so it lies due
+	 * north. Console: AV.Player.GotoPOI [Index].
+	 */
+	bool GotoPointOfInterest(int32 Index);
+
 	AAVPlayerCharacter(const FObjectInitializer& ObjectInitializer);
 
 	// --- AActor / APawn / ACharacter -----------------------------------------------------------
@@ -250,6 +257,15 @@ private:
 	/** Free-look yaw relative to the seat, seated only. */
 	double SeatHeadYawRad = 0.0;
 	FVector2D PendingLook = FVector2D::ZeroVector;
+	/**
+	 * Debug travel (AV.Player.GotoPOI) turns the view towards this frame-local point until the
+	 * player has settled on the ground, or until the player looks around. Heading is re-aimed
+	 * every frame because the teleport, frame rebasing and ground wait all transport the basis.
+	 */
+	FName FaceTargetBody = NAME_None;
+	AV::DVec3 FaceTargetLocal = AV::DVec3{0.0, 0.0, 0.0};
+	float FaceTargetSettle = 0.0f;
+	void UpdateFaceTarget(float DeltaSeconds, bool bLooked);
 
 	// Input state
 	FVector2D MoveInput = FVector2D::ZeroVector;
