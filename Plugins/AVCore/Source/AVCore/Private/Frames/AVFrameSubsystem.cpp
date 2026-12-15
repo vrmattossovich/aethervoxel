@@ -10,6 +10,7 @@
 #include "Debug/AVStats.h"
 #include "Engine/World.h"
 #include "Engine/Engine.h"
+#include "GameFramework/WorldSettings.h"
 #include "HAL/PlatformTime.h"
 #include "HAL/IConsoleManager.h"
 
@@ -70,6 +71,22 @@ void UAVFrameSubsystem::Initialize(FSubsystemCollectionBase& Collection)
 	{
 		CurrentTime = Clock->GetUniversalTime();
 		ClockHandle = Clock->OnClockAdvanced.AddUObject(this, &UAVFrameSubsystem::OnClockAdvanced);
+	}
+}
+
+void UAVFrameSubsystem::OnWorldBeginPlay(UWorld& InWorld)
+{
+	Super::OnWorldBeginPlay(InWorld);
+	// Engine Z is a rebased, frame-local axis, not "down": KillZ (-10.5 km by default) would destroy
+	// any pawn whose movement component checks it, e.g. a pilot sitting in a craft that descends
+	// more than 10.5 km between two rebases (AV.Frames.RebaseThreshold is 20 km).
+	if (AWorldSettings* Settings = InWorld.GetWorldSettings())
+	{
+		if (Settings->bEnableWorldBoundsChecks)
+		{
+			Settings->bEnableWorldBoundsChecks = false;
+			UE_LOG(LogAetherVoxel, Log, TEXT("Frames: world bounds / KillZ checks off (floating-origin planets)."));
+		}
 	}
 }
 

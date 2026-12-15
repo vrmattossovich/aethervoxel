@@ -152,6 +152,14 @@ public:
 #else
 	virtual void GetDynamicRayTracingInstances(FRayTracingInstanceCollector& Collector) override
 	{
+		// Evicted BLAS: tell the geometry manager it is referenced, so it makes it resident again on
+		// the render thread (the engine's own pattern, TextRenderComponent). This runs on a parallel
+		// gather task, where FRHICommandListImmediate must not be touched (IsInRenderingThread assert).
+		if (bRayTracingReady && RayTracingGeometry.IsEvicted())
+		{
+			Collector.AddReferencedGeometry(RayTracingGeometry.GetGeometryHandle());
+			return;
+		}
 		FRayTracingInstance Instance;
 		if (!BuildRayTracingInstance(Instance))
 		{
@@ -263,11 +271,10 @@ private:
 #if !UE_VERSION_OLDER_THAN(5, 5, 0)
 		// The ray tracing geometry manager evicts BLASes of primitives it thinks are unused (memory
 		// budget). A dynamic instance must never point at an evicted one: the renderer skips it
-		// with an ensure ("geometry 'AVTerrainBatch' is evicted", Kanpeki playtest). Make it
-		// resident again and leave it out of this frame; the rebuilt BLAS is used from the next.
+		// with an ensure ("geometry 'AVTerrainBatch' is evicted", Kanpeki playtest). Leave it out;
+		// GetDynamicRayTracingInstances references it so the manager brings it back (5.5+).
 		if (RayTracingGeometry.IsEvicted())
 		{
-			const_cast<FRayTracingGeometry&>(RayTracingGeometry).MakeResident(FRHICommandListImmediate::Get());
 			return false;
 		}
 #endif
