@@ -16,6 +16,7 @@
 #include "Frames/AVFrameSubsystem.h"
 #include "Contracts/AVDensitySource.h"
 #include "Contracts/AVPlanetSurface.h"
+#include "Contracts/AVPointsOfInterest.h"
 #include "HAL/IConsoleManager.h"
 #include "Services/AVServiceRegistry.h"
 
@@ -373,6 +374,7 @@ void AAVPlayerCharacter::UpdateBodyFrame(float DeltaSeconds)
 			Basis.Transport(AV::ToDVec(-G.GetSafeNormal()));
 		}
 		Basis.AddYaw(DeltaYaw);
+		UpdateFaceTarget(DeltaSeconds, !Look.IsNearlyZero());
 		GravityMovement->SetDesiredBodyRotation(AV::ToFQuat(Basis.Orientation));
 	}
 
@@ -382,6 +384,40 @@ void AAVPlayerCharacter::UpdateBodyFrame(float DeltaSeconds)
 	{
 		Controller->SetControlRotation(GetViewQuat().Rotator());
 	}
+}
+
+void AAVPlayerCharacter::UpdateFaceTarget(float DeltaSeconds, bool bLooked)
+{
+	if (FaceTargetBody.IsNone())
+	{
+		return;
+	}
+	UAVFrameSubsystem* Frames = UAVFrameSubsystem::Get(this);
+	// Any look input hands the view back; so does leaving the body or a full settle.
+	if (bLooked || !Frames || Frames->GetActiveFrameId() != FaceTargetBody)
+	{
+		FaceTargetBody = NAME_None;
+		return;
+	}
+	if (!bAwaitingGround)
+	{
+		FaceTargetSettle += DeltaSeconds;
+		if (FaceTargetSettle > 0.75f)
+		{
+			FaceTargetBody = NAME_None;
+			return;
+		}
+	}
+	// Yaw about the gravity-aligned up so the site is dead ahead; AddYaw(a) maps Forward to
+	// Forward cos a + Right sin a, so the angle is atan2 of the target's right/forward parts.
+	const AV::DVec3 To = AV::ToDVec(Frames->FrameLocalToEngine(FaceTargetLocal) - GetActorLocation());
+	const double F = AV::Dot(To, Basis.Forward());
+	const double R = AV::Dot(To, Basis.Right());
+	if (F * F + R * R > 1e-6)
+	{
+		Basis.AddYaw(FMath::Atan2(R, F));
+	}
+	PitchRad = 0.0;
 }
 
 FQuat AAVPlayerCharacter::GetViewQuat() const
@@ -941,6 +977,76 @@ bool AAVPlayerCharacter::GotoBody(FName BodyId)
 	UE_LOG(LogAVPlayer, Log, TEXT("AV.Player.GotoBody: on %s at r = %.1f m."), *BodyId.ToString(), TargetR);
 	return true;
 }
+
+bool AAVPlayerCharacter::GotoPointOfInterest(int32 Index)
+{
+	UAVFrameSubsystem* Frames = UAVFrameSubsystem::Get(this);
+	const UAVServiceRegistry* Registry = UAVServiceRegistry::Get(this);
+	if (!Frames || !Registry)
+	{
+		return false;
+	}
+	const FName BodyId = Frames->GetActiveFrameId();
+	const IAVPointsOfInterest* Pois = Cast<IAVPointsOfInterest>(Registry->GetRaw(UAVPointsOfInterest::StaticClass(), BodyId));
+	const IAVDensitySource* Density = Cast<IAVDensitySource>(Registry->GetRaw(UAVDensitySource::StaticClass(), BodyId));
+	if (!Pois || !Density)
+	{
+		UE_LOG(LogAVPlayer, Warning, TEXT("AV.Player.GotoPOI: %s has no points of interest."), *BodyId.ToString());
+		return false;
+	}
+	const AV::DVec3 Here = Frames->EngineToFrameLocal(GetActorLocation());
+	TArray<FAVPointOfInterest> List;
+	Pois->GetPointsOfInterest(FVector3d(Here.X, Here.Y, Here.Z), 40000.0, false, List);
+	if (!List.IsValidIndex(Index))
+	{
+		UE_LOG(LogAVPlayer, Warning, TEXT("AV.Player.GotoPOI: only %d points of interest within 40 km (asked for [%d])."), List.Num(), Index);
+		return false;
+	}
+	const FAVPointOfInterest& Poi = List[Index];
+	// South of the site (towards the -Z pole), clear of its footprint, looking back north at it.
+	const FVector3d Up = Poi.Up.GetSafeNormal();
+	FVector3d East = FVector3d::CrossProduct(FVector3d::UnitZ(), Up);
+	East = East.SizeSquared() > 1e-12 ? East.GetSafeNormal() : FVector3d::UnitX();
+	const FVector3d North = FVector3d::CrossProduct(Up, East);
+	const FVector3d Stand = Poi.Location - North * (Poi.Radius + 12.0);
+	const AV::DVec3 Dir = AV::DVec3{Stand.X, Stand.Y, Stand.Z}.Normalized();
+	double Air = 0.0;
+	if (!FindOuterSurface(*Density, Dir, Air))
+	{
+		Air = Stand.Size();
+	}
+	const double TargetR = Air + GetCapsuleComponent()->GetScaledCapsuleHalfHeight() * 0.01 + 0.5;
+	if (!Frames->TeleportFocus(BodyId, Dir * TargetR))
+	{
+		UE_LOG(LogAVPlayer, Warning, TEXT("AV.Player.GotoPOI: this player is not the frame focus."));
+		return false;
+	}
+	bSpawnRelocated = true;
+	// Face the site: aim at a point a third of the way up it, re-aimed until we settle.
+	FaceTargetBody = BodyId;
+	const FVector3d Aim = Poi.Location + Up * (Poi.Height * 0.33);
+	FaceTargetLocal = AV::DVec3{Aim.X, Aim.Y, Aim.Z};
+	FaceTargetSettle = 0.0f;
+	UE_LOG(LogAVPlayer, Log, TEXT("AV.Player.GotoPOI: at %s (%s), %.0f m south of its centre, facing it (north)."),
+		*Poi.DisplayName, *Poi.Layer.ToString(), Poi.Radius + 12.0);
+	return true;
+}
+
+static FAutoConsoleCommandWithWorldAndArgs GAVPlayerGotoPoiCmd(
+	TEXT("AV.Player.GotoPOI"),
+	TEXT("AV.Player.GotoPOI [Index=0] — debug travel: stand beside the Index-th nearest ruin or landmark (see AV.POI.List), at rest."),
+	FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& Args, UWorld* World)
+	{
+		if (!World)
+		{
+			return;
+		}
+		APlayerController* PC = World->GetFirstPlayerController();
+		if (AAVPlayerCharacter* Player = PC ? Cast<AAVPlayerCharacter>(PC->GetPawn()) : nullptr)
+		{
+			Player->GotoPointOfInterest(Args.Num() > 0 ? FCString::Atoi(*Args[0]) : 0);
+		}
+	}));
 
 static FAutoConsoleCommandWithWorldAndArgs GAVPlayerGotoBodyCmd(
 	TEXT("AV.Player.GotoBody"),

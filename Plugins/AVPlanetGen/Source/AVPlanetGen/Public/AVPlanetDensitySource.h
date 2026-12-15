@@ -15,8 +15,10 @@
 #include "Contracts/AVDensitySource.h"
 #include "Contracts/AVPlanetSurface.h"
 #include "Contracts/AVPlanetDescription.h"
+#include "Contracts/AVPointsOfInterest.h"
 #include "PlanetGen/AVPGGenerator.h"
 #include "PlanetGen/AVPGScatter.h"
+#include "PlanetGen/AVPGPointsOfInterest.h"
 #include "AVPlanetDensitySource.generated.h"
 
 /** What the ground is like at a point (debug overlay, gameplay probes, UI). */
@@ -40,10 +42,11 @@ class UAVPlanetArchetype;
  * One planet as the rest of the game sees it: the voxel density (IAVDensitySource, hot path for
  * AVVoxel) and the descriptive surface (IAVPlanetSurface: water, vegetation, spawn) for AVRender
  * and gameplay, and the body-wide facts (IAVPlanetDescription: air, wind, radio, hazards) for
- * AVAudio, AVFlight, AVPlayer and AVUI. All read the same immutable generator, so they always agree.
+ * AVAudio, AVFlight, AVPlayer and AVUI, and the places worth finding (IAVPointsOfInterest: ruins,
+ * landmarks) for maps and the HUD. All read the same immutable generator, so they always agree.
  */
 UCLASS(BlueprintType)
-class AVPLANETGEN_API UAVPlanetDensitySource final : public UObject, public IAVDensitySource, public IAVPlanetSurface, public IAVPlanetDescription
+class AVPLANETGEN_API UAVPlanetDensitySource final : public UObject, public IAVDensitySource, public IAVPlanetSurface, public IAVPlanetDescription, public IAVPointsOfInterest
 {
 	GENERATED_BODY()
 
@@ -78,6 +81,9 @@ public:
 
 	// IAVPlanetDescription
 	virtual const FAVPlanetDescriptionInfo& GetPlanetDescription() const override { return Description; }
+
+	// IAVPointsOfInterest
+	virtual void GetPointsOfInterest(const FVector3d& FrameLocalPosition, double SearchRadius, bool bIncludeNatural, TArray<FAVPointOfInterest>& Out) const override;
 
 private:
 	void BuildDescription();

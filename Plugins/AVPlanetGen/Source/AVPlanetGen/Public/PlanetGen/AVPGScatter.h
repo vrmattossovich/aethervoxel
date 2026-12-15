@@ -139,6 +139,18 @@ namespace AV::PlanetGen
 		return P;
 	}
 
+	/** Metres of open space a kind needs from ruin stone, measured 1 m above its ground. */
+	inline double RuinClearanceFor(VegetationKind K)
+	{
+		switch (K)
+		{
+		case VegetationKind::Tree: return 1.8;
+		case VegetationKind::Grass:
+		case VegetationKind::Flower: return 0.1;
+		default: return 0.6;
+		}
+	}
+
 	/** Pick an entry of the pass from List proportionally to density (U in [0, 1)). -1 if none. */
 	inline int32_t PickEntry(const std::vector<VegetationEntry>& List, bool bSmall, double Total, double U)
 	{
@@ -276,6 +288,22 @@ namespace AV::PlanetGen
 				continue; // sea plant on dry land
 			}
 
+			// Keep trunks and boulders out of ruin walls (grass may grow right up to the stones).
+			// Decided on the LOD-3 ground with LOD-0 stones, so it never depends on the chunk's LOD.
+			if (G.NumRuinLayers() > 0)
+			{
+				// Forest opens into a glade around each site, so ruins read from a distance.
+				if (V->Kind == VegetationKind::Tree && HashToUnit(Mix64(H ^ 0xA)) >= G.RuinGladeSurvival(Dir, Ctx))
+				{
+					continue;
+				}
+				const double Need = RuinClearanceFor(V->Kind) * (V->MaxScale > 1.0 ? V->MaxScale : 1.0);
+				if (G.RuinClearance(Dir * (R + S.Height + 1.0), Ctx) < Need)
+				{
+					continue;
+				}
+			}
+
 			// Place on the ground the chunk's mesh is built from.
 			const SurfaceInfo Ground = Lod == ScatterDecisionLod ? S : G.InterpolatedSurface(Dir, Lod, Ctx);
 			ScatterInstance Inst;
@@ -408,6 +436,10 @@ namespace AV::PlanetGen
 			if (S.bUnderwater || S.Height < 2.0 || S.Biome < 0 || S.Slope > 0.25)
 			{
 				continue;
+			}
+			if (G.NumRuinLayers() > 0 && G.RuinClearance(D * (G.GetRadius() + S.Height + 1.0)) < 3.0)
+			{
+				continue; // never start inside a wall
 			}
 			double Life = 0.0;
 			for (const VegetationEntry& V : A.Biomes[static_cast<size_t>(S.Biome)].Vegetation)

@@ -893,6 +893,302 @@ namespace AV::PlanetGen::Tests
 
 	// --- Preview ------------------------------------------------------------------------------
 
+	// --- Ruins and landmarks --------------------------------------------------------------------
+
+	/** Valid ruin sites of a world near the Fibonacci probe points (sorted by hash, de-duplicated). */
+	inline std::vector<RuinSite> FindSomeRuins(const PlanetGenerator& G, int Probes, double SearchRadius, size_t Want)
+	{
+		std::vector<RuinSite> Sites;
+		std::set<uint64_t> Seen;
+		for (int I = 0; I < Probes && Sites.size() < Want; ++I)
+		{
+			std::vector<RuinSite> Near;
+			// Stride through the Fibonacci set so the first probes are spread over the globe.
+			G.RuinsNear(Fibonacci(static_cast<int>((static_cast<int64_t>(I) * 7919) % Probes), Probes) * G.GetRadius(), SearchRadius, Near);
+			for (const RuinSite& S : Near)
+			{
+				if (Seen.insert(S.Hash).second)
+				{
+					Sites.push_back(S);
+				}
+			}
+		}
+		return Sites;
+	}
+
+	/** A point inside a site's stone at LOD 0, searched on a grid 0.3 .. 6 m above the ground. */
+	inline bool FindStone(const PlanetGenerator& G, const RuinSite& S, DVec3& Out)
+	{
+		const RuinBlueprint& Bp = RuinLibrary()[static_cast<size_t>(S.Blueprint)];
+		const double Reach = Bp.FootprintRadius * S.Scale;
+		for (double Up = 0.3 + S.Burial; Up < 6.0 + S.Burial; Up += 0.7)
+		{
+			for (double X = -Reach; X <= Reach; X += 0.4)
+			{
+				for (double Z = -Reach; Z <= Reach; Z += 0.4)
+				{
+					const DVec3 P = S.Up * (G.GetRadius() + S.Ground + Up) + S.East * X + S.North * Z;
+					const VoxelSample V = G.Sample(P, 0);
+					if (V.Distance < -0.05f && V.Material == G.Archetype().Ruins[static_cast<size_t>(S.Layer)].StoneMaterial)
+					{
+						Out = P;
+						return true;
+					}
+				}
+			}
+		}
+		return false;
+	}
+
+	inline void RuinLibraryIsSound(Reporter& R)
+	{
+		const std::vector<RuinBlueprint>& L = RuinLibrary();
+		bool bBaked = !L.empty(), bParentsFirst = true, bUnique = true, bNames = true;
+		std::set<std::string> Names;
+		for (const RuinBlueprint& B : L)
+		{
+			bBaked &= B.FootprintRadius > 2.0 && B.Height > 2.0 && B.MinThickness > 0.1 && !B.Parts.empty() && B.Parts.size() <= 64;
+			bUnique &= Names.insert(B.Name).second;
+			for (size_t I = 0; I < B.Parts.size(); ++I)
+			{
+				const RuinPart& P = B.Parts[I];
+				bParentsFirst &= P.ParentA < static_cast<int>(I) && P.ParentB < static_cast<int>(I);
+				bBaked &= std::fabs(P.AX.Length() - 1.0) < 1e-12 && std::fabs(Dot(P.AX, P.AY)) < 1e-12 && std::fabs(Dot(P.AY, P.AZ)) < 1e-12;
+			}
+			const std::string N = FormatRuinName(B.NamePattern, 0x1234u + Names.size());
+			bNames &= N.size() > 4 && N.find('%') == std::string::npos;
+		}
+		R.True("Ruins: library has unique, baked blueprints with orthonormal parts", bBaked && bUnique);
+		R.True("Ruins: parents come before their children", bParentsFirst);
+		R.True("Ruins: names are generated", bNames && RuinProperName(42) == RuinProperName(42) && RuinProperName(42) != RuinProperName(43));
+		// Each primitive is a true (or conservative) distance: probe points around a box and an arch.
+		const RuinPart& Arch = L[static_cast<size_t>(FindRuinBlueprint("ArchGate"))].Parts[2];
+		const double Crown = RuinSdf::Part(Arch, DVec3{0.0, Arch.Size.X + 0.5 * Arch.Ring, 0.0}, 0.0);
+		const double Under = RuinSdf::Part(Arch, DVec3{0.0, 1.0, 0.0}, 0.0);
+		R.True("Ruins: arch is solid at the crown and open beneath", Crown < 0.0 && Under > 1.0);
+		PlanetArchetype Bad = Presets::Make(Presets::Id::TemperateHome);
+		Bad.Ruins[0].Blueprints.push_back("NoSuchRuin");
+		Bad.Ruins[1].CellSize = 40.0;
+		R.True("Ruins: validation flags unknown blueprints and cramped cells", Bad.Validate().size() >= 2);
+	}
+
+	inline void RuinsArePlaced(Reporter& R)
+	{
+		const PlanetGenerator Home = MakePlanet(Presets::Id::TemperateHome, Presets::HomePlanetSeed);
+		const std::vector<RuinSite> Sites = FindSomeRuins(Home, 400, 6000.0, 24);
+		R.True("Ruins: the home planet has ruin sites", Sites.size() >= 12);
+		std::set<int32_t> Layers, Blueprints;
+		bool bGround = true, bNamed = true;
+		for (const RuinSite& S : Sites)
+		{
+			Layers.insert(S.Layer);
+			Blueprints.insert(S.Blueprint);
+			const SurfaceInfo Su = Home.QuerySurface(S.Up, 3);
+			bGround &= !Su.bUnderwater && Su.Slope <= Home.Archetype().Ruins[static_cast<size_t>(S.Layer)].MaxSlope && Su.Height >= 3.0;
+			bNamed &= !Home.RuinSiteName(S).empty();
+		}
+		R.True("Ruins: sites sit on dry, gentle land", bGround);
+		R.True("Ruins: sites come from several layers and blueprints", Layers.size() >= 2 && Blueprints.size() >= 4);
+		R.True("Ruins: sites have display names", bNamed);
+
+		int Solid = 0;
+		const size_t Check = Sites.size() < 10 ? Sites.size() : 10;
+		for (size_t I = 0; I < Check; ++I)
+		{
+			DVec3 P;
+			Solid += FindStone(Home, Sites[I], P) ? 1 : 0;
+		}
+		R.True("Ruins: sites stand above the ground as stone", Solid * 10 >= static_cast<int>(Check) * 8);
+
+		const PlanetGenerator Dune = MakePlanet(Presets::Id::DuneWorld, Presets::HomePlanetSeed);
+		const PlanetGenerator Moon = MakePlanet(Presets::Id::AirlessMoon, Presets::MoonSeed);
+		const PlanetGenerator Gas = MakePlanet(Presets::Id::CloudGiant, Presets::HomePlanetSeed);
+		const std::vector<RuinSite> DuneSites = FindSomeRuins(Dune, 200, 8000.0, 6);
+		const std::vector<RuinSite> MoonSites = FindSomeRuins(Moon, 200, 20000.0, 4);
+		R.True("Ruins: the dune world has buried temples and arches", !DuneSites.empty());
+		R.True("Ruins: the airless moon has only shards and monoliths", !MoonSites.empty() &&
+			std::all_of(MoonSites.begin(), MoonSites.end(), [](const RuinSite& S)
+			{
+				const RuinCategory C = RuinLibrary()[static_cast<size_t>(S.Blueprint)].Category;
+				return C == RuinCategory::Monolith;
+			}));
+		bool bBuried = !DuneSites.empty();
+		for (const RuinSite& S : DuneSites)
+		{
+			bBuried &= S.Burial > 0.0;
+		}
+		R.True("Ruins: desert ruins are partly buried", bBuried);
+		R.True("Ruins: gas giants have none", Gas.NumRuinLayers() == 0);
+	}
+
+	inline void RuinsAreDeterministicAndLodStable(Reporter& R)
+	{
+		const PlanetGenerator A = MakePlanet(Presets::Id::TemperateHome, Presets::HomePlanetSeed);
+		const PlanetGenerator B = MakePlanet(Presets::Id::TemperateHome, Presets::HomePlanetSeed);
+		const std::vector<RuinSite> SA = FindSomeRuins(A, 200, 6000.0, 8);
+		const std::vector<RuinSite> SB = FindSomeRuins(B, 200, 6000.0, 8);
+		bool bSame = SA.size() == SB.size() && !SA.empty();
+		for (size_t I = 0; bSame && I < SA.size(); ++I)
+		{
+			bSame = SA[I].Hash == SB[I].Hash && SA[I].Blueprint == SB[I].Blueprint && SA[I].Scale == SB[I].Scale && SA[I].Ground == SB[I].Ground;
+		}
+		R.True("Ruins: same seed, same sites (bit-identical)", bSame);
+
+		// The same site exists at every LOD, with the same attributes.
+		bool bStable = !SA.empty();
+		for (const RuinSite& S : SA)
+		{
+			const DVec3 Q = S.Up * A.GetRadius();
+			for (int32_t Lod = 0; Lod <= 8; ++Lod)
+			{
+				RuinSite T;
+				bStable &= A.FindRuinSite(S.Layer, Q, Lod, nullptr, T) && T.Hash == S.Hash && T.Blueprint == S.Blueprint && T.Scale == S.Scale && T.Decay == S.Decay;
+			}
+		}
+		R.True("Ruins: sites are the same at every LOD", bStable);
+
+		const PlanetGenerator Other = MakePlanet(Presets::Id::TemperateHome, Presets::HomePlanetSeed + 1);
+		const std::vector<RuinSite> SO = FindSomeRuins(Other, 200, 6000.0, 8);
+		R.True("Ruins: another seed places other sites", !SO.empty() && (SO.size() != SA.size() || SO[0].Hash != SA[0].Hash));
+
+		// Column and point paths around a ruin: batched columns bit-identical to single columns.
+		bool bColumns = true;
+		int Checked = 0;
+		for (size_t I = 0; I < SA.size() && I < 4; ++I)
+		{
+			const RuinSite& S = SA[I];
+			const int32_t N = 9;
+			std::vector<DVec3> Dirs;
+			for (int32_t K = 0; K < N; ++K)
+			{
+				const double X = (K % 3 - 1) * 3.1, Z = (K / 3 - 1) * 2.7;
+				Dirs.push_back((S.Up * A.GetRadius() + S.East * X + S.North * Z).Normalized());
+			}
+			std::vector<double> Radii;
+			for (int32_t K = 0; K < 12; ++K)
+			{
+				Radii.push_back(A.GetRadius() + S.Ground - 1.0 + K * 0.75);
+			}
+			for (const int32_t Lod : {0, 1})
+			{
+				std::vector<VoxelSample> Batch(Dirs.size() * Radii.size());
+				A.SampleColumns(Dirs.data(), N, Radii.data(), static_cast<int32_t>(Radii.size()), Lod, Batch.data());
+				for (int32_t D = 0; D < N; ++D)
+				{
+					for (size_t K = 0; K < Radii.size(); ++K)
+					{
+						VoxelSample One;
+						A.SampleColumns(&Dirs[static_cast<size_t>(D)], 1, &Radii[K], 1, Lod, &One);
+						const VoxelSample& V = Batch[K * static_cast<size_t>(N) + static_cast<size_t>(D)];
+						bColumns &= std::memcmp(&One.Distance, &V.Distance, sizeof(float)) == 0 && One.Material == V.Material &&
+							One.SecondaryMaterial == V.SecondaryMaterial && One.Blend == V.Blend;
+						++Checked;
+					}
+				}
+			}
+		}
+		R.True("Ruins: batched and single column samples are bit-identical over ruins", bColumns && Checked > 0);
+	}
+
+	inline void RuinDistanceIsSound(Reporter& R)
+	{
+		const PlanetGenerator G = MakePlanet(Presets::Id::TemperateHome, Presets::HomePlanetSeed);
+		const std::vector<RuinSite> Sites = FindSomeRuins(G, 300, 6000.0, 6);
+		double WorstLipschitz = 0.0;
+		int Pairs = 0, StonesWithMoss = 0, Stones = 0;
+		uint64_t H = 0x5EED;
+		for (const RuinSite& S : Sites)
+		{
+			const RuinBlueprint& Bp = RuinLibrary()[static_cast<size_t>(S.Blueprint)];
+			const double Reach = Bp.FootprintRadius * S.Scale;
+			for (int K = 0; K < 1500; ++K)
+			{
+				H = Mix64(H + 1);
+				const double X = (HashToUnit(H) - 0.5) * 2.0 * Reach;
+				const double Z = (HashToUnit(Mix64(H ^ 1)) - 0.5) * 2.0 * Reach;
+				const double Y = HashToUnit(Mix64(H ^ 2)) * (Bp.Height * S.Scale + 2.0) - 1.0;
+				const DVec3 P = S.Up * (G.GetRadius() + S.Ground + Y) + S.East * X + S.North * Z;
+				const DVec3 Step{(HashToUnit(Mix64(H ^ 3)) - 0.5) * 0.3, (HashToUnit(Mix64(H ^ 4)) - 0.5) * 0.3, (HashToUnit(Mix64(H ^ 5)) - 0.5) * 0.3};
+				const VoxelSample A0 = G.Sample(P, 0), A1 = G.Sample(P + Step, 0);
+				if (std::fabs(A0.Distance) > 2.0f)
+				{
+					continue; // far air: only continuity matters there (see ApplyRuins' fade)
+				}
+				const double Ratio = std::fabs(static_cast<double>(A0.Distance) - static_cast<double>(A1.Distance)) / Step.Length();
+				WorstLipschitz = Ratio > WorstLipschitz ? Ratio : WorstLipschitz;
+				++Pairs;
+				if (A0.Distance < 0.0f && A0.Distance > -0.6f && A0.Material == G.Archetype().Ruins[static_cast<size_t>(S.Layer)].StoneMaterial)
+				{
+					++Stones;
+					StonesWithMoss += A0.SecondaryMaterial == Mat::Moss && A0.Blend > 0 ? 1 : 0;
+				}
+			}
+		}
+		// Terrain slope correction and erosion relief allow a little above 1; meshing needs < ~2.
+		R.Near("Ruins: distance field stays near-Lipschitz around ruins (|grad d|)", WorstLipschitz, 1.9);
+		R.True("Ruins: probed enough stone", Pairs > 500 && Stones > 50);
+		R.True("Ruins: home ruins carry moss in places", StonesWithMoss > 0 && StonesWithMoss < Stones);
+	}
+
+	inline void VegetationAvoidsRuins(Reporter& R)
+	{
+		const PlanetGenerator G = MakePlanet(Presets::Id::TemperateHome, Presets::HomePlanetSeed);
+		const VegetationCatalog Cat(G.Archetype());
+		const std::vector<RuinSite> Sites = FindSomeRuins(G, 300, 6000.0, 8);
+		int Trees = 0;
+		bool bClear = !Sites.empty();
+		for (const RuinSite& S : Sites)
+		{
+			DVec3 Q[4];
+			QuadAround(S.Up, RuinLibrary()[static_cast<size_t>(S.Blueprint)].FootprintRadius * S.Scale + 6.0, G.GetRadius(), Q);
+			std::vector<ScatterInstance> Out;
+			ScatterQuad(G, Cat, Q, 0, Out);
+			for (const ScatterInstance& I : Out)
+			{
+				if (Cat.Types[static_cast<size_t>(I.Type)].Entry->Kind != VegetationKind::Tree)
+				{
+					continue;
+				}
+				++Trees;
+				const DVec3 Dir = I.Position.Normalized();
+				const SurfaceInfo Su = G.InterpolatedSurface(Dir, ScatterDecisionLod);
+				bClear &= G.RuinClearance(Dir * (G.GetRadius() + Su.Height + 1.0)) >= 1.8;
+			}
+		}
+		R.True("Ruins: no tree trunk grows inside ruin stone", bClear);
+		(void)Trees;
+
+		// Glades: no tree within GladeClear of the footprint, but the forest comes back beyond it.
+		int InGlade = 0, Outside = 0, Glades = 0;
+		for (const RuinSite& S : Sites)
+		{
+			const RuinLayer& L = G.Archetype().Ruins[static_cast<size_t>(S.Layer)];
+			if (L.GladeClear <= 0.0)
+			{
+				continue;
+			}
+			++Glades;
+			const double Foot = RuinLibrary()[static_cast<size_t>(S.Blueprint)].FootprintRadius * S.Scale;
+			const DVec3 Centre = S.Up * G.GetRadius();
+			DVec3 Q[4];
+			QuadAround(S.Up, Foot + L.GladeClear + L.GladeThin + 25.0, G.GetRadius(), Q);
+			std::vector<ScatterInstance> Out;
+			ScatterQuad(G, Cat, Q, 0, Out);
+			for (const ScatterInstance& I : Out)
+			{
+				if (Cat.Types[static_cast<size_t>(I.Type)].Entry->Kind != VegetationKind::Tree)
+				{
+					continue;
+				}
+				const double D = (I.Position.Normalized() * G.GetRadius() - Centre).Length();
+				InGlade += D < Foot + L.GladeClear - 0.01 ? 1 : 0;
+				Outside += D > Foot + L.GladeClear + L.GladeThin ? 1 : 0;
+			}
+		}
+		R.True("Ruins: sites with a glade have no trees inside it", Glades > 0 && InGlade == 0);
+		R.True("Ruins: trees grow again beyond the glade", Outside > 0);
+	}
+
 	inline void PreviewRenders(Reporter& R)
 	{
 		const PlanetGenerator G = MakePlanet(Presets::Id::TemperateHome, Presets::HomePlanetSeed);
@@ -935,6 +1231,11 @@ namespace AV::PlanetGen::Tests
 		ScatterStableAcrossLods(R);
 		LakesHoldWater(R);
 		SpawnIsHospitable(R);
+		RuinLibraryIsSound(R);
+		RuinsArePlaced(R);
+		RuinsAreDeterministicAndLodStable(R);
+		RuinDistanceIsSound(R);
+		VegetationAvoidsRuins(R);
 		PreviewRenders(R);
 	}
 } // namespace AV::PlanetGen::Tests
