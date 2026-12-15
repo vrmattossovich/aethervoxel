@@ -259,7 +259,16 @@ def params(mat, with_map):
     out = {}
     y = 0
     for name, kind, default in PARAMS:
-        out[name] = scalar(mat, name, default, -1800, y) if kind == "s" else vector(mat, name, default, -1800, y)
+        if kind == "s":
+            out[name] = scalar(mat, name, default, -1800, y)
+        else:
+            # A vector parameter's default output is RGB (float3); the HLSL reads .w too (Optics.w),
+            # so feed RGBA as Append(RGB, A).
+            v = vector(mat, name, default, -1800, y)
+            rgba = node(mat, unreal.MaterialExpressionAppendVector, -1650, y)
+            link(v, "", rgba, "A")
+            link(v, "A", rgba, "B")
+            out[name] = rgba
         y += 80
     if with_map:
         white = unreal.load_asset("/Engine/EngineResources/WhiteSquareTexture")
@@ -287,8 +296,11 @@ def build_disc():
         link(ps[n], "", c, n)
     to_prop(c, "", unreal.MaterialProperty.MP_EMISSIVE_COLOR)
     # Hand-off: temporal dither of the whole disc by Opacity, times the analytic silhouette.
-    dither = node(mat, unreal.MaterialExpressionDitherTemporalAA, -500, 300)
-    link(ps["Opacity"], "", dither, "Alpha")
+    # In UE5 DitherTemporalAA is an engine material function, not an expression class.
+    dither_fn = unreal.load_asset("/Engine/Functions/Engine_MaterialFunctions02/Utility/DitherTemporalAA")
+    dither = node(mat, unreal.MaterialExpressionMaterialFunctionCall, -500, 300)
+    dither.set_material_function(dither_fn)
+    link(ps["Opacity"], "", dither, "Alpha Threshold")
     mask = node(mat, unreal.MaterialExpressionMultiply, -300, 300)
     link(c, "Mask", mask, "A")
     link(dither, "", mask, "B")
