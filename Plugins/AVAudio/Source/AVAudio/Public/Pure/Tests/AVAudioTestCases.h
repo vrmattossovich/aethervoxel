@@ -12,6 +12,7 @@
 #include "../AVDsp.h"
 #include "../AVRadioSynth.h"
 #include "../AVTuning.h"
+#include "../AVWormholeSound.h"
 
 #include <cmath>
 #include <cstdint>
@@ -630,6 +631,80 @@ namespace AV::AudioTests
 		R.True("chime: A5 = 864 Hz present, not 880 Hz", Goertzel(X, 864.0, TestRate) > 10.0 * Goertzel(X, 880.0, TestRate));
 	}
 
+	/** The wormhole jump's sound: silent at rest, a hum that grows with the charge, one boom per jump, a tail that dies. */
+	inline void WormholeSound(Reporter& R)
+	{
+		auto RenderStereo = [](WormholeVoice& V, double Seconds, double& OutRms, float& OutPeak, bool& bFinite)
+		{
+			const int Frames = static_cast<int>(Seconds * TestRate);
+			std::vector<float> Buf(static_cast<size_t>(Frames) * 2u);
+			V.Render(Buf.data(), Frames, 2);
+			double Sum = 0.0;
+			OutPeak = 0.0f;
+			bFinite = true;
+			for (float X : Buf)
+			{
+				Sum += static_cast<double>(X) * X;
+				OutPeak = std::fabs(X) > OutPeak ? std::fabs(X) : OutPeak;
+				bFinite = bFinite && std::isfinite(X);
+			}
+			OutRms = std::sqrt(Sum / static_cast<double>(Buf.size()));
+		};
+		double Rms0 = 0.0, RmsLow = 0.0, RmsHigh = 0.0, RmsTunnel = 0.0, RmsTail = 0.0;
+		float Pk = 0.0f;
+		bool bFinite = true, bAllFinite = true;
+		float WorstPeak = 0.0f;
+
+		WormholeVoice Quiet(TestRate);
+		RenderStereo(Quiet, 1.0, Rms0, Pk, bFinite);
+		R.True("wormhole sound: silent at rest", Rms0 < 1e-5 && Pk < 1e-4f);
+
+		WormholeVoice V(TestRate);
+		WormholeSoundParams P;
+		P.Glow = 0.3f; P.Swirl = 0.5f; P.Shake = 0.1f;
+		V.SetParams(P);
+		RenderStereo(V, 1.0, RmsLow, Pk, bFinite);
+		bAllFinite &= bFinite; WorstPeak = std::max(WorstPeak, Pk);
+		P.Glow = 1.0f; P.Swirl = 1.6f; P.Shake = 0.5f;
+		V.SetParams(P);
+		RenderStereo(V, 1.0, RmsHigh, Pk, bFinite);
+		bAllFinite &= bFinite; WorstPeak = std::max(WorstPeak, Pk);
+		R.True("wormhole sound: the charge hum is audible and grows with the field", RmsLow > 0.005 && RmsHigh > 1.5 * RmsLow);
+
+		P.Glow = 0.0f; P.Tunnel = 1.0f; P.Shake = 1.0f;
+		V.SetParams(P);
+		RenderStereo(V, 0.5, RmsTunnel, Pk, bFinite);
+		bAllFinite &= bFinite; WorstPeak = std::max(WorstPeak, Pk);
+		R.True("wormhole sound: the tunnel roars", RmsTunnel > 0.02);
+
+		// The flash: one boom on the rising edge, none while it stays high.
+		P.Flash = 1.0f;
+		V.SetParams(P);
+		RenderStereo(V, 0.3, RmsTail, Pk, bFinite);
+		bAllFinite &= bFinite; WorstPeak = std::max(WorstPeak, Pk);
+		RenderStereo(V, 0.3, RmsTail, Pk, bFinite);
+		R.True("wormhole sound: one boom per flash", V.GetBoomCount() == 1);
+		P.Flash = 0.0f;
+		V.SetParams(P);
+		RenderStereo(V, 0.2, RmsTail, Pk, bFinite);
+		P.Flash = 1.0f;
+		V.SetParams(P);
+		RenderStereo(V, 0.2, RmsTail, Pk, bFinite);
+		bAllFinite &= bFinite; WorstPeak = std::max(WorstPeak, Pk);
+		R.True("wormhole sound: a second jump booms again", V.GetBoomCount() == 2);
+
+		// Everything off: the reverb tail rings, then dies away.
+		V.SetParams(WormholeSoundParams());
+		RenderStereo(V, 1.0, RmsTail, Pk, bFinite);
+		const double RmsRing = RmsTail;
+		RenderStereo(V, 8.0, RmsTail, Pk, bFinite);
+		RenderStereo(V, 1.0, RmsTail, Pk, bFinite);
+		bAllFinite &= bFinite;
+		R.True("wormhole sound: the tail rings after the boom", RmsRing > 1e-3);
+		R.True("wormhole sound: the tail dies away", RmsTail < 1e-4 && V.GetLevel() < 1e-3f);
+		R.True("wormhole sound: bounded and finite throughout", bAllFinite && WorstPeak <= 1.0f);
+	}
+
 	inline void RunAll(Reporter& R)
 	{
 		TuningTable432(R);
@@ -651,5 +726,6 @@ namespace AV::AudioTests
 		EngineAndAirflow(R);
 		WeatherBedResponds(R);
 		ChimeIsTuned(R);
+		WormholeSound(R);
 	}
 } // namespace AV::AudioTests

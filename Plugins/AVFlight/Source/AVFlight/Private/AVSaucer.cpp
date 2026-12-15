@@ -1671,6 +1671,12 @@ void AAVSaucer::UpdateCockpitState()
 	CockpitState.LoadFactorG = static_cast<float>(St.Air.LoadFactor);
 	CockpitState.Throttle01 = static_cast<float>(FMath::Abs(St.LiftSpool));
 	CockpitState.Fuel01 = S.Shield.Capacity > 0.0 ? static_cast<float>(St.Hull.ShieldEnergy / S.Shield.Capacity) : 0.0f; // shield charge
+	// The wormhole channels the picture shows, for AVAudio's jump sound (all 0 when no jump).
+	CockpitState.WormholeGlow01 = static_cast<float>(WormholeFrame.Glow);
+	CockpitState.WormholeSwirl = static_cast<float>(WormholeFrame.SwirlRate);
+	CockpitState.WormholeShake01 = static_cast<float>(WormholeFrame.Shake);
+	CockpitState.WormholeTunnel01 = static_cast<float>(WormholeFrame.Tunnel);
+	CockpitState.WormholeFlash01 = static_cast<float>(WormholeFrame.Flash);
 	CockpitState.bGearDown = St.LegExtension > 0.99;
 	CockpitState.bStallWarning = false;
 	CockpitState.CabinSeal01 = static_cast<float>(FMath::Clamp(St.Hull.CabinPressure / FMath::Max(1.0, S.Hull.CabinPressure), 0.0, 1.0));

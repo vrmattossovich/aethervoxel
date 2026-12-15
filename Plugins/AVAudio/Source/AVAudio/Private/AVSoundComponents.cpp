@@ -275,6 +275,26 @@ void UAVWeatherBedComponent::SetParams(const WeatherBedParams& P)
 	Post<WeatherBed>([P](WeatherBed& G) { G.SetParams(P); });
 }
 
+// --- Wormhole -----------------------------------------------------------------------------------------
+
+UAVWormholeSoundComponent::UAVWormholeSoundComponent(const FObjectInitializer& ObjectInitializer)
+	: Super(ObjectInitializer)
+{
+}
+
+TSharedPtr<IGenerator, ESPMode::ThreadSafe> UAVWormholeSoundComponent::CreateGenerator(int32 SampleRate)
+{
+	auto G = MakeShared<WormholeVoice, ESPMode::ThreadSafe>(static_cast<double>(SampleRate));
+	G->SetParams(Params);
+	return G;
+}
+
+void UAVWormholeSoundComponent::SetParams(const WormholeSoundParams& P)
+{
+	Params = P;
+	Post<WormholeVoice>([P](WormholeVoice& G) { G.SetParams(P); });
+}
+
 // --- Thunder ------------------------------------------------------------------------------------------
 
 UAVThunderComponent::UAVThunderComponent(const FObjectInitializer& ObjectInitializer)
