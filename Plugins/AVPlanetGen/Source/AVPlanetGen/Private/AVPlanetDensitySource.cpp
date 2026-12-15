@@ -309,6 +309,31 @@ void UAVPlanetDensitySource::ScatterVegetation(const FVector3d (&Corners)[4], in
 	}
 }
 
+void UAVPlanetDensitySource::GetPointsOfInterest(const FVector3d& FrameLocalPosition, double SearchRadius, bool bIncludeNatural, TArray<FAVPointOfInterest>& Out) const
+{
+	if (!HasSolidSurface())
+	{
+		return;
+	}
+	std::vector<AV::PlanetGen::PointOfInterest> Pure;
+	AV::PlanetGen::PointsOfInterestNear(*Generator, {FrameLocalPosition.X, FrameLocalPosition.Y, FrameLocalPosition.Z}, SearchRadius, bIncludeNatural, Pure);
+	Out.Reserve(Out.Num() + int32(Pure.size()));
+	for (const AV::PlanetGen::PointOfInterest& P : Pure)
+	{
+		FAVPointOfInterest& U = Out.AddDefaulted_GetRef();
+		U.Id = P.Id;
+		U.BodyId = BodyId;
+		U.DisplayName = UTF8_TO_TCHAR(P.Name.c_str());
+		U.Kind = static_cast<EAVPointOfInterestKind>(P.Kind);
+		U.Layer = FName(UTF8_TO_TCHAR(P.Layer.c_str()));
+		U.Location = FVector3d(P.Location.X, P.Location.Y, P.Location.Z);
+		U.Up = FVector3d(P.Up.X, P.Up.Y, P.Up.Z);
+		U.Radius = P.Radius;
+		U.Height = P.Height;
+		U.bNatural = P.bNatural;
+	}
+}
+
 bool UAVPlanetDensitySource::FindSpawnDirection(FVector3d& OutUnitDirection) const
 {
 	if (!bHasSpawn)

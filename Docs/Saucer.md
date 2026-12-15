@@ -118,11 +118,44 @@ the ground; holding a point in a 110 m/s jet stream on CloudGiant to < 3 m.
 
 ## 2c. Wormhole jump
 
-B opens a wormhole to the navigation target (N cycles bodies). The field charges for 4 s while a
-glowing mouth (a procedural torus with a dark throat) opens 45 m ahead and the view stretches, then
-the saucer comes out in front of that body and the mouth closes behind it. A jump costs 300 MJ of
-the 900 MJ shield store and the field needs 8 s to recover. It needs the drive on and the saucer off
-the ground; B again cancels the charge.
+B opens a wormhole to the navigation target (N cycles bodies, skipping the one the saucer is at, and
+flashes the pick). It needs the drive on and the saucer off the ground. A jump costs 300 MJ of the
+900 MJ shield store, and the field then needs 8 s to recover.
+
+### The sequence
+
+The animation is a pure timeline (`AVFlight Pure/AVWormholeFx.h`, tested in `AVWormholeFxTestCases.h`).
+It is shot as one continuous take in three acts:
+
+| Act | Length | What you see |
+|---|---|---|
+| Charge | 4 s (`JumpChargeSeconds`) | A flickering point of light 45 m ahead ignites, then the mouth irises open with a soft overshoot. Its accretion ring spins up (plasma filaments flowing in three layers) and the throat starts bending the stars behind it. The view first narrows a little (anticipation), then begins to stretch. In the last quarter the throat fills with the destination's light, colour fringing creeps in at the frame edge and a low shake builds. B cancels: everything collapses back over 0.6 s. |
+| Transit | 1.6 s | The saucer lunges: the mouth rushes at the camera and its rim sweeps past, the field of view kicks out to +34°, and the shake and radial blur peak. A tunnel closes round the saucer, with streaks rushing past toward a bright vanishing point. A white-out peaks halfway, and **the jump happens under it**, so the frame hand-off and terrain streaming are never seen. |
+| Exit | 2.2 s | The saucer bursts out of a second mouth, which sweeps behind and collapses. The tunnel thins away, the view springs back to its rest field of view with one soft overshoot, and the planet fills the windscreen. |
+
+The tests check that no camera channel jumps between acts or between frames at 120 fps, that the
+white-out is total at the teleport (and above 90 % for 50 ms either side), that everything returns
+to rest, that a cancel collapses cleanly, and that the shake stays within its bound.
+
+How the pieces are built:
+
+* **Mouth**: a procedural torus with `M_AVWormholeRing`, an additive ring of plasma filaments,
+  hottest on its inner edge.
+* **Throat**: a thin lens with `M_AVWormholeThroat`. Refraction (pixel-normal offset) pulls the
+  background round the rim. It also shows log-spiral arms, a photon ring, stars streaming out of
+  the centre and the destination's colour (`WormholeDestinationColors`).
+* **Tunnel**: a 900 m spindle round the saucer (`HullMesh::Tunnel`) with `M_AVWormholeTunnel`, made
+  of two layers of dashed streaks, pulsing rings and a vanishing-point glow. It is opaque enough to
+  hide the outside.
+* **Camera**: field of view and a smooth hand-held shake (`WormholeShakeDegrees`). The chase
+  camera's lag is off during the transit, so it does not swoop across the teleport.
+* **Post-process**: `M_AVWormholePost`, a camera blendable that runs after tonemapping. It adds a
+  radial zoom blur, colour fringing, a tinted vignette and the white-out. Its weight is 0 when no
+  jump is under way.
+* **Light**: the wormhole light follows the mouth, then the tunnel's streaks wash over the cockpit.
+
+All the materials come from `Tools/Editor/av_setup_saucer.py`. Without them, the old glow-ring look
+stands in and the jump still works.
 
 Where it comes out (AVOrbital `Pure/AVWormhole.h`, `PlanJumpArrival`):
 

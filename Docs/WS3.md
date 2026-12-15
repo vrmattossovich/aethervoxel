@@ -40,7 +40,7 @@ never includes AVPlanetGen or AVVoxel. It reads the surface contract and the chu
   edges blend wider and meander with that noise.
 * **Ponds from far away**: a lake narrower than two voxels at the LOD being generated is not carved
   (node-sized pits drew black holes from orbit, some deep enough for the ocean cap to show through).
-  AVPlanetGen keeps that ground flat 1 m under the lake level and blends material 26 Water (Ice when
+  AVPlanetGen keeps that ground flat 1 m under the lake level and blends material 29 Water (Ice when
   frozen) in by the lake's share of the cell (`SurfaceInfo::LakeCover`). Golden hashes are unchanged
   (they pin LOD 0 and 3, where no preset lake is sub-voxel).
 

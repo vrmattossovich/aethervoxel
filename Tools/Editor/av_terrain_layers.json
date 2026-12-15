@@ -1,5 +1,5 @@
 {
- "_comment": "Terrain material layers by AV terrain material id (Plugins/AVCore/.../Pure/AVTerrainMaterials.h). Ids never change. tiling_m must divide 1024 (the texture-space wrap). color_srgb/roughness/bumpiness drive the procedural fallback; 'textures' (BaseColor, Normal, ORM asset paths, filled by hand or av_setup_environment.py --scan) switch a layer to real scanned textures via the texture arrays. far_color_srgb (optional, default color_srgb) is the colour a layer reads as from kilometres away, where vegetation is no longer drawn: forest floor becomes canopy green, scrub dirt olive. Id 26 Water is open water seen from far away (lakes smaller than a voxel at coarse LODs).",
+ "_comment": "Terrain material layers by AV terrain material id (Plugins/AVCore/.../Pure/AVTerrainMaterials.h). Ids never change. tiling_m must divide 1024 (the texture-space wrap). color_srgb/roughness/bumpiness drive the procedural fallback; 'textures' (BaseColor, Normal, ORM asset paths, filled by hand or av_setup_environment.py --scan) switch a layer to real scanned textures via the texture arrays. far_color_srgb (optional, default color_srgb) is the colour a layer reads as from kilometres away, where vegetation is no longer drawn: forest floor becomes canopy green, scrub dirt olive. Id 29 Water is open water seen from far away (lakes smaller than a voxel at coarse LODs).",
  "layers": [
   {
    "id": 0,
@@ -396,6 +396,48 @@
   },
   {
    "id": 26,
+   "name": "Masonry",
+   "color_srgb": [
+    168,
+    160,
+    146
+   ],
+   "roughness": 0.82,
+   "bumpiness": 0.85,
+   "tiling_m": 4,
+   "fab_search": "ancient stone brick wall / weathered masonry blocks",
+   "pattern": "ashlar"
+  },
+  {
+   "id": 27,
+   "name": "DarkMonolith",
+   "color_srgb": [
+    34,
+    33,
+    38
+   ],
+   "roughness": 0.32,
+   "bumpiness": 0.25,
+   "tiling_m": 8,
+   "fab_search": "polished black granite / obsidian",
+   "pattern": "polished"
+  },
+  {
+   "id": 28,
+   "name": "SandstoneBlock",
+   "color_srgb": [
+    204,
+    160,
+    112
+   ],
+   "roughness": 0.85,
+   "bumpiness": 0.8,
+   "tiling_m": 4,
+   "fab_search": "sandstone brick wall / desert ruin blocks",
+   "pattern": "ashlar"
+  },
+  {
+   "id": 29,
    "name": "Water",
    "color_srgb": [
     24,

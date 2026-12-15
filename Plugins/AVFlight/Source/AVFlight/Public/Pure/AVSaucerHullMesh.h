@@ -434,4 +434,26 @@ namespace AV::Saucer::HullMesh
 		}
 		return Revolve(Name, Id, P, Segments, 0.0, TwoPi, bFrontIsRightHanded);
 	}
+
+	/**
+	 * The wormhole tunnel: a long spindle about Z (later laid along the nose) of half length Half,
+	 * full radius Radius over most of its length, pinching to a point at both ends so the streaks
+	 * converge on a vanishing point ahead and nothing outside shows through. Walked bottom to top,
+	 * so the normals face inward (the saucer flies inside it). UV0 = (angle / 2pi, metres along),
+	 * UV1 = (radius, z) in metres, so the material knows where along the tube it is.
+	 */
+	inline Section Tunnel(const char* Name, int Id, double Radius, double Half, int Segments, int Rings, bool bFrontIsRightHanded)
+	{
+		std::vector<ProfilePoint> P;
+		const int N = Rings < 4 ? 4 : Rings;
+		for (int I = 0; I <= N; ++I)
+		{
+			const double T = static_cast<double>(I) / N;          // 0 bottom .. 1 top
+			const double Z = -Half + 2.0 * Half * T;
+			const double S = std::sin(Pi * T);
+			const double Pinch = std::pow(S > 0.0 ? S : 0.0, 0.3);  // flat over the middle, closes at the ends
+			P.push_back({Radius * Pinch, Z, 0.0f, 1.0f});
+		}
+		return Revolve(Name, Id, P, Segments, 0.0, TwoPi, bFrontIsRightHanded);
+	}
 } // namespace AV::Saucer::HullMesh
