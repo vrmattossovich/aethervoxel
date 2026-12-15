@@ -21,8 +21,9 @@ The HLSL mirrors AV::GasGiant::DiscRadiance / RimRadiance line for line (the pur
 behaviour); change both together.
 
 Contract with UAVOrbitalSubsystem::UpdateImpostors (set on dynamic instances every frame):
-  Scalars  DeckRadius (UU, radius of the analytic deck at the impostor's scale), Opacity 0..1,
-           RimGain, MapReady 0/1, MapWidth (texels)
+  Scalars  DeckRadius (UU, radius of the analytic deck at the impostor's scale), Opacity 0..1 (rim),
+           RimGain, MapReady 0/1, MapWidth (texels), TrueScale (impostor UU -> true UU)
+  NearFade x = true distance (UU) inside which the disc has handed over to the cloud deck, y = band
   Vectors  AxisX/Y/Z (the body's planet-fixed axes in world space; spin axis = AxisZ),
            SunDir (unit, world, from the body toward the star), Sun (illuminance, lux x colour),
            Tau (vertical haze optical depth RGB), Omega (single-scattering albedo RGB),
@@ -164,11 +165,16 @@ float CosS = dot(SunDir.xyz, V);               // cos(scattering angle) = -dot(t
 
 DISC_CODE = COMMON + r"""
 Mask = 0.0;
+Fade = 1.0;
 if (Tc <= 0.0 || B >= DeckRadius)
 {
     return float3(0, 0, 0);
 }
 float Th = sqrt(DeckRadius * DeckRadius - B * B);
+// Hand-off: the impostor gives way to the volumetric deck from the nearest cloud tops outward
+// (true distance; NearFade.x = edge, .y = band, both in true engine units), so the deck shows where
+// it is drawn and the impostor keeps the far deck that the clouds no longer reach.
+Fade = saturate(((Tc - Th) * TrueScale - NearFade.x) / max(NearFade.y, 1.0));
 float3 N = (V * (Tc - Th) - CentreRel) / DeckRadius;    // unit normal at the deck
 float3 Nl = float3(dot(N, AxisX.xyz), dot(N, AxisY.xyz), dot(N, AxisZ.xyz));
 float Lat = asin(clamp(Nl.z, -1.0, 1.0));
@@ -238,6 +244,8 @@ PARAMS = [
     ("Color", "v", (0.7, 0.62, 0.5, 1.0)),
     ("MapReady", "s", 0.0),
     ("MapWidth", "s", 1024.0),
+    ("TrueScale", "s", 1.0),
+    ("NearFade", "v", (-1.0e9, 1.0, 0.0, 0.0)),
 ]
 
 
@@ -289,18 +297,18 @@ def build_disc():
     ps = params(mat, True)
     names = ["PixRel", "CentreRel"] + [n for n, _, _ in PARAMS] + ["Map", "Time"]
     c = custom(mat, -900, 0, "AV gas giant disc (analytic sphere, Pure/AVGasGiantLook.h optics)", DISC_CODE, names, F3,
-               [("Mask", F1)])
+               [("Mask", F1), ("Fade", F1)])
     link(pix, "", c, "PixRel")
     link(cen, "", c, "CentreRel")
     for n in names[2:]:
         link(ps[n], "", c, n)
     to_prop(c, "", unreal.MaterialProperty.MP_EMISSIVE_COLOR)
-    # Hand-off: temporal dither of the whole disc by Opacity, times the analytic silhouette.
+    # Hand-off: temporal dither by Fade (near-to-far sweep driven by altitude), times the analytic silhouette.
     # In UE5 DitherTemporalAA is an engine material function, not an expression class.
     dither_fn = unreal.load_asset("/Engine/Functions/Engine_MaterialFunctions02/Utility/DitherTemporalAA")
     dither = node(mat, unreal.MaterialExpressionMaterialFunctionCall, -500, 300)
     dither.set_material_function(dither_fn)
-    link(ps["Opacity"], "", dither, "Alpha Threshold")
+    link(c, "Fade", dither, "Alpha Threshold")
     mask = node(mat, unreal.MaterialExpressionMultiply, -300, 300)
     link(c, "Mask", mask, "A")
     link(dither, "", mask, "B")

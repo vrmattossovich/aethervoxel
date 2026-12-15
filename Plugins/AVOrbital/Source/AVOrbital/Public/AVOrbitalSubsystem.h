@@ -167,8 +167,8 @@ private:
 	FString GasStatus;                 // overlay
 	float SunIlluminance();
 public:
-	/** AV.Orbital.GasStorms: log the active gas giant's storms relative to the camera. */
-	void LogGasStorms();
+	/** AV.Orbital.GasStorms [goto]: log the active gas giant's storms; goto parks the vehicle facing the great oval. */
+	void LogGasStorms(bool bGoto = false);
 private:
 
 	// Soak.

@@ -132,10 +132,17 @@ static FAutoConsoleCommandWithWorldAndArgs GAVOrbitalWarpCmd(TEXT("AV.Orbital.Wa
 		}
 	}));
 
-static FAutoConsoleCommandWithWorld GAVOrbitalGasStormsCmd(TEXT("AV.Orbital.GasStorms"),
-	TEXT("Log where the active gas giant's named storms are relative to the camera: latitude, longitude, bearing and distance "
-		 "along the cloud tops from the point below you (fly that heading in VECTOR to see them)."),
-	FConsoleCommandWithWorldDelegate::CreateLambda([](UWorld* World) { if (UAVOrbitalSubsystem* O = OrbitalFor(World)) { O->LogGasStorms(); } }));
+static FAutoConsoleCommandWithWorldAndArgs GAVOrbitalGasStormsCmd(TEXT("AV.Orbital.GasStorms"),
+	TEXT("AV.Orbital.GasStorms [goto]: log where the active gas giant's named storms are relative to the camera (latitude, longitude, "
+		 "bearing and distance along the cloud tops from the point below you); goto parks the vehicle at the current altitude "
+		 "with its nose on the great oval."),
+	FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& Args, UWorld* World)
+	{
+		if (UAVOrbitalSubsystem* O = OrbitalFor(World))
+		{
+			O->LogGasStorms(Args.Num() > 0 && Args[0].Equals(TEXT("goto"), ESearchCase::IgnoreCase));
+		}
+	}));
 
 static FAutoConsoleCommandWithWorld GAVOrbitalWarpUpCmd(TEXT("AV.Orbital.WarpUp"), TEXT("One time-warp level up."),
 	FConsoleCommandWithWorldDelegate::CreateLambda([](UWorld* World) { if (UAVOrbitalSubsystem* O = OrbitalFor(World)) { O->StepWarp(1); } }));
@@ -1202,7 +1209,7 @@ static const TCHAR* GasRimMaterialPath = TEXT("/Game/AVOrbital/Materials/M_AVGas
 // The engine sphere is a polygon: the analytic sphere the materials trace must fit inside it.
 static constexpr double GasProxyMargin = 1.03;
 
-void UAVOrbitalSubsystem::LogGasStorms()
+void UAVOrbitalSubsystem::LogGasStorms(bool bGoto)
 {
 	const UAVFrameSubsystem* Frames = UAVFrameSubsystem::Get(this);
 	UAVGasGiantLookSubsystem* Looks = UAVGasGiantLookSubsystem::Get(this);
@@ -1240,6 +1247,52 @@ void UAVOrbitalSubsystem::LogGasStorms()
 		UE_LOG(LogAVOrbital, Display, TEXT("  %-10s lat %6.1f lon %7.1f  %5.0f km across  bearing %03.0f  %6.0f km away%s"), Kind,
 			FMath::RadiansToDegrees(V.Lat), FMath::RadiansToDegrees(V.Lon), 2.0 * V.HalfLon * R / 1000.0,
 			Bearing < 0.0 ? Bearing + 360.0 : Bearing, Arc * R / 1000.0, Arc < 1.0 ? TEXT("  (on the visible face)") : TEXT(""));
+	}
+
+	if (!bGoto)
+	{
+		return;
+	}
+	// Park the focus vehicle at the current altitude 15 deg of arc equatorward of the great oval, at rest
+	// in the rotating frame, nose on the oval: it fills the forward view and the chase camera.
+	const AV::GasGiant::Vortex* Oval = nullptr;
+	for (const AV::GasGiant::Vortex& V : Look->Vortices)
+	{
+		Oval = V.Kind == AV::GasGiant::VortexKind::GreatOval ? &V : Oval;
+	}
+	FFocus F;
+	if (!Oval || !ReadFocus(F) || !F.Vehicle)
+	{
+		UE_LOG(LogAVOrbital, Display, TEXT("AV.Orbital.GasStorms goto: board a vehicle first."));
+		return;
+	}
+	const double Alt = FMath::Max(Cam.Length() - R, 200000.0);
+	const double Off = FMath::DegreesToRadians(15.0) * (Oval->Lat < 0.0 ? 1.0 : -1.0); // toward the equator side
+	const AV::DVec3 Dir = (Oval->Centre * FMath::Cos(Off) + Oval->North * FMath::Sin(Off)).Normalized();
+	const AV::DVec3 Pos = Dir * (R + Alt);
+	const AV::DVec3 X = (Oval->Centre * R - Pos).Normalized();
+	const AV::DVec3 Z = (Dir - X * AV::Dot(Dir, X)).Normalized();
+	const AV::DVec3 Y = AV::Cross(Z, X);
+	StopAutopilot();
+	SetCruise(false, -2);
+	LeaveRails();
+	RequestedWarp = 1.0;
+	UAVFrameSubsystem* MutableFrames = UAVFrameSubsystem::Get(this);
+	if (!MutableFrames || !MutableFrames->TeleportFocus(Body, Pos))
+	{
+		return;
+	}
+	FFocus After;
+	if (ReadFocus(After) && After.Vehicle)
+	{
+		FAVVehicleKinematics K;
+		K.Position = Pos;
+		K.Velocity = {};
+		K.Orientation = AV::Orbital::QuatFromAxes(X, Y, Z);
+		K.AngularVelocity = {};
+		After.Vehicle->SetOrbitalKinematics(K);
+		MutableFrames->UpdateNow();
+		UE_LOG(LogAVOrbital, Display, TEXT("AV.Orbital.GasStorms goto: parked %.0f km up, nose on the great oval."), Alt / 1000.0);
 	}
 }
 
@@ -1461,6 +1514,17 @@ void UAVOrbitalSubsystem::UpdateImpostors(double T)
 		UTexture2D* Map = Looks ? Looks->GetMap(BodyName(I)) : nullptr;
 		const double* Col = System->Body(I).Colour;
 		const FLinearColor Flat(static_cast<float>(Col[0]), static_cast<float>(Col[1]), static_cast<float>(Col[2]));
+		// Near-to-far hand-off: the disc dithers away inside a true distance that sweeps from the cloud
+		// tops below out to the horizon as the altitude drops through the fade band, so the deck shows
+		// where the volumetric clouds draw it and the impostor keeps the far deck beyond their reach.
+		double FadeEdgeUU = -1.0e9, FadeBandUU = 1.0;
+		if (I == Active && Opacity < 1.0)
+		{
+			const double H = FMath::Max(1.0, Dist - ShellR);
+			const double Horizon = FMath::Sqrt(H * H + 2.0 * ShellR * H) * AV::MetresToUU;
+			FadeEdgeUU = ((1.0 - Opacity) * 1.25 - 0.25) * Horizon;
+			FadeBandUU = 0.25 * Horizon;
+		}
 		const float Rim01 = CVarGasRim.GetValueOnGameThread();
 		auto Vec = [](const FVector& V) { return FLinearColor(static_cast<float>(V.X), static_cast<float>(V.Y), static_cast<float>(V.Z), 0.0f); };
 		for (UMaterialInstanceDynamic* M : {Mid, Cast<UMaterialInstanceDynamic>(Rim->GetMaterial(0))})
@@ -1480,6 +1544,8 @@ void UAVOrbitalSubsystem::UpdateImpostors(double T)
 			// g, Minnaert k, scale height / deck radius, rim top / deck radius
 			M->SetVectorParameterValue(TEXT("Optics"), FLinearColor(float(O.G), float(O.MinnaertK), float(O.HazeScaleHeight / ShellR), float(RimTop / ShellR)));
 			M->SetScalarParameterValue(TEXT("Opacity"), static_cast<float>(Opacity));
+			M->SetScalarParameterValue(TEXT("TrueScale"), static_cast<float>(1.0 / Scale));
+			M->SetVectorParameterValue(TEXT("NearFade"), FLinearColor(static_cast<float>(FadeEdgeUU), static_cast<float>(FadeBandUU), 0.0f, 0.0f));
 			M->SetScalarParameterValue(TEXT("RimGain"), Rim01);
 			M->SetVectorParameterValue(TEXT("Color"), Flat);
 			M->SetScalarParameterValue(TEXT("MapReady"), Map ? 1.0f : 0.0f);
