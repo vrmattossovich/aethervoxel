@@ -43,6 +43,7 @@ class UAVEngineSoundComponent;
 class UAVRadioComponent;
 class UAVThunderComponent;
 class UAVWeatherBedComponent;
+class UAVWormholeSoundComponent;
 class UEnhancedInputComponent;
 class UInputAction;
 class UInputMappingContext;
