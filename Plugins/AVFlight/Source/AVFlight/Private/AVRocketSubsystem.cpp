@@ -661,7 +661,9 @@ void UAVRocketSubsystem::LogPhaseChanges()
 	}
 	const uint8 Gp = static_cast<uint8>(St.Gd.Phase);
 	const uint8 Vp = static_cast<uint8>(St.Phase);
-	if (Gp != LastGuidancePhase || Vp != LastVehiclePhase)
+	// Parking after a mission is bookkeeping, not a flight event.
+	const bool bJustParked = Gp == LastGuidancePhase && St.Phase == AV::Rocket::RocketPhase::Parked;
+	if ((Gp != LastGuidancePhase || Vp != LastVehiclePhase) && !bJustParked)
 	{
 		const AV::Rocket::RocketAir& Air = St.Air;
 		// Height above the ground under the feet when the probe sees it (alt is above the mean radius,
@@ -673,9 +675,9 @@ void UAVRocketSubsystem::LogPhaseChanges()
 			Vp != LastVehiclePhase ? *FString::Printf(TEXT(" [vehicle %d]"), Vp) : TEXT(""), Air.AltitudeMean / 1000.0, *AglText,
 			St.Velocity.Length(), Air.Orbit.Speed, Air.Orbit.ApoapsisAltitude / 1000.0, Air.Orbit.PeriapsisAltitude / 1000.0,
 			Air.Qbar / 1000.0, St.Propellant[St.FirstStage], St.Time);
-		LastGuidancePhase = Gp;
-		LastVehiclePhase = Vp;
 	}
+	LastGuidancePhase = Gp;
+	LastVehiclePhase = Vp;
 }
 
 // --- Tick ----------------------------------------------------------------------------------------

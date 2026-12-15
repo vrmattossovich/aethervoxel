@@ -1491,19 +1491,31 @@ bool AAVRocket::PlanDeorbit(double& OutDelaySeconds)
 	const AV::BodyEnvironmentModel* Model = Frames ? Frames->GetActiveEnvironmentModel() : nullptr;
 	const IAVPlanetSurface* Surface = (Registry && Frames) ? Registry->Get<IAVPlanetSurface>(Frames->GetActiveFrameId()) : nullptr;
 	double SeaRadius = 0.0;
-	if (!Model || !Surface || !Surface->HasSolidSurface() || !Surface->GetSeaLevelRadius(SeaRadius))
+	if (!Model || !Surface || !Surface->HasSolidSurface())
 	{
-		return false; // no ocean to miss: land wherever the profile comes down
+		UE_LOG(LogAVFlight, Log, TEXT("Rocket deorbit plan: no solid surface model here; burning now."));
+		return false;
+	}
+	if (!Surface->GetSeaLevelRadius(SeaRadius))
+	{
+		UE_LOG(LogAVFlight, Log, TEXT("Rocket deorbit plan: no ocean on this world; burning now."));
+		return false; // nothing to miss: land wherever the profile comes down
 	}
 	const AV::Rocket::RocketState& St = RocketMovement->GetState();
-	const AV::Rocket::OrbitInfo& Orbit = St.Air.Orbit;
-	if (!Orbit.bClosed || Orbit.PeriapsisAltitude < 60000.0 || Orbit.Eccentricity > 0.05)
-	{
-		return false; // not a settled, near-circular orbit: the shift model does not hold
-	}
-	const double Start = FPlatformTime::Seconds();
 	const AV::FrameState& F = Frames->GetActiveFrameState();
 	const AV::DVec3 Spin = F.Orientation.Unrotate(F.AngularVelocity);
+	// The orbit from the state itself: St.Air is only refreshed by the next step, and a mission
+	// starts the landing right after AV.Rocket.Orbit has placed the shuttle.
+	const double MuBody = Model->SurfaceGravity * Model->Radius * Model->Radius;
+	const AV::Rocket::OrbitInfo Orbit = AV::Rocket::ComputeOrbit(St.Position, St.Velocity + AV::Cross(Spin, St.Position), MuBody,
+		Surface->GetMeanRadius());
+	if (!Orbit.bClosed || Orbit.PeriapsisAltitude < 60000.0 || Orbit.Eccentricity > 0.05)
+	{
+		UE_LOG(LogAVFlight, Log, TEXT("Rocket deorbit plan: not in a settled circular orbit (PE %.1f km, e %.3f); burning now."),
+			Orbit.PeriapsisAltitude / 1000.0, Orbit.Eccentricity);
+		return false; // the shift model needs a near-circular orbit
+	}
+	const double Start = FPlatformTime::Seconds();
 	AV::BodyEnvironmentModel M = *Model;
 	M.Radius = Surface->GetMeanRadius();
 	const AV::Rocket::RocketSpec& S = RocketMovement->GetPureSpec();
