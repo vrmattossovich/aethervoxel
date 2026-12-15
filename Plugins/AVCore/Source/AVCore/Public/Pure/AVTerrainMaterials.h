@@ -53,6 +53,8 @@ namespace AV
 		constexpr uint8_t Masonry = 26;      // weathered limestone blocks
 		constexpr uint8_t DarkMonolith = 27; // polished black stone (monoliths, shard rings)
 		constexpr uint8_t SandstoneBlock = 28; // dressed sandstone (desert temples)
+		/** Open water seen from far away: lakes smaller than the voxel size (AVPlanetGen, coarse LODs). */
+		constexpr uint8_t Water = 29;
 	} // namespace Mat
 
 	inline constexpr TerrainMaterialInfo DefaultMaterialTable[] = {
@@ -85,6 +87,7 @@ namespace AV
 		{Mat::Masonry, "Masonry", 168, 160, 146},
 		{Mat::DarkMonolith, "DarkMonolith", 34, 33, 38},
 		{Mat::SandstoneBlock, "SandstoneBlock", 204, 160, 112},
+		{Mat::Water, "Water", 24, 48, 66},
 	};
 
 	constexpr int32_t DefaultMaterialCount = static_cast<int32_t>(sizeof(DefaultMaterialTable) / sizeof(DefaultMaterialTable[0]));

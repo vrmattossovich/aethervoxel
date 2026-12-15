@@ -73,6 +73,7 @@ private:
 	void BindScene();
 	void UpdateSunAndNight(const FVector& CamEngine, double& OutDaylight);
 	void UpdateClouds(const FVector& CamEngine, double AltitudeM, double BottomRadiusM);
+	void UpdateCloudShadowReach(double AltitudeM, double LayerTopM, double BottomRadiusM);
 	void UpdateStars(const FVector& CamEngine, double Daylight);
 	void UpdateSkyLight(const FVector& CamEngine);
 	void UpdatePostProcess(double Daylight);
@@ -98,6 +99,9 @@ private:
 	int32 AppliedQuality = -1;
 	bool bAppliedShafts = false;
 	float AppliedStartMaxKm = -1.0f;
+	// Cloud shadows seen from high above the layer (UpdateCloudShadowReach).
+	bool bAtmosphereCloudShadows = true;
+	float AppliedCloudShadowExtentKm = -1.0f;
 	float SunBaseIntensity = -1.0f;
 	// Directions last given to the shadow-casting lights (see AV.Sky.SunStepDeg); zero = none yet.
 	FVector AppliedSunDir = FVector::ZeroVector;

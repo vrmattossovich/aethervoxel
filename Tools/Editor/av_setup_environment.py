@@ -23,6 +23,7 @@ How M_AVTerrain reads the voxel mesh (contract with AVVoxel's UploadChunk):
   Vertex colour RGBA, UV0 xy, UV1 xy   weight of slots 0-3, 4-5, 6-7 (sum to 1, linear)
   Custom primitive data 8-10  chunk origin in frame-local metres, mod 1024 (texture space)
   Custom primitive data 11    chunk LOD (coarse chunks drop micro detail)
+  MPC_AVSky.PlanetCentre      planet-relative position for the far field (km-scale variation)
 Texture space is (pixel - object position) in metres + origin mod 1024, so every tiling period
 must divide 1024 m: then textures and noise are seamless across chunks and never jitter far from
 the world origin.
@@ -269,6 +270,8 @@ def terrain_hlsl(layers, slices):
     tables = ""
     tables += hlsl_array("float3", "Col", [[srgb_to_linear(c) for c in L["color_srgb"]] for L in layers],
                          lambda v: "float3(%.4f, %.4f, %.4f)" % tuple(v))
+    tables += hlsl_array("float3", "FarCol", [[srgb_to_linear(c) for c in L.get("far_color_srgb", L["color_srgb"])] for L in layers],
+                         lambda v: "float3(%.4f, %.4f, %.4f)" % tuple(v))
     tables += hlsl_array("float", "Rough", [L["roughness"] for L in layers], lambda v: "%.3f" % v)
     tables += hlsl_array("float", "Bump", [L["bumpiness"] for L in layers], lambda v: "%.3f" % v)
     tables += hlsl_array("float", "Tile", [float(L["tiling_m"]) for L in layers], lambda v: "%.1f" % v)
@@ -297,6 +300,21 @@ float Fz = Nz.At(Pm + float3(0, 0, E), 1.0) * 0.6 + Nz.At(Pm + float3(0, 0, E), 
 float3 G = float3(Fx - Fine, Fy - Fine, Fz - Fine) / E;
 G -= dot(G, Nv) * Nv;
 
+// Far field. Kilometres away nothing above is visible any more: the 1024 m texture space averages
+// to one flat colour per layer, vegetation is no longer drawn (forest floor shows instead of
+// canopy) and a vertex per 0.5-2 km turns layer edges into triangles. From orbit that read as
+// flat colour islands with crisp outlines. So with distance (FarK: 1.5 km -> 13.5 km):
+//  * each layer fades to its far colour (canopy green over forest floor, olive over scrub dirt),
+//  * planet-scale noise on planet-relative metres (Pp: not periodic; float precision is ample
+//    at kilometre scales and it is stable under origin rebasing) varies brightness and dryness,
+//  * layer edges blend wider and meander with that noise instead of following triangles.
+float FarK = saturate((Depth * 0.01 - 1500.0) / 12000.0);
+float3 Pk = Pp * 0.01;
+float F1 = Nz.Value(Pk / 1700.0, 4096.0);
+float F2 = Nz.Value(Pk / 6100.0 + 17.0, 4096.0);
+float F3 = Nz.Value(Pk / 23000.0 + 41.0, 4096.0);
+float Big = F1 * 0.3 + F2 * 0.35 + F3 * 0.35;
+
 // Height-blend: each slot's height = its weight + a layer-specific mix of the noise.
 float H[8];
 float Hmax = -1.0;
@@ -304,11 +322,14 @@ float Hmax = -1.0;
 {
     int id = clamp(int(Id[k] + 0.5), 0, NUM - 1);
     float v = lerp(Mid, Fine, frac(id * 0.618034));
-    H[k] = W[k] > 0.001 ? W[k] + (v - 0.5) * 0.5 * Bump[id] : -1.0;
+    float vf = lerp(F1, F2, frac(id * 0.618034));
+    H[k] = W[k] > 0.001 ? W[k] + (v - 0.5) * 0.5 * Bump[id] * (1.0 - FarK) + (vf - 0.5) * 0.8 * FarK : -1.0;
     Hmax = max(Hmax, H[k]);
 }
+float Win = lerp(0.2, 0.9, FarK);
 float Wsum = 0.0;
 float3 Alb = 0;
+float3 FarAlb = 0;
 float Rgh = 0;
 float Bmp = 0;
 float Occ = 0;
@@ -316,10 +337,11 @@ float PatA = 0;
 float PatP = 0;
 [unroll] for (int k2 = 0; k2 < 8; ++k2)
 {
-    float w = max(H[k2] - (Hmax - 0.2), 0.0);
+    float w = max(H[k2] - (Hmax - Win), 0.0);
     int id = clamp(int(Id[k2] + 0.5), 0, NUM - 1);
     float3 a = Col[id] * (0.78 + 0.44 * Macro) * (0.88 + 0.24 * lerp(Mid, Fine, Detail));
     Alb += a * w;
+    FarAlb += FarCol[id] * w;
     Rgh += saturate(Rough[id] + (Fine - 0.5) * 0.15) * w;
     Bmp += Bump[id] * w;
     Occ += lerp(1.0, 0.75 + 0.25 * Fine, Bump[id]) * w;
@@ -330,7 +352,9 @@ float PatP = 0;
     PatP += (Pattern[id] == 2 && Proc) ? w : 0.0;
 }
 Wsum = max(Wsum, 1e-4);
-Alb /= Wsum; Rgh /= Wsum; Bmp /= Wsum; Occ /= Wsum;
+Alb /= Wsum; FarAlb /= Wsum; Rgh /= Wsum; Bmp /= Wsum; Occ /= Wsum;
+// Drier and warmer or lusher and cooler patches, brighter and darker regions.
+FarAlb *= lerp(float3(1.06, 1.0, 0.86), float3(0.9, 1.02, 1.07), F2) * (0.72 + 0.56 * Big);
 float3 Nw = normalize(Nv - G * (0.12 * Bmp * Detail));
 """ + CUT_STONE_HLSL + "\n"
     # Fill NUM by name: "A + B + C % n" formats only C, and CUT_STONE_HLSL may hold '%' (HLSL modulo).
@@ -392,6 +416,8 @@ if (TW > 1e-4)
 }
 """
     code += r"""
+Alb = lerp(Alb, FarAlb, FarK * 0.85);
+Occ = lerp(Occ, 1.0, FarK);
 Roughness = Rgh;
 NormalWS = Nw;
 AO = Occ;
@@ -430,12 +456,22 @@ def build_terrain(layers):
     uv1 = node(mat, unreal.MaterialExpressionTextureCoordinate, -1600, 700, coordinate_index=1)
     palette = [cpd_scalar(mat, "Palette%d" % k, k, 2.0, -1600, 820 + 80 * k) for k in range(8)]
     lod = cpd_scalar(mat, "ChunkLod", 11, 0.0, -1600, 1500)
-
+    # Far field: pixel depth and the planet-relative position (cm). Subtracting in the graph keeps
+    # the large-world-coordinate precision of the absolute position before it becomes a float.
     mpc = av_mpc.ensure_sky_mpc()
+    depth = node(mat, unreal.MaterialExpressionPixelDepth, -1600, 1580)
+    wp_abs = node(mat, unreal.MaterialExpressionWorldPosition, -1600, 1660)
+    centre_far = av_mpc.collection_param(MEL, mat, mpc, "PlanetCentre", -1600, 1740)
+    centre_xyz = node(mat, unreal.MaterialExpressionComponentMask, -1400, 1740, r=True, g=True, b=True, a=False)
+    link(centre_far, "", centre_xyz, "")
+    pp = node(mat, unreal.MaterialExpressionSubtract, -1250, 1700)
+    link(wp_abs, "", pp, "A")
+    link(centre_xyz, "", pp, "B")
+
     wp = node(mat, unreal.MaterialExpressionWorldPosition, -600, 900)
     centre = av_mpc.collection_param(MEL, mat, mpc, "PlanetCentre", -600, 1000)
 
-    inputs = ["LocalCm", "Org", "N", "VC", "W45", "W67"] + ["P%d" % k for k in range(8)] + ["Lod", "WP", "Centre"]
+    inputs = ["LocalCm", "Org", "N", "VC", "W45", "W67"] + ["P%d" % k for k in range(8)] + ["Lod", "WP", "Centre", "Depth", "Pp"]
     if have_arrays:
         inputs += ["TexBC", "TexN", "TexORM"]
     c = custom(mat, -900, 200, "AV terrain (triplanar, palette blend)", terrain_hlsl(layers, slices), inputs, F3,
@@ -451,6 +487,8 @@ def build_terrain(layers):
     link(lod, "", c, "Lod")
     link(wp, "", c, "WP")
     link(centre, "", c, "Centre")
+    link(depth, "", c, "Depth")
+    link(pp, "", c, "Pp")
     if have_arrays:
         samplers = {"BaseColor": unreal.MaterialSamplerType.SAMPLERTYPE_COLOR,
                     "Normal": unreal.MaterialSamplerType.SAMPLERTYPE_NORMAL,

@@ -872,6 +872,58 @@ namespace AV::PlanetGen::Tests
 		R.True("Lakes: the shoreline sits at the water level (< 0.25 m)", bShoreAtLevel);
 		R.True("Lakes: beds are lake-bed material", bBedMaterial);
 
+		// Coarse LODs (orbit, the heightfield shell): a lake narrower than two voxels is not carved
+		// (node-sized pits read as black holes from orbit) and is never below the sea. Where the
+		// ground lattice catches it, the Water material is blended in by coverage, with no bed or
+		// shore sand ring (at node spacing those would be kilometre-wide rings).
+		int CoarseChecked = 0, WaterHits = 0, WaterBlended = 0;
+		bool bFlat = true, bAboveSea = true, bWaterBlend = true, bNoShoreRing = true;
+		const int32_t CoarseLod = 11; // 1 km voxels: every preset lake is sub-voxel here
+		const double V = PlanetGenerator::VoxelSize(CoarseLod);
+		for (const LakeSite& L : Lakes)
+		{
+			const DVec3 C = L.Centre.Normalized();
+			const SurfaceInfo Node = G.QuerySurface(C, CoarseLod);
+			bFlat &= std::fabs(Node.Height - (L.Level - 1.0)) < 1e-6;
+			bAboveSea &= Node.Height > 0.0;
+			const double Cover = (std::min)(1.0, Pi * L.Radius * L.Radius / (V * V));
+			bWaterBlend &= std::fabs(Node.LakeCover - Cover) < 1e-9; // a node in the lake: the lake's share of a cell
+			const DVec3 Axis = (C.Z < 0.9 && C.Z > -0.9) ? DVec3{0, 0, 1} : DVec3{1, 0, 0};
+			const DVec3 T1 = Cross(Axis, C).Normalized();
+			const DVec3 T2 = Cross(C, T1);
+			for (int I = -6; I <= 6; ++I)
+			{
+				for (int J = -6; J <= 6; ++J)
+				{
+					const DVec3 Dir = (L.Centre + T1 * (I * 0.25 * V) + T2 * (J * 0.25 * V)).Normalized();
+					const SurfaceInfo S = G.InterpolatedSurface(Dir, CoarseLod);
+					if (S.Height < 5.0 || S.Slope > 0.3)
+					{
+						continue; // beaches and the sea floor have sand and silt of their own; cliffs keep rock
+					}
+					const VoxelSample Top = G.Sample(Dir * (G.GetRadius() + S.Height - 0.2), CoarseLod);
+					// Shore sand or bed silt where the biome itself has neither can only come from a lake.
+					const uint8_t Own = S.Biome >= 0 ? G.Archetype().Biomes[size_t(S.Biome)].SurfaceMaterial : Mat::None;
+					const uint8_t Shore = G.Archetype().Lakes.ShoreMaterial, Bed = G.Archetype().Lakes.BedMaterial;
+					bNoShoreRing &= Own == Shore || Own == Bed || (Top.Material != Shore && Top.Material != Bed);
+					if (S.LakeCover > 0.01)
+					{
+						++WaterHits;
+						const bool bBlended = (Top.SecondaryMaterial == Mat::Water || Top.SecondaryMaterial == Mat::Ice)
+							&& std::abs(int(Top.Blend) - int(S.LakeCover * 255.0 + 0.5)) <= 1;
+						WaterBlended += bBlended ? 1 : 0;
+					}
+				}
+			}
+			++CoarseChecked;
+		}
+		// Spires and caves keep their own material over a pond (a few cells).
+		bWaterBlend &= WaterHits > 0 && WaterBlended >= WaterHits * 95 / 100;
+		R.True("Lakes: sub-voxel lakes are flat just under their level at LOD 11", CoarseChecked > 0 && bFlat);
+		R.True("Lakes: sub-voxel lake ground stays above the sea", bAboveSea);
+		R.True("Lakes: sub-voxel lakes blend in Water (or Ice) by coverage", bWaterBlend);
+		R.True("Lakes: sub-voxel lakes draw no bed or shore ring", bNoShoreRing);
+
 		const PlanetGenerator Moon = MakePlanet(Presets::Id::AirlessMoon, Presets::MoonSeed);
 		std::vector<LakeSite> None;
 		Moon.LakesNear(DVec3{0, 0, 1} * Moon.GetRadius(), 60000.0, None);
