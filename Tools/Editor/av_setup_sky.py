@@ -296,8 +296,10 @@ return TintG.rgb * lerp(0.97, 0.85, Rain);
 
 def build_clouds(mpc, shape, detail, default_weather):
     mat = fresh_material("M_AVClouds")
-    mat.set_editor_property("material_domain", unreal.MaterialDomain.MD_VOLUME)
+    # Blend mode first: a volume-domain material with the default opaque blend fails validation
+    # ("Volume materials must use Additive blend") the moment the domain is set (Kanpeki, PR 26).
     mat.set_editor_property("blend_mode", unreal.BlendMode.BLEND_ADDITIVE)
+    mat.set_editor_property("material_domain", unreal.MaterialDomain.MD_VOLUME)
     try_set(mat, "used_with_volumetric_cloud", True)
 
     wp = node(mat, unreal.MaterialExpressionWorldPosition, -1500, -300)

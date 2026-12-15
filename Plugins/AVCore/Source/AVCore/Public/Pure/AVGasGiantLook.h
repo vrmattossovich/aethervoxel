@@ -228,10 +228,10 @@ namespace AV::GasGiant
 		{
 			const size_t Zi = std::min(static_cast<size_t>(I) % ((N + 1) / 2), N - 1);
 			const size_t Bi = N - 1 - std::min(static_cast<size_t>(I) % (N / 2), N - 1);
-			L.Zone[I] = WithLuminance(Saturate(Palette[Zi], 0.55), 0.62 + 0.05 * (I == 0 ? 1.0 : Next()));
+			L.Zone[I] = WithLuminance(Saturate(Palette[Zi], 0.4), 0.66 + 0.05 * (I == 0 ? 1.0 : Next()));
 			// Real belts are brown-ochre, never pink: pull the hue toward a chromophore brown.
-			const Rgb Brown = Lerp(Saturate(Palette[Bi], 0.5), Rgb{1.25, 0.95, 0.68} * Palette[Bi].Luminance(), 0.45);
-			L.Belt[I] = WithLuminance(Brown, 0.22 + 0.10 * Next());
+			const Rgb Brown = Lerp(Saturate(Palette[Bi], 0.8), Rgb{1.3, 0.92, 0.6} * Palette[Bi].Luminance(), 0.45);
+			L.Belt[I] = WithLuminance(Brown, 0.17 + 0.08 * Next());
 		}
 		const Rgb Mean = Lerp(L.Zone[0], L.Belt[0], 0.5);
 		L.Polar = WithLuminance(Saturate(Mean, 0.35) * Rgb{0.92, 0.97, 1.08}, 0.34);
@@ -244,7 +244,7 @@ namespace AV::GasGiant
 				Reddest = C;
 			}
 		}
-		L.GreatOval = WithLuminance(Saturate(Reddest * Rgb{1.0, 0.86, 0.76}, 0.62), 0.30);
+		L.GreatOval = WithLuminance(Saturate(Reddest * Rgb{1.0, 0.82, 0.70}, 0.85), 0.28);
 		L.HotSpot = WithLuminance(Saturate(Mean, 0.2) * Rgb{0.85, 0.93, 1.1}, 0.16);
 
 		for (int I = 0; I < 3; ++I)
@@ -417,18 +417,23 @@ namespace AV::GasGiant
 		const double Hb = HashToUnit(HashLattice(S0, Band, 7, 3));
 		const double Hc = HashToUnit(HashLattice(S0, Band, 11, 5));
 		const int Pick = static_cast<int>(Hb * 2.999);
-		const double Contrast = 0.8 + 0.5 * Hc;
-		const double ZoneT = Clamp01(0.5 + 0.5 * Z * Contrast);
+		const double Contrast = 0.95 + 0.4 * Hc;
+		// Sub-belts: real giants show thinner bands inside each belt and zone (filamentary belts,
+		// zone sub-zones), which is what reads as banding from a few planet radii away where a
+		// whole jet band is wider than the view.
+		const double Hs = HashToUnit(HashLattice(S0, Band, 13, 9));
+		const double Sub = std::tanh(2.5 * std::sin(2.6 * N * LatB + TwoPi * Hs + 0.6 * W1));
+		const double ZoneT = Clamp01(0.5 + 0.5 * Z * Contrast + (0.12 + 0.12 * Hs) * Sub);
 		Rgb C = Lerp(L.Belt[Pick], L.Zone[(Pick + 1) % 3], ZoneT);
 		// Belts are convectively chaotic: darker and lighter cells, rifts; zones are smoother.
 		const double Mottle = Fbm(S0 + 8, StreakPoint(LatB, Lon + 0.04 * W1, 90.0, 2.2), 5, 0.6);
-		C = C * (1.0 + (0.28 * (1.0 - ZoneT) + 0.08) * Mottle);
+		C = C * (1.0 + (0.16 * (1.0 - ZoneT) + 0.04) * Mottle);
 
 		// 3. Fine streaks and filaments along the flow; the brightest wisps at turbulent edges.
 		const DVec3 Q3 = StreakPoint(LatB, Lon + 0.02 * T1, 180.0, 12.0);
 		const double Fine = Fbm(S0 + 4, Q3, 4, 0.6);
 		const double Wisp = SmoothStep(0.25, 0.7, Fbm(S0 + 5, Q3 * 0.5 + DVec3{0.0, 0.0, 4.0 * T1}, 3)) * (0.3 + 0.7 * Shear);
-		C = C * (1.0 + 0.10 * Fine + 0.10 * T1);
+		C = C * (1.0 + 0.06 * Fine + 0.06 * T1);
 		C = Lerp(C, L.Zone[0] * 1.04, 0.3 * Wisp * (1.0 - 0.5 * ZoneT));
 		double Height = 0.5 + 0.4 * Z + 0.1 * Fine;
 
