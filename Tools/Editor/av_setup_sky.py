@@ -201,13 +201,20 @@ static const float3 FA[6] = {float3(0, 1, 0), float3(0, -1, 0), float3(-1, 0, 0)
 static const float3 FB[6] = {float3(0, 0, 1), float3(0, 0, 1), float3(0, 0, 1), float3(0, 0, 1), float3(-1, 0, 0), float3(1, 0, 0)};
 // Gas giants: the deck takes the colours of the same cloud-top map the orbital impostor shows
 // (UAVGasGiantLookSubsystem), so the hand-off from orbit keeps its belts and storms.
-// GasLook: x = amount (0 on rocky worlds), y = 1 / brightest zone albedo (zones read white).
+// GasLook: x = amount (0 on rocky worlds), y = 1 / brightest zone albedo (zones read white),
+// z = saturation kept.
 float4 TintG = Tint;
 if (GasLook.x > 0.0)
 {
     float2 GUv = float2((atan2(Dir.y, Dir.x) + 3.14159265) / 6.2831853, (1.5707963 - asin(clamp(Dir.z, -1.0, 1.0))) / 3.14159265);
     float3 Band = GasMap.SampleLevel(GasMapSampler, GUv, 1.0).rgb;
-    TintG.rgb = lerp(Tint.rgb, saturate(Band * GasLook.y), GasLook.x);
+    // Multiple scattering inside a deep deck multiplies the albedo many times over and so
+    // amplifies its chroma: feed it a desaturated colour (GasLook.z) or the near deck reads
+    // rust-orange against the paler impostor beyond it (Kanpeki, PR 26 round 2).
+    float3 BandC = saturate(Band * GasLook.y);
+    float BandL = dot(BandC, float3(0.2126, 0.7152, 0.0722));
+    BandC = lerp(BandL.xxx, BandC, GasLook.z);
+    TintG.rgb = lerp(Tint.rgb, BandC, GasLook.x);
 }
 float3 Ad = abs(Dir);
 int F = (Ad.x >= Ad.y && Ad.x >= Ad.z) ? (Dir.x >= 0.0 ? 0 : 1) : ((Ad.y >= Ad.z) ? (Dir.y >= 0.0 ? 2 : 3) : (Dir.z >= 0.0 ? 4 : 5));
