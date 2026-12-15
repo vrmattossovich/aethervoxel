@@ -11,6 +11,7 @@
 #include "Pure/Tests/AVFlightTestCases.h"
 #include "Pure/Tests/AVSaucerTestCases.h"
 #include "Pure/Tests/AVSaucerHullMeshTestCases.h"
+#include "Pure/Tests/AVWormholeFxTestCases.h"
 #include "AVAircraftSpec.h"
 #include "AVCoreConversions.h"
 
@@ -54,6 +55,7 @@ bool FAVFlightSaucerTest::RunTest(const FString& Parameters)
 	FAutomationReporter Reporter(*this);
 	AV::Tests::Saucer::RunAll(Reporter);
 	AV::Tests::SaucerMesh::RunAll(Reporter);
+	AV::Tests::WormholeFx::RunAll(Reporter);
 	return true;
 }
 

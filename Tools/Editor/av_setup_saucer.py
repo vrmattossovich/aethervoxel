@@ -11,6 +11,13 @@ Creates or rebuilds, under /Game/AVFlight/Saucer:
                     layers the saucer drives every frame
   M_AVSaucerGlass   the dome: thin tinted glass with fresnel, frost and rain/condensation
   M_AVSaucerGlow    the drive ring: dark emitter groove that lights up with field output
+  M_AVWormholeRing    the wormhole mouth: a spinning accretion ring of plasma filaments
+  M_AVWormholeThroat  the throat: bends the stars behind it (refraction), spiral arms, photon ring,
+                      the destination's light and stars streaming out of the centre
+  M_AVWormholeTunnel  the tunnel the saucer flies through: streaks rushing past toward a bright
+                      vanishing point, pulsing rings, opaque enough to hide the teleport
+  M_AVWormholePost    post-process (after tonemapping): radial zoom blur, colour fringing, tinted
+                      vignette and the white-out that hides the teleport
 
 Contract with AAVSaucer (C++ sets these on dynamic instances; names must match):
   Scalars  SkinHeat 0..1.5   300 K -> skin limit: heat-bluing, then incandescence above ~0.8
@@ -19,6 +26,11 @@ Contract with AAVSaucer (C++ sets these on dynamic instances; names must match):
            Shield 0/1        shield field on      Glow 0..1     drive output
            SectionId         0 upper, 1 rim, 2 lower, 3 drive, 4 belly, 5 dome, 6 floor, 7 parts
   Vector   Color             base tint per section
+Wormhole contract (AAVSaucer drives these every frame from Pure/AVWormholeFx.h):
+  Ring     Radius (major, m), SwirlPhase (turns), Glow 0..1, Color, HotColor
+  Throat   Radius, SwirlPhase, Glow, Lensing 0..1, Depth 0..1, Color, DestColor
+  Tunnel   Half (half length, m), Travel (m flown), SwirlPhase, Tunnel 0..1, Color, DestColor
+  Post     Flash, Blur, Fringe, Vignette 0..1, Tint (camera blendable, weight 0 when idle)
 Mesh data (AV::Saucer::HullMesh): UV0 = (angle / 2pi, arc length along the profile in metres),
 UV1 = (radius, height) in metres, vertex colour R = edge-wear mask, G = cavity, B = id / 8.
 Everything is procedural (no textures), so panels and rivets stay crisp at any distance and there
@@ -363,10 +375,250 @@ def build_glow():
     finish(mat)
 
 
+# --- Wormhole -------------------------------------------------------------------------------------
+
+RING_CODE = COMMON + r"""
+// Tube coordinates: where on the tube's cross-section this pixel is (inner edge faces the axis).
+float minor = 0.06 * Radius;
+float2 rc = float2(UV1.x - Radius, UV1.y) / max(minor, 1e-3);
+float tubeA = atan2(rc.y, rc.x);
+float inner = 0.5 - 0.5 * cos(tubeA);                     // 1 on the inner edge (facing the throat)
+float a = UV0.x;                                          // 0..1 round the ring
+// Plasma flows round the ring in three layers at different speeds (parallax reads as depth).
+float f1 = AVS.fbm(float2(a * 48.0 - SwirlPhase * 1.0, tubeA * 1.3));
+float f2 = AVS.fbm(float2(a * 110.0 - SwirlPhase * 2.3, tubeA * 2.1 + 5.0));
+float f3 = AVS.noise(float2(a * 260.0 - SwirlPhase * 4.1, tubeA * 3.0 + 9.0));
+// Ridged noise gives thin bright filaments.
+float fil = pow(1.0 - abs(2.0 * f2 - 1.0), 6.0) + 0.5 * pow(1.0 - abs(2.0 * f3 - 1.0), 10.0);
+float body = 0.35 + 0.65 * f1;
+float flicker = 0.92 + 0.08 * sin(TimeS * 37.0 + a * 60.0);
+float heat = saturate(inner * 0.8 + fil * 0.6);
+float3 col = lerp(Color * float3(0.6, 0.45, 1.2), Color, saturate(heat * 1.5));
+col = lerp(col, HotColor, saturate(heat - 0.45) * 1.8);
+return col * Glow * (body * 6.0 + fil * 30.0 + inner * 10.0) * flicker;
+"""
+
+THROAT_CODE = COMMON + r"""
+float rn = saturate(UV1.x / max(0.96 * Radius, 1e-3));   // 0 centre .. 1 rim of the throat
+float a = UV0.x;
+// Photon ring: a thin hot circle just inside the rim.
+float ring = exp(-pow((rn - 0.93) / 0.025, 2.0));
+// Spiral arms winding into the centre (log spiral), turning with the swirl.
+float sp = 0.5 + 0.5 * sin(6.2831853 * (a * 3.0 + log2(rn + 0.03) * 0.9 - SwirlPhase));
+float arms = pow(sp, 6.0) * smoothstep(0.12, 0.8, rn) * (1.0 - smoothstep(0.9, 1.0, rn));
+arms *= 0.6 + 0.4 * AVS.fbm(float2(a * 24.0 - SwirlPhase, rn * 6.0));
+// Stars streaming out of the centre: a polar grid in log radius, scrolling outward.
+float2 g = float2(a * 72.0, log2(rn + 0.02) * 10.0 - SwirlPhase * 2.5);
+float2 id = floor(g), fc = frac(g) - 0.5;
+float star = step(0.975, AVS.hash(id)) * exp(-dot(fc, fc) * 40.0) * smoothstep(0.05, 0.5, rn);
+// The other side: the destination's light, brightest at the centre.
+float inner = exp(-rn * rn * 6.0);
+float3 em = DestColor * inner * 4.0 * Depth
+          + Color * arms * 6.0 * Glow
+          + float3(1.0, 0.97, 0.92) * ring * 18.0 * Glow
+          + float3(0.9, 0.95, 1.0) * star * 6.0 * Depth;
+Opacity = saturate(Depth * (1.0 - smoothstep(0.5, 0.9, rn)) + ring * 0.7 * Glow + arms * 0.35 * Glow);
+// Lensing: tilt the normal radially (the bitangent runs along the throat's radius) so refraction
+// pulls the background round the mouth, strongest near the rim.
+float k = Lensing * 2.2 * smoothstep(0.15, 0.95, rn) * (1.0 - smoothstep(0.96, 1.0, rn));
+NormalTS = normalize(float3(0.0, k, 1.0));
+return em;
+"""
+
+TUNNEL_CODE = COMMON + r"""
+float a = UV0.x;                       // 0..1 round the tube
+float z = UV1.y;                       // metres along the tube (+ ahead of the nose)
+float zn = clamp(z / max(Half, 1.0), -1.0, 1.0);
+float ahead = exp(-(1.0 - zn) * 5.0);  // the vanishing point ahead
+float behind = exp(-(1.0 + zn) * 3.0);
+float twist = zn * 0.6 + SwirlPhase * 0.08;
+// Two layers of streaks: thin lines round the tube, broken into dashes that rush toward the camera.
+float2 q1 = float2((a + twist) * 120.0, (z + Travel) / 45.0);
+float l1 = pow(1.0 - abs(2.0 * frac(q1.x) - 1.0), 10.0);
+float d1 = smoothstep(0.55, 0.85, AVS.noise(float2(floor(q1.x) * 7.31, q1.y)));
+float2 q2 = float2((a + twist * 1.7) * 48.0, (z + Travel * 1.6) / 90.0);
+float l2 = pow(1.0 - abs(2.0 * frac(q2.x) - 1.0), 16.0);
+float d2 = smoothstep(0.6, 0.9, AVS.noise(float2(floor(q2.x) * 3.17 + 11.0, q2.y)));
+float streak = l1 * d1 + 1.4 * l2 * d2;
+// Pulsing rings that sweep past, and a slow nebulous wall.
+float rings = pow(0.5 + 0.5 * sin((z + Travel) * 0.035), 40.0);
+float wall = AVS.fbm(float2((a + twist) * 10.0, (z + Travel * 0.3) / 120.0));
+float3 deep = float3(0.02, 0.008, 0.05);
+float3 walls = lerp(deep, Color * 0.25, wall * wall);
+float3 streakCol = lerp(Color, float3(0.95, 0.97, 1.0), saturate(streak - 0.5));
+float3 em = walls * 2.0 + streakCol * streak * 22.0 + Color * rings * 5.0
+          + DestColor * ahead * 30.0 + float3(0.35, 0.12, 0.6) * behind * 4.0;
+Opacity = saturate(Tunnel * (0.93 + 0.07 * streak));
+return em * Tunnel;
+"""
+
+
+def build_wormhole_ring():
+    mat = fresh_material("M_AVWormholeRing")
+    mat.set_editor_property("blend_mode", unreal.BlendMode.BLEND_ADDITIVE)
+    mat.set_editor_property("shading_model", unreal.MaterialShadingModel.MSM_UNLIT)
+    try_set(mat, "two_sided", False)
+    uv0 = node(mat, unreal.MaterialExpressionTextureCoordinate, -1400, -200, coordinate_index=0)
+    uv1 = node(mat, unreal.MaterialExpressionTextureCoordinate, -1400, -100, coordinate_index=1)
+    t = node(mat, unreal.MaterialExpressionTime, -1400, 0)
+    ps = {
+        "Radius": scalar(mat, "Radius", 18.0, -1400, 100),
+        "SwirlPhase": scalar(mat, "SwirlPhase", 0.0, -1400, 180),
+        "Glow": scalar(mat, "Glow", 0.0, -1400, 260),
+        "Color": vector(mat, "Color", (0.35, 0.75, 1.0), -1400, 340),
+        "HotColor": vector(mat, "HotColor", (1.0, 0.95, 0.9), -1400, 440),
+    }
+    c = custom(mat, -800, 0, "AV wormhole ring", RING_CODE, ["UV0", "UV1", "TimeS"] + list(ps.keys()), F3)
+    link(uv0, "", c, "UV0")
+    link(uv1, "", c, "UV1")
+    link(t, "", c, "TimeS")
+    for k, p in ps.items():
+        link(p, "", c, k)
+    to_prop(c, "", unreal.MaterialProperty.MP_EMISSIVE_COLOR)
+    finish(mat)
+
+
+def build_wormhole_throat():
+    mat = fresh_material("M_AVWormholeThroat")
+    mat.set_editor_property("blend_mode", unreal.BlendMode.BLEND_TRANSLUCENT)
+    # Lit (black, no specular) rather than unlit, so the Normal pin drives refraction; all colour is emissive.
+    mat.set_editor_property("shading_model", unreal.MaterialShadingModel.MSM_DEFAULT_LIT)
+    try_set(mat, "two_sided", False)
+    if not try_set(mat, "translucency_lighting_mode", unreal.TranslucencyLightingMode.TLM_SURFACE_PER_PIXEL_LIGHTING):
+        try_set(mat, "translucency_lighting_mode", unreal.TranslucencyLightingMode.TLM_SURFACE)
+    # Pixel-normal-offset refraction: the screen offset follows the tilted normal (stable at any size).
+    mode = getattr(unreal.RefractionMode, "RM_PIXEL_NORMAL_OFFSET", None) if hasattr(unreal, "RefractionMode") else None
+    if mode is not None and not try_set(mat, "refraction_method", mode):
+        try_set(mat, "refraction_mode", mode)
+    uv0 = node(mat, unreal.MaterialExpressionTextureCoordinate, -1400, -200, coordinate_index=0)
+    uv1 = node(mat, unreal.MaterialExpressionTextureCoordinate, -1400, -100, coordinate_index=1)
+    ps = {
+        "Radius": scalar(mat, "Radius", 18.0, -1400, 0),
+        "SwirlPhase": scalar(mat, "SwirlPhase", 0.0, -1400, 80),
+        "Glow": scalar(mat, "Glow", 0.0, -1400, 160),
+        "Lensing": scalar(mat, "Lensing", 0.0, -1400, 240),
+        "Depth": scalar(mat, "Depth", 0.0, -1400, 320),
+        "Color": vector(mat, "Color", (0.35, 0.75, 1.0), -1400, 400),
+        "DestColor": vector(mat, "DestColor", (0.4, 0.7, 1.0), -1400, 500),
+    }
+    c = custom(mat, -800, 0, "AV wormhole throat", THROAT_CODE, ["UV0", "UV1"] + list(ps.keys()), F3,
+               [("Opacity", F1), ("NormalTS", F3)])
+    link(uv0, "", c, "UV0")
+    link(uv1, "", c, "UV1")
+    for k, p in ps.items():
+        link(p, "", c, k)
+    # Refraction strength: 1 = none; grows with Lensing.
+    one = node(mat, unreal.MaterialExpressionConstant, -800, 400, r=1.0)
+    gain = node(mat, unreal.MaterialExpressionConstant, -800, 480, r=0.6)
+    mul = node(mat, unreal.MaterialExpressionMultiply, -600, 450)
+    link(ps["Lensing"], "", mul, "A")
+    link(gain, "", mul, "B")
+    add = node(mat, unreal.MaterialExpressionAdd, -450, 420)
+    link(one, "", add, "A")
+    link(mul, "", add, "B")
+    black = node(mat, unreal.MaterialExpressionConstant3Vector, -450, 300, constant=unreal.LinearColor(0.0, 0.0, 0.0, 1.0))
+    zero = node(mat, unreal.MaterialExpressionConstant, -450, 560, r=0.0)
+    rough = node(mat, unreal.MaterialExpressionConstant, -450, 620, r=1.0)
+    to_prop(c, "", unreal.MaterialProperty.MP_EMISSIVE_COLOR)
+    to_prop(c, "Opacity", unreal.MaterialProperty.MP_OPACITY)
+    to_prop(c, "NormalTS", unreal.MaterialProperty.MP_NORMAL)
+    to_prop(add, "", unreal.MaterialProperty.MP_REFRACTION)
+    to_prop(black, "", unreal.MaterialProperty.MP_BASE_COLOR)
+    to_prop(zero, "", unreal.MaterialProperty.MP_SPECULAR)
+    to_prop(rough, "", unreal.MaterialProperty.MP_ROUGHNESS)
+    finish(mat)
+
+
+def build_wormhole_tunnel():
+    mat = fresh_material("M_AVWormholeTunnel")
+    mat.set_editor_property("blend_mode", unreal.BlendMode.BLEND_TRANSLUCENT)
+    mat.set_editor_property("shading_model", unreal.MaterialShadingModel.MSM_UNLIT)
+    try_set(mat, "two_sided", True)
+    uv0 = node(mat, unreal.MaterialExpressionTextureCoordinate, -1400, -200, coordinate_index=0)
+    uv1 = node(mat, unreal.MaterialExpressionTextureCoordinate, -1400, -100, coordinate_index=1)
+    ps = {
+        "Half": scalar(mat, "Half", 450.0, -1400, 0),
+        "Travel": scalar(mat, "Travel", 0.0, -1400, 80),
+        "SwirlPhase": scalar(mat, "SwirlPhase", 0.0, -1400, 160),
+        "Tunnel": scalar(mat, "Tunnel", 0.0, -1400, 240),
+        "Color": vector(mat, "Color", (0.35, 0.75, 1.0), -1400, 320),
+        "DestColor": vector(mat, "DestColor", (0.4, 0.7, 1.0), -1400, 420),
+    }
+    c = custom(mat, -800, 0, "AV wormhole tunnel", TUNNEL_CODE, ["UV0", "UV1"] + list(ps.keys()), F3, [("Opacity", F1)])
+    link(uv0, "", c, "UV0")
+    link(uv1, "", c, "UV1")
+    for k, p in ps.items():
+        link(p, "", c, k)
+    to_prop(c, "", unreal.MaterialProperty.MP_EMISSIVE_COLOR)
+    to_prop(c, "Opacity", unreal.MaterialProperty.MP_OPACITY)
+    finish(mat)
+
+
+POST_CODE = r"""
+// Runs after tonemapping, so a lerp to 1 is a true white-out whatever the exposure.
+float2 c = float2(0.5, 0.5);
+float2 d = UV - c;
+float r = length(d);
+float3 acc = 0;
+// Radial zoom blur toward the centre (the wormhole is ahead of the nose), stronger at the edges.
+const int N = 12;
+for (int i = 0; i < N; ++i)
+{
+    float k = (float)i / (float)(N - 1);
+    float s = 1.0 - Blur * 0.12 * k * saturate(r * 1.6);
+    float2 uvR = c + d * (s * (1.0 + Fringe * 0.012 * r));
+    float2 uvG = c + d * s;
+    float2 uvB = c + d * (s * (1.0 - Fringe * 0.012 * r));
+    acc.r += SceneTextureLookup(ViewportUVToBufferUV(uvR), 14, false).r;
+    acc.g += SceneTextureLookup(ViewportUVToBufferUV(uvG), 14, false).g;
+    acc.b += SceneTextureLookup(ViewportUVToBufferUV(uvB), 14, false).b;
+}
+float3 col = acc / N;
+// Vignette tinted toward the wormhole's colour, then the white-out.
+float v = saturate(Vignette * smoothstep(0.25, 0.85, r));
+col = lerp(col, col * Tint * 0.35, v);
+return lerp(col, float3(1.0, 0.985, 0.96), saturate(Flash));
+"""
+
+
+def build_wormhole_post():
+    mat = fresh_material("M_AVWormholePost")
+    mat.set_editor_property("material_domain", unreal.MaterialDomain.MD_POST_PROCESS)
+    loc = None
+    for name in ("BL_SCENE_COLOR_AFTER_TONEMAPPING", "BL_AFTER_TONEMAPPING"):
+        loc = getattr(unreal.BlendableLocation, name, None)
+        if loc is not None:
+            break
+    if loc is not None:
+        try_set(mat, "blendable_location", loc)
+    sp = node(mat, unreal.MaterialExpressionScreenPosition, -1400, -200)
+    # The custom node reads PostProcessInput0 itself; a SceneTexture node in the graph makes the
+    # compiler bind the post-process inputs.
+    st = node(mat, unreal.MaterialExpressionSceneTexture, -1400, -320)
+    try_set(st, "scene_texture_id", unreal.SceneTextureId.PPI_POST_PROCESS_INPUT0)
+    ps = {
+        "Flash": scalar(mat, "Flash", 0.0, -1400, 0),
+        "Blur": scalar(mat, "Blur", 0.0, -1400, 80),
+        "Fringe": scalar(mat, "Fringe", 0.0, -1400, 160),
+        "Vignette": scalar(mat, "Vignette", 0.0, -1400, 240),
+        "Tint": vector(mat, "Tint", (0.35, 0.6, 1.0), -1400, 320),
+    }
+    c = custom(mat, -800, 0, "AV wormhole post", POST_CODE, ["UV", "Unused"] + list(ps.keys()), F3)
+    link(sp, "ViewportUV", c, "UV")
+    link(st, "Color", c, "Unused")
+    for k, p in ps.items():
+        link(p, "", c, k)
+    to_prop(c, "", unreal.MaterialProperty.MP_EMISSIVE_COLOR)
+    finish(mat)
+
 def main():
     build_hull()
     build_glass()
     build_glow()
+    build_wormhole_ring()
+    build_wormhole_throat()
+    build_wormhole_tunnel()
+    build_wormhole_post()
     log("saucer materials done: spawn one with AV.Saucer.Spawn (they load on BeginPlay).")
 
 

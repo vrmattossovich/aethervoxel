@@ -27,10 +27,13 @@
 //   Vector      point and go on the inertial field drive (AV::Saucer::VectorFlyByWire): 0.1 m/s to
 //               45,000 km/h along the nose, all stop and hold in place anywhere (in a jet stream,
 //               over a planet, in space), envelope protection that keeps the hull alive.
-//   Wormhole    B opens a wormhole to the nav target (N): 4 s charge (ring and throat ahead), then
-//               the saucer comes out in front of that body, on its day side, at rest and facing it,
-//               holding there in Vector (AVOrbital IAVOrbitalNavigation::JumpTo). A jump costs a
-//               third of the shield store.
+//   Wormhole    B opens a wormhole to the nav target (N): a 4 s charge (the mouth irises open
+//               ahead, its throat bending the stars), a 1.6 s transit (the saucer lunges through,
+//               a tunnel of streaks, a white-out under which the jump happens) and a 2.2 s exit
+//               (out of a second mouth, the view springs back). It comes out in front of that body,
+//               on its day side, at rest and facing it, holding there in Vector (AVOrbital
+//               IAVOrbitalNavigation::JumpTo). The whole look is Pure/AVWormholeFx.h. A jump costs
+//               a third of the shield store.
 //
 // Controls (default Enhanced Input built at runtime):
 //   STATION/DRIFT  W/S forward/back   A/D strafe   Q/E yaw   Shift/Ctrl climb/descend
@@ -55,6 +58,7 @@
 #include "Contracts/AVStreamingFocus.h"
 #include "AVCockpitControlComponent.h"
 #include "Pure/AVSaucerModel.h"
+#include "Pure/AVWormholeFx.h"
 #include "AVSaucer.generated.h"
 
 class UBoxComponent;
@@ -78,8 +82,9 @@ struct FAVSaucerLayerReadout;
 enum class EAVSaucerJumpPhase : uint8
 {
 	Idle,
-	Charging,   // the mouth opens ahead; the jump happens at the end
-	Arrival,    // the mouth closes behind
+	Charging,   // the mouth irises open ahead (B cancels)
+	Transit,    // the saucer lunges through: tunnel, white-out; the jump happens under the flash
+	Arrival,    // out of a second mouth that sweeps behind and collapses; the view settles
 };
 
 UCLASS(Config = Game)
@@ -178,6 +183,11 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "AetherVoxel|Saucer|Look") TSoftObjectPtr<UMaterialInterface> HullMaterial;
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "AetherVoxel|Saucer|Look") TSoftObjectPtr<UMaterialInterface> GlassMaterial;
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "AetherVoxel|Saucer|Look") TSoftObjectPtr<UMaterialInterface> GlowMaterial;
+	/** Wormhole materials (Tools/Editor/av_setup_saucer.py). Missing ones fall back to the glow material. */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "AetherVoxel|Saucer|Look") TSoftObjectPtr<UMaterialInterface> WormholeRingMaterial;
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "AetherVoxel|Saucer|Look") TSoftObjectPtr<UMaterialInterface> WormholeThroatMaterial;
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "AetherVoxel|Saucer|Look") TSoftObjectPtr<UMaterialInterface> WormholeTunnelMaterial;
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "AetherVoxel|Saucer|Look") TSoftObjectPtr<UMaterialInterface> WormholePostMaterial;
 	/** Steps around the spin axis: 192 keeps the rim silhouette smooth at arm's length. */
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "AetherVoxel|Saucer|Look", meta = (ClampMin = "32", ClampMax = "512")) int32 HullSegments = 192;
 
@@ -223,6 +233,16 @@ public:
 	/** Mouth radius (m) at full charge and its distance ahead of the saucer. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "AetherVoxel|Saucer|Wormhole") float WormholeRadius = 18.0f;
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "AetherVoxel|Saucer|Wormhole") float WormholeDistance = 45.0f;
+	/** Length (s) of the tunnel transit and of the exit (AV::Saucer::WormholeFx timeline). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "AetherVoxel|Saucer|Wormhole") float WormholeTransitSeconds = 1.6f;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "AetherVoxel|Saucer|Wormhole") float WormholeExitSeconds = 2.2f;
+	/** Camera shake at its peak (degrees), and the tunnel's radius and half length (m). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "AetherVoxel|Saucer|Wormhole") float WormholeShakeDegrees = 1.4f;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "AetherVoxel|Saucer|Wormhole") float WormholeTunnelRadius = 26.0f;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "AetherVoxel|Saucer|Wormhole") float WormholeTunnelHalfLength = 450.0f;
+	/** Ring plasma colour, and the light that shows through the throat for each destination. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "AetherVoxel|Saucer|Wormhole") FLinearColor WormholeColor = FLinearColor(0.35f, 0.75f, 1.0f);
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "AetherVoxel|Saucer|Wormhole") TMap<FName, FLinearColor> WormholeDestinationColors;
 
 protected:
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AetherVoxel|Saucer") TObjectPtr<UProceduralMeshComponent> HullMesh;
@@ -249,6 +269,8 @@ protected:
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AetherVoxel|Saucer|Wormhole") TObjectPtr<UProceduralMeshComponent> WormholeMouth;
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AetherVoxel|Saucer|Wormhole") TObjectPtr<UProceduralMeshComponent> WormholeThroat;
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AetherVoxel|Saucer|Wormhole") TObjectPtr<UPointLightComponent> WormholeLight;
+	/** The tunnel the saucer flies through during the transit (a spindle along the nose). */
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AetherVoxel|Saucer|Wormhole") TObjectPtr<UProceduralMeshComponent> WormholeTunnel;
 
 	UPROPERTY(VisibleAnywhere, Category = "AetherVoxel|Saucer|Cockpit") TObjectPtr<UTextRenderComponent> FlightText;
 	UPROPERTY(VisibleAnywhere, Category = "AetherVoxel|Saucer|Cockpit") TObjectPtr<UTextRenderComponent> HullText;
@@ -261,6 +283,8 @@ protected:
 	UPROPERTY(Transient) TArray<TObjectPtr<UMaterialInstanceDynamic>> HullMIDs;
 	UPROPERTY(Transient) TObjectPtr<UMaterialInstanceDynamic> MouthMID;
 	UPROPERTY(Transient) TObjectPtr<UMaterialInstanceDynamic> ThroatMID;
+	UPROPERTY(Transient) TObjectPtr<UMaterialInstanceDynamic> TunnelMID;
+	UPROPERTY(Transient) TObjectPtr<UMaterialInstanceDynamic> PostMID;
 
 private:
 	UTextRenderComponent* MakeText(FName Name, const FVector& LocM, const FRotator& Rot, float SizeCm);
@@ -308,7 +332,11 @@ private:
 	void OnJump(const FInputActionValue& V);
 	void OnProtection(const FInputActionValue& V);
 	void UpdateWormhole(float DeltaSeconds);
-	void ShowWormhole(float Open01, float Glow01, bool bAhead);
+	/** Apply one frame of the wormhole timeline to the meshes, light, cameras and post-process. */
+	void ApplyWormholeFx(const AV::Saucer::WormholeFx::Frame& F, float DeltaSeconds);
+	AV::Saucer::WormholeFx::Timing MakeWormholeTiming() const;
+	void BeginWormholeCollapse();
+	bool PerformWormholeTeleport();
 	void Flash(const FString& Message, float Seconds = 4.0f);
 
 	FAVCockpitState CockpitState;
@@ -338,6 +366,19 @@ private:
 	float SecondsSinceJump = 1.0e6f;
 	FName JumpTarget;
 	FName LastJumpTarget;
+	bool bJumpTeleported = false;
+	// Wormhole animation state: the frame shown last (a cancel collapses from it), the collapse
+	// clock, and phases integrated from the timeline's rates so speed changes never jump.
+	AV::Saucer::WormholeFx::Frame WormholeFrame;
+	AV::Saucer::WormholeFx::Frame CollapseFrom;
+	float CollapseTimer = -1.0f;   // < 0: no collapse running
+	double WormholeSwirlPhase = 0.0;
+	double WormholeTravel = 0.0;
+	double WormholeClock = 0.0;
+	FLinearColor JumpDestColor = FLinearColor(0.4f, 0.7f, 1.0f);
+	bool bWormholeFxShown = false;
+	bool bWormholeMaterials = false; // the authored wormhole materials loaded (else the glow fallback)
+	FRotator WormholeShake = FRotator::ZeroRotator;
 	FString FlashText;
 	/** X: a press cycles the assisted modes; holding it AssistHoldSeconds selects DIRECT (no overshooting into it). */
 	double AssistPressTime = -1.0;

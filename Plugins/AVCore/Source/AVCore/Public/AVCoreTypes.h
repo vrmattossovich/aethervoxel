@@ -174,6 +174,15 @@ struct AVCORE_API FAVCockpitState
 	UPROPERTY(BlueprintReadOnly, Category = "AetherVoxel|Cockpit") bool bHasGear = true;
 	/** AltitudeAGL is measured (false: no ground in range, e.g. inside a gas giant). */
 	UPROPERTY(BlueprintReadOnly, Category = "AetherVoxel|Cockpit") bool bAglValid = true;
+
+	// --- Wormhole jump (the saucer; 0 = none). The same channels drive the picture and AVAudio. ---
+
+	/** Mouth charge 0..1, ring swirl (turns/s), camera shake 0..1, tunnel 0..1, white-out 0..1. */
+	UPROPERTY(BlueprintReadOnly, Category = "AetherVoxel|Cockpit") float WormholeGlow01 = 0.0f;
+	UPROPERTY(BlueprintReadOnly, Category = "AetherVoxel|Cockpit") float WormholeSwirl = 0.0f;
+	UPROPERTY(BlueprintReadOnly, Category = "AetherVoxel|Cockpit") float WormholeShake01 = 0.0f;
+	UPROPERTY(BlueprintReadOnly, Category = "AetherVoxel|Cockpit") float WormholeTunnel01 = 0.0f;
+	UPROPERTY(BlueprintReadOnly, Category = "AetherVoxel|Cockpit") float WormholeFlash01 = 0.0f;
 };
 
 UENUM(BlueprintType)
