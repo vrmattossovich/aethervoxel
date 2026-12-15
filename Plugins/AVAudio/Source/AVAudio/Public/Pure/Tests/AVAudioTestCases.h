@@ -648,7 +648,7 @@ namespace AV::AudioTests
 				OutPeak = std::fabs(X) > OutPeak ? std::fabs(X) : OutPeak;
 				bFinite = bFinite && std::isfinite(X);
 			}
-			OutRms = std::sqrt(Sum / static_cast<double>(Buf.size()));
+			OutRms = Buf.empty() ? 0.0 : std::sqrt(Sum / static_cast<double>(Buf.size() > 0u ? Buf.size() : 1u));
 		};
 		double Rms0 = 0.0, RmsLow = 0.0, RmsHigh = 0.0, RmsTunnel = 0.0, RmsTail = 0.0;
 		float Pk = 0.0f;
