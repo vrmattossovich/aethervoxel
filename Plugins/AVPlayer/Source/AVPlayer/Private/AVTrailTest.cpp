@@ -29,6 +29,7 @@
 #include "Containers/Ticker.h"
 #include "Engine/Engine.h"
 #include "Engine/World.h"
+#include "EngineUtils.h"
 #include "Frames/AVFrameSubsystem.h"
 #include "GameFramework/PlayerController.h"
 #include "HAL/IConsoleManager.h"
@@ -490,21 +491,39 @@ namespace AVTrailTestPrivate
 				AV::DVec3 T = WalkEnd - WalkStart;
 				T = T - Up * AV::Dot(T, Up);
 				const AV::DVec3 Side = T.Length() > 0.5 ? AV::Cross(Up, T.Normalized()) : AV::DVec3{0, 0, 0};
-				// Of six spots 2 m beside the walk, the one furthest from the parked vehicles (round 4
+				// Of ten spots 2 m beside the walk, the one furthest from the parked vehicles (round 4
 				// landed on top of the hovering saucer, 9 m up).
+				// Every other pawn counts: vehicles parked by auto-spawn too (round 5 on DuneWorld landed
+				// under the auto-spawned saucer, which this test never touched).
+				TArray<AV::DVec3> Vehicles;
+				if (bSaucerAt) { Vehicles.Add(SaucerAt); }
+				if (bAircraftNear) { Vehicles.Add(AircraftNear); }
+				if (const UAVFrameSubsystem* Frames = UAVFrameSubsystem::Get(P))
+				{
+					for (TActorIterator<APawn> It(World()); It; ++It)
+					{
+						if (*It != P)
+						{
+							Vehicles.Add(Frames->EngineToFrameLocal(It->GetActorLocation()));
+						}
+					}
+				}
 				double BestClear = -1.0;
-				for (const double Along : {0.15, 0.5, 0.85})
+				for (const double Along : {0.0, 0.15, 0.5, 0.85, 1.0})
 				{
 					for (const double Off : {2.0, -2.0})
 					{
 						const AV::DVec3 Cand = WalkStart + (WalkEnd - WalkStart) * Along + Side * Off;
 						double Clear = 1.0e9;
-						if (bSaucerAt) { Clear = FMath::Min(Clear, (Cand - SaucerAt).Length()); }
-						if (bAircraftNear) { Clear = FMath::Min(Clear, (Cand - AircraftNear).Length()); }
+						for (const AV::DVec3& V : Vehicles)
+						{
+							Clear = FMath::Min(Clear, (Cand - V).Length());
+						}
 						if (Clear > BestClear)
 						{
 							BestClear = Clear;
 							ReturnTo = Cand;
+							LookAt = Along > 0.5 ? WalkStart : WalkEnd; // along the prints, the longer way
 						}
 					}
 				}
@@ -522,7 +541,7 @@ namespace AVTrailTestPrivate
 				break;
 
 			case EPhase::Revisit:
-				Face(&WalkEnd, -25.0f);
+				Face(&LookAt, -25.0f);
 				if (PhaseTime > 1.5) { Shot(TEXT("the walk's prints after two re-anchors (2 m to the side)")); }
 				if (PhaseTime > 1.6 && PhaseTime - Dt <= 1.6) { Exec(TEXT("AV.Trails.Debug 1")); }
 				if (PhaseTime > 2.1 && PhaseTime - Dt <= 2.1) { bShotTaken = false; Shot(TEXT("same view, debug tint")); }
@@ -570,7 +589,7 @@ namespace AVTrailTestPrivate
 		int32 ShotIndex = 0;
 		TArray<FString> Results;
 
-		AV::DVec3 WalkStart{0, 0, 1}, WalkEnd{0, 0, 1}, BoardFrom{0, 0, 1}, SaucerAt{0, 0, 1}, ReturnTo{0, 0, 1}, AircraftNear{0, 0, 1};
+		AV::DVec3 WalkStart{0, 0, 1}, WalkEnd{0, 0, 1}, BoardFrom{0, 0, 1}, SaucerAt{0, 0, 1}, ReturnTo{0, 0, 1}, AircraftNear{0, 0, 1}, LookAt{0, 0, 1};
 		bool bSaucerAt = false, bAircraftNear = false, bTimeSet = false;
 		double TimeSetAt = 0.0;
 		int32 StampsAtWalk = 0, TaxiStamps = 0, HoverStamps = 0;
