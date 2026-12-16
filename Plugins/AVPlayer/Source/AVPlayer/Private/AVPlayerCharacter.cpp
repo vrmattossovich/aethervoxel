@@ -1136,7 +1136,21 @@ bool AAVPlayerCharacter::GotoGround(const FString& MaterialName, FName BodyId)
 	{
 		BodyId = Frames->GetActiveFrameId();
 	}
-	const uint8 Wanted = AV::MaterialIdByName(TCHAR_TO_ANSI(*MaterialName));
+	// Case-insensitive name; a family is accepted: "Sand" also finds RedSand (DuneWorld's ergs are
+	// RedSand on top), "Regolith" also DarkRegolith.
+	uint8 Wanted = 0;
+	for (int32 I = 0; I < AV::DefaultMaterialCount; ++I)
+	{
+		if (FCString::Stricmp(*MaterialName, ANSI_TO_TCHAR(AV::DefaultMaterialTable[I].Name)) == 0)
+		{
+			Wanted = AV::DefaultMaterialTable[I].Id;
+		}
+	}
+	uint8 Alias = Wanted;
+	if (Wanted == AV::Mat::Sand) { Alias = AV::Mat::RedSand; }
+	else if (Wanted == AV::Mat::RedSand) { Alias = AV::Mat::Sand; }
+	else if (Wanted == AV::Mat::Regolith) { Alias = AV::Mat::DarkRegolith; }
+	else if (Wanted == AV::Mat::DarkRegolith) { Alias = AV::Mat::Regolith; }
 	const IAVDensitySource* Density = Cast<IAVDensitySource>(Registry->GetRaw(UAVDensitySource::StaticClass(), BodyId));
 	const IAVPlanetSurface* Surface = Cast<IAVPlanetSurface>(Registry->GetRaw(UAVPlanetSurface::StaticClass(), BodyId));
 	if (Wanted == 0 || !Density || !Surface || !Surface->HasSolidSurface())
@@ -1163,8 +1177,18 @@ bool AAVPlayerCharacter::GotoGround(const FString& MaterialName, FName BodyId)
 		{
 			return false;
 		}
-		const AV::DVec3 Q = Dir * (MeanR + P.Height - 0.25);
-		return Density->Sample(Q.X, Q.Y, Q.Z, 0).Material == Wanted;
+		// The analytic height and the SDF surface can differ by dune and rock detail: try just
+		// under the analytic surface and a metre deeper.
+		for (const double Below : {0.25, 1.0})
+		{
+			const AV::DVec3 Q = Dir * (MeanR + P.Height - Below);
+			const uint8 M = Density->Sample(Q.X, Q.Y, Q.Z, 0).Material;
+			if (M == Wanted || M == Alias)
+			{
+				return true;
+			}
+		}
+		return false;
 	};
 	// Rings of growing angular radius around Start (100 m first, then x1.5 to the antipode).
 	AV::DVec3 E1 = AV::Cross(std::fabs(Start.Z) < 0.9 ? AV::DVec3{0, 0, 1} : AV::DVec3{1, 0, 0}, Start).Normalized();
@@ -1179,7 +1203,7 @@ bool AAVPlayerCharacter::GotoGround(const FString& MaterialName, FName BodyId)
 	for (double Arc = 100.0; !bFound && Arc / MeanR < PI; Arc *= 1.5)
 	{
 		const double Theta = Arc / MeanR;
-		const int32 N = FMath::Clamp(int32(2.0 * PI * FMath::Sin(Theta) * MeanR / FMath::Max(Arc * 0.35, 50.0)), 12, 720);
+		const int32 N = FMath::Clamp(int32(2.0 * PI * FMath::Sin(Theta) * MeanR / FMath::Max(Arc * 0.2, 50.0)), 12, 1440);
 		for (int32 I = 0; I < N && !bFound; ++I)
 		{
 			const double A = 2.0 * PI * (I + 0.5 * (int32(Arc) & 1)) / N;
@@ -1211,6 +1235,35 @@ bool AAVPlayerCharacter::GotoGround(const FString& MaterialName, FName BodyId)
 	bSpawnRelocated = true;
 	const double Km = FMath::Acos(FMath::Clamp(AV::Dot(Start, Found), -1.0, 1.0)) * MeanR * 0.001;
 	UE_LOG(LogAVPlayer, Log, TEXT("AV.Player.GotoGround: on %s %s, %.1f km from the start (%d probes)."), *MaterialName, *BodyId.ToString(), Km, Probes);
+	return true;
+}
+
+bool AAVPlayerCharacter::GotoDirection(const AV::DVec3& Dir)
+{
+	UAVFrameSubsystem* Frames = UAVFrameSubsystem::Get(this);
+	const UAVServiceRegistry* Registry = UAVServiceRegistry::Get(this);
+	if (!Frames || !Registry)
+	{
+		return false;
+	}
+	const FName BodyId = Frames->GetActiveFrameId();
+	const IAVDensitySource* Density = Cast<IAVDensitySource>(Registry->GetRaw(UAVDensitySource::StaticClass(), BodyId));
+	const IAVPlanetSurface* Surface = Cast<IAVPlanetSurface>(Registry->GetRaw(UAVPlanetSurface::StaticClass(), BodyId));
+	if (!Density || !Surface)
+	{
+		return false;
+	}
+	const AV::DVec3 Up = Dir.Normalized();
+	double Air = 0.0;
+	if (!FindOuterSurface(*Density, Up, Air))
+	{
+		Air = Surface->GetMeanRadius() + Surface->QuerySurface(FVector3d(Up.X, Up.Y, Up.Z), 0).Height;
+	}
+	if (!Frames->TeleportFocus(BodyId, Up * (Air + GetCapsuleComponent()->GetScaledCapsuleHalfHeight() * 0.01 + 0.5)))
+	{
+		return false;
+	}
+	bSpawnRelocated = true;
 	return true;
 }
 

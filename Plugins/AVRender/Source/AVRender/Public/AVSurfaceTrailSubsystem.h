@@ -47,6 +47,7 @@ public:
 	virtual void SetWashSource(uint64 Key, const FVector& GroundPosition, const FVector& Direction, float RadiusM, float SpeedMs) override;
 	virtual void SetPusher(uint64 Key, const FVector& Position, float RadiusM) override;
 	virtual FAVGroundSoftness QueryGround(const FVector& EnginePosition) const override;
+	virtual FAVSurfaceTrailStats GetStats() const override;
 
 	/** Debug: stamp a walk loop of footprints and a wheel track in front of the camera. */
 	void StampTestPattern();
@@ -127,6 +128,7 @@ private:
 	int64 UploadBytesFrame = 0;
 	double LastTickMs = 0.0;
 	double LastRebuildMs = 0.0;
+	double FollowMs = 0.0;   // this frame: window follow + amortised rebuild step
 	double NextPrune = 0.0;
 
 	AV::DVec3 GroundQueryAt;

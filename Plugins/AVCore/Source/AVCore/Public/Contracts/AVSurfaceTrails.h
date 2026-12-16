@@ -75,6 +75,18 @@ struct AVCORE_API FAVGroundSoftness
 	UPROPERTY(BlueprintReadOnly, Category = "AetherVoxel|Trails") float GrassFlatten = 0.0f;
 };
 
+/** Live numbers for tests and overlays. */
+struct FAVSurfaceTrailStats
+{
+	bool bEnabled = false;
+	FName Body;                 // body whose log is shown
+	int32 Stamps = 0;           // in that body's log
+	int32 PendingRebuild = 0;   // stamps still to draw after a re-anchor (amortised)
+	int32 Reanchors = 0;        // re-anchors of that body's plane so far
+	float TickMs = 0.0f;        // last tick, game thread (rebuild and upload included)
+	float RebuildMs = 0.0f;     // last tick's share spent re-rasterising
+};
+
 UINTERFACE(MinimalAPI, meta = (CannotImplementInterfaceInBlueprint))
 class UAVSurfaceTrails : public UInterface
 {
@@ -103,4 +115,7 @@ public:
 
 	/** Ground softness under an engine position (cheap: cached material, one texel read). */
 	virtual FAVGroundSoftness QueryGround(const FVector& EnginePosition) const = 0;
+
+	/** Live numbers (tests, overlays). */
+	virtual FAVSurfaceTrailStats GetStats() const { return FAVSurfaceTrailStats(); }
 };

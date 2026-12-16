@@ -674,9 +674,11 @@ void UAVSurfaceTrailSubsystem::Tick(float DeltaTime)
 		if (Surface && Surface->HasSolidSurface() && Agl < double(CVarTrailsMaxAgl.GetValueOnGameThread()))
 		{
 			const double R0 = FPlatformTime::Seconds();
-			if (B->Field->Follow(Up * GroundR, Up))
+			const bool bReanchored = B->Field->Follow(Up * GroundR, Up);
+			FollowMs = (FPlatformTime::Seconds() - R0) * 1000.0;
+			if (bReanchored)
 			{
-				LastRebuildMs = (FPlatformTime::Seconds() - R0) * 1000.0;
+				LastRebuildMs = FollowMs;
 			}
 			bFollowing = true;
 		}
@@ -696,6 +698,26 @@ void UAVSurfaceTrailSubsystem::Tick(float DeltaTime)
 		}
 	}
 	LastTickMs = (FPlatformTime::Seconds() - T0) * 1000.0;
+	if (!bFollowing)
+	{
+		FollowMs = 0.0;
+	}
+}
+
+FAVSurfaceTrailStats UAVSurfaceTrailSubsystem::GetStats() const
+{
+	FAVSurfaceTrailStats S;
+	S.bEnabled = CVarTrailsEnable.GetValueOnGameThread();
+	S.Body = ActiveBody;
+	if (const FBodyTrails* B = ActiveTrails())
+	{
+		S.Stamps = int32(B->Field->GetStamps().size());
+		S.PendingRebuild = int32(B->Field->PendingRebuild());
+		S.Reanchors = B->Field->GetReanchorCount();
+	}
+	S.TickMs = float(LastTickMs);
+	S.RebuildMs = float(FollowMs);
+	return S;
 }
 
 void UAVSurfaceTrailSubsystem::StampTestPattern()
@@ -796,7 +818,7 @@ void UAVSurfaceTrailSubsystem::LogCheck()
 	UE_LOG(LogAetherVoxel, Log, TEXT("  nearest stamp %.1f m away: kind %d, snow %.3f sand %.3f m, grass hold %.0f s; ground mat %d (snow %.3f gran %.3f grass %.1f)"),
 		FMath::Sqrt(Best), int32(Near->Kind), Near->SnowDepth, Near->SandDepth, Near->GrassHold, int32(MaterialAt(Near->Mid(), Near->Mid().Normalized())),
 		G.SnowDepth, G.GranularDepth, G.Grass);
-	UE_LOG(LogAetherVoxel, Log, TEXT("  CPU decode there: valid %d snow %.3f sand %.3f flatten %.2f"), int32(D.bValid), D.SnowDepth, D.SandDepth, D.Flatten);
+	UE_LOG(LogAetherVoxel, Log, TEXT("  CPU decode there: valid %d snow %.3f sand %.3f flatten %.2f (berm snow %.3f sand %.3f m)"), int32(D.bValid), D.SnowDepth, D.SandDepth, D.Flatten, D.SnowRim, D.SandRim);
 	// Read the same texel back from the GPU (cascade 1 covers the most): proves the upload.
 	double Su = 0, Sv = 0, Sh = 0;
 	P.Project(Near->Mid(), Su, Sv, Sh);

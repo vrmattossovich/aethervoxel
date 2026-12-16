@@ -83,6 +83,12 @@ public:
 	 */
 	bool GotoGround(const FString& MaterialName, FName BodyId = NAME_None);
 
+	/** Debug travel on the current body: stand on the ground above frame-local direction Dir, at rest. */
+	bool GotoDirection(const AV::DVec3& Dir);
+
+	/** True from spawn or a teleport until terrain collision is under the capsule. */
+	bool IsAwaitingGround() const { return bAwaitingGround; }
+
 	AAVPlayerCharacter(const FObjectInitializer& ObjectInitializer);
 
 	// --- AActor / APawn / ACharacter -----------------------------------------------------------

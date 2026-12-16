@@ -166,7 +166,9 @@ struct AVTrail
         float lim = (Size * 0.5 - 3.0) * TexelOf(k);
         return saturate((lim - max(d.x, d.y)) / (lim * 0.12));
     }
-    // x snow depth, y sand depth, z grass flatten, w heading; all 0 when the height does not match.
+    // x snow depth, y sand depth (m; negative = berm height), z grass flatten, w heading; all 0
+    // when the height does not match. Mirrors AV::Render::Trails::Decode.
+    float Signed(float v, float clk) { return v >= 0.0 ? max(v - clk, 0.0) : -max(-v - clk, 0.0); }
     float4 Decode(float4 t, float h)
     {
         if (t.a < 0.5) return 0;
@@ -174,7 +176,7 @@ struct AVTrail
         float hb = t.a - q * 256.0;
         float hs = (q - 32768.0) * 0.05;
         if (abs(hs - h) > Tx.w) return 0;
-        return float4(max(t.r - Clk.x, 0.0), max(t.g - Clk.y, 0.0), sqrt(saturate((t.b - Clk.z) / Recover)), hb * (6.2831853 / 256.0));
+        return float4(Signed(t.r, Clk.x), Signed(t.g, Clk.y), sqrt(saturate((t.b - Clk.z) / Recover)), hb * (6.2831853 / 256.0));
     }
 };
 AVTrail Tr;
@@ -231,8 +233,9 @@ if (Clock.w > 0.5)
         float4 raw = K == 0 ? AV_FETCH(T0, ij) : (K == 1 ? AV_FETCH(T1, ij) : AV_FETCH(T2, ij));
         float4 dd = Tr.Decode(raw, h);
         if (raw.a > 0.5) Dbg.r += 0.25;                       // any stamp (height may not match)
-        if (dot(dd, float4(1, 1, 1, 0)) > 0.0 || (raw.a > 0.5 && abs((floor(raw.a / 256.0) - 32768.0) * 0.05 - h) <= Tr.Tx.w)) Dbg.r += 0.6;
+        if (dot(abs(dd), float4(1, 1, 1, 0)) > 0.0 || (raw.a > 0.5 && abs((floor(raw.a / 256.0) - 32768.0) * 0.05 - h) <= Tr.Tx.w)) Dbg.r += 0.6;
         if (dd.x + dd.y > 0.01) Dbg.g += 0.6;
+        if (dd.x + dd.y < -0.002) Dbg = float3(1.0, 0.85, 0.1);   // berm
     }
     Dbg.g += 0.2 * saturate(SnowF + GranF);
     return Dbg;
@@ -245,7 +248,7 @@ if (SnowF + GranF < 0.01 || K > 2) return BaseColor;
     float4 a_ = Tr.Decode(AV_FETCH(TT, i_), h), b_ = Tr.Decode(AV_FETCH(TT, i_ + int2(1, 0)), h); \
     float4 c_ = Tr.Decode(AV_FETCH(TT, i_ + int2(0, 1)), h), d_ = Tr.Decode(AV_FETCH(TT, i_ + int2(1, 1)), h); \
     float4 m_ = lerp(lerp(a_, b_, f_.x), lerp(c_, d_, f_.x), f_.y); \
-    outD = min(m_.x, SnowM) * SnowF + min(m_.y, max(GranM, 0.0)) * GranF; }
+    outD = min(m_.x, SnowM) * SnowF + min(m_.y, max(GranM, 0.0)) * GranF; }   /* < 0 on a berm */
 #define AV_DEPTH_K(kk, p, outD) { if (kk == 0) AV_DEPTH(T0, 0, p, outD) else if (kk == 1) AV_DEPTH(T1, 1, p, outD) else AV_DEPTH(T2, 2, p, outD) }
 
 float D0;
@@ -254,7 +257,7 @@ float Dc = 0.0;
 if (K < 2) { AV_DEPTH_K(K + 1, uv, Dc); }
 if (K < 2 && Fade < 1.0) { D0 = lerp(Dc, D0, Fade); }
 else if (K == 2) { D0 *= Fade; }
-if (D0 < 0.0005 && Dc < 0.0005)
+if (abs(D0) < 0.0005 && abs(Dc) < 0.0005)
 {
     // Untouched loose ground: wind ripples (sand) and sastrugi (snow) across the prevailing wind.
     float3 Wd = Drift.xyz - Up * dot(Drift.xyz, Up);
@@ -273,37 +276,46 @@ if (D0 < 0.0005 && Dc < 0.0005)
     return BaseColor;
 }
 
-// Parallax near the camera: march the view ray down into the depression (8 steps + refine).
+// Parallax near the camera: march the view ray down into the depression. Steps are sized so the
+// ray moves at most ~1.5 texels sideways per step (an 8-step march at grazing angles jumped
+// 15-20 cm, past whole prints, and drew them as flat, jagged decals), then 4 bisection steps.
 float2 uvP = uv;
-if (Dist < 12.0 && K == 0)
+if (Dist < 12.0 && K == 0 && D0 > 0.0005)
 {
     float3 V = normalize(CamPos - WP);
     float2 Vt = float2(dot(V, Tr.X), dot(V, Tr.Y));
-    float Vn = max(dot(V, Tr.U), 0.2);
-    float MaxD = max(SnowM * SnowF, GranM * GranF) + 0.01;
-    float tPrev = 0.0, dPrev = D0;
-    [loop] for (int s = 1; s <= 8; ++s)
+    float Vn = max(dot(V, Tr.U), 0.25);
+    float MaxD = min(max(SnowM * SnowF, GranM * GranF), 0.35) + 0.01;
+    float2 Slope = Vt / Vn;                                   // sideways m per m of depth
+    float Run = MaxD * length(Slope);
+    int N = clamp(int(ceil(Run / (1.5 * Tr.TexelOf(0)))), 6, 28);
+    float tPrev = 0.0, dPrev = D0, tHit = -1.0, dHit = 0.0;
+    [loop] for (int s = 1; s <= N; ++s)
     {
-        float t = MaxD * s / 8.0;
-        float2 p = uv - Vt / Vn * t;
+        float t = MaxD * s / N;
         float d;
-        AV_DEPTH(T0, 0, p, d);
-        if (t >= d)
-        {
-            float a = (dPrev - tPrev) / max((dPrev - tPrev) - (d - t), 1e-5);
-            uvP = uv - Vt / Vn * lerp(tPrev, t, saturate(a));
-            break;
-        }
+        AV_DEPTH(T0, 0, uv - Slope * t, d);
+        if (t >= d) { tHit = t; dHit = d; break; }
         tPrev = t; dPrev = d;
+    }
+    if (tHit > 0.0)
+    {
+        [unroll] for (int b = 0; b < 4; ++b)
+        {
+            float tm = 0.5 * (tPrev + tHit), dm;
+            AV_DEPTH(T0, 0, uv - Slope * tm, dm);
+            if (tm >= dm) { tHit = tm; dHit = dm; } else { tPrev = tm; dPrev = dm; }
+        }
+        float a = (dPrev - tPrev) / max((dPrev - tPrev) - (dHit - tHit), 1e-5);
+        uvP = uv - Slope * lerp(tPrev, tHit, saturate(a));
     }
     AV_DEPTH(T0, 0, uvP, D0);
     if (K < 2) { AV_DEPTH(T1, 1, uvP, Dc); }
 }
 
-// Height = -depth + a rim where the coarser (blurrier) cascade is deeper than this one:
-// snow and sand pushed out of the print pile up around it.
+// Height = -depth; berms (negative depth) are the snow and sand pushed out of the print.
 float Tk = Tr.TexelOf(K);
-float Hc = -D0 + 0.35 * max(Dc - D0, 0.0);
+float Hc = -D0;
 float Dxp, Dxm, Dyp, Dym;
 AV_DEPTH_K(K, uvP + float2(Tk, 0), Dxp);
 AV_DEPTH_K(K, uvP - float2(Tk, 0), Dxm);
@@ -316,17 +328,20 @@ NormalOut = normalize(Nv - Tilt);
 
 // Packed snow is smoother, slightly darker and bluer (fewer air gaps); disturbed sand shows the
 // damper, darker grains below; rims are loose and rough.
+// The shape (parallax, berm and wall normals, occlusion) carries the print; the colour shift stays
+// subtle: round 2 on Kanpeki read as flat dark decals with the old 14 % darkening.
 float InPrint = saturate(D0 / 0.03);
-float Rim = saturate(max(Hc, 0.0) / 0.01);
+float Rim = saturate(max(Hc, 0.0) / 0.008);
 float SnowW = SnowF / max(SnowF + GranF, 1e-3);
-float3 Packed = BaseColor * float3(0.86, 0.9, 0.97);
-float3 Damp = BaseColor * 0.78;
+float3 Packed = BaseColor * float3(0.94, 0.96, 1.0);
+float3 Damp = BaseColor * 0.84;
 float3 C = lerp(BaseColor, lerp(Damp, Packed, SnowW), InPrint * 0.8);
-C *= 1.0 + Rim * 0.04;
+// Berms: broken crust and loose spill catch the light (snow sparkles, dry sand is paler).
+C *= 1.0 + Rim * lerp(0.06, 0.04, SnowW);
 RoughOut = lerp(Rough, lerp(0.75, 0.42, SnowW), InPrint * 0.7);
 RoughOut = lerp(RoughOut, 0.9, Rim * 0.5);
-// Crevice occlusion: deep narrow prints trap skylight.
-AOOut = AO * (1.0 - 0.45 * saturate(D0 / 0.25) * saturate(length(Grad)));
+// Crevice occlusion: steep walls of deep, narrow prints trap skylight; the floor a little.
+AOOut = AO * (1.0 - 0.35 * saturate(D0 / 0.25) * saturate(length(Grad) * 0.5)) * (1.0 - 0.12 * saturate(D0 / 0.2));
 return C;
 """
 

@@ -1176,6 +1176,77 @@ namespace
 		for (const TR::Texel& T : F.GetCascade(0).Storage()) { bEmpty = bEmpty && T.A == 0.0f; }
 		Check(bEmpty, "the cleared cascade is empty");
 	}
+	void TrailRimsAroundPrints()
+	{
+		const TR::Clocks C;
+		// Sand: a berm ~35 % of the print depth just outside the sole, nothing far away.
+		TR::Field F = MakeField(512);
+		F.Follow(GGround, GUp);
+		const DVec3 X = F.GetPlane().AxisX;
+		const TR::Stamp S = Foot(GGround, X, true, C, AV::Mat::Sand);
+		F.Add(S);
+		const TR::Cascade& K = F.GetCascade(0);
+		double MaxDepth = 0.0, MaxRim = 0.0;
+		int RimTexels = 0, Both = 0;
+		for (int J = -24; J < 24; ++J)
+		{
+			for (int I = -24; I < 24; ++I)
+			{
+				const TR::Decoded D = TR::Decode(K.At(I, J), C, 0.0);
+				MaxDepth = std::max(MaxDepth, D.SandDepth);
+				MaxRim = std::max(MaxRim, D.SandRim);
+				RimTexels += D.SandRim > 0.002 ? 1 : 0;
+				Both += (D.SandRim > 0.0 && D.SandDepth > 0.0) ? 1 : 0;
+			}
+		}
+		Check(MaxDepth > 0.03, "sand print is a few cm deep (" + std::to_string(MaxDepth) + ")");
+		Check(MaxRim > 0.25 * TR::SandRimFraction * MaxDepth && MaxRim <= TR::SandRimFraction * S.SandDepth + 1e-6,
+			"berm peaks near 35 % of the depth (" + std::to_string(MaxRim) + " m)");
+		Check(RimTexels > 40, "berm rings the sole (" + std::to_string(RimTexels) + " texels)");
+		Check(Both == 0, "a texel is print or berm, never both");
+		// Directly beside the arch (along the plane Y axis) the ground is raised, further out it is flat.
+		const double T = K.GetTexel();
+		const int Out1 = static_cast<int>(std::floor((0.055 + 0.5 * S.RimWidth() * 0.4) / T));
+		const int Far = static_cast<int>(std::floor((0.06 + S.RimWidth() + 0.05) / T));
+		Check(TR::Decode(K.At(0, Out1), C, 0.0).SandRim > 0.0 || TR::Decode(K.At(0, -Out1), C, 0.0).SandRim > 0.0, "raised just beside the sole");
+		Check(TR::Decode(K.At(0, Far), C, 0.0).SandRim == 0.0 && TR::Decode(K.At(0, -Far), C, 0.0).SandRim == 0.0, "flat beyond the berm");
+
+		// Snow berms are lower (compaction): fraction 0.12.
+		TR::Field Fs = MakeField(512);
+		Fs.Follow(GGround, GUp);
+		const TR::Stamp Ss = Foot(GGround, X, true, C);
+		Fs.Add(Ss);
+		double SnowRim = 0.0;
+		for (int J = -24; J < 24; ++J) for (int I = -24; I < 24; ++I) SnowRim = std::max(SnowRim, TR::Decode(Fs.GetCascade(0).At(I, J), C, 0.0).SnowRim);
+		Check(SnowRim > 0.005 && SnowRim <= TR::SnowRimFraction * Ss.SnowDepth + 1e-6, "snow berm ~12 % of the depth (" + std::to_string(SnowRim) + ")");
+
+		// A second print on the first one's berm: the print wins, in either order (rebuild-safe).
+		const DVec3 Y = F.GetPlane().AxisY;
+		const TR::Stamp S2 = Foot(GGround + Y * 0.13, X, false, C, AV::Mat::Sand);
+		TR::Field A = MakeField(512), B = MakeField(512);
+		A.Follow(GGround, GUp);
+		B.Follow(GGround, GUp);
+		A.Add(S); A.Add(S2);
+		B.Add(S2); B.Add(S);
+		bool bSame = true;
+		for (int J = -40; J < 40; ++J) for (int I = -40; I < 40; ++I) bSame = bSame && A.GetCascade(0).At(I, J) == B.GetCascade(0).At(I, J);
+		Check(bSame, "overlapping prints and berms give the same texels in any order");
+
+		// Berms fade as the clock buries them.
+		TR::Clocks Later = C;
+		Later.Sand = MaxRim * 0.5;
+		double RimLater = 0.0;
+		for (int J = -24; J < 24; ++J) for (int I = -24; I < 24; ++I) RimLater = std::max(RimLater, TR::Decode(K.At(I, J), Later, 0.0).SandRim);
+		Check(RimLater < MaxRim * 0.6, "drifting sand levels the berm");
+
+		// Scour dishes and coarse cascades get no berm.
+		TR::Stamp Sc;
+		TR::MakeScour(GGround, 4.0, 40.0, TR::GroundResponse(AV::Mat::Sand, 0.0), C, Sc);
+		Check(Sc.RimWidth() == 0.0, "scour blows the sand away: no berm");
+		double CoarseRim = 0.0;
+		for (int J = -6; J < 6; ++J) for (int I = -6; I < 6; ++I) CoarseRim = std::max(CoarseRim, TR::Decode(F.GetCascade(1).At(I, J), C, 0.0).SandRim);
+		Check(CoarseRim == 0.0, "a 12.5 cm cascade does not alias a 8 cm foot berm");
+	}
 }
 
 int main()
@@ -1214,6 +1285,7 @@ int main()
 		{"TrailGrassFlatten", TrailGrassFlatten},
 		{"TrailAmortisedRebuild", TrailAmortisedRebuild},
 		{"TrailResetClearsOnlyOccupiedTiles", TrailResetClearsOnlyOccupiedTiles},
+		{"TrailRimsAroundPrints", TrailRimsAroundPrints},
 	};
 	for (const auto& T : Tests)
 	{

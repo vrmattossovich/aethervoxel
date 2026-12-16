@@ -325,6 +325,20 @@ namespace AV::Render::Trails
 		double Time = 0.0, GrassHold = 0.0;
 		double Bowl = 0.0;       // 0 = flat-bottomed imprint, 1 = smooth dish (scour, discs)
 
+		/**
+		 * Rim: loose snow and sand pushed out of the print pile up in a berm around it. Width grows
+		 * with depth and contact width; scour dishes (blown away, Bowl 1) leave none.
+		 */
+		double RimWidth() const
+		{
+			if (Bowl > 0.5)
+			{
+				return 0.0;
+			}
+			const double D = SnowDepth > SandDepth ? SnowDepth : SandDepth;
+			return ClampD(0.25 * D + 0.5 * HalfWidth, 0.04, 0.3);
+		}
+
 		bool Expired(const Clocks& C) const
 		{
 			return SnowClock + SnowDepth <= C.Snow && SandClock + SandDepth <= C.Sand && Time + GrassHold <= C.Time;
@@ -333,7 +347,7 @@ namespace AV::Render::Trails
 		/** Bounding radius about the midpoint, m (shape plus soft edge). */
 		double Reach() const
 		{
-			const double Edge = 0.03;
+			const double Edge = 0.03 + RimWidth();
 			switch (Kind)
 			{
 			case Shape::Foot: return HalfWidth * 3.4 + Edge;
@@ -366,6 +380,23 @@ namespace AV::Render::Trails
 		const double Heel = Ellipse(Mx + 0.088, My - 0.004, 0.05, 0.041);
 		const double Arch = Ellipse(Mx + 0.005, My - 0.012, 0.07, 0.03);
 		return SmoothMin(SmoothMin(Toe, Heel, 0.02), Arch, 0.02) * S;
+	}
+
+	/**
+	 * Rim height as a fraction of the print depth. Fresh snow compacts (most of the volume goes into
+	 * density, ~100 -> 350 kg/m3), so its berm is low; sand barely compacts and is shoved aside.
+	 */
+	constexpr double SnowRimFraction = 0.12;
+	constexpr double SandRimFraction = 0.35;
+
+	/** Berm profile across the rim, x = 0 at the print edge .. 1 at the outer toe; peak 1 at x = 1/3. */
+	inline double RimProfile(double X)
+	{
+		if (X <= 0.0 || X >= 1.0)
+		{
+			return 0.0;
+		}
+		return 6.75 * X * (1.0 - X) * (1.0 - X);
 	}
 
 	/**
@@ -402,8 +433,11 @@ namespace AV::Render::Trails
 		return O;
 	}
 
-	/** Coverage (0..1) of the stamp at (U, V). Depth = coverage x stamp depth. */
-	inline double Coverage(const Stamp& S, const PlaneStamp& G, double U, double V, double Texel)
+	/**
+	 * Coverage (0..1) of the stamp at (U, V). Depth = coverage x stamp depth. OutRim (optional):
+	 * 0..1 berm weight just outside the shape (0 when the cascade is too coarse to show it).
+	 */
+	inline double Coverage(const Stamp& S, const PlaneStamp& G, double U, double V, double Texel, double* OutRim = nullptr)
 	{
 		const double Edge = std::max(0.01, 0.25 * Texel);
 		// Coarse cascades: widen thin wheels and small discs to half a texel and make them
@@ -445,6 +479,12 @@ namespace AV::Render::Trails
 		}
 		}
 		const double Inside = SmoothStep(Edge, -Edge, D);
+		if (OutRim)
+		{
+			// A berm narrower than 1.5 texels would only alias: coarse cascades skip it.
+			const double RimW = S.RimWidth();
+			*OutRim = (RimW >= 1.5 * Texel && Thin >= 0.999) ? RimProfile((D - 0.5 * Edge) / RimW) : 0.0;
+		}
 		return Inside * Sat(Bowl);
 	}
 
@@ -636,9 +676,32 @@ namespace AV::Render::Trails
 				for (int I = I0; I < I1; ++I)
 				{
 					const double U = (I + 0.5) * TexelM, V = (J + 0.5) * TexelM;
-					const double W = Coverage(S, G, U, V, TexelM);
+					double Rim = 0.0;
+					const double W = Coverage(S, G, U, V, TexelM, &Rim);
 					if (W <= 1e-3)
 					{
+						if (Rim > 1e-3)
+						{
+							// Berm only: stored negative (see Decode). Prints beat berms and the
+							// larger berm wins, in any order, so rebuilds stay identical.
+							Texel& T = Data[Index(I, J)];
+							bool bRim = false;
+							if (S.SnowDepth > 0.0 && T.R <= 0.0f)
+							{
+								T.R = std::min(T.R, -static_cast<float>(S.SnowClock + SnowRimFraction * S.SnowDepth * Rim));
+								bRim = true;
+							}
+							if (S.SandDepth > 0.0 && T.G <= 0.0f)
+							{
+								T.G = std::min(T.G, -static_cast<float>(S.SandClock + SandRimFraction * S.SandDepth * Rim));
+								bRim = true;
+							}
+							if (bRim)
+							{
+								T.A = std::max(T.A, Packed);
+								bAny = true;
+							}
+						}
 						continue;
 					}
 					Texel& T = Data[Index(I, J)];
@@ -774,6 +837,8 @@ namespace AV::Render::Trails
 	{
 		double SnowDepth = 0.0;  // m still visible (before the pixel's material factor)
 		double SandDepth = 0.0;
+		double SnowRim = 0.0;    // m of berm still standing above the surface (0 inside prints)
+		double SandRim = 0.0;
 		double Flatten = 0.0;    // grass 0..1
 		double Heading = 0.0;    // rad in the plane
 		bool bValid = false;     // height matched
@@ -793,8 +858,14 @@ namespace AV::Render::Trails
 			return D;
 		}
 		D.bValid = true;
-		D.SnowDepth = std::max(0.0, static_cast<double>(T.R) - C.Snow);
-		D.SandDepth = std::max(0.0, static_cast<double>(T.G) - C.Sand);
+		// Positive: print (clock at stamp + depth). Negative: berm, -(clock at stamp + height); both
+		// fade as the fill clock overtakes them (snowfall buries a berm as it fills the print).
+		const auto Signed = [](float V, double Clock) { return V >= 0.0f ? std::max(0.0, V - Clock) : -std::max(0.0, -V - Clock); };
+		const double Sn = Signed(T.R, C.Snow), Sa = Signed(T.G, C.Sand);
+		D.SnowDepth = std::max(0.0, Sn);
+		D.SandDepth = std::max(0.0, Sa);
+		D.SnowRim = std::max(0.0, -Sn);
+		D.SandRim = std::max(0.0, -Sa);
 		D.Flatten = GrassFlatten(static_cast<double>(T.B), C.Time);
 		return D;
 	}

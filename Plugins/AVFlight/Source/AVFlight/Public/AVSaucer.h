@@ -163,6 +163,18 @@ public:
 	void AllStop();
 
 	/**
+	 * Scripted stick input for tests with nobody at the keyboard (AV.Saucer.Input): forward,
+	 * strafe, yaw and collective (-1..1, as the keys) held for Seconds, then released. In Station
+	 * (the default assist) collective is the climb rate and release holds the point.
+	 */
+	void SetScriptedInput(float InForward, float InStrafe, float InYaw, float InCollective, float Seconds);
+	/** Scripted hover: climb or sink to HeightM above the ground and hold it for Seconds (AV.Saucer.Hover). */
+	void SetScriptedHover(double HeightM, float Seconds);
+	bool IsScriptedInputActive() const { return ScriptedSeconds > 0.0f; }
+	/** Ground below the hull probe, m (very large with no ground in reach). */
+	double GetGroundDistance() const;
+
+	/**
 	 * Open a wormhole to BodyId (None = the nav target): charge, then jump to the front of that body.
 	 * False with a reason on the annunciator (and in OutWhy) when it cannot start.
 	 */
@@ -342,6 +354,9 @@ private:
 	FAVCockpitState CockpitState;
 
 	float ForwardInput = 0.0f, StrafeInput = 0.0f, YawInput = 0.0f, CollectiveInput = 0.0f;
+	// Scripted input (SetScriptedInput): overrides the pilot's while ScriptedSeconds > 0.
+	float ScriptedForward = 0.0f, ScriptedStrafe = 0.0f, ScriptedYaw = 0.0f, ScriptedCollective = 0.0f, ScriptedSeconds = 0.0f;
+	double ScriptedHoverM = 0.0; // > 0: collective closes on this height above the ground
 	float Throttle = 0.0f; // Direct mode lift throttle (integrates the collective)
 	float HeadYaw = 0.0f, HeadPitch = -14.0f;
 	bool bChaseCamera = false;

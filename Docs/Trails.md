@@ -55,7 +55,16 @@ body; wash bends it outward (radial) or along a slipstream with flutter. Bend an
 decay (R0/r)^1.1 past the disc edge, fading out above ~2 diameters. Above 8 m/s (snow) or 11 m/s
 (sand) it scours a shallow dish.
 
-**Texel layout (RGBA32F).** R snow fill expiry, G sand fill expiry, B grass expiry, A packed
+**Berms.** Loose material pushed out of a print piles up around it. Snow mostly compacts (fresh
+~100 kg/m³ to ~350 kg/m³ under a boot), so its berm is ~12 % of the print depth; sand barely
+compacts and is shoved aside, ~35 %. The berm runs from the print edge to `RimWidth = clamp(0.25 ×
+depth + 0.5 × half-width, 4 cm, 30 cm)`, profile 6.75 x (1 − x)², peak at a third of the width.
+It is stored in the same channel as a negative value, −(clock-at-stamp + berm height), so it is
+buried by the same fill clock as the print fills. Prints beat berms and the larger berm wins, so
+writes stay order-independent. Scour dishes (blown away) leave none; a cascade only draws berms at
+least 1.5 texels wide (feet: the 2.5 cm cascade only).
+
+**Texel layout (RGBA32F).** R snow fill expiry (negative = berm), G sand fill expiry (negative = berm), B grass expiry, A packed
 `(height/5 cm + 32768) × 256 + heading byte` (exact integers in float). The shader only applies a
 texel when its stamp height is within 1.2 m of the pixel, so a trail on the surface never shows on
 a cave floor below. Point-sampled; the terrain filters R and G by hand.
@@ -73,10 +82,11 @@ Above `AV.Trails.MaxHeight` (2 km) the window stops following.
 ## Terrain shading (M_AVTerrain)
 
 Per pixel: how deformable it is (palette weights × the same table + fresh snow on flats). Where it
-is: finest cascade covering the pixel, blended at the window edge. Then 8-step parallax within
-12 m, normal from the depth gradient, a rim where the blurrier cascade is deeper (snow and sand
-pushed out of the print), packed-snow colour (darker, bluer, smoother), damp disturbed sand, crevice
-AO. Untouched loose ground gets ripples (sand, 12 cm) or sastrugi (snow, 0.5 m) across the
+is: finest cascade covering the pixel, blended at the window edge. Then parallax within 12 m: a
+linear march whose steps move at most 1.5 texels sideways (6 to 28 steps; an 8-step march at
+grazing angles skipped whole prints and drew them as flat, jagged decals), then 4 bisection steps.
+Normal from the signed height gradient (print walls and the berm around them), packed-snow colour
+(slightly bluer and smoother), damp disturbed sand, a lighter loose berm, wall and floor AO. Untouched loose ground gets ripples (sand, 12 cm) or sastrugi (snow, 0.5 m) across the
 prevailing wind (5-minute low-pass, `TrailDrift`). Trails off or nothing deformable: one branch.
 
 ## Hooks (for the Frostscape / Fab assets on Kanpeki)
@@ -99,10 +109,22 @@ Console: `AV.Trails.Test` (a loop of footprints 5 m ahead and two wheel tracks 9
 `AV.Trails.Clear`, `AV.Trails.Enable 0/1`, `AV.Trails.MaxHeight`, `AV.Trails.FootDepthScale`.
 `AV.Trails.Debug 1` tints the terrain: blue = inside a trail window (darker blue = finer cascade),
 green = deformable ground, red = a stamp in this texel, bright red = its height matches, yellow
-= still deep. `AV.Trails.Check` logs assets, the window, the nearest stamp, its CPU texel and the
+= still deep, gold = a berm. `AV.Trails.Check` logs assets, the window, the nearest stamp, its CPU texel and the
 same texel read back from the GPU, and the MPC values. `AV.Player.GotoGround Snow` (or Sand,
 RedSand, Grass, Regolith, ... and an optional body id) stands you on the nearest flat, dry ground
-of that material. Vehicles: `AV.Flight.Spawn` + `AV.Flight.Board`, `AV.Saucer.Spawn` + `AV.Saucer.Board`.
+of that material (names are case-insensitive; Sand also finds RedSand, Regolith also DarkRegolith).
+Vehicles: `AV.Flight.Spawn` + `AV.Flight.Board`, `AV.Saucer.Spawn` + `AV.Saucer.Board`; scripted
+without a keyboard: `AV.Flight.Input <Throttle> <Rudder> <Brake> <Seconds>`, `AV.Flight.Exit`,
+`AV.Saucer.Input <Fwd> <Strafe> <Yaw> <Collective> <Seconds>`, `AV.Saucer.Hover <HeightM> <Seconds>`,
+`AV.Saucer.Exit`.
+
+**Self-test (no input needed):** `AV.Trails.SelfTest [Material=Snow] [Body=-] [Vehicles=1] [Shots=1]`
+waits for streaming and collision, goes to that ground, walks and looks back at the prints (with a
+debug-tint shot and a close-up), runs `AV.Trails.Test`, taxis the aircraft and looks back along the
+ruts, hovers the saucer 4 m up and watches it from beside, then jumps 1.5 km away and back (two
+re-anchors) logging the worst trail tick and rebuild step. Log lines start `AVTrailTest:`, shots are
+`Saved/Screenshots/<platform>/AVTrailTest_<nn>_<phase>.png`, and the run ends with a PASS/FAIL list.
+Example: `-ExecCmds="AV.Trails.SelfTest Snow"`, then `AV.Trails.SelfTest Sand DuneWorld 0`.
 `AV.Weather.ForcePrecip 1` below freezing makes snow (fresh snow cover builds in ~15 minutes;
 `AV.Sky.Warp` speeds it up). The debug overlay has a `trails` line: stamps, fill clocks,
 pushers/wash, upload KB per frame, tick ms, rebuild ms.
