@@ -1008,10 +1008,10 @@ void UAVWaterSubsystem::UpdateSpray(float DeltaTime)
 	const double VisualScale = FMath::Max(1.0f, CVarSprayVisualScale.GetValueOnGameThread());
 	// One anchor per burst (re-taken after an origin rebase moves it far): moving the component
 	// every frame made the renderer update its transform and bounds every frame.
-	const FVector First = Frames->FrameLocalToEngine(Spray.Droplets()[0].Position);
-	if (!bSprayAnchored || FVector::DistSquared(First, SprayAnchor) > FMath::Square(200.0 * 100.0))
+	const FVector FirstE = Frames->FrameLocalToEngine(Spray.Droplets()[0].Position);
+	if (!bSprayAnchored || FVector::DistSquared(FirstE, SprayAnchor) > FMath::Square(200.0 * 100.0))
 	{
-		SprayAnchor = First;
+		SprayAnchor = FirstE;
 		bSprayAnchored = true;
 		SprayMesh->SetWorldLocation(SprayAnchor);
 	}
