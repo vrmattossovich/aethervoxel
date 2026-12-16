@@ -463,7 +463,7 @@ namespace AVWaterTestPrivate
 				{
 					// A 2 m object hitting the water at 8 m/s, on the first open water 5-40 m ahead.
 					const UAVServiceRegistry* Registry = UAVServiceRegistry::Get(P);
-					const IAVWaterQuery* WaterQ = Registry ? Registry->Get<IAVWaterQuery>() : nullptr;
+					IAVWaterQuery* WaterQ = Registry ? Registry->Get<IAVWaterQuery>() : nullptr; // non-const: DisturbWater mutates
 					const AV::Player::GravityBasis& B = P->GetBodyBasis();
 					const FVector Fwd = AV::ToFVector(B.Forward());
 					for (double D = 500.0; WaterQ && D <= 4000.0; D += 250.0)
