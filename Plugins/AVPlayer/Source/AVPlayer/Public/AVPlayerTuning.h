@@ -208,7 +208,7 @@ public:
 	float DiverMass = 95.0f;
 
 	/** Air in lungs and suit at the surface; it compresses with depth (Boyle), so you sink deeper down. */
-	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Swim", meta = (Units = "l"))
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Swim", meta = (ToolTip = "Litres (UE has no litre unit)"))
 	float DiverGasLitres = 10.0f;
 
 	/** Depth of sea water at which the diver neither rises nor sinks; deeper you free-fall. */
