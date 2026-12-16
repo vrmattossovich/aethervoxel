@@ -602,7 +602,7 @@ def build_water():
     t = node(mat, unreal.MaterialExpressionTime, -1600, 300)
     depth = node(mat, unreal.MaterialExpressionPixelDepth, -1600, 400)
     chop = node(mat, unreal.MaterialExpressionScalarParameter, -1600, 500, parameter_name="Choppiness", default_value=1.0)
-    rough = node(mat, unreal.MaterialExpressionScalarParameter, -1600, 600, parameter_name="Roughness", default_value=0.03)
+    rough = node(mat, unreal.MaterialExpressionScalarParameter, -1600, 600, parameter_name="Roughness", default_value=0.04)
     wp = world_position(mat, -1600, 700, ("WPT_EXCLUDE_ALL_SHADER_OFFSETS", "WPT_EXCLUDING_MATERIAL_OFFSETS"))
     ripc = node(mat, unreal.MaterialExpressionVectorParameter, -1600, 800, parameter_name="RippleCentre",
                 default_value=unreal.LinearColor(0.0, 0.0, 0.0, 0.0))

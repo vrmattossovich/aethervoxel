@@ -44,7 +44,10 @@ Custom movement mode `AVPlayerMove::Swim`, entered when the water at the eye is 
 * **Buoyancy** (Boyle's law): body tissue volume plus a gas volume (lungs, suit) that shrinks with
   pressure `p = p0 + rho g d`. Tuned neutral at 12 m: shallower you float, deeper you sink.
 * **Floating line**: the body is a slab whose submerged fraction sets the buoyancy near the
-  surface, so the player settles with the eyes just above the water.
+  surface, so the player settles with the eyes about 20 cm above the water, clear of the waves.
+* **Meniscus**: within 15 cm of the wavy surface the camera moves to the nearer side. The surface
+  is one-sided and the near clip plane is 10 cm, so a lens inside the wave band would see the
+  sea vanish (first Kanpeki test).
 * **Drag**: quadratic (`0.5 rho Cd A v^2`) plus linear damping, integrated implicitly relative to
   the water's own vertical motion, with sub-steps of at most 1/120 s. Added mass (0.5) makes
   starts and stops feel heavy.
@@ -67,6 +70,11 @@ breach splashes, wakes from moving swimmers and vehicles), from falling spray dr
 anything calling `IAVWaterQuery::DisturbWater`. `PlanSplash` maps impact speed and size to droplet
 count, jet speed, crown radius and ripple depth; spray droplets fly ballistically and re-disturb
 the surface where they land. Every splash is published as `FAVWaterSplashEvent`.
+
+Shading adds gravity-capillary ripples (0.4 to 1.7 m, wind-scaled, faded past ~45 m) below the
+wave table, and roughness grows with distance, so the sky's reflection is never a glass mirror.
+The sky light's cubemap is raised to 256 px: Lumen reflection rays that miss the scene read it, and
+at 128 px reflected clouds showed as big blurred squares.
 
 ## Underwater view
 
@@ -95,6 +103,12 @@ and a roar of entrained air below. Bubbles ring at their Minnaert frequency,
 * Pure: `AV::Tests::Water::RunAll` (Tools/CoreMathTests, editor `AetherVoxel.Core.Water`),
   player suit-underwater cases, `AV::AudioTests::WaterSounds`.
 * `Plugins/AVAudio/Tests --render <dir>` writes `water_swim_splash_dive.wav`.
+* Scripted, no input needed (works from `-ExecCmds`): `AV.Player.WaterTest [MinDepthM=30] [Shots=1]`
+  floats, looks down at the surface, swims, sprints, dives to 20 m, holds still, looks up
+  (Snell's window) and down (caustics), surfaces, swims to the nearest shore and climbs out, then
+  splashes. It logs an `AVWaterTest:` line per phase and saves `AVWaterTest_<nn>_<phase>.png` to
+  Saved/Screenshots. Building blocks: `AV.Player.Input <Fwd> <Right> <Up> <Sprint> <Seconds>`,
+  `AV.Player.Look <PitchDeg> [YawDeltaDeg]`.
 * In game: `AV.Player.GotoWater [MinDepthM=8] [DropM=0.5]` teleports to open water;
   `AV.Water.Splash [SizeM] [SpeedMs]`; cvars `AV.Water.Ripples`, `AV.Water.Spray`,
   `AV.Water.Underwater`, `AV.Water.ForceChop`. Run `Tools/Editor/av_setup_environment.py` once to

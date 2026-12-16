@@ -432,6 +432,31 @@ void AAVPlayerCharacter::UpdateFaceTarget(float DeltaSeconds, bool bLooked)
 	PitchRad = 0.0;
 }
 
+void AAVPlayerCharacter::SetViewPitchDegrees(float Degrees)
+{
+	const UAVPlayerTuning& T = GetTuning();
+	PitchRad = FMath::DegreesToRadians(static_cast<double>(FMath::Clamp(Degrees, T.MinPitch, T.MaxPitch)));
+}
+
+void AAVPlayerCharacter::FaceDirection(const FVector& EngineDirection)
+{
+	if (bSeated)
+	{
+		return;
+	}
+	const AV::DVec3 To = AV::ToDVec(EngineDirection);
+	const double F = AV::Dot(To, Basis.Forward());
+	const double R = AV::Dot(To, Basis.Right());
+	if (F * F + R * R > 1e-9)
+	{
+		Basis.AddYaw(FMath::Atan2(R, F));
+		if (GravityMovement)
+		{
+			GravityMovement->SetDesiredBodyRotation(AV::ToFQuat(Basis.Orientation));
+		}
+	}
+}
+
 FQuat AAVPlayerCharacter::GetViewQuat() const
 {
 	if (bSeated)

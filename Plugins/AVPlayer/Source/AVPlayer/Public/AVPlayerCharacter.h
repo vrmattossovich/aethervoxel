@@ -169,6 +169,14 @@ public:
 	UFUNCTION(BlueprintPure, Category = "AetherVoxel|Player")
 	float GetViewPitchDegrees() const { return static_cast<float>(FMath::RadiansToDegrees(PitchRad)); }
 
+	/** Scripted view (tests, cinematics): pitch above the horizon, degrees (clamped to tuning). */
+	UFUNCTION(BlueprintCallable, Category = "AetherVoxel|Player")
+	void SetViewPitchDegrees(float Degrees);
+
+	/** Scripted view: turn (yaw about local up) to face a world direction. */
+	UFUNCTION(BlueprintCallable, Category = "AetherVoxel|Player")
+	void FaceDirection(const FVector& EngineDirection);
+
 	/** View orientation before camera-rig effects: body frame + pitch (+ head yaw when seated). */
 	FQuat GetViewQuat() const;
 

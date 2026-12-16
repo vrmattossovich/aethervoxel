@@ -177,8 +177,19 @@ void UAVPlanetGenSubsystem::CollectOverlayLines(TArray<FString>& Lines)
 	const FAVPlanetSurfaceInfo S = Planet->QuerySurfaceAt(P);
 	if (!S.Biome.IsNone())
 	{
-		Lines.Add(FString::Printf(TEXT("Ground    %s  h %.1f m  slope %.0f deg  %.1f C  moisture %.2f%s"),
-			*S.Biome.ToString(), S.Height, S.SlopeDegrees, S.TemperatureC, S.Moisture, S.bUnderwater ? TEXT("  (sea)") : TEXT("")));
+		if (S.bUnderwater)
+		{
+			// The climate temperature is the surface air's. Liquid sea water cannot be colder than
+			// its freezing point (-1.9 C at 35 PSU), so under water the line shows both.
+			const double WaterC = FMath::Max(S.TemperatureC, -1.9);
+			Lines.Add(FString::Printf(TEXT("Ground    %s  bed %.1f m  slope %.0f deg  water %.1f C (climate air %.1f C)  moisture %.2f  (under water)"),
+				*S.Biome.ToString(), S.Height, S.SlopeDegrees, WaterC, S.TemperatureC, S.Moisture));
+		}
+		else
+		{
+			Lines.Add(FString::Printf(TEXT("Ground    %s  h %.1f m  slope %.0f deg  %.1f C  moisture %.2f"),
+				*S.Biome.ToString(), S.Height, S.SlopeDegrees, S.TemperatureC, S.Moisture));
+		}
 	}
 
 	// Nearest ruin or landmark. The search costs a few ms, so it reruns only after moving 300 m

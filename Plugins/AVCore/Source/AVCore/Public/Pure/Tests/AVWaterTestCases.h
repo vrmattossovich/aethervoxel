@@ -158,7 +158,7 @@ namespace AV::Tests::Water
 		const DiverParams P20 = WithNeutralDepth(P, 20.0);
 		R.Near("Re-trimming the diver moves the neutral depth where asked (20 m)", std::fabs(NeutralDepth(P20, OceanDensity, 101325.0, 9.81) - 20.0), 1e-9);
 		const double FloatEye = FloatingEyeHeight(P, OceanDensity, 101325.0);
-		R.True("Floating at rest, the eye rides 3-15 cm above calm water", FloatEye > 0.03 && FloatEye < 0.15);
+		R.True("Floating at rest, the eye rides 15-30 cm above calm water (camera clear of the waves)", FloatEye > 0.15 && FloatEye < 0.30);
 
 		double Eye = 0.0, Speed = 0.0;
 		Settle(P, 9.81, 2.0, 40.0, 1.0 / 60.0, Eye, Speed);
@@ -208,7 +208,7 @@ namespace AV::Tests::Water
 			Vu = StepSwim(P, Top, In, Vu, 1.0 / 60.0);
 			EyeD -= Vu.Z / 60.0;
 		}
-		R.True("Swimming up stops at the surface (eye < 30 cm above the water)", -EyeD < 0.3);
+		R.True("Swimming up stops at the surface (eye < 40 cm above the water)", -EyeD < 0.4);
 
 		// Frame-rate independence of a dive entry: 30 Hz vs 144 Hz.
 		auto Dive = [&](double Dt)

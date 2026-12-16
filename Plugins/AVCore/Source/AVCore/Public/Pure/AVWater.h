@@ -285,7 +285,7 @@ namespace AV::Water
 		double GasVolumeSurface = 0.010;    // m^3 of compressible gas at 1 atm (lungs + suit)
 		double TissueVolume = 0.08812;      // m^3, incompressible (body + suit hard parts)
 		double BodyThickness = 0.30;        // m, the floating slab
-		double BodyBelowEye = 0.22;         // m, slab centre below the eye
+		double BodyBelowEye = 0.36;         // m, slab centre below the eye (head and neck ride out: eye ~20 cm up)
 		double DragArea = 0.25;             // Cd * A, m^2
 		double LinearDamping = 0.6;         // 1/s, keeps slow drift from wandering
 		double AddedMassCoefficient = 0.5;  // water carried along (x displaced mass)

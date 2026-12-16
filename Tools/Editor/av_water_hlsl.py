@@ -76,6 +76,20 @@ float H = 0, Hmax = 0;
     H += a * sin(ph);
     Hmax += a;
 }
+// Capillary and short gravity ripples below the wave table (0.4-1.7 m): wind-driven slope
+// only, shading-side. They break the mirror up so calm water never reflects the sky like
+// glass, and fade with distance, where roughness takes over (unresolved micro-facets).
+float Cap = (0.25 + 0.75 * saturate(Chop)) * exp(-Dist / 45.0);
+static const float3 CapD[4] = {float3(0.83, 0.55, 0.0), float3(-0.42, 0.91, 0.0), float3(0.97, -0.24, 0.0), float3(-0.71, -0.70, 0.0)};
+static const float CapL[4] = {1.7, 1.1, 0.71, 0.43};
+[unroll] for (int j = 0; j < 4; ++j)
+{
+    float3 Dj = normalize(CapD[j] - dot(CapD[j], Nv) * Nv + float3(0, 0, 1e-4));
+    float kj = 6.2831853 / CapL[j];
+    float wj = sqrt(9.81 * kj + 0.074 / 1025.0 * kj * kj * kj); // gravity-capillary dispersion
+    float phj = kj * dot(Dj, Pm) - wj * T + j * 1.7;
+    G += Dj * (cos(phj) * 0.035 * Cap);
+}
 G -= dot(G, Nv) * Nv;
 float3 Nw = normalize(Nv - G);
 float Foam = 0;
@@ -92,7 +106,8 @@ if (RipOn > 0.5)
 }
 Foam = saturate(Foam + smoothstep(0.55, 0.95, H / max(Hmax, 1e-3)) * saturate(Chop - 0.9) * 0.7);
 BaseOut = Foam * float3(0.82, 0.86, 0.88);
-RoughOut = lerp(Rough, 0.55, Foam);
+// Distant water looks rougher: wave facets smaller than a pixel blur the sky's reflection.
+RoughOut = lerp(Rough + 0.07 * saturate(Dist / 350.0), 0.55, Foam);
 return Nw;
 """
 

@@ -1,0 +1,429 @@
+// Copyright AetherVoxel. All rights reserved.
+//
+// AVWaterTest.cpp — scripted swim and dive checks that need no keyboard or mouse, so a tester can
+// run them from -ExecCmds or the console while someone else is at the PC.
+//
+//   AV.Player.WaterTest [MinDepthM=30] [Shots=1]   full sequence (below), then stops by itself
+//   AV.Player.WaterTest stop                       abort and release the inputs
+//   AV.Player.Input <Fwd> <Right> <Up> <Sprint> <Seconds>   hold movement input for a while
+//   AV.Player.Look <PitchDeg> [YawDeltaDeg]       set the view pitch, turn by a yaw
+//
+// The sequence: go to open water, float, look down at the surface, swim, sprint, dive to 20 m
+// (or 70 % of the column), hold still (sinks: past neutral buoyancy), look up (Snell's window),
+// look down (caustics on the bed), rise and surface (wet visor), swim to the nearest shore and
+// climb out, then a splash. Each phase logs depth, mode, speed, buoyancy and suit pressure to
+// LogAVPlayer as "AVWaterTest:" lines, and with Shots=1 saves a screenshot
+// (Saved/Screenshots/.../AVWaterTest_<nn>_<phase>.png).
+
+#include "AVPlayerCharacter.h"
+#include "AVGravityMovementComponent.h"
+#include "AVPlayerModule.h"
+#include "AVCoreConversions.h"
+#include "Contracts/AVPlanetSurface.h"
+#include "Engine/Engine.h"
+#include "Engine/World.h"
+#include "Frames/AVFrameSubsystem.h"
+#include "GameFramework/PlayerController.h"
+#include "HAL/IConsoleManager.h"
+#include "Containers/Ticker.h"
+#include "Misc/Paths.h"
+#include "Services/AVServiceRegistry.h"
+#include "UnrealClient.h"
+
+namespace AVWaterTestPrivate
+{
+	AAVPlayerCharacter* FindPlayer(UWorld* World)
+	{
+		APlayerController* PC = World ? World->GetFirstPlayerController() : nullptr;
+		return PC ? Cast<AAVPlayerCharacter>(PC->GetPawn()) : nullptr;
+	}
+
+	/** Scripted input held for a while (AV.Player.Input), independent of the full sequence. */
+	struct FHeldInput
+	{
+		TWeakObjectPtr<AAVPlayerCharacter> Player;
+		FVector2D Move = FVector2D::ZeroVector;
+		float Vertical = 0.0f;
+		bool bSprint = false;
+		double Remaining = 0.0;
+		FTSTicker::FDelegateHandle Handle;
+
+		void Start(AAVPlayerCharacter* P, FVector2D InMove, float InVertical, bool bInSprint, double Seconds)
+		{
+			Stop();
+			Player = P;
+			Move = InMove;
+			Vertical = InVertical;
+			bSprint = bInSprint;
+			Remaining = Seconds;
+			Handle = FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateLambda([this](float Dt) { return Tick(Dt); }));
+		}
+
+		bool Tick(float Dt)
+		{
+			AAVPlayerCharacter* P = Player.Get();
+			if (!P)
+			{
+				Handle.Reset();
+				return false;
+			}
+			Remaining -= Dt;
+			if (Remaining <= 0.0)
+			{
+				P->SetMoveInput(FVector2D::ZeroVector);
+				P->SetVerticalThrustInput(0.0f);
+				P->SetSprint(false);
+				Handle.Reset();
+				return false;
+			}
+			P->SetMoveInput(Move);
+			P->SetVerticalThrustInput(Vertical);
+			P->SetSprint(bSprint);
+			return true;
+		}
+
+		void Stop()
+		{
+			if (Handle.IsValid())
+			{
+				FTSTicker::GetCoreTicker().RemoveTicker(Handle);
+				Handle.Reset();
+			}
+		}
+	};
+	FHeldInput GHeldInput;
+
+	class FWaterTest
+	{
+	public:
+		enum class EPhase : uint8
+		{
+			Arrive, Float, LookDown, Swim, Sprint, Dive, HoldDeep, LookUp, LookBed, Ascend, Surfaced, ToShore, Splash, Done
+		};
+
+		void Start(AAVPlayerCharacter* P, double InMinDepth, bool bInShots)
+		{
+			Stop(TEXT("restarted"));
+			Player = P;
+			MinDepth = InMinDepth;
+			bShots = bInShots;
+			ShotIndex = 0;
+			PeakDepth = 0.0;
+			if (!P->GotoWater(MinDepth, 0.5))
+			{
+				UE_LOG(LogAVPlayer, Warning, TEXT("AVWaterTest: FAILED, no water %.0f m deep nearby."), MinDepth);
+				return;
+			}
+			Enter(EPhase::Arrive);
+			Handle = FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateLambda([this](float Dt) { return Tick(Dt); }));
+			UE_LOG(LogAVPlayer, Log, TEXT("AVWaterTest: started (min depth %.0f m, screenshots %s)."), MinDepth, bShots ? TEXT("on") : TEXT("off"));
+		}
+
+		void Stop(const TCHAR* Why)
+		{
+			if (Handle.IsValid())
+			{
+				FTSTicker::GetCoreTicker().RemoveTicker(Handle);
+				Handle.Reset();
+				UE_LOG(LogAVPlayer, Log, TEXT("AVWaterTest: stopped (%s)."), Why);
+			}
+			Release();
+		}
+
+	private:
+		static const TCHAR* PhaseName(EPhase P)
+		{
+			static const TCHAR* Names[] = {TEXT("arrive"), TEXT("float"), TEXT("look_down"), TEXT("swim"), TEXT("sprint"), TEXT("dive"),
+				TEXT("hold_deep"), TEXT("look_up"), TEXT("look_bed"), TEXT("ascend"), TEXT("surfaced"), TEXT("to_shore"), TEXT("splash"), TEXT("done")};
+			return Names[static_cast<int32>(P)];
+		}
+
+		void Release()
+		{
+			if (AAVPlayerCharacter* P = Player.Get())
+			{
+				P->SetMoveInput(FVector2D::ZeroVector);
+				P->SetVerticalThrustInput(0.0f);
+				P->SetSprint(false);
+			}
+		}
+
+		void Enter(EPhase P)
+		{
+			Phase = P;
+			PhaseTime = 0.0;
+			bShotTaken = false;
+		}
+
+		void Input(FVector2D Move, float Vertical, bool bSprint)
+		{
+			AAVPlayerCharacter* P = Player.Get();
+			P->SetMoveInput(Move);
+			P->SetVerticalThrustInput(Vertical);
+			P->SetSprint(bSprint);
+		}
+
+		void Report(const TCHAR* Note) const
+		{
+			const AAVPlayerCharacter* P = Player.Get();
+			const UAVGravityMovementComponent* M = P->GetGravityMovement();
+			const FAVWaterSample& W = M->GetWaterAtEye();
+			const FAVSuitReadout S = P->GetSuitReadout();
+			const AV::Water::SwimForces& F = M->GetSwimForces();
+			const FVector Up = W.bHasWater ? W.Up : P->GetActorUpVector();
+			const FVector V = P->GetVelocity();
+			UE_LOG(LogAVPlayer, Log,
+				TEXT("AVWaterTest: [%s] %s | eye depth %.2f m (column %.1f m) mode %s | speed %.2f m/s (vertical %+.2f) | buoyancy %.2f g net %+.2f m/s2 submerged %.0f%% | suit %.1f kPa O2 %.0f%% %s%s"),
+				PhaseName(Phase), Note, W.bHasWater ? W.Depth : -999.0, W.ColumnDepth,
+				P->GetMoveState() == EAVPlayerMoveState::Swimming ? TEXT("Swimming") : (P->GetMoveState() == EAVPlayerMoveState::Grounded ? TEXT("Grounded") : TEXT("Other")),
+				V.Size() * 0.01, (V | Up) * 0.01, F.BuoyancyAccel / 9.81, F.NetVerticalAccel, F.SubmergedFraction * 100.0,
+				S.PressureKPa, S.O2Fraction * 100.0f, S.bHelmetSealed ? TEXT("sealed") : TEXT("open"), S.bDepthWarning ? TEXT(" DEPTH WARNING") : TEXT(""));
+		}
+
+		void Shot()
+		{
+			if (bShotTaken)
+			{
+				return;
+			}
+			bShotTaken = true;
+			Report(TEXT("check"));
+			if (bShots)
+			{
+				const FString Name = FPaths::Combine(FPaths::ScreenShotDir(), FString::Printf(TEXT("AVWaterTest_%02d_%s.png"), ++ShotIndex, PhaseName(Phase)));
+				FScreenshotRequest::RequestScreenshot(Name, /*bShowUI*/ true, /*bAddFilenameSuffix*/ false);
+			}
+		}
+
+		/** Direction (engine axes, tangent) to the nearest dry ground within 2.5 km, by rings outwards. */
+		bool FindShore(FVector& OutDir) const
+		{
+			const AAVPlayerCharacter* P = Player.Get();
+			UAVFrameSubsystem* Frames = UAVFrameSubsystem::Get(P);
+			const UAVServiceRegistry* Registry = UAVServiceRegistry::Get(P);
+			const IAVPlanetSurface* Surface = (Frames && Registry) ? Cast<IAVPlanetSurface>(Registry->GetRaw(UAVPlanetSurface::StaticClass(), Frames->GetActiveFrameId())) : nullptr;
+			if (!Surface)
+			{
+				return false;
+			}
+			const AV::DVec3 Here = Frames->EngineToFrameLocal(P->GetActorLocation());
+			const AV::DVec3 Up = Here.Normalized();
+			const AV::DVec3 Axis = FMath::Abs(Up.Z) < 0.9 ? AV::DVec3{0, 0, 1} : AV::DVec3{1, 0, 0};
+			const AV::DVec3 East = AV::Cross(Axis, Up).Normalized();
+			const AV::DVec3 North = AV::Cross(Up, East);
+			const double R = Surface->GetMeanRadius();
+			// 5 degree spokes, rings 10% apart: at most ~3k surface queries (a short hitch, test only).
+			for (double Ring = 15.0; Ring <= 2500.0; Ring += FMath::Max(15.0, Ring * 0.1))
+			{
+				const int32 N = 72;
+				for (int32 I = 0; I < N; ++I)
+				{
+					const double A = UE_DOUBLE_TWO_PI * I / N;
+					const AV::DVec3 Tangent = East * FMath::Cos(A) + North * FMath::Sin(A);
+					const AV::DVec3 Dir = (Up * FMath::Cos(Ring / R) + Tangent * FMath::Sin(Ring / R)).Normalized();
+					if (!Surface->QuerySurface(FVector3d(Dir.X, Dir.Y, Dir.Z), 0).bUnderwater)
+					{
+						OutDir = AV::ToFVector(Tangent); // frame axes = engine axes (translation only)
+						UE_LOG(LogAVPlayer, Log, TEXT("AVWaterTest: nearest shore %.0f m away."), Ring);
+						return true;
+					}
+				}
+			}
+			return false;
+		}
+
+		bool Tick(float Dt)
+		{
+			AAVPlayerCharacter* P = Player.Get();
+			if (!P || !P->GetGravityMovement())
+			{
+				Handle.Reset();
+				return false;
+			}
+			PhaseTime += Dt;
+			const FAVWaterSample& W = P->GetGravityMovement()->GetWaterAtEye();
+			const double Depth = W.bHasWater ? W.Depth : -999.0;
+			const bool bSwimming = P->GetMoveState() == EAVPlayerMoveState::Swimming;
+			PeakDepth = FMath::Max(PeakDepth, Depth);
+			const double DiveTarget = FMath::Min(20.0, 0.7 * FMath::Max(W.ColumnDepth, 1.0));
+
+			switch (Phase)
+			{
+			case EPhase::Arrive:
+				Input(FVector2D::ZeroVector, 0.0f, false);
+				if ((bSwimming && PhaseTime > 3.0) || PhaseTime > 30.0)
+				{
+					Report(bSwimming ? TEXT("arrived, swimming") : TEXT("FAILED to enter swim mode in 30 s"));
+					Enter(EPhase::Float);
+				}
+				break;
+			case EPhase::Float:
+				P->SetViewPitchDegrees(0.0f);
+				if (PhaseTime > 4.0) { Shot(); Enter(EPhase::LookDown); }
+				break;
+			case EPhase::LookDown:
+				P->SetViewPitchDegrees(-35.0f);
+				if (PhaseTime > 2.0) { Shot(); Enter(EPhase::Swim); }
+				break;
+			case EPhase::Swim:
+				P->SetViewPitchDegrees(0.0f);
+				Input(FVector2D(0.0, 1.0), 0.0f, false);
+				if (PhaseTime > 5.0) { Shot(); Enter(EPhase::Sprint); }
+				break;
+			case EPhase::Sprint:
+				Input(FVector2D(0.0, 1.0), 0.0f, true);
+				if (PhaseTime > 3.0) { Shot(); Enter(EPhase::Dive); }
+				break;
+			case EPhase::Dive:
+				P->SetViewPitchDegrees(-60.0f);
+				Input(FVector2D(0.0, 1.0), -1.0f, true);
+				if (Depth >= DiveTarget || PhaseTime > 45.0)
+				{
+					Report(Depth >= DiveTarget ? TEXT("reached dive depth") : TEXT("dive timed out"));
+					Enter(EPhase::HoldDeep);
+				}
+				break;
+			case EPhase::HoldDeep:
+				Input(FVector2D::ZeroVector, 0.0f, false);
+				P->SetViewPitchDegrees(0.0f);
+				if (PhaseTime > 4.0) { Shot(); Enter(EPhase::LookUp); }
+				break;
+			case EPhase::LookUp:
+				P->SetViewPitchDegrees(80.0f);
+				if (PhaseTime > 2.5) { Shot(); Enter(EPhase::LookBed); }
+				break;
+			case EPhase::LookBed:
+				P->SetViewPitchDegrees(-70.0f);
+				if (PhaseTime > 2.5) { Shot(); Enter(EPhase::Ascend); }
+				break;
+			case EPhase::Ascend:
+				P->SetViewPitchDegrees(30.0f);
+				Input(FVector2D::ZeroVector, 1.0f, true);
+				if ((Depth < -0.05 && PhaseTime > 1.0) || PhaseTime > 60.0)
+				{
+					Report(Depth < -0.05 ? TEXT("surfaced") : TEXT("ascent timed out"));
+					Enter(EPhase::Surfaced);
+				}
+				break;
+			case EPhase::Surfaced:
+				Input(FVector2D::ZeroVector, 0.0f, false);
+				P->SetViewPitchDegrees(0.0f);
+				if (PhaseTime > 0.6) { Shot(); }
+				if (PhaseTime > 3.0)
+				{
+					FVector Dir;
+					if (FindShore(Dir))
+					{
+						ShoreDir = Dir;
+						Enter(EPhase::ToShore);
+					}
+					else
+					{
+						Report(TEXT("no shore within 2.5 km, skipping the climb-out"));
+						Enter(EPhase::Splash);
+					}
+				}
+				break;
+			case EPhase::ToShore:
+				P->FaceDirection(ShoreDir);
+				P->SetViewPitchDegrees(0.0f);
+				Input(FVector2D(0.0, 1.0), 0.0f, true);
+				if (P->GetMoveState() == EAVPlayerMoveState::Grounded && PhaseTime > 1.0)
+				{
+					Report(TEXT("out of the water"));
+					Input(FVector2D::ZeroVector, 0.0f, false);
+					P->FaceDirection(-ShoreDir);
+					Enter(EPhase::Splash);
+				}
+				else if (PhaseTime > 150.0)
+				{
+					Report(TEXT("FAILED to reach and climb the shore in 150 s"));
+					Enter(EPhase::Splash);
+				}
+				break;
+			case EPhase::Splash:
+				Input(FVector2D::ZeroVector, 0.0f, false);
+				if (PhaseTime > 1.0 && PhaseTime - Dt <= 1.0 && GEngine)
+				{
+					GEngine->Exec(P->GetWorld(), TEXT("AV.Water.Splash 2 8"));
+				}
+				if (PhaseTime > 1.4) { Shot(); Enter(EPhase::Done); }
+				break;
+			case EPhase::Done:
+				UE_LOG(LogAVPlayer, Log, TEXT("AVWaterTest: finished, deepest %.1f m, %d screenshots."), PeakDepth, ShotIndex);
+				Release();
+				Handle.Reset();
+				return false;
+			}
+			return true;
+		}
+
+		TWeakObjectPtr<AAVPlayerCharacter> Player;
+		FTSTicker::FDelegateHandle Handle;
+		EPhase Phase = EPhase::Done;
+		double PhaseTime = 0.0;
+		double MinDepth = 30.0;
+		double PeakDepth = 0.0;
+		bool bShots = true;
+		bool bShotTaken = false;
+		int32 ShotIndex = 0;
+		FVector ShoreDir = FVector::ForwardVector;
+	};
+	FWaterTest GWaterTest;
+}
+
+static FAutoConsoleCommandWithWorldAndArgs GAVPlayerWaterTestCmd(
+	TEXT("AV.Player.WaterTest"),
+	TEXT("AV.Player.WaterTest [MinDepthM=30] [Shots=1] | stop — scripted swim/dive/climb-out check with screenshots (no input needed)."),
+	FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& Args, UWorld* World)
+	{
+		using namespace AVWaterTestPrivate;
+		if (Args.Num() > 0 && Args[0].Equals(TEXT("stop"), ESearchCase::IgnoreCase))
+		{
+			GWaterTest.Stop(TEXT("asked"));
+			return;
+		}
+		AAVPlayerCharacter* Player = FindPlayer(World);
+		if (!Player)
+		{
+			UE_LOG(LogAVPlayer, Warning, TEXT("AVWaterTest: no AetherVoxel player pawn."));
+			return;
+		}
+		GWaterTest.Start(Player, Args.Num() > 0 ? FCString::Atod(*Args[0]) : 30.0, Args.Num() > 1 ? FCString::Atoi(*Args[1]) != 0 : true);
+	}));
+
+static FAutoConsoleCommandWithWorldAndArgs GAVPlayerInputCmd(
+	TEXT("AV.Player.Input"),
+	TEXT("AV.Player.Input <Forward> <Right> <Up> <Sprint 0|1> <Seconds> — hold movement input (each -1..1) for a while."),
+	FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& Args, UWorld* World)
+	{
+		using namespace AVWaterTestPrivate;
+		AAVPlayerCharacter* Player = FindPlayer(World);
+		if (!Player || Args.Num() < 5)
+		{
+			UE_LOG(LogAVPlayer, Warning, TEXT("AV.Player.Input <Forward> <Right> <Up> <Sprint 0|1> <Seconds>"));
+			return;
+		}
+		GHeldInput.Start(Player, FVector2D(FCString::Atod(*Args[1]), FCString::Atod(*Args[0])), FCString::Atof(*Args[2]),
+			FCString::Atoi(*Args[3]) != 0, FCString::Atod(*Args[4]));
+	}));
+
+static FAutoConsoleCommandWithWorldAndArgs GAVPlayerLookCmd(
+	TEXT("AV.Player.Look"),
+	TEXT("AV.Player.Look <PitchDeg> [YawDeltaDeg=0] — set the view pitch (up +) and turn right by a yaw."),
+	FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& Args, UWorld* World)
+	{
+		using namespace AVWaterTestPrivate;
+		AAVPlayerCharacter* Player = FindPlayer(World);
+		if (!Player || Args.Num() < 1)
+		{
+			return;
+		}
+		Player->SetViewPitchDegrees(FCString::Atof(*Args[0]));
+		if (Args.Num() > 1)
+		{
+			const double Yaw = FMath::DegreesToRadians(FCString::Atod(*Args[1]));
+			const AV::Player::GravityBasis& B = Player->GetBodyBasis();
+			Player->FaceDirection(AV::ToFVector(B.Forward() * FMath::Cos(Yaw) + B.Right() * FMath::Sin(Yaw)));
+		}
+	}));
