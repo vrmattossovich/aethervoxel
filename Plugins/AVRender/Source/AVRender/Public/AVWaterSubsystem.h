@@ -34,6 +34,7 @@
 #include "Subsystems/WorldSubsystem.h"
 #include "Pure/AVMath.h"
 #include "Pure/AVWater.h"
+#include "Pure/AVWaterMesh.h"
 #include "Events/AVEventBus.h"
 #include "Contracts/AVPlanetSurface.h"
 #include "Contracts/AVWaterQuery.h"
@@ -132,6 +133,20 @@ private:
 	UPROPERTY() TObjectPtr<UMaterialInstanceDynamic> OceanMID;
 	UPROPERTY() TObjectPtr<UMaterialInstanceDynamic> LakeMID;
 	UPROPERTY() TArray<TObjectPtr<UProceduralMeshComponent>> LakePool;
+
+	/** A lake disc being checked, a few vertices a frame, for spill over lower ground outside its
+	 *  basin (Kanpeki round 7: water drawn black over a sea beach). Rebuilt clipped when done. */
+	struct FLakeTrim
+	{
+		uint64 Id = 0;
+		AV::Render::SphereCapMesh Mesh;
+		std::vector<uint8_t> Keep;
+		size_t Next = 0;
+		int32 Rejected = 0;
+	};
+	TArray<FLakeTrim> LakeTrims;
+	int32 LakeTrianglesTrimmed = 0;
+	void UpdateLakeTrims();
 	TMap<uint64, FLakeEntry> Lakes;
 
 	double SeaRadius = 0.0;
@@ -178,6 +193,7 @@ private:
 	int32 SprayQuadCapacity = 0;
 	FVector SprayAnchor = FVector::ZeroVector; // engine position the spray quads are relative to (fixed per burst)
 	bool bWaterHidden = false;
+	bool bLakesHidden = false;
 	bool bSprayAnchored = false;
 	/** Surface columns under the spray, ~2 m cells; kept apart from Columns so a splash can't
 	 *  evict the player's and audio's cached columns (Kanpeki: beach splash 56 fps). */

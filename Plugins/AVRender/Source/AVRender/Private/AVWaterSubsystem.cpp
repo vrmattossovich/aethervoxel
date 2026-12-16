@@ -40,6 +40,9 @@ static TAutoConsoleVariable<float> CVarLakeRadius(TEXT("AV.Water.LakeSearchKm"),
 static TAutoConsoleVariable<bool> CVarRipples(TEXT("AV.Water.Ripples"), true, TEXT("Interactive ripples, wakes and foam around the camera."));
 static TAutoConsoleVariable<float> CVarSprayVisualScale(TEXT("AV.Water.SprayVisualScale"), 10.0f,
 	TEXT("Each simulated spray drop is drawn this many times its radius (a clump of spray, visible at a distance); clumps are at least 6 cm."));
+static TAutoConsoleVariable<int32> CVarLakeTrim(TEXT("AV.Water.LakeTrim"), 48,
+	TEXT("Clip lake discs where they would spill over ground lower than the lake outside its basin (a sea beach next to a lake above sea level): ")
+	TEXT("surface queries per frame for the check; 0 = off."));
 static TAutoConsoleVariable<bool> CVarSprayDraw(TEXT("AV.Water.SprayDraw"), true,
 	TEXT("Draw the spray (0 = simulate only: splashes, ripples and sound stay; for measuring the draw cost)."));
 static TAutoConsoleVariable<int32> CVarReflectionHitLighting(TEXT("AV.Water.ReflectionHitLighting"), 0,
@@ -380,7 +383,7 @@ void UAVWaterSubsystem::SetWaterVisible(bool bVisible)
 	{
 		if (It.Value.Component)
 		{
-			It.Value.Component->SetVisibility(bVisible);
+			It.Value.Component->SetVisibility(bVisible && !bLakesHidden);
 		}
 	}
 	if (SprayMesh && !bVisible)
@@ -638,9 +641,77 @@ void UAVWaterSubsystem::UpdateOcean(const AV::DVec3& Cam)
 	LastOceanBuildMs = (FPlatformTime::Seconds() - T0) * 1000.0;
 }
 
+void UAVWaterSubsystem::UpdateLakeTrims()
+{
+	int32 Budget = CVarLakeTrim.GetValueOnGameThread();
+	if (Budget <= 0 || !Surface)
+	{
+		LakeTrims.Reset();
+		return;
+	}
+	const double Mean = Surface->GetMeanRadius();
+	while (Budget > 0 && LakeTrims.Num() > 0)
+	{
+		FLakeTrim& T = LakeTrims[0];
+		const FLakeEntry* Entry = Lakes.Find(T.Id);
+		if (!Entry || !Entry->Component || Entry->Body.bFrozen)
+		{
+			LakeTrims.RemoveAt(0); // gone, or ice (ice has collision and sits on its own bed)
+			continue;
+		}
+		const double Level = Entry->Body.SurfaceRadius;
+		const size_t NV = T.Keep.size();
+		for (; T.Next < NV && Budget > 0; ++T.Next, --Budget)
+		{
+			const size_t V = T.Next;
+			const FVector3d Dir(T.Mesh.Normals[3 * V], T.Mesh.Normals[3 * V + 1], T.Mesh.Normals[3 * V + 2]);
+			const FAVSurfacePoint C = Surface->QuerySurface(Dir, 0);
+			// This lake's own water: keep. Ground above the lake level (the bank hides the disc):
+			// keep, so the shoreline stays smooth. Ground below the lake level that is not this
+			// lake (dry lowland, the sea, another lake): the disc would float over it, so drop it.
+			const bool bOwnWater = C.bUnderwater && C.WaterKind == EAVWaterKind::Lake && FMath::Abs(Mean + C.WaterSurfaceHeight - Level) < 1.0;
+			const bool bBank = Mean + C.Height > Level - 0.15;
+			if (!bOwnWater && !bBank)
+			{
+				T.Keep[V] = 0;
+				++T.Rejected;
+			}
+		}
+		if (T.Next < NV)
+		{
+			break; // continue next frame
+		}
+		if (T.Rejected > 0)
+		{
+			const size_t Removed = AV::Render::DropTriangles(T.Mesh, T.Keep);
+			LakeTrianglesTrimmed += int32(Removed);
+			FAVCapUpload Up;
+			ToUpload(T.Mesh, Up);
+			UMaterialInterface* Open = LakeMID ? static_cast<UMaterialInterface*>(LakeMID) : WaterMaterial.Get();
+			UploadCap(Entry->Component, Up, Open, false);
+			Entry->Component->SetVisibility(!bWaterHidden && !bLakesHidden);
+			UE_LOG(LogAetherVoxel, Log, TEXT("AVWater: lake %llu clipped: %d of %d vertices spill over lower ground, %d triangles removed."),
+				(unsigned long long)T.Id, T.Rejected, int32(NV), int32(Removed));
+		}
+		LakeTrims.RemoveAt(0);
+	}
+}
+
 void UAVWaterSubsystem::UpdateLakes(const AV::DVec3& Cam)
 {
-	if (!CVarWaterLakes.GetValueOnGameThread())
+	const bool bLakesOn = CVarWaterLakes.GetValueOnGameThread();
+	if (bLakesOn == bLakesHidden)
+	{
+		bLakesHidden = !bLakesOn;
+		for (auto& It : Lakes)
+		{
+			if (It.Value.Component)
+			{
+				It.Value.Component->SetVisibility(bLakesOn && !bWaterHidden);
+			}
+		}
+	}
+	if (!bLakesOn)
 	{
 		return;
 	}
@@ -677,6 +748,13 @@ void UAVWaterSubsystem::UpdateLakes(const AV::DVec3& Cam)
 				UMaterialInterface* Open = LakeMID ? static_cast<UMaterialInterface*>(LakeMID) : WaterMaterial.Get();
 				UploadCap(C, Up, W.bFrozen ? IceMaterial.Get() : Open, W.bFrozen);
 				Lakes.Add(W.Id, FLakeEntry{W, C});
+				if (CVarLakeTrim.GetValueOnGameThread() > 0)
+				{
+					FLakeTrim& T = LakeTrims.AddDefaulted_GetRef();
+					T.Id = W.Id;
+					T.Mesh = MoveTemp(Mesh);
+					T.Keep.assign(static_cast<size_t>(T.Mesh.NumVertices()), 1);
+				}
 			}
 		}
 		for (auto It = Lakes.CreateIterator(); It; ++It)
@@ -694,6 +772,8 @@ void UAVWaterSubsystem::UpdateLakes(const AV::DVec3& Cam)
 			}
 		}
 	}
+
+	UpdateLakeTrims();
 
 	// Re-query when the camera moved a quarter of the radius or the radius changed a lot.
 	const bool bStale = !bLakesQueried || (Cam - LakesQueriedAt).Length() > 0.25 * LakesQueryRadius
@@ -980,7 +1060,7 @@ void UAVWaterSubsystem::UpdateSpray(float DeltaTime)
 		SprayMesh->SetupAttachment(WaterActor->GetRootComponent());
 		SprayMesh->SetAbsolute(true, true, true);
 		SprayMesh->RegisterComponent();
-		SprayMaterialRef = GetDefault<UAVRenderSettings>()->SprayMaterial.LoadSynchronous();
+		SprayMaterialRef = LoadMaterial(GetDefault<UAVRenderSettings>()->SprayMaterial, TEXT("Spray"));
 	}
 	if (!SprayMesh)
 	{

@@ -78,8 +78,8 @@ spray (`AV.Water.SprayVisualScale`, 10x its radius, at least 6 cm): millimetre d
 Each droplet is a camera-facing quad stretched along its velocity, all in one procedural mesh
 section created at a power-of-two capacity; after that only positions and vertex colours (age
 fade) are streamed each frame, and spare quads collapse to a point. (An instanced mesh rebuilt or
-batch-updated every frame cost ~8 ms of render-thread time per splash.) `M_AVSpray` is masked
-with a temporal dither and deferred-lit with its normal facing the sun (`MPC_AVSky.SunDirection`),
+batch-updated every frame cost ~8 ms of render-thread time per splash.) `M_AVSpray` is built from stock nodes only (a Custom HLSL compile failure left grey default-material
+squares), masked to a round blob that shrinks with age and deferred-lit with its normal facing the sun (`MPC_AVSky.SunDirection`),
 so a clump takes full sunlight like a cloud of drops (lit as spheres or through the translucency
 lighting volume, clumps caught mostly bounce light off the sand and read as tan gravel). The
 spray keeps its own
@@ -93,6 +93,13 @@ water test's diagnostic pass (below) A/B-tests the suspects instead.
 
 The saucer's auto-parking pad search rejects any probe point at or under the water surface (the
 ground trace goes through the water, which has no collision, and found flat seabed).
+
+Lake discs reach 12 % past the shore so the bank hides their edge. Where a lake above sea level
+sits next to the sea, that margin can float over the beach (lower ground that is not the lake),
+so each new lake disc is checked a few vertices a frame (`AV.Water.LakeTrim`, queries per frame,
+0 = off): vertices over ground below the lake level that is not this lake's water are rejected,
+and the triangles touching them are dropped (`AV::Render::DropTriangles`). `AV.Water.Lakes 0`
+hides the lakes.
 
 Coral and kelp have no meshes yet (sea life comes later), and their engine-shape stand-ins are off
 (`AV.Vegetation.SeaLifePlaceholders 0`): under water a 2 m sphere below the diver filled the view.
@@ -144,14 +151,14 @@ and a roar of entrained air below. Bubbles ring at their Minnaert frequency,
   (Snell's window) and down (caustics), surfaces, swims to the nearest shore and climbs out, then
   splashes. It logs an `AVWaterTest:` line per phase and saves `AVWaterTest_<nn>_<phase>.png` to
   Saved/Screenshots. With Shots=1 a diagnostic pass follows at the beach: `AVWaterTest: probe`
-  lines say what view rays across the lower screen hit (component, distance, where they enter
+  lines list the lakes within 3 km (distance, disc size, level against the sea) and say what view rays across the lower screen hit (component, distance, where they enter
   the water, column depth), then `AVWaterTest_<nn>_diag_<feature>.png` shots: the base view, the view right after a
   camera cut (drops the temporal history, so a value stuck in history shows up as a difference)
   and 1.5 s later, then each with one suspect off for 1.5 s and restored before the next (every
   restore is logged) (water meshes, underwater post-process, clouds, Lumen reflections,
-  virtual shadow maps, Single Layer Water reflections, the atmosphere, per-pixel atmospheric
+  virtual shadow maps, Single Layer Water reflections, lakes, the atmosphere, per-pixel atmospheric
   transmittance), and a closing base shot. Last, the splash is repeated with `AV.Water.SprayDraw 0`
-  and the log gives both frame times and their difference. Building blocks: `AV.Player.Input <Fwd> <Right> <Up> <Sprint> <Seconds>`,
+  and once more drawn (warm shaders), and the log gives the three frame times. Building blocks: `AV.Player.Input <Fwd> <Right> <Up> <Sprint> <Seconds>`,
   `AV.Player.Look <PitchDeg> [YawDeltaDeg]`.
 * In game: `AV.Player.GotoWater [MinDepthM=8] [DropM=0.5]` teleports to open water;
   `AV.Water.Splash [SizeM] [SpeedMs]`; cvars `AV.Water.Ripples`, `AV.Water.Spray`,

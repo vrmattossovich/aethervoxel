@@ -684,56 +684,57 @@ def build_underwater():
     finish(mat)
 
 
-SPRAY_HLSL = r"""
-// Whitewater clump on a camera-facing quad (AVWaterSubsystem streams one quad per droplet,
-// stretched along its motion). A clump is a cloud of millimetre drops, so it scatters like snow:
-// white, lit by the sun from any side. Rounds 3-5 on Kanpeki: shaded as spheres, or lit through
-// the translucency lighting volume, clumps took mostly bounce light off the sand and read tan.
-// Here it is opaque-lit (masked, deferred) with its normal facing the sun, so it gets the full sun.
-float2 D = UV * 2.0 - 1.0;
-float R = length(D);
-float3 L = normalize(Sun.xyz + float3(0, 0, 1e-4));
-float3 Vn = normalize(V);
-NormalWS = normalize(L * 0.85 + Vn * 0.15);
-// Soft round core, ragged edge, faded by age (vertex alpha).
-float Speck = frac(sin(dot(floor(UV * 7.0), float2(12.9898, 78.233))) * 43758.5453);
-// Age fade shrinks the clump (a hard mask can't fade).
-Opacity = saturate((1.0 - R) * 1.8 - 0.3 * Speck) * (0.3 + 0.7 * Fade);
-return float3(0.97, 0.985, 1.0);
-"""
-
-
 def build_spray():
-    """M_AVSpray: splash droplets (camera-facing quads streamed by AVWaterSubsystem)."""
+    """M_AVSpray: splash droplets (camera-facing quads streamed by AVWaterSubsystem).
+
+    Built from stock nodes only (no Custom HLSL), so it cannot fail to compile into the grey
+    WorldGridMaterial squares seen on Kanpeki in round 7. A clump is a cloud of millimetre drops:
+    white, lit by the sun from any side, so it is deferred-lit with its normal facing the sun
+    (MPC_AVSky.SunDirection) and masked to a round blob that shrinks as it ages (vertex alpha).
+    """
     mat = fresh_material("M_AVSpray")
     try_set(mat, "tangent_space_normal", False)
     try_set(mat, "two_sided", True)
-    # Masked: deferred lighting (full sun on a sun-facing normal), ragged round clumps.
     try_set(mat, "blend_mode", unreal.BlendMode.BLEND_MASKED)
-    try_set(mat, "opacity_mask_clip_value", 0.35)
-    uv = node(mat, unreal.MaterialExpressionTextureCoordinate, -1100, -200)
-    v = node(mat, unreal.MaterialExpressionCameraVectorWS, -1100, -100)
-    vc = node(mat, unreal.MaterialExpressionVertexColor, -1100, 0)
+    try_set(mat, "opacity_mask_clip_value", 0.33)
+
+    # Round mask: 1 - 2 * distance(UV, centre), times (0.35 + 0.65 * age fade).
+    uv = node(mat, unreal.MaterialExpressionTextureCoordinate, -1200, 200)
+    centre = node(mat, unreal.MaterialExpressionConstant2Vector, -1200, 300, r=0.5, g=0.5)
+    dist = node(mat, unreal.MaterialExpressionDistance, -1000, 250)
+    link(uv, "", dist, "A")
+    link(centre, "", dist, "B")
+    two = node(mat, unreal.MaterialExpressionMultiply, -850, 250, const_b=2.0)
+    link(dist, "", two, "A")
+    radial = node(mat, unreal.MaterialExpressionOneMinus, -700, 250)
+    link_any(two, "", radial, ["", "Input"])
+    vc = node(mat, unreal.MaterialExpressionVertexColor, -1000, 450)
+    fade = node(mat, unreal.MaterialExpressionLinearInterpolate, -850, 450, const_a=0.35, const_b=1.0)
+    link_any(vc, "A", fade, ["Alpha"])
+    mask = node(mat, unreal.MaterialExpressionMultiply, -550, 300)
+    link(radial, "", mask, "A")
+    link(fade, "", mask, "B")
+    to_prop(mask, "", unreal.MaterialProperty.MP_OPACITY_MASK)
+
+    # Sun-facing normal (world space).
     try:
         mpc = av_mpc.ensure_sky_mpc()
-        sun = av_mpc.collection_param(MEL, mat, mpc, "SunDirection", -1100, 150)
-    except Exception as e:  # no sky MPC: assume a high sun
-        warn("spray: sky MPC unavailable (%s); clumps assume a high sun" % e)
-        sun = node(mat, unreal.MaterialExpressionConstant3Vector, -1100, 150, constant=unreal.LinearColor(0.2, 0.2, 0.96, 1.0))
-    c = custom(mat, -700, 0, "AV spray clump", SPRAY_HLSL, ["UV", "V", "Sun", "Fade"], F3,
-               [("NormalWS", F3), ("Opacity", F1)])
-    link(uv, "", c, "UV")
-    link(v, "", c, "V")
-    link(sun, "", c, "Sun")
-    link_any(vc, "A", c, ["Fade"])
-    rough = node(mat, unreal.MaterialExpressionConstant, -500, 200, r=0.75)
-    to_prop(c, "", unreal.MaterialProperty.MP_BASE_COLOR)
-    to_prop(c, "NormalWS", unreal.MaterialProperty.MP_NORMAL)
+        sun = av_mpc.collection_param(MEL, mat, mpc, "SunDirection", -1000, -100)
+        rgb = node(mat, unreal.MaterialExpressionComponentMask, -800, -100, r=True, g=True, b=True, a=False)
+        link_any(sun, "", rgb, ["", "Input"])
+        nrm = node(mat, unreal.MaterialExpressionNormalize, -650, -100)
+        link_any(rgb, "", nrm, ["", "VectorInput", "Input"])
+        to_prop(nrm, "", unreal.MaterialProperty.MP_NORMAL)
+    except Exception as e:  # no sky MPC: shade with the quad's own normal
+        warn("spray: sky MPC unavailable (%s); clumps use the quad normal" % e)
+
+    base = node(mat, unreal.MaterialExpressionConstant3Vector, -500, -250, constant=unreal.LinearColor(0.97, 0.985, 1.0, 1.0))
+    rough = node(mat, unreal.MaterialExpressionConstant, -500, 0, r=0.75)
+    to_prop(base, "", unreal.MaterialProperty.MP_BASE_COLOR)
     to_prop(rough, "", unreal.MaterialProperty.MP_ROUGHNESS)
-    # No temporal dither: on clumps a few pixels wide TSR averaged the dither away and the spray
-    # vanished (Kanpeki round 6). A ragged hard edge reads as spray at any size.
-    to_prop(c, "Opacity", unreal.MaterialProperty.MP_OPACITY_MASK)
     finish(mat)
+    if not EAL.does_asset_exist(MAT_DIR + "/M_AVSpray"):
+        warn("M_AVSpray was not saved: the spray will draw with the default material")
 
 
 def build_ice():
