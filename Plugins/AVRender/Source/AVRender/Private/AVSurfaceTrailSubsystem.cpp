@@ -638,7 +638,7 @@ void UAVSurfaceTrailSubsystem::Tick(float DeltaTime)
 			if (!bGroundValid || (Cam - GroundQueryAt).LengthSquared() > 400.0)
 			{
 				GroundQueryAt = Cam;
-				GroundHeight = Surface->QuerySurface(Up, 0).Height;
+				GroundHeight = Surface->QuerySurface(AV::ToFVector(Up), 0).Height;
 				bGroundValid = true;
 			}
 			GroundR = Surface->GetMeanRadius() + GroundHeight;
@@ -687,10 +687,10 @@ void UAVSurfaceTrailSubsystem::StampTestPattern()
 	const AV::DVec3 Up = Cam.Normalized();
 	const AV::DVec3 Fwd = Tangent(PC->PlayerCameraManager->GetCameraRotation().Vector(), Up);
 	const AV::DVec3 Right = AV::Cross(Fwd, Up).Normalized();
-	auto Ground = [&](const AV::DVec3& P)
+	auto Ground = [&](const AV::DVec3& P) -> AV::DVec3
 	{
 		const AV::DVec3 D = P.Normalized();
-		return D * (Surface->GetMeanRadius() + Surface->QuerySurface(D, 0).Height);
+		return D * (Surface->GetMeanRadius() + Surface->QuerySurface(AV::ToFVector(D), 0).Height);
 	};
 	// A walking loop (radius 2.5 m) 5 m ahead, then a 12 m wheel pair crossing the view 9 m ahead.
 	const AV::DVec3 Centre = Cam + Fwd * 5.0;
