@@ -1151,16 +1151,44 @@ bool AAVPlayerCharacter::GotoWater(double MinColumnDepthM, double DropHeightM)
 		UE_LOG(LogAVPlayer, Warning, TEXT("AV.Player.GotoWater: no water %.0f m deep within 60 km (%d queries)."), MinColumnDepthM, Queries);
 		return false;
 	}
-	const double TargetR = R + Found.WaterSurfaceHeight + GetCapsuleComponent()->GetScaledCapsuleHalfHeight() * 0.01 + FMath::Max(DropHeightM, 0.0);
-	if (!Frames->TeleportFocus(BodyId, FoundDir * TargetR))
+	if (!PlaceOnWater(FoundDir, DropHeightM))
 	{
-		UE_LOG(LogAVPlayer, Warning, TEXT("AV.Player.GotoWater: this player is not the frame focus."));
 		return false;
 	}
-	bSpawnRelocated = true;
 	UE_LOG(LogAVPlayer, Log, TEXT("AV.Player.GotoWater: %s %.1f m deep, %.1f km away (%d queries), %.1f m above the surface."),
 		Found.WaterKind == EAVWaterKind::Lake ? TEXT("lake") : TEXT("ocean"), Found.WaterSurfaceHeight - Found.Height,
 		(FoundDir * R - Up * R).Length() / 1000.0, Queries, DropHeightM);
+	return true;
+}
+
+bool AAVPlayerCharacter::PlaceOnWater(const AV::DVec3& UnitDirection, double DropHeightM)
+{
+	UAVFrameSubsystem* Frames = UAVFrameSubsystem::Get(this);
+	const UAVServiceRegistry* Registry = UAVServiceRegistry::Get(this);
+	if (!Frames || !Registry)
+	{
+		return false;
+	}
+	const FName BodyId = Frames->GetActiveFrameId();
+	const IAVPlanetSurface* Surface = Cast<IAVPlanetSurface>(Registry->GetRaw(UAVPlanetSurface::StaticClass(), BodyId));
+	if (!Surface)
+	{
+		return false;
+	}
+	const AV::DVec3 Dir = UnitDirection.Normalized();
+	const FAVSurfacePoint Col = Surface->QuerySurface(FVector3d(Dir.X, Dir.Y, Dir.Z), 0);
+	if (!Col.bUnderwater)
+	{
+		UE_LOG(LogAVPlayer, Warning, TEXT("PlaceOnWater: no water there."));
+		return false;
+	}
+	const double TargetR = Surface->GetMeanRadius() + Col.WaterSurfaceHeight + GetCapsuleComponent()->GetScaledCapsuleHalfHeight() * 0.01 + FMath::Max(DropHeightM, 0.0);
+	if (!Frames->TeleportFocus(BodyId, Dir * TargetR))
+	{
+		UE_LOG(LogAVPlayer, Warning, TEXT("PlaceOnWater: this player is not the frame focus."));
+		return false;
+	}
+	bSpawnRelocated = true;
 	return true;
 }
 

@@ -53,6 +53,9 @@ Custom movement mode `AVPlayerMove::Swim`, entered when the water at the eye is 
   starts and stops feel heavy.
 * **Thrust** is sized so the steady speed is exactly 1.6 m/s cruising, 3.2 m/s sprinting.
   Upward thrust fades as the eye clears the surface (no rocketing out of the water).
+* **Treading water**: idle within 4 m of the surface (and not plunging), the swimmer kicks up at
+  up to 0.8 m/s, fading over the last 0.4 m where buoyancy sets the float line. Deeper, buoyancy
+  alone decides, so a still diver below 12 m sinks.
 * **Climbing out**: when blocked near the surface, capsule sweeps look for a walkable top up to
   1.1 m above the water and vault the player onto it.
 
@@ -69,7 +72,11 @@ and re-anchors its tangent plane after 1.5 km. The result goes to the water mate
 breach splashes, wakes from moving swimmers and vehicles), from falling spray droplets, and from
 anything calling `IAVWaterQuery::DisturbWater`. `PlanSplash` maps impact speed and size to droplet
 count, jet speed, crown radius and ripple depth; spray droplets fly ballistically and re-disturb
-the surface where they land. Every splash is published as `FAVWaterSplashEvent`.
+the surface where they land. Every splash is published as `FAVWaterSplashEvent`. Each simulated drop is drawn as a clump of
+spray (`AV.Water.SprayVisualScale`, 7x its radius): millimetre drops alone are invisible.
+
+Coral and kelp have no meshes yet (sea life comes later), and their engine-shape stand-ins are off
+(`AV.Vegetation.SeaLifePlaceholders 0`): under water a 2 m sphere below the diver filled the view.
 
 Shading adds gravity-capillary ripples (0.4 to 1.7 m, wind-scaled, faded past ~45 m) below the
 wave table, and roughness grows with distance, so the sky's reflection is never a glass mirror.
@@ -104,7 +111,8 @@ and a roar of entrained air below. Bubbles ring at their Minnaert frequency,
   player suit-underwater cases, `AV::AudioTests::WaterSounds`.
 * `Plugins/AVAudio/Tests --render <dir>` writes `water_swim_splash_dive.wav`.
 * Scripted, no input needed (works from `-ExecCmds`): `AV.Player.WaterTest [MinDepthM=30] [Shots=1]`
-  floats, looks down at the surface, swims, sprints, dives to 20 m, holds still, looks up
+  picks a sunlit site (sun above 20 degrees) at least MinDepth deep with a shore within 500 m,
+  then floats, looks down at the surface, swims, sprints, dives to 20 m, holds still, looks up
   (Snell's window) and down (caustics), surfaces, swims to the nearest shore and climbs out, then
   splashes. It logs an `AVWaterTest:` line per phase and saves `AVWaterTest_<nn>_<phase>.png` to
   Saved/Screenshots. Building blocks: `AV.Player.Input <Fwd> <Right> <Up> <Sprint> <Seconds>`,

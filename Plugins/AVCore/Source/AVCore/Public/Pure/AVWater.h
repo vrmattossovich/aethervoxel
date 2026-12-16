@@ -291,6 +291,8 @@ namespace AV::Water
 		double AddedMassCoefficient = 0.5;  // water carried along (x displaced mass)
 		double CruiseSpeed = 1.6;           // m/s at full input
 		double SprintSpeed = 3.2;           // m/s with the suit's hydro-jets
+		double SurfaceAssistDepth = 4.0;    // m: idle within this depth, the swimmer kicks up (treading water)
+		double SurfaceAssistSpeed = 0.8;    // m/s rise speed of that kick
 		double ReferencePressure = 101325.0; // Pa at which GasVolumeSurface is measured
 	};
 
@@ -429,6 +431,17 @@ namespace AV::Water
 				// Balances both drag terms at Vmax, so full input cruises at exactly Vmax.
 				const double Thrust = (0.5 * Env.Density * P.DragArea * Vmax * Vmax + P.LinearDamping * MassEff * Vmax) * WishLen * Fraction;
 				Force += Dir * Thrust;
+			}
+
+			// Idle near the surface a swimmer kicks up and treads water instead of hanging under:
+			// an upward push toward SurfaceAssistSpeed, fading with depth and over the last 0.4 m,
+			// where buoyancy settles the float line. Deeper, buoyancy alone decides (dive physics), and a
+			// plunge is left to drag and buoyancy until it has slowed (the kick comes after).
+			if (WishLen < 0.1 && EyeDepth > 0.0 && EyeDepth < P.SurfaceAssistDepth && Fraction > 0.0 && Dot(V, Up) > -0.5)
+			{
+				const double Fade = (1.0 - EyeDepth / P.SurfaceAssistDepth) * std::clamp(EyeDepth / 0.4, 0.0, 1.0);
+				const double Lack = std::max(P.SurfaceAssistSpeed - Dot(V, Up), 0.0);
+				Force += Up * (MassEff * Lack * 3.0 * Fade);
 			}
 
 			// Explicit part.

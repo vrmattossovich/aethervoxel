@@ -688,8 +688,10 @@ def build_spray():
     """M_AVSpray: splash droplets (instanced spheres stretched along their motion)."""
     mat = fresh_material("M_AVSpray")
     try_set(mat, "used_with_instanced_static_meshes", True)
-    base = node(mat, unreal.MaterialExpressionConstant3Vector, -500, -100, constant=unreal.LinearColor(0.78, 0.82, 0.85, 1.0))
-    rough = node(mat, unreal.MaterialExpressionConstant, -500, 0, r=0.12)
+    # Whitewater: each instance is a clump of spray (see AV.Water.SprayVisualScale), so it reads
+    # as bright, fairly rough foam rather than one glassy drop.
+    base = node(mat, unreal.MaterialExpressionConstant3Vector, -500, -100, constant=unreal.LinearColor(0.9, 0.93, 0.95, 1.0))
+    rough = node(mat, unreal.MaterialExpressionConstant, -500, 0, r=0.35)
     spec = node(mat, unreal.MaterialExpressionConstant, -500, 80, r=0.9)
     to_prop(base, "", unreal.MaterialProperty.MP_BASE_COLOR)
     to_prop(rough, "", unreal.MaterialProperty.MP_ROUGHNESS)

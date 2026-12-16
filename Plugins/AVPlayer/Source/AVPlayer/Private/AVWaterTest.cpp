@@ -20,6 +20,8 @@
 #include "AVPlayerModule.h"
 #include "AVCoreConversions.h"
 #include "Contracts/AVPlanetSurface.h"
+#include "Contracts/AVWeatherQuery.h"
+#include "Contracts/AVWaterQuery.h"
 #include "Engine/Engine.h"
 #include "Engine/World.h"
 #include "Frames/AVFrameSubsystem.h"
@@ -109,10 +111,22 @@ namespace AVWaterTestPrivate
 			bShots = bInShots;
 			ShotIndex = 0;
 			PeakDepth = 0.0;
-			if (!P->GotoWater(MinDepth, 0.5))
+			AV::DVec3 Site;
+			if (FindSite(Site))
 			{
-				UE_LOG(LogAVPlayer, Warning, TEXT("AVWaterTest: FAILED, no water %.0f m deep nearby."), MinDepth);
-				return;
+				if (!P->PlaceOnWater(Site, 0.5))
+				{
+					return;
+				}
+			}
+			else
+			{
+				UE_LOG(LogAVPlayer, Warning, TEXT("AVWaterTest: no sunlit site with a near shore; using the nearest water instead."));
+				if (!P->GotoWater(MinDepth, 0.5))
+				{
+					UE_LOG(LogAVPlayer, Warning, TEXT("AVWaterTest: FAILED, no water %.0f m deep nearby."), MinDepth);
+					return;
+				}
 			}
 			Enter(EPhase::Arrive);
 			Handle = FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateLambda([this](float Dt) { return Tick(Dt); }));
@@ -195,8 +209,106 @@ namespace AVWaterTestPrivate
 			}
 		}
 
+		/**
+		 * A test site: water at least MinDepth deep, in daylight (sun above 20 degrees, so the
+		 * underwater light and Snell's window are judged in sun, not at a polar dawn), with dry
+		 * ground within 500 m so the climb-out runs. Scans latitudes +-5..50 every 5 degrees and
+		 * longitudes every 10 (one surface query each), then checks shores for the sunniest.
+		 */
+		bool FindSite(AV::DVec3& OutDir) const
+		{
+			const AAVPlayerCharacter* P = Player.Get();
+			UAVFrameSubsystem* Frames = UAVFrameSubsystem::Get(P);
+			const UAVServiceRegistry* Registry = UAVServiceRegistry::Get(P);
+			const IAVPlanetSurface* Surface = (Frames && Registry) ? Cast<IAVPlanetSurface>(Registry->GetRaw(UAVPlanetSurface::StaticClass(), Frames->GetActiveFrameId())) : nullptr;
+			if (!Surface)
+			{
+				return false;
+			}
+			const IAVWeatherQuery* Weather = Registry->Get<IAVWeatherQuery>();
+			const double R = Surface->GetMeanRadius();
+			struct FCandidate { AV::DVec3 Dir; double Sun; };
+			TArray<FCandidate> Wet;
+			for (int32 La = -10; La <= 10; ++La)
+			{
+				if (La == 0)
+				{
+					continue;
+				}
+				const double Lat = FMath::DegreesToRadians(5.0 * La);
+				for (int32 Lo = 0; Lo < 36; ++Lo)
+				{
+					const double Lon = FMath::DegreesToRadians(10.0 * Lo);
+					const AV::DVec3 Dir{FMath::Cos(Lat) * FMath::Cos(Lon), FMath::Cos(Lat) * FMath::Sin(Lon), FMath::Sin(Lat)};
+					const FAVSurfacePoint C = Surface->QuerySurface(FVector3d(Dir.X, Dir.Y, Dir.Z), 0);
+					if (!C.bUnderwater || C.WaterSurfaceHeight - C.Height < MinDepth)
+					{
+						continue;
+					}
+					double Sun = 45.0;
+					if (Weather)
+					{
+						Sun = Weather->QueryWeather(Frames->FrameLocalToEngine(Dir * (R + C.WaterSurfaceHeight))).SunElevationDeg;
+					}
+					if (Sun >= 20.0)
+					{
+						Wet.Add({Dir, Sun});
+					}
+				}
+			}
+			Wet.Sort([](const FCandidate& A, const FCandidate& B) { return A.Sun > B.Sun; });
+			// From the 12 sunniest deep spots march out in 8 directions (~5k queries at most): the first point
+			// still MinDepth deep with dry ground within 500 m of it is the site.
+			int32 Checked = 0;
+			for (const FCandidate& C : Wet)
+			{
+				if (++Checked > 12)
+				{
+					break;
+				}
+				const AV::DVec3 Up = C.Dir;
+				const AV::DVec3 Axis = FMath::Abs(Up.Z) < 0.9 ? AV::DVec3{0, 0, 1} : AV::DVec3{1, 0, 0};
+				const AV::DVec3 East = AV::Cross(Axis, Up).Normalized();
+				const AV::DVec3 North = AV::Cross(Up, East);
+				for (int32 K = 0; K < 8; ++K)
+				{
+					const double A = UE_DOUBLE_TWO_PI * K / 8.0;
+					const AV::DVec3 T = East * FMath::Cos(A) + North * FMath::Sin(A);
+					// March outwards in 150 m steps until the ground comes up (up to 6 km), keeping
+					// the last point that is still MinDepth deep.
+					AV::DVec3 LastDeep = Up;
+					for (double D = 150.0; D <= 6000.0; D += 150.0)
+					{
+						const AV::DVec3 Q = (Up * FMath::Cos(D / R) + T * FMath::Sin(D / R)).Normalized();
+						const FAVSurfacePoint S = Surface->QuerySurface(FVector3d(Q.X, Q.Y, Q.Z), 0);
+						if (!S.bUnderwater)
+						{
+							break;
+						}
+						if (S.WaterSurfaceHeight - S.Height >= MinDepth)
+						{
+							LastDeep = Q;
+						}
+					}
+					// Distance from LastDeep to the first dry point along T.
+					const AV::DVec3 Probe = LastDeep;
+					for (double D = 50.0; D <= 500.0; D += 50.0)
+					{
+						const AV::DVec3 Q = (Probe * FMath::Cos(D / R) + T * FMath::Sin(D / R)).Normalized();
+						if (!Surface->QuerySurface(FVector3d(Q.X, Q.Y, Q.Z), 0).bUnderwater)
+						{
+							OutDir = Probe;
+							UE_LOG(LogAVPlayer, Log, TEXT("AVWaterTest: site at sun %.0f deg, shore %.0f m away (%d candidates)."), C.Sun, D, Wet.Num());
+							return true;
+						}
+					}
+				}
+			}
+			return false;
+		}
+
 		/** Direction (engine axes, tangent) to the nearest dry ground within 2.5 km, by rings outwards. */
-		bool FindShore(FVector& OutDir) const
+		bool FindShore(FVector& OutDir, double& OutDistanceM) const
 		{
 			const AAVPlayerCharacter* P = Player.Get();
 			UAVFrameSubsystem* Frames = UAVFrameSubsystem::Get(P);
@@ -224,6 +336,7 @@ namespace AVWaterTestPrivate
 					if (!Surface->QuerySurface(FVector3d(Dir.X, Dir.Y, Dir.Z), 0).bUnderwater)
 					{
 						OutDir = AV::ToFVector(Tangent); // frame axes = engine axes (translation only)
+						OutDistanceM = Ring;
 						UE_LOG(LogAVPlayer, Log, TEXT("AVWaterTest: nearest shore %.0f m away."), Ring);
 						return true;
 					}
@@ -251,9 +364,9 @@ namespace AVWaterTestPrivate
 			{
 			case EPhase::Arrive:
 				Input(FVector2D::ZeroVector, 0.0f, false);
-				if ((bSwimming && PhaseTime > 3.0) || PhaseTime > 30.0)
+				if ((bSwimming && PhaseTime > 2.0 && Depth < 0.0) || PhaseTime > 30.0)
 				{
-					Report(bSwimming ? TEXT("arrived, swimming") : TEXT("FAILED to enter swim mode in 30 s"));
+					Report(bSwimming ? (Depth < 0.0 ? TEXT("arrived, floating head-out") : TEXT("swimming but still under after 30 s")) : TEXT("FAILED to enter swim mode in 30 s"));
 					Enter(EPhase::Float);
 				}
 				break;
@@ -312,9 +425,11 @@ namespace AVWaterTestPrivate
 				if (PhaseTime > 3.0)
 				{
 					FVector Dir;
-					if (FindShore(Dir))
+					double ShoreM = 0.0;
+					if (FindShore(Dir, ShoreM))
 					{
 						ShoreDir = Dir;
+						ShoreLimit = 60.0 + ShoreM / 2.5; // sprint is 3.2 m/s
 						Enter(EPhase::ToShore);
 					}
 					else
@@ -335,19 +450,34 @@ namespace AVWaterTestPrivate
 					P->FaceDirection(-ShoreDir);
 					Enter(EPhase::Splash);
 				}
-				else if (PhaseTime > 150.0)
+				else if (PhaseTime > ShoreLimit)
 				{
-					Report(TEXT("FAILED to reach and climb the shore in 150 s"));
+					Report(TEXT("FAILED to reach and climb the shore in time"));
 					Enter(EPhase::Splash);
 				}
 				break;
 			case EPhase::Splash:
 				Input(FVector2D::ZeroVector, 0.0f, false);
-				if (PhaseTime > 1.0 && PhaseTime - Dt <= 1.0 && GEngine)
+				P->SetViewPitchDegrees(-12.0f); // look down a little at the splash ahead
+				if (PhaseTime > 1.0 && PhaseTime - Dt <= 1.0)
 				{
-					GEngine->Exec(P->GetWorld(), TEXT("AV.Water.Splash 2 8"));
+					// A 2 m object hitting the water at 8 m/s, on the first open water 5-40 m ahead.
+					const UAVServiceRegistry* Registry = UAVServiceRegistry::Get(P);
+					const IAVWaterQuery* WaterQ = Registry ? Registry->Get<IAVWaterQuery>() : nullptr;
+					const AV::Player::GravityBasis& B = P->GetBodyBasis();
+					const FVector Fwd = AV::ToFVector(B.Forward());
+					for (double D = 500.0; WaterQ && D <= 4000.0; D += 250.0)
+					{
+						const FAVWaterSample S = WaterQ->QueryWater(P->GetActorLocation() + Fwd * D);
+						if (S.bHasWater && S.ColumnDepth > 0.5)
+						{
+							WaterQ->DisturbWater(S.SurfacePosition, 1.0f, 0.0f, 0.0f, FVector::ZeroVector, 8.0f);
+							UE_LOG(LogAVPlayer, Log, TEXT("AVWaterTest: splash %.0f m ahead."), D * 0.01);
+							break;
+						}
+					}
 				}
-				if (PhaseTime > 1.4) { Shot(); Enter(EPhase::Done); }
+				if (PhaseTime > 1.35) { Shot(); Enter(EPhase::Done); }
 				break;
 			case EPhase::Done:
 				UE_LOG(LogAVPlayer, Log, TEXT("AVWaterTest: finished, deepest %.1f m, %d screenshots."), PeakDepth, ShotIndex);
@@ -368,6 +498,7 @@ namespace AVWaterTestPrivate
 		bool bShotTaken = false;
 		int32 ShotIndex = 0;
 		FVector ShoreDir = FVector::ForwardVector;
+		double ShoreLimit = 150.0;
 	};
 	FWaterTest GWaterTest;
 }

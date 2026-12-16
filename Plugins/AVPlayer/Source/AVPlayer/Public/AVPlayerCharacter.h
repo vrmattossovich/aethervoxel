@@ -83,6 +83,9 @@ public:
 	 */
 	bool GotoWater(double MinColumnDepthM, double DropHeightM);
 
+	/** Debug travel: float on the water at UnitDirection (frame axes), DropHeightM above it. */
+	bool PlaceOnWater(const AV::DVec3& UnitDirection, double DropHeightM);
+
 	/** The camera is below the water surface (waves included). */
 	bool IsCameraUnderwater() const;
 

@@ -38,6 +38,8 @@ static TAutoConsoleVariable<bool> CVarWaterEnable(TEXT("AV.Water.Enable"), true,
 static TAutoConsoleVariable<bool> CVarWaterLakes(TEXT("AV.Water.Lakes"), true, TEXT("Draw lakes."));
 static TAutoConsoleVariable<float> CVarLakeRadius(TEXT("AV.Water.LakeSearchKm"), 12.0f, TEXT("Lake search radius on the ground (km); grows with altitude."));
 static TAutoConsoleVariable<bool> CVarRipples(TEXT("AV.Water.Ripples"), true, TEXT("Interactive ripples, wakes and foam around the camera."));
+static TAutoConsoleVariable<float> CVarSprayVisualScale(TEXT("AV.Water.SprayVisualScale"), 7.0f,
+	TEXT("Each simulated spray drop is drawn this many times its radius (a clump of spray, visible at a distance)."));
 static TAutoConsoleVariable<bool> CVarSpray(TEXT("AV.Water.Spray"), true, TEXT("Splash droplets."));
 static TAutoConsoleVariable<bool> CVarUnderwater(TEXT("AV.Water.Underwater"), true, TEXT("Underwater post-process (absorption, caustics, light shafts, Snell's window)."));
 static TAutoConsoleVariable<float> CVarForceChop(TEXT("AV.Water.ForceChop"), -1.0f, TEXT("Override the sea state (wave amplitude scale, 1 = moderate sea); -1 = follow the wind."));
@@ -924,12 +926,15 @@ void UAVWaterSubsystem::UpdateSpray(float DeltaTime)
 	// in ~1/60 s (a motion streak the eye reads as a fast drop).
 	const float MeshDiameterUU = FMath::Max(float(SprayMesh->GetStaticMesh()->GetBounds().BoxExtent.GetMax()) * 2.0f, 1.0f);
 	SprayTransforms.Reset(int32(Spray.Num()));
+	const double VisualScale = FMath::Max(1.0f, CVarSprayVisualScale.GetValueOnGameThread());
 	for (const AV::Water::Droplet& D : Spray.Droplets())
 	{
 		const FVector Pos = Frames->FrameLocalToEngine(D.Position);
 		const FVector Vel = AV::ToFVector(D.Velocity);
 		const double Speed = Vel.Size();
-		const double Diameter = D.Radius * 200.0; // cm
+		// Each simulated drop stands for a clump of spray: millimetre drops are invisible past a
+		// metre or two (Kanpeki: a 2 m splash showed nothing). AV.Water.SprayVisualScale.
+		const double Diameter = D.Radius * 200.0 * VisualScale; // cm
 		const double Fade = FMath::Clamp(1.0 - (D.Age - (D.Life - 0.4)) / 0.4, 0.15, 1.0);
 		const double Streak = FMath::Max(Diameter, Speed * 100.0 / 60.0 * 0.6);
 		const FQuat Rot = Speed > 1e-3 ? FRotationMatrix::MakeFromZ(Vel / Speed).ToQuat() : FQuat::Identity;

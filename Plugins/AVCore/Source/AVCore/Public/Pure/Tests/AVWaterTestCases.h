@@ -165,6 +165,15 @@ namespace AV::Tests::Water
 		R.Near("Released at 2 m, the diver surfaces and floats at the predicted line", std::fabs(-Eye - FloatEye), 0.01);
 		R.True("... and comes to rest (< 2 cm/s)", Speed < 0.02);
 
+		// Kanpeki: arriving with a splash left the diver hanging 0.7-1.6 m under. Idle near the
+		// surface the swimmer treads water up: from 1.6 m the eye clears within 4 s.
+		double EyeQuick = 0.0, SpeedQuick = 0.0;
+		Settle(P, 9.81, 1.6, 4.0, 1.0 / 60.0, EyeQuick, SpeedQuick);
+		R.True("Idle at 1.6 m, the eye is back above the water within 4 s", EyeQuick < 0.0);
+		double EyeDeep = 0.0, SpeedDeep = 0.0;
+		Settle(P, 9.81, 20.0, 3.0, 1.0 / 60.0, EyeDeep, SpeedDeep);
+		R.True("Idle at 20 m there is no kick: the diver sinks (past neutral)", EyeDeep > 20.0);
+
 		double EyeMoon = 0.0, SpeedMoon = 0.0;
 		Settle(P, 1.62, 2.0, 80.0, 1.0 / 60.0, EyeMoon, SpeedMoon);
 		R.Near("Float line is the same in low gravity (Archimedes scales with g)", std::fabs(EyeMoon - Eye), 0.01);
