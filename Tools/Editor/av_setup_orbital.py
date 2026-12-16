@@ -24,6 +24,8 @@ Contract with UAVOrbitalSubsystem::UpdateImpostors (set on dynamic instances eve
   Scalars  DeckRadius (UU, radius of the analytic deck at the impostor's scale), Opacity 0..1 (rim),
            RimGain, MapReady 0/1, MapWidth (texels), TrueScale (impostor UU -> true UU)
   NearFade x = true distance (UU) inside which the disc has handed over to the cloud deck, y = band
+  TrueDepth 0..1: write depth at the true distance of the deck (pixel depth offset) so the volumetric
+           clouds draw over the impostor; 0 keeps the proxy's depth
   Vectors  AxisX/Y/Z (the body's planet-fixed axes in world space; spin axis = AxisZ),
            SunDir (unit, world, from the body toward the star), Sun (illuminance, lux x colour),
            Tau (vertical haze optical depth RGB), Omega (single-scattering albedo RGB),
@@ -166,6 +168,7 @@ float CosS = dot(SunDir.xyz, V);               // cos(scattering angle) = -dot(t
 DISC_CODE = COMMON + r"""
 Mask = 0.0;
 Fade = 1.0;
+Pdo = 0.0;
 if (Tc <= 0.0 || B >= DeckRadius)
 {
     return float3(0, 0, 0);
@@ -175,6 +178,15 @@ float Th = sqrt(DeckRadius * DeckRadius - B * B);
 // (true distance; NearFade.x = edge, .y = band, both in true engine units), so the deck shows where
 // it is drawn and the impostor keeps the far deck that the clouds no longer reach.
 Fade = saturate(((Tc - Th) * TrueScale - NearFade.x) / max(NearFade.y, 1.0));
+// True depth: the impostor is a scaled-down model parked nearer than the body, so its depth would
+// sit in front of the volumetric cloud deck and hide it. Push the written depth out to the true
+// distance of the analytic deck (TrueDepth 0..1 blends in from the proxy's own depth): the clouds
+// then composite over the impostor wherever they are drawn, the impostor fills in wherever they are
+// not, and the sky's aerial perspective hazes both by the same true distance.
+// View depth scales with distance along the ray, so true depth = PixDepth * (t_true / s).
+float S = max(length(PixRel), 1e-3);
+float TTrue = (Tc - Th) * lerp(1.0, TrueScale, saturate(TrueDepth));
+Pdo = max(0.0, TTrue / S - 1.0) * PixDepth;
 float3 N = (V * (Tc - Th) - CentreRel) / DeckRadius;    // unit normal at the deck
 float3 Nl = float3(dot(N, AxisX.xyz), dot(N, AxisY.xyz), dot(N, AxisZ.xyz));
 float Lat = asin(clamp(Nl.z, -1.0, 1.0));
@@ -246,6 +258,7 @@ PARAMS = [
     ("MapWidth", "s", 1024.0),
     ("TrueScale", "s", 1.0),
     ("NearFade", "v", (-1.0e9, 1.0, 0.0, 0.0)),
+    ("TrueDepth", "s", 0.0),
 ]
 
 
@@ -295,14 +308,16 @@ def build_disc():
     try_set(mat, "two_sided", True)  # the camera can be inside the proxy near the hand-off
     pix, cen = rays(mat)
     ps = params(mat, True)
-    names = ["PixRel", "CentreRel"] + [n for n, _, _ in PARAMS] + ["Map", "Time"]
+    names = ["PixRel", "CentreRel"] + [n for n, _, _ in PARAMS] + ["Map", "Time", "PixDepth"]
+    ps["PixDepth"] = node(mat, unreal.MaterialExpressionPixelDepth, -1800, -100)
     c = custom(mat, -900, 0, "AV gas giant disc (analytic sphere, Pure/AVGasGiantLook.h optics)", DISC_CODE, names, F3,
-               [("Mask", F1), ("Fade", F1)])
+               [("Mask", F1), ("Fade", F1), ("Pdo", F1)])
     link(pix, "", c, "PixRel")
     link(cen, "", c, "CentreRel")
     for n in names[2:]:
         link(ps[n], "", c, n)
     to_prop(c, "", unreal.MaterialProperty.MP_EMISSIVE_COLOR)
+    to_prop(c, "Pdo", unreal.MaterialProperty.MP_PIXEL_DEPTH_OFFSET)
     # Hand-off: temporal dither by Fade (near-to-far sweep driven by altitude), times the analytic silhouette.
     # In UE5 DitherTemporalAA is an engine material function, not an expression class.
     dither_fn = unreal.load_asset("/Engine/Functions/Engine_MaterialFunctions02/Utility/DitherTemporalAA")

@@ -194,9 +194,18 @@ sources (`AVCore/Public/Pure/AVGasGiantLook.h`, tests `GasGiantLook`):
   the tangent point). Luminance = radiance per unit irradiance x the scene sun's lux, so the giant
   sits right under auto exposure.
 
-Hand-off: between `AV.Orbital.GasImpostorAltitude` (150 km) and 60 km above it
-(`AV.Orbital.GasImpostorFade`) the impostor dithers out while the volumetric cloud deck, tinted
-from the same map (`M_AVClouds`, MPC `GasLook`, `AV.Sky.GasDeckTint`), takes over. Precipitation
+Hand-off: the impostor is a scaled-down model parked nearer than the body, so by its own depth it
+would hide the volumetric cloud deck. From 270 km down to 210 km (`AV.Orbital.GasImpostorAltitude`
+150 km plus twice `AV.Orbital.GasImpostorFade` 60 km) it blends to **true depth**: a pixel depth
+offset pushes the depth it writes out to the true distance of the analytic deck. The volumetric deck,
+tinted from the same map (`M_AVClouds`, MPC `GasLook`, `AV.Sky.GasDeckTint`), then draws over the
+impostor wherever the clouds are traced, and the impostor fills in only where they are not, so there
+is never a hole between the near deck and the far disc. The sky's aerial perspective now hazes the
+impostor by its true distance, so its own haze is cut to `AV.Orbital.GasActiveHaze` (0.5). It stays
+as the far backdrop down to `AV.Orbital.GasImpostorFloor` (40 km, over the 20 km cloud layer) and
+dithers out over the 20 km above that. `AV.Orbital.GasTrueDepth 0` restores the earlier
+near-to-far dither hand-off for comparison. `AV.Orbital.GasStorms goto` parks the vehicle 2,500 km up
+looking down at the great oval. Precipitation
 and dust are no longer drawn more than 3 km above the cloud tops (the "dark dots" seen from 1,440 km
 were ammonia snow particles around the camera).
 
