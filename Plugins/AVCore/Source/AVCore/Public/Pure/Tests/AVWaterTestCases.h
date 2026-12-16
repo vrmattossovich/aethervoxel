@@ -111,7 +111,6 @@ namespace AV::Tests::Water
 	inline void Capsule(Reporter& R)
 	{
 		const double Rr = 0.34, Hh = 0.9;
-		const double Pi = 3.141592653589793;
 		const double Total = 4.0 / 3.0 * Pi * Rr * Rr * Rr + Pi * Rr * Rr * 2.0 * (Hh - Rr);
 		R.Near("Capsule volume = sphere + cylinder", std::fabs(CapsuleVolume(Rr, Hh) - Total), 1e-12);
 		R.Near("Half-submerged capsule displaces half", std::fabs(CapsuleVolumeBelow(Rr, Hh, Hh) - 0.5 * Total), 1e-12);

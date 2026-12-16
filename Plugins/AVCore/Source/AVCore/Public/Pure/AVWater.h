@@ -253,7 +253,6 @@ namespace AV::Water
 		const double H = std::max(HalfHeight, R);
 		const double L = 2.0 * (H - R); // cylinder length
 		const double S = std::clamp(SubmergedHeight, 0.0, 2.0 * H);
-		const double Pi = 3.141592653589793;
 		if (S <= R)
 		{
 			return Pi * S * S * (3.0 * R - S) / 3.0;
