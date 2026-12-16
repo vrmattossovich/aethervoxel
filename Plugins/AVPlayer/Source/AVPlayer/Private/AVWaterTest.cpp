@@ -260,6 +260,10 @@ namespace AVWaterTestPrivate
 		{
 			static const TArray<FDiagStep> Steps = {
 				{TEXT("base"), nullptr, nullptr},
+				// Round 12: the view settled by itself over a minute or two, so later A/B shots were
+				// compared with a different state. Wait and shoot base again before any toggle.
+				{TEXT("base_after_20s"), nullptr, nullptr, false, 20.0},
+				{TEXT("base_after_40s"), nullptr, nullptr, false, 20.0},
 				// Round 5: the black never came back once the water had been hidden for one shot, so
 				// every later A/B shot was clean. Reset the renderer's temporal history first: if
 				// after_reset is clean the black was a bad value kept in history, not a live effect.

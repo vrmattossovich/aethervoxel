@@ -45,6 +45,9 @@ static TAutoConsoleVariable<float> CVarSprayVisualScale(TEXT("AV.Water.SprayVisu
 static TAutoConsoleVariable<int32> CVarLakeTrim(TEXT("AV.Water.LakeTrim"), 48,
 	TEXT("Clip lake discs where they would spill over ground lower than the lake outside its basin (a sea beach next to a lake above sea level): ")
 	TEXT("surface queries per frame for the check; 0 = off."));
+static TAutoConsoleVariable<float> CVarMinReflectDeg(TEXT("AV.Water.MinReflectDeg"), 5.0f,
+	TEXT("Water reflections are kept at least this many degrees above the horizon: near-level rays hit the shore, which has no Lumen ")
+	TEXT("surface cache and reflects black (calm sea seen from a beach)."));
 static TAutoConsoleVariable<bool> CVarSprayDraw(TEXT("AV.Water.SprayDraw"), true,
 	TEXT("Draw the spray (0 = simulate only: splashes, ripples and sound stay; for measuring the draw cost)."));
 static TAutoConsoleVariable<int32> CVarReflectionHitLighting(TEXT("AV.Water.ReflectionHitLighting"), 0,
@@ -1359,6 +1362,7 @@ void UAVWaterSubsystem::UpdateMaterialParameters()
 		M->SetVectorParameterValue(TEXT("RippleAxisX"), ToLinear(RippleAxisX));
 		M->SetVectorParameterValue(TEXT("RippleAxisY"), ToLinear(RippleAxisY));
 		M->SetScalarParameterValue(TEXT("RippleInvSize"), InvSize);
+		M->SetScalarParameterValue(TEXT("MinReflectUp"), FMath::Sin(FMath::DegreesToRadians(FMath::Clamp(CVarMinReflectDeg.GetValueOnGameThread(), 0.0f, 30.0f))));
 	};
 	Apply(OceanMID, OceanChop);
 	Apply(LakeMID, LakeChop);

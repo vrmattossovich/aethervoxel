@@ -114,10 +114,11 @@ optics (0.0025/0.010/0.014 per m) so shallows over sand read clearer, less teal.
 
 Reflections are kept above the horizon: where wave or ripple tilt would send the reflected ray
 below it (grazing views, such as the far sea from a beach or a swimmer's eye), the normal is
-tilted back toward the up vector until the ray is ~2 degrees up. Rays below the horizon found
-nothing lit (the sky light's lower hemisphere is dark by design and the terrain has no Lumen
-surface cache), and the transmitted part fades with Fresnel there, so shallow water seen from the
-beach went black.
+tilted back toward the up vector until the ray is `AV.Water.MinReflectDeg` (5) degrees up.
+Near-level rays from a calm sea seen from a beach run into the nearby shore and sandbars, which
+have no Lumen surface cache and reflect black, while Fresnel has already faded the transmitted
+bed; the far sea stayed dark until ripples spread and tilted the rays into the sky (Kanpeki
+round 12).
 
 Shading adds gravity-capillary ripples (0.4 to 1.7 m, wind-scaled, faded past ~45 m) below the
 wave table, and roughness grows with distance, so the sky's reflection is never a glass mirror.

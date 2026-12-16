@@ -112,20 +112,22 @@ BaseOut = Foam * float3(0.82, 0.86, 0.88);
 // such as shallow water seen from a beach (Kanpeki rounds 3-9). Only foam is opaque.
 OpacityOut = saturate(Foam * 0.9);
 // Distant water looks rougher: wave facets smaller than a pixel blur the sky's reflection.
-// Keep every reflection above the horizon. At grazing angles (a swimmer's or wader's eye, the
-// far sea from a beach) wave and ripple tilt send many reflection rays below the horizon, where
-// nothing lights them: the sky light's lower hemisphere is dark by design and the terrain has no
-// Lumen surface cache. The transmitted part fades with Fresnel there too, so the water went black
-// (Kanpeki rounds 3-8). Tilting the normal back toward the up vector just enough keeps the
-// reflected ray at least ~2 degrees up; real waves do the same by hiding their back faces.
+// Keep every reflection a few degrees above the horizon. At grazing angles (a swimmer's or
+// wader's eye, the sea seen from a beach) the reflected rays run almost level over the water and
+// hit the nearby shore and sandbars: the voxel terrain has no Lumen surface cache, so those hits
+// come back black, and Fresnel has already faded the transmitted bed. Kanpeki round 12: from the
+// beach the calm far sea stayed dark until spreading ripples tilted the rays up into the sky.
+// Tilting the normal toward up until the reflected ray is MinReflectUp (sine, ~5 degrees) above
+// the horizon trades the (dark) shore reflection for sky. Real waves do much the same: at
+// grazing angles you see mostly their sky-facing front slopes.
 float3 Vc = normalize(Vcam);
-[unroll] for (int r = 0; r < 3; ++r)
+[unroll] for (int r = 0; r < 4; ++r)
 {
     float3 Rf = reflect(-Vc, Nw);
     float Up = dot(Rf, Nv);
-    if (Up < 0.035)
+    if (Up < MinReflectUp)
     {
-        Nw = normalize(Nw + Nv * (0.035 - Up + 0.01));
+        Nw = normalize(Nw + Nv * (MinReflectUp - Up + 0.01));
     }
 }
 RoughOut = lerp(Rough + 0.07 * saturate(Dist / 350.0), 0.55, Foam);
