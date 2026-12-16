@@ -29,6 +29,7 @@
 #include "HAL/IConsoleManager.h"
 #include "HAL/PlatformTime.h"
 #include "Materials/Material.h"
+#include "RHI.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "Materials/MaterialInterface.h"
 #include "ProceduralMeshComponent.h"
@@ -997,8 +998,7 @@ bool UAVWaterSubsystem::IsSprayMaterialReady() const
 	{
 		if (UMaterial* M = SprayMaterialRef->GetMaterial())
 		{
-			const UWorld* World = GetWorld();
-			return !M->IsCompilingOrHadCompileError(World ? World->GetFeatureLevel() : GMaxRHIFeatureLevel);
+			return !M->IsCompilingOrHadCompileError(GMaxRHIShaderPlatform);
 		}
 	}
 #endif

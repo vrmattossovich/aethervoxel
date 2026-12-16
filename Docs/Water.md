@@ -109,7 +109,8 @@ Coral and kelp have no meshes yet (sea life comes later), and their engine-shape
 Opacity is connected (foam only): Single Layer Water treats an unconnected Opacity as 1, an
 opaque surface shaded with Base Color, so for rounds 3-9 the sea was an opaque black surface that
 showed only its reflections. It read as water at sea, where the sky reflection dominates, and as
-black over a shallow beach.
+black over a shallow beach. The surface material scatters a little less than the underwater
+optics (0.0025/0.010/0.014 per m) so shallows over sand read clearer, less teal.
 
 Reflections are kept above the horizon: where wave or ripple tilt would send the reflected ray
 below it (grazing views, such as the far sea from a beach or a swimmer's eye), the normal is

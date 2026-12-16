@@ -644,7 +644,7 @@ def build_water():
 
     out = node(mat, unreal.MaterialExpressionSingleLayerWaterMaterialOutput, -200, 300)
     scat = node(mat, unreal.MaterialExpressionVectorParameter, -500, 250, parameter_name="ScatteringCoefficients",
-                default_value=unreal.LinearColor(0.004, 0.016, 0.022, 1.0))
+                default_value=unreal.LinearColor(0.0025, 0.010, 0.014, 1.0))
     absn = node(mat, unreal.MaterialExpressionVectorParameter, -500, 400, parameter_name="AbsorptionCoefficients",
                 default_value=unreal.LinearColor(0.35, 0.065, 0.035, 1.0))
     phase = node(mat, unreal.MaterialExpressionConstant, -500, 550, r=0.1)
