@@ -173,6 +173,47 @@ teleports the focus into the target's frame (`UAVFrameSubsystem::TeleportFocus`,
 included) and writes the arrival state through `IAVOrbitalVehicle`. Time warp and the cruise drive
 work as before; the cruise drive (J) is still the way to cross the system at 10^9 m/s without a jump.
 
+## 2d. The giant from orbit and the hand-off to the clouds
+
+From orbit a gas giant is one analytic sphere, not a mesh: `M_AVGasGiant` traces the view ray
+against the true cloud deck (14 km over the datum, above the highest sky islands) inside a 3 %
+larger engine sphere, so the limb is a perfect circle at any size. It is shaded from two pure
+sources (`AVCore/Public/Pure/AVGasGiantLook.h`, tests `GasGiantLook`):
+
+* **The cloud-top map**, baked once per giant by `UAVGasGiantLookSubsystem` (AVCore, shared with
+  AVRender): 1024 px within a fraction of a second, then 4096 x 2048 (`AV.GasGiant.MapSize`) with a
+  linear-light mip chain. Belts and zones come from the same jets the saucer flies through (zone
+  where the shear is anticyclonic), with folded, turbulent edges in proportion to the shear, long
+  streaks inside, near-equatorial hot spots with plumes, mottled bluish polar caps and seeded
+  vortices that swirl the flow around them: one great red-orange oval with a pale hollow at
+  15-30 deg south, white ovals, dark barges, polar cyclone rings, many small eddies. Colours are the
+  archetype's `Gas.BandColors`, muted and scaled to physical albedos (zones ~0.65, belts ~0.3).
+* **Haze optics**: Minnaert limb darkening, two-way haze transmission and single-scattered haze
+  light (dim, slightly ruddy limb at low phase, a glowing bluish crescent at high phase), plus a
+  thin additive rim against space (`M_AVGasGiantRim`: grazing optical depth of the haze, lit at
+  the tangent point). Luminance = radiance per unit irradiance x the scene sun's lux, so the giant
+  sits right under auto exposure.
+
+Hand-off: the impostor is a scaled-down model parked nearer than the body, so by its own depth it
+would hide the volumetric cloud deck. From 270 km down to 210 km (`AV.Orbital.GasImpostorAltitude`
+150 km plus twice `AV.Orbital.GasImpostorFade` 60 km) it blends to **true depth**: a pixel depth
+offset pushes the depth it writes out to the true distance of the analytic deck. The volumetric deck,
+tinted from the same map (`M_AVClouds`, MPC `GasLook`, `AV.Sky.GasDeckTint`), then draws over the
+impostor wherever the clouds are traced, and the impostor fills in only where they are not, so there
+is never a hole between the near deck and the far disc. The sky's aerial perspective now hazes the
+impostor by its true distance, so its own haze is cut to `AV.Orbital.GasActiveHaze` (0.5). It stays
+as the far backdrop down to `AV.Orbital.GasImpostorFloor` (40 km, over the 20 km cloud layer) and
+dithers out over the 20 km above that. `AV.Orbital.GasTrueDepth 0` restores the earlier
+near-to-far dither hand-off for comparison. `AV.Orbital.GasStorms goto` parks the vehicle 2,500 km up
+looking down at the great oval. Precipitation
+and dust are no longer drawn more than 3 km above the cloud tops (the "dark dots" seen from 1,440 km
+were ammonia snow particles around the camera).
+
+Setup: run `Tools/Editor/av_setup_orbital.py` (new) and re-run `av_setup_sky.py` (cloud material and
+the new MPC parameter). `AV.Saucer.Jump CloudGiant` shows the giant from 1,440 km; the overlay's
+`Giant` line gives the map size, bake time, opacity and sun illuminance. `AV.Orbital.GasRim 0`
+turns the rim off for comparison.
+
 ## 3. Unreal side
 
 * `AAVSaucer` (pawn): hull generated from `Pure/AVSaucerHullMesh.h` — the same profile the flight

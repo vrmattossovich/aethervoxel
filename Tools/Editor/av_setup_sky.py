@@ -199,6 +199,23 @@ float H = saturate(Hr);
 static const float3 FN[6] = {float3(1, 0, 0), float3(-1, 0, 0), float3(0, 1, 0), float3(0, -1, 0), float3(0, 0, 1), float3(0, 0, -1)};
 static const float3 FA[6] = {float3(0, 1, 0), float3(0, -1, 0), float3(-1, 0, 0), float3(1, 0, 0), float3(0, 1, 0), float3(0, 1, 0)};
 static const float3 FB[6] = {float3(0, 0, 1), float3(0, 0, 1), float3(0, 0, 1), float3(0, 0, 1), float3(-1, 0, 0), float3(1, 0, 0)};
+// Gas giants: the deck takes the colours of the same cloud-top map the orbital impostor shows
+// (UAVGasGiantLookSubsystem), so the hand-off from orbit keeps its belts and storms.
+// GasLook: x = amount (0 on rocky worlds), y = 1 / brightest zone albedo (zones read white),
+// z = saturation kept.
+float4 TintG = Tint;
+if (GasLook.x > 0.0)
+{
+    float2 GUv = float2((atan2(Dir.y, Dir.x) + 3.14159265) / 6.2831853, (1.5707963 - asin(clamp(Dir.z, -1.0, 1.0))) / 3.14159265);
+    float3 Band = GasMap.SampleLevel(GasMapSampler, GUv, 1.0).rgb;
+    // Multiple scattering inside a deep deck multiplies the albedo many times over and so
+    // amplifies its chroma: feed it a desaturated colour (GasLook.z) or the near deck reads
+    // rust-orange against the paler impostor beyond it (Kanpeki, PR 26 round 2).
+    float3 BandC = saturate(Band * GasLook.y);
+    float BandL = dot(BandC, float3(0.2126, 0.7152, 0.0722));
+    BandC = lerp(BandL.xxx, BandC, GasLook.z);
+    TintG.rgb = lerp(Tint.rgb, BandC, GasLook.x);
+}
 float3 Ad = abs(Dir);
 int F = (Ad.x >= Ad.y && Ad.x >= Ad.z) ? (Dir.x >= 0.0 ? 0 : 1) : ((Ad.y >= Ad.z) ? (Dir.y >= 0.0 ? 2 : 3) : (Dir.z >= 0.0 ? 4 : 5));
 float Inv = 1.0 / dot(Dir, FN[F]);
@@ -209,6 +226,8 @@ const float ST = 130.0;
 float2 Px = float2(float(F % 3) * ST + 1.0 + (Wc + 1.0) * 0.5 * FS, float(F / 3) * ST + 1.0 + (Vc + 1.0) * 0.5 * FS);
 float4 Wx = WeatherTex.SampleLevel(WeatherTexSampler, Px / float2(3.0 * ST, 2.0 * ST), 0);
 float Cover = saturate(Wx.r + Layer.z);
+// A gas giant's deck is unbroken from above (gaps showed as dark blotches against the impostor).
+Cover = max(Cover, GasLook.x);
 float Conv = Wx.g;
 float Rain = Wx.b;
 
@@ -230,7 +249,7 @@ if (Hr < 0.0)
     float ShaftAmt = smoothstep(0.08, 0.35, Rain) * smoothstep(0.55, 0.75, Cover);
     if (ShaftAmt <= 0.0)
     {
-        return Tint.rgb;
+        return TintG.rgb;
     }
     float Below = -Hr * Layer.y;
     // Curtains: a few rain cores per storm, each 1-2 km wide. Looking across a 20 km storm the
@@ -251,7 +270,7 @@ if (Hr < 0.0)
     // RainGlow is that luminance, emitted in proportion to extinction and faded in below the base,
     // kept to mid grey so curtains stay darker than the cloud base (round 8 read near-white).
     Emissive = Extinction * RainGlow * Top * float3(0.5, 0.52, 0.56);
-    return float3(0.55, 0.57, 0.6) * Tint.rgb;
+    return float3(0.55, 0.57, 0.6) * TintG.rgb;
 }
 // Far field: a 12.8 km tile repeated across a planet reads as a grid of dots from orbit
 // (Kanpeki, 487 km). Past ~30 km the shape blends toward a 51.2 km octave, detail erosion fades
@@ -265,7 +284,7 @@ float Soft = lerp(1.0, 1.6, Far);
 float Base = saturate((Shape * Profile - (1.0 - Cover)) / max(Cover * Soft, 0.05));
 if (Base <= 0.0)
 {
-    return Tint.rgb;
+    return TintG.rgb;
 }
 float3 Dn = Fn.Pv(DetailTex, DetailTexSampler, Q / 1600.0 + float3(0.0, 0.0, H * 0.37), 32.0, 8.0, 4.0).rgb;
 float Fbm = Dn.r * 0.625 + Dn.g * 0.25 + Dn.b * 0.125;
@@ -280,14 +299,16 @@ Extinction = D * Layer.w;
 // extinction, so a thick cloud glows at about that luminance; without it emission integrated over
 // kilometres of cloud and lit the whole scene like day through the real-time sky light (Kanpeki).
 Emissive = Flash * D * Layer.w * smoothstep(0.3, 0.7, Conv) * float3(0.8, 0.85, 1.0);
-return Tint.rgb * lerp(0.97, 0.85, Rain);
+return TintG.rgb * lerp(0.97, 0.85, Rain);
 """
 
 
 def build_clouds(mpc, shape, detail, default_weather):
     mat = fresh_material("M_AVClouds")
-    mat.set_editor_property("material_domain", unreal.MaterialDomain.MD_VOLUME)
+    # Blend mode first: a volume-domain material with the default opaque blend fails validation
+    # ("Volume materials must use Additive blend") the moment the domain is set (Kanpeki, PR 26).
     mat.set_editor_property("blend_mode", unreal.BlendMode.BLEND_ADDITIVE)
+    mat.set_editor_property("material_domain", unreal.MaterialDomain.MD_VOLUME)
     try_set(mat, "used_with_volumetric_cloud", True)
 
     wp = node(mat, unreal.MaterialExpressionWorldPosition, -1500, -300)
@@ -298,6 +319,12 @@ def build_clouds(mpc, shape, detail, default_weather):
     tint = av_mpc.collection_param(MEL, mat, mpc, "CloudTint", -1500, 300)
     flash = av_mpc.collection_param(MEL, mat, mpc, "Lightning", -1500, 450)
     glow = av_mpc.collection_param(MEL, mat, mpc, "RainGlow", -1500, 525)
+    gaslook = av_mpc.collection_param(MEL, mat, mpc, "GasLook", -1500, 1200)
+    gasmap = node(mat, unreal.MaterialExpressionTextureObjectParameter, -1500, 1300, parameter_name="GasMap",
+                  sampler_type=unreal.MaterialSamplerType.SAMPLERTYPE_COLOR)
+    white = unreal.load_asset("/Engine/EngineResources/WhiteSquareTexture")
+    if white:
+        try_set(gasmap, "texture", white)
     weather = node(mat, unreal.MaterialExpressionTextureObjectParameter, -1500, 600, parameter_name="WeatherMap",
                    texture=default_weather, sampler_type=unreal.MaterialSamplerType.SAMPLERTYPE_LINEAR_COLOR)
     shp = node(mat, unreal.MaterialExpressionTextureObject, -1500, 800, texture=shape,
@@ -306,10 +333,10 @@ def build_clouds(mpc, shape, detail, default_weather):
                sampler_type=unreal.MaterialSamplerType.SAMPLERTYPE_LINEAR_COLOR)
 
     c = custom(mat, -900, 200, "AV clouds on a sphere (weather atlas + Perlin-Worley)", CLOUD_HLSL,
-               ["WP", "Cam", "Centre", "Layer", "Wind", "Tint", "Flash", "RainGlow", "WeatherTex", "ShapeTex", "DetailTex"], F3,
+               ["WP", "Cam", "Centre", "Layer", "Wind", "Tint", "Flash", "RainGlow", "WeatherTex", "ShapeTex", "DetailTex", "GasLook", "GasMap"], F3,
                [("Extinction", F3), ("Emissive", F3)])
     for n, src in (("WP", wp), ("Cam", cam), ("Centre", centre), ("Layer", layer), ("Wind", wind), ("Tint", tint), ("Flash", flash), ("RainGlow", glow),
-                   ("WeatherTex", weather), ("ShapeTex", shp), ("DetailTex", det)):
+                   ("WeatherTex", weather), ("ShapeTex", shp), ("DetailTex", det), ("GasLook", gaslook), ("GasMap", gasmap)):
         link(src, "", c, n)
     to_prop(c, "", unreal.MaterialProperty.MP_BASE_COLOR)
     to_prop(c, "Extinction", unreal.MaterialProperty.MP_SUBSURFACE_COLOR)

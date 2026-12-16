@@ -237,6 +237,11 @@ bool UAVPlanetDensitySource::GetAtmosphere(FAVAtmosphereInfo& Out) const
 	Out.DustStorms = A.DustStorms;
 	Out.DustColor = FLinearColor::FromSRGBColor(FColor(A.DustColor.R, A.DustColor.G, A.DustColor.B));
 	Out.WindSpeed = A.WindSpeed;
+	Out.BandColors.Reset();
+	for (const AV::PlanetGen::Rgb8& Band : Generator->Archetype().Gas.BandColors)
+	{
+		Out.BandColors.Add(FLinearColor::FromSRGBColor(FColor(Band.R, Band.G, Band.B)));
+	}
 	return true;
 }
 
