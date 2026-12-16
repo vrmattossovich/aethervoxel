@@ -105,6 +105,8 @@ private:
 	void UpdateSpray(float DeltaTime);
 	void UpdateUnderwater(float DeltaTime);
 	void UpdateReflectionLighting();
+	/** AV.Water.Enable: hide or show the ocean, lakes and spray (idempotent, cheap every tick). */
+	void SetWaterVisible(bool bVisible);
 	void RestoreReflectionLighting();
 	void UpdateMaterialParameters();
 	UProceduralMeshComponent* NewWaterComponent(const TCHAR* Name);
@@ -174,6 +176,9 @@ private:
 	TArray<FVector> SprayVerts;
 	TArray<FColor> SprayColors;
 	int32 SprayQuadCapacity = 0;
+	FVector SprayAnchor = FVector::ZeroVector; // engine position the spray quads are relative to (fixed per burst)
+	bool bWaterHidden = false;
+	bool bSprayAnchored = false;
 	/** Surface columns under the spray, ~2 m cells; kept apart from Columns so a splash can't
 	 *  evict the player's and audio's cached columns (Kanpeki: beach splash 56 fps). */
 	TMap<int64, FAVSurfacePoint> SprayColumns;

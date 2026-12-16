@@ -697,7 +697,8 @@ float3 Vn = normalize(V);
 NormalWS = normalize(L * 0.85 + Vn * 0.15);
 // Soft round core, ragged edge, faded by age (vertex alpha).
 float Speck = frac(sin(dot(floor(UV * 7.0), float2(12.9898, 78.233))) * 43758.5453);
-Opacity = saturate((1.0 - R) * 1.8 - 0.25 * Speck) * Fade;
+// Age fade shrinks the clump (a hard mask can't fade).
+Opacity = saturate((1.0 - R) * 1.8 - 0.3 * Speck) * (0.3 + 0.7 * Fade);
 return float3(0.97, 0.985, 1.0);
 """
 
@@ -707,9 +708,9 @@ def build_spray():
     mat = fresh_material("M_AVSpray")
     try_set(mat, "tangent_space_normal", False)
     try_set(mat, "two_sided", True)
-    # Masked + temporal dither: deferred lighting (full sun on a sun-facing normal) with soft edges.
+    # Masked: deferred lighting (full sun on a sun-facing normal), ragged round clumps.
     try_set(mat, "blend_mode", unreal.BlendMode.BLEND_MASKED)
-    try_set(mat, "opacity_mask_clip_value", 0.5)
+    try_set(mat, "opacity_mask_clip_value", 0.35)
     uv = node(mat, unreal.MaterialExpressionTextureCoordinate, -1100, -200)
     v = node(mat, unreal.MaterialExpressionCameraVectorWS, -1100, -100)
     vc = node(mat, unreal.MaterialExpressionVertexColor, -1100, 0)
@@ -729,13 +730,9 @@ def build_spray():
     to_prop(c, "", unreal.MaterialProperty.MP_BASE_COLOR)
     to_prop(c, "NormalWS", unreal.MaterialProperty.MP_NORMAL)
     to_prop(rough, "", unreal.MaterialProperty.MP_ROUGHNESS)
-    try:
-        dither = node(mat, unreal.MaterialExpressionDitherTemporalAA, -400, 300)
-        link(c, "Opacity", dither, "Alpha")
-        to_prop(dither, "", unreal.MaterialProperty.MP_OPACITY_MASK)
-    except Exception as e:  # no dither node: hard edges, still white
-        warn("spray dither unavailable (%s)" % e)
-        to_prop(c, "Opacity", unreal.MaterialProperty.MP_OPACITY_MASK)
+    # No temporal dither: on clumps a few pixels wide TSR averaged the dither away and the spray
+    # vanished (Kanpeki round 6). A ragged hard edge reads as spray at any size.
+    to_prop(c, "Opacity", unreal.MaterialProperty.MP_OPACITY_MASK)
     finish(mat)
 
 

@@ -38,8 +38,10 @@ static TAutoConsoleVariable<bool> CVarWaterEnable(TEXT("AV.Water.Enable"), true,
 static TAutoConsoleVariable<bool> CVarWaterLakes(TEXT("AV.Water.Lakes"), true, TEXT("Draw lakes."));
 static TAutoConsoleVariable<float> CVarLakeRadius(TEXT("AV.Water.LakeSearchKm"), 12.0f, TEXT("Lake search radius on the ground (km); grows with altitude."));
 static TAutoConsoleVariable<bool> CVarRipples(TEXT("AV.Water.Ripples"), true, TEXT("Interactive ripples, wakes and foam around the camera."));
-static TAutoConsoleVariable<float> CVarSprayVisualScale(TEXT("AV.Water.SprayVisualScale"), 4.5f,
-	TEXT("Each simulated spray drop is drawn this many times its radius (a clump of spray, visible at a distance)."));
+static TAutoConsoleVariable<float> CVarSprayVisualScale(TEXT("AV.Water.SprayVisualScale"), 10.0f,
+	TEXT("Each simulated spray drop is drawn this many times its radius (a clump of spray, visible at a distance); clumps are at least 6 cm."));
+static TAutoConsoleVariable<bool> CVarSprayDraw(TEXT("AV.Water.SprayDraw"), true,
+	TEXT("Draw the spray (0 = simulate only: splashes, ripples and sound stay; for measuring the draw cost)."));
 static TAutoConsoleVariable<int32> CVarReflectionHitLighting(TEXT("AV.Water.ReflectionHitLighting"), 0,
 	TEXT("Lumen hit lighting for reflections near water. 0 = leave r.Lumen.HardwareRayTracing.LightingMode alone, ")
 	TEXT("1 = switch to hit lighting for reflections (mode 1) while the camera is within 1.5 km of the sea or a lake, ")
@@ -143,7 +145,7 @@ void UAVWaterSubsystem::OnWorldBeginPlay(UWorld& InWorld)
 	if (UAVEventBus* Bus = UAVEventBus::Get(this))
 	{
 		HandoffHandle = Bus->Subscribe<FAVFrameHandoffEvent>([this](const FAVFrameHandoffEvent&) { bResetRequested = true; });
-		RebaseHandle = Bus->Subscribe<FAVOriginRebasedEvent>([this](const FAVOriginRebasedEvent&) { bOceanBuilt = false; });
+		RebaseHandle = Bus->Subscribe<FAVOriginRebasedEvent>([this](const FAVOriginRebasedEvent&) { bOceanBuilt = false; bSprayAnchored = false; });
 		ServiceHandle = Bus->Subscribe<FAVServiceChangedEvent>([this](const FAVServiceChangedEvent& E)
 		{
 			if (E.Interface == UAVPlanetSurface::StaticClass())
@@ -363,6 +365,30 @@ void UAVWaterSubsystem::UploadCap(UProceduralMeshComponent* C, const FAVCapUploa
 	C->SetVisibility(true);
 }
 
+void UAVWaterSubsystem::SetWaterVisible(bool bVisible)
+{
+	if (bWaterHidden == !bVisible)
+	{
+		return;
+	}
+	bWaterHidden = !bVisible;
+	if (Ocean)
+	{
+		Ocean->SetVisibility(bVisible && bOceanBuilt);
+	}
+	for (auto& It : Lakes)
+	{
+		if (It.Value.Component)
+		{
+			It.Value.Component->SetVisibility(bVisible);
+		}
+	}
+	if (SprayMesh && !bVisible)
+	{
+		SprayMesh->SetVisibility(false);
+	}
+}
+
 void UAVWaterSubsystem::Tick(float DeltaTime)
 {
 	Super::Tick(DeltaTime);
@@ -370,16 +396,16 @@ void UAVWaterSubsystem::Tick(float DeltaTime)
 	const UAVFrameSubsystem* Frames = UAVFrameSubsystem::Get(this);
 	if (!Frames || !CVarWaterEnable.GetValueOnGameThread())
 	{
-		if (Ocean)
-		{
-			Ocean->SetVisibility(false);
-		}
+		SetWaterVisible(false);
 		if (UnderwaterVolume)
 		{
 			UnderwaterVolume->BlendWeight = 0.0f;
 		}
 		return;
 	}
+	// Switched back on: show what was hidden (round 6: the ocean stayed hidden until it next
+	// rebuilt, so every water-test A/B shot after AV.Water.Enable 0 was really "no water").
+	SetWaterVisible(true);
 	if (bResetRequested || Frames->GetActiveFrameId() != ActiveBody)
 	{
 		ResetBody();
@@ -871,6 +897,7 @@ void UAVWaterSubsystem::UpdateSpray(float DeltaTime)
 		{
 			SprayMesh->SetVisibility(false); // keep the section: the next splash only streams positions
 		}
+		bSprayAnchored = false;
 		SprayColumns.Reset();
 		return;
 	}
@@ -959,6 +986,11 @@ void UAVWaterSubsystem::UpdateSpray(float DeltaTime)
 	{
 		return;
 	}
+	if (!CVarSprayDraw.GetValueOnGameThread() || bWaterHidden)
+	{
+		SprayMesh->SetVisibility(false);
+		return;
+	}
 	// Each droplet is drawn as one quad facing the camera, stretched along its velocity by the
 	// distance it moves in ~1/60 s (a motion streak). All quads live in one procedural section
 	// that is created at a power-of-two capacity and then only has its positions and colours
@@ -974,7 +1006,16 @@ void UAVWaterSubsystem::UpdateSpray(float DeltaTime)
 	}
 	const int32 Live = int32(Spray.Num());
 	const double VisualScale = FMath::Max(1.0f, CVarSprayVisualScale.GetValueOnGameThread());
-	const FVector Anchor = Frames->FrameLocalToEngine(Spray.Droplets()[0].Position);
+	// One anchor per burst (re-taken after an origin rebase moves it far): moving the component
+	// every frame made the renderer update its transform and bounds every frame.
+	const FVector First = Frames->FrameLocalToEngine(Spray.Droplets()[0].Position);
+	if (!bSprayAnchored || FVector::DistSquared(First, SprayAnchor) > FMath::Square(200.0 * 100.0))
+	{
+		SprayAnchor = First;
+		bSprayAnchored = true;
+		SprayMesh->SetWorldLocation(SprayAnchor);
+	}
+	const FVector Anchor = SprayAnchor;
 	const bool bGrow = Live > SprayQuadCapacity;
 	if (bGrow)
 	{
@@ -993,7 +1034,7 @@ void UAVWaterSubsystem::UpdateSpray(float DeltaTime)
 			const double Speed = Vel.Size();
 			// Each simulated drop stands for a clump of spray: millimetre drops are invisible past a
 			// metre or two (Kanpeki: a 2 m splash showed nothing). AV.Water.SprayVisualScale.
-			const double Diameter = D.Radius * 200.0 * VisualScale; // cm
+			const double Diameter = FMath::Max(D.Radius * 200.0 * VisualScale, 6.0); // cm; tiny quads vanish under TSR
 			const double Fade = FMath::Clamp(1.0 - (D.Age - (D.Life - 0.4)) / 0.4, 0.0, 1.0);
 			const double Streak = FMath::Max(Diameter, Speed * 100.0 / 60.0 * 0.6);
 			const FVector ToCam = (CamE - Pos).GetSafeNormal(UE_SMALL_NUMBER, FVector::UpVector);
@@ -1024,7 +1065,6 @@ void UAVWaterSubsystem::UpdateSpray(float DeltaTime)
 		SprayVerts[V] = FVector::ZeroVector;
 		SprayColors[V] = FColor(255, 255, 255, 0);
 	}
-	SprayMesh->SetWorldLocation(Anchor);
 	if (bGrow || SprayMesh->GetNumSections() == 0)
 	{
 		TArray<int32> Tris;

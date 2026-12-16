@@ -73,7 +73,8 @@ breach splashes, wakes from moving swimmers and vehicles), from falling spray dr
 anything calling `IAVWaterQuery::DisturbWater`. `PlanSplash` maps impact speed and size to droplet
 count, jet speed, crown radius and ripple depth; spray droplets fly ballistically and re-disturb
 the surface where they land. Every splash is published as `FAVWaterSplashEvent`. Each simulated drop is drawn as a clump of
-spray (`AV.Water.SprayVisualScale`, 4.5x its radius): millimetre drops alone are invisible.
+spray (`AV.Water.SprayVisualScale`, 10x its radius, at least 6 cm): millimetre drops alone are invisible.
+`AV.Water.SprayDraw 0` simulates the spray without drawing it (to measure its draw cost).
 Each droplet is a camera-facing quad stretched along its velocity, all in one procedural mesh
 section created at a power-of-two capacity; after that only positions and vertex colours (age
 fade) are streamed each frame, and spare quads collapse to a point. (An instanced mesh rebuilt or
@@ -144,10 +145,13 @@ and a roar of entrained air below. Bubbles ring at their Minnaert frequency,
   splashes. It logs an `AVWaterTest:` line per phase and saves `AVWaterTest_<nn>_<phase>.png` to
   Saved/Screenshots. With Shots=1 a diagnostic pass follows at the beach: `AVWaterTest: probe`
   lines say what view rays across the lower screen hit (component, distance, where they enter
-  the water, column depth), then `AVWaterTest_<nn>_diag_<feature>.png` shots: the base view, the view after
-  `r.ResetViewState` (clears temporal history, so a value stuck in history shows up as a
-  difference), then each with one suspect off for 1.5 s (water meshes, underwater post-process, clouds, Lumen reflections,
-  virtual shadow maps, Single Layer Water reflections). Building blocks: `AV.Player.Input <Fwd> <Right> <Up> <Sprint> <Seconds>`,
+  the water, column depth), then `AVWaterTest_<nn>_diag_<feature>.png` shots: the base view, the view right after a
+  camera cut (drops the temporal history, so a value stuck in history shows up as a difference)
+  and 1.5 s later, then each with one suspect off for 1.5 s and restored before the next (every
+  restore is logged) (water meshes, underwater post-process, clouds, Lumen reflections,
+  virtual shadow maps, Single Layer Water reflections, the atmosphere, per-pixel atmospheric
+  transmittance), and a closing base shot. Last, the splash is repeated with `AV.Water.SprayDraw 0`
+  and the log gives both frame times and their difference. Building blocks: `AV.Player.Input <Fwd> <Right> <Up> <Sprint> <Seconds>`,
   `AV.Player.Look <PitchDeg> [YawDeltaDeg]`.
 * In game: `AV.Player.GotoWater [MinDepthM=8] [DropM=0.5]` teleports to open water;
   `AV.Water.Splash [SizeM] [SpeedMs]`; cvars `AV.Water.Ripples`, `AV.Water.Spray`,

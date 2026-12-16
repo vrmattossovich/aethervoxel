@@ -104,7 +104,7 @@ namespace AVWaterTestPrivate
 	public:
 		enum class EPhase : uint8
 		{
-			Arrive, Float, LookDown, Swim, Sprint, Dive, HoldDeep, LookUp, LookBed, Ascend, Surfaced, ToShore, Splash, Diag, Done
+			Arrive, Float, LookDown, Swim, Sprint, Dive, HoldDeep, LookUp, LookBed, Ascend, Surfaced, ToShore, Splash, Diag, SplashNoDraw, Done
 		};
 
 		void Start(AAVPlayerCharacter* P, double InMinDepth, bool bInShots)
@@ -149,6 +149,10 @@ namespace AVWaterTestPrivate
 			{
 				RestoreDiagCVar(DiagSteps()[DiagIndex].CVar);
 			}
+			else if (Phase == EPhase::SplashNoDraw)
+			{
+				RestoreDiagCVar(TEXT("AV.Water.SprayDraw"));
+			}
 			Phase = EPhase::Done;
 			Release();
 		}
@@ -157,7 +161,7 @@ namespace AVWaterTestPrivate
 		static const TCHAR* PhaseName(EPhase P)
 		{
 			static const TCHAR* Names[] = {TEXT("arrive"), TEXT("float"), TEXT("look_down"), TEXT("swim"), TEXT("sprint"), TEXT("dive"),
-				TEXT("hold_deep"), TEXT("look_up"), TEXT("look_bed"), TEXT("ascend"), TEXT("surfaced"), TEXT("to_shore"), TEXT("splash"), TEXT("diag"), TEXT("done")};
+				TEXT("hold_deep"), TEXT("look_up"), TEXT("look_bed"), TEXT("ascend"), TEXT("surfaced"), TEXT("to_shore"), TEXT("splash"), TEXT("diag"), TEXT("splash_no_draw"), TEXT("done")};
 			return Names[static_cast<int32>(P)];
 		}
 
@@ -219,9 +223,39 @@ namespace AVWaterTestPrivate
 			}
 		}
 
+		/** At 1.0 s into the phase: a 2 m object hits the first open water 5-40 m ahead at 8 m/s. Then
+		 *  averages the frame time over the next 0.35 s (the spray's busiest part). */
+		void RunSplash(AAVPlayerCharacter* P, float Dt)
+		{
+			if (PhaseTime > 1.0 && PhaseTime - Dt <= 1.0)
+			{
+				SplashFrames = 0;
+				SplashSeconds = 0.0;
+				const UAVServiceRegistry* Registry = UAVServiceRegistry::Get(P);
+				IAVWaterQuery* WaterQ = Registry ? Registry->Get<IAVWaterQuery>() : nullptr; // non-const: DisturbWater mutates
+				const AV::Player::GravityBasis& B = P->GetBodyBasis();
+				const FVector Fwd = AV::ToFVector(B.Forward());
+				for (double D = 500.0; WaterQ && D <= 4000.0; D += 250.0)
+				{
+					const FAVWaterSample S = WaterQ->QueryWater(P->GetActorLocation() + Fwd * D);
+					if (S.bHasWater && S.ColumnDepth > 0.5)
+					{
+						WaterQ->DisturbWater(S.SurfacePosition, 1.0f, 0.0f, 0.0f, FVector::ZeroVector, 8.0f);
+						UE_LOG(LogAVPlayer, Log, TEXT("AVWaterTest: splash %.0f m ahead."), D * 0.01);
+						break;
+					}
+				}
+			}
+			else if (PhaseTime > 1.0)
+			{
+				++SplashFrames;
+				SplashSeconds += Dt;
+			}
+		}
+
 		// --- Diagnostics: the black far field seen from the beach (Kanpeki rounds 3 and 4) -----
 
-		struct FDiagStep { const TCHAR* Label; const TCHAR* CVar; const TCHAR* Value; const TCHAR* Command = nullptr; };
+		struct FDiagStep { const TCHAR* Label; const TCHAR* CVar; const TCHAR* Value; bool bCameraCut = false; double ShotAt = 1.5; };
 		static const TArray<FDiagStep>& DiagSteps()
 		{
 			static const TArray<FDiagStep> Steps = {
@@ -229,7 +263,9 @@ namespace AVWaterTestPrivate
 				// Round 5: the black never came back once the water had been hidden for one shot, so
 				// every later A/B shot was clean. Reset the renderer's temporal history first: if
 				// after_reset is clean the black was a bad value kept in history, not a live effect.
-				{TEXT("history_reset"), nullptr, nullptr, TEXT("r.ResetViewState")},
+				// Round 6: r.ResetViewState doesn't exist in a game build. A camera cut makes the
+				// renderer drop its temporal history (TSR, Lumen, shadows) for that view.
+				{TEXT("history_reset"), nullptr, nullptr, true, 0.1},
 				{TEXT("after_reset"), nullptr, nullptr},
 				{TEXT("no_water"), TEXT("AV.Water.Enable"), TEXT("0")},
 				{TEXT("no_underwater_pp"), TEXT("AV.Water.Underwater"), TEXT("0")},
@@ -238,6 +274,9 @@ namespace AVWaterTestPrivate
 				{TEXT("no_lumen_reflections"), TEXT("r.Lumen.Reflections.Allow"), TEXT("0")},
 				{TEXT("no_vsm"), TEXT("r.Shadow.Virtual.Enable"), TEXT("0")},
 				{TEXT("no_slw_lumen"), TEXT("r.Water.SingleLayer.Reflection"), TEXT("0")},
+				{TEXT("no_atmosphere"), TEXT("AV.Atmosphere.Enable"), TEXT("0")},
+				{TEXT("no_per_pixel_transmittance"), TEXT("AV.Sky.PerPixelTransmittance"), TEXT("0")},
+				{TEXT("base_end"), nullptr, nullptr},
 			};
 			return Steps;
 		}
@@ -267,6 +306,7 @@ namespace AVWaterTestPrivate
 				if (IConsoleVariable* V = IConsoleManager::Get().FindConsoleVariable(Name))
 				{
 					V->Set(*DiagSaved, ECVF_SetByConsole);
+					UE_LOG(LogAVPlayer, Log, TEXT("AVWaterTest: diag %s restored to %s (now %s)."), Name, *DiagSaved, *V->GetString());
 				}
 			}
 			DiagSaved.Reset();
@@ -583,29 +623,32 @@ namespace AVWaterTestPrivate
 			case EPhase::Splash:
 				Input(FVector2D::ZeroVector, 0.0f, false);
 				P->SetViewPitchDegrees(-12.0f); // look down a little at the splash ahead
-				if (PhaseTime > 1.0 && PhaseTime - Dt <= 1.0)
-				{
-					// A 2 m object hitting the water at 8 m/s, on the first open water 5-40 m ahead.
-					const UAVServiceRegistry* Registry = UAVServiceRegistry::Get(P);
-					IAVWaterQuery* WaterQ = Registry ? Registry->Get<IAVWaterQuery>() : nullptr; // non-const: DisturbWater mutates
-					const AV::Player::GravityBasis& B = P->GetBodyBasis();
-					const FVector Fwd = AV::ToFVector(B.Forward());
-					for (double D = 500.0; WaterQ && D <= 4000.0; D += 250.0)
-					{
-						const FAVWaterSample S = WaterQ->QueryWater(P->GetActorLocation() + Fwd * D);
-						if (S.bHasWater && S.ColumnDepth > 0.5)
-						{
-							WaterQ->DisturbWater(S.SurfacePosition, 1.0f, 0.0f, 0.0f, FVector::ZeroVector, 8.0f);
-							UE_LOG(LogAVPlayer, Log, TEXT("AVWaterTest: splash %.0f m ahead."), D * 0.01);
-							break;
-						}
-					}
-				}
+				RunSplash(P, Dt);
 				if (PhaseTime > 1.35)
 				{
 					Shot();
+					SplashFrameMs[0] = SplashFrames > 0 ? SplashSeconds * 1000.0 / SplashFrames : 0.0;
 					Enter(bShots ? EPhase::Diag : EPhase::Done);
 					DiagIndex = 0;
+				}
+				break;
+			case EPhase::SplashNoDraw:
+				// The same splash with the spray simulated but not drawn: the difference in frame time
+				// is the spray's draw cost (round 6: ~4 ms render-thread Draw, cause unclear).
+				Input(FVector2D::ZeroVector, 0.0f, false);
+				P->SetViewPitchDegrees(-12.0f);
+				if (PhaseTime - Dt <= 0.0)
+				{
+					SetDiagCVar(TEXT("AV.Water.SprayDraw"), TEXT("0"));
+				}
+				RunSplash(P, Dt);
+				if (PhaseTime > 1.35)
+				{
+					SplashFrameMs[1] = SplashFrames > 0 ? SplashSeconds * 1000.0 / SplashFrames : 0.0;
+					RestoreDiagCVar(TEXT("AV.Water.SprayDraw"));
+					UE_LOG(LogAVPlayer, Log, TEXT("AVWaterTest: splash frame time %.2f ms with spray drawn, %.2f ms simulated only (draw cost %.2f ms)."),
+						SplashFrameMs[0], SplashFrameMs[1], SplashFrameMs[0] - SplashFrameMs[1]);
+					Enter(EPhase::Done);
 				}
 				break;
 			case EPhase::Diag:
@@ -616,7 +659,7 @@ namespace AVWaterTestPrivate
 				const TArray<FDiagStep>& Steps = DiagSteps();
 				if (DiagIndex >= Steps.Num())
 				{
-					Enter(EPhase::Done);
+					Enter(EPhase::SplashNoDraw);
 					break;
 				}
 				const FDiagStep& Step = Steps[DiagIndex];
@@ -627,17 +670,22 @@ namespace AVWaterTestPrivate
 						Probe();
 					}
 					SetDiagCVar(Step.CVar, Step.Value);
-					if (Step.Command)
+				}
+				if (Step.bCameraCut && PhaseTime < 0.08)
+				{
+					if (APlayerController* PC = Cast<APlayerController>(P->GetController()))
 					{
-						const bool bRan = GEngine && GEngine->Exec(P->GetWorld(), Step.Command);
-						UE_LOG(LogAVPlayer, Log, TEXT("AVWaterTest: diag command %s %s."), Step.Command, bRan ? TEXT("ran") : TEXT("is not available here"));
+						if (PC->PlayerCameraManager)
+						{
+							PC->PlayerCameraManager->SetGameCameraCutThisFrame();
+						}
 					}
 				}
-				if (PhaseTime > 1.5)
+				if (PhaseTime > Step.ShotAt)
 				{
 					Shot(Step.Label);
 				}
-				if (PhaseTime > 1.9)
+				if (PhaseTime > Step.ShotAt + 0.4)
 				{
 					RestoreDiagCVar(Step.CVar);
 					++DiagIndex;
@@ -665,6 +713,9 @@ namespace AVWaterTestPrivate
 		bool bShotTaken = false;
 		int32 ShotIndex = 0;
 		int32 DiagIndex = 0;
+		int32 SplashFrames = 0;
+		double SplashSeconds = 0.0;
+		double SplashFrameMs[2] = {0.0, 0.0};
 		FString DiagSaved;
 		FVector ShoreDir = FVector::ForwardVector;
 		double ShoreLimit = 150.0;
