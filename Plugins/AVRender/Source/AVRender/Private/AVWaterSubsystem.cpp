@@ -867,11 +867,10 @@ void UAVWaterSubsystem::UpdateSpray(float DeltaTime)
 	}
 	if (Spray.Num() == 0)
 	{
-		if (SprayMesh && SprayMesh->GetInstanceCount() > 0)
+		if (SprayMesh && SprayMesh->IsVisible())
 		{
-			SprayMesh->ClearInstances();
+			SprayMesh->SetVisibility(false); // keep the section: the next splash only streams positions
 		}
-		SprayInstanceCapacity = 0;
 		SprayColumns.Reset();
 		return;
 	}
@@ -942,74 +941,120 @@ void UAVWaterSubsystem::UpdateSpray(float DeltaTime)
 
 	if (!SprayMesh && WaterActor)
 	{
-		const UAVRenderSettings* Settings = GetDefault<UAVRenderSettings>();
-		UStaticMesh* Mesh = Settings->SprayMesh.LoadSynchronous();
-		UMaterialInterface* Mat = Settings->SprayMaterial.LoadSynchronous();
-		if (Mesh)
-		{
-			SprayMesh = NewObject<UInstancedStaticMeshComponent>(WaterActor, TEXT("Spray"));
-			SprayMesh->SetStaticMesh(Mesh);
-			if (Mat)
-			{
-				SprayMesh->SetMaterial(0, Mat);
-			}
-			SprayMesh->SetMobility(EComponentMobility::Movable);
-			SprayMesh->SetCollisionEnabled(ECollisionEnabled::NoCollision);
-			SprayMesh->SetCastShadow(false);
-			SprayMesh->SetVisibleInRayTracing(false);
-			SprayMesh->SetupAttachment(WaterActor->GetRootComponent());
-			SprayMesh->SetAbsolute(true, true, true);
-			SprayMesh->RegisterComponent();
-		}
+		SprayMesh = NewObject<UProceduralMeshComponent>(WaterActor, TEXT("Spray"));
+		SprayMesh->SetMobility(EComponentMobility::Movable);
+		SprayMesh->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+		SprayMesh->SetCastShadow(false);
+		SprayMesh->SetVisibleInRayTracing(false);
+		// Short-lived, small, bright: keep it out of Lumen's scene and the distance fields, so a
+		// splash adds one dynamic draw and nothing else to the frame.
+		SprayMesh->SetAffectDynamicIndirectLighting(false);
+		SprayMesh->bAffectDistanceFieldLighting = false;
+		SprayMesh->SetupAttachment(WaterActor->GetRootComponent());
+		SprayMesh->SetAbsolute(true, true, true);
+		SprayMesh->RegisterComponent();
+		SprayMaterialRef = GetDefault<UAVRenderSettings>()->SprayMaterial.LoadSynchronous();
 	}
 	if (!SprayMesh)
 	{
 		return;
 	}
-	// Each droplet: a sphere of its radius, stretched along its velocity by the distance it moves
-	// in ~1/60 s (a motion streak the eye reads as a fast drop).
-	const float MeshDiameterUU = FMath::Max(float(SprayMesh->GetStaticMesh()->GetBounds().BoxExtent.GetMax()) * 2.0f, 1.0f);
-	SprayTransforms.Reset(int32(Spray.Num()));
+	// Each droplet is drawn as one quad facing the camera, stretched along its velocity by the
+	// distance it moves in ~1/60 s (a motion streak). All quads live in one procedural section
+	// that is created at a power-of-two capacity and then only has its positions and colours
+	// streamed each frame: rebuilding an instanced mesh every frame cost ~8 ms of render-thread
+	// time per splash on Kanpeki (rounds 3-5). Spare quads collapse to a point.
+	FVector CamE = FVector::ZeroVector;
+	if (const APlayerController* PC = GetWorld() ? GetWorld()->GetFirstPlayerController() : nullptr)
+	{
+		if (PC->PlayerCameraManager)
+		{
+			CamE = PC->PlayerCameraManager->GetCameraLocation();
+		}
+	}
+	const int32 Live = int32(Spray.Num());
 	const double VisualScale = FMath::Max(1.0f, CVarSprayVisualScale.GetValueOnGameThread());
+	const FVector Anchor = Frames->FrameLocalToEngine(Spray.Droplets()[0].Position);
+	const bool bGrow = Live > SprayQuadCapacity;
+	if (bGrow)
+	{
+		SprayQuadCapacity = FMath::Max(128, int32(FMath::RoundUpToPowerOfTwo(uint32(Live))));
+	}
+	const int32 NumVerts = SprayQuadCapacity * 4;
+	SprayVerts.SetNumUninitialized(NumVerts);
+	SprayColors.SetNumUninitialized(NumVerts);
+	int32 NumQuads = 0;
 	for (const AV::Water::Droplet& D : Spray.Droplets())
 	{
 		const FVector Pos = Frames->FrameLocalToEngine(D.Position);
 		const FVector Vel = AV::ToFVector(D.Velocity);
-		const double Speed = Vel.Size();
-		// Each simulated drop stands for a clump of spray: millimetre drops are invisible past a
-		// metre or two (Kanpeki: a 2 m splash showed nothing). AV.Water.SprayVisualScale.
-		const double Diameter = D.Radius * 200.0 * VisualScale; // cm
-		const double Fade = FMath::Clamp(1.0 - (D.Age - (D.Life - 0.4)) / 0.4, 0.15, 1.0);
-		const double Streak = FMath::Max(Diameter, Speed * 100.0 / 60.0 * 0.6);
-		const FQuat Rot = Speed > 1e-3 ? FRotationMatrix::MakeFromZ(Vel / Speed).ToQuat() : FQuat::Identity;
-		const FVector Scale(Diameter * Fade / MeshDiameterUU, Diameter * Fade / MeshDiameterUU, Streak * Fade / MeshDiameterUU);
-		SprayTransforms.Add(FTransform(Rot, Pos, Scale));
-	}
-	// Keep a pool of instances and move them in one batch: clearing and re-adding every frame
-	// rebuilt the component's render state and instance buffers (Kanpeki round 3: Draw 17.8 ms
-	// during a splash). Spare instances are parked at zero scale until the spray dies out.
-	const int32 Live = SprayTransforms.Num();
-	if (Live > SprayInstanceCapacity || SprayMesh->GetInstanceCount() != SprayInstanceCapacity)
-	{
-		const int32 NewCapacity = FMath::Max(64, int32(FMath::RoundUpToPowerOfTwo(uint32(Live))));
-		SprayMesh->ClearInstances();
-		TArray<FTransform> Pool = SprayTransforms;
-		Pool.SetNum(NewCapacity);
-		for (int32 I = Live; I < NewCapacity; ++I)
+		if (!Pos.ContainsNaN() && !Vel.ContainsNaN() && NumQuads < SprayQuadCapacity)
 		{
-			Pool[I] = FTransform(FQuat::Identity, SprayTransforms.Num() ? SprayTransforms[0].GetLocation() : FVector::ZeroVector, FVector::ZeroVector);
+			const double Speed = Vel.Size();
+			// Each simulated drop stands for a clump of spray: millimetre drops are invisible past a
+			// metre or two (Kanpeki: a 2 m splash showed nothing). AV.Water.SprayVisualScale.
+			const double Diameter = D.Radius * 200.0 * VisualScale; // cm
+			const double Fade = FMath::Clamp(1.0 - (D.Age - (D.Life - 0.4)) / 0.4, 0.0, 1.0);
+			const double Streak = FMath::Max(Diameter, Speed * 100.0 / 60.0 * 0.6);
+			const FVector ToCam = (CamE - Pos).GetSafeNormal(UE_SMALL_NUMBER, FVector::UpVector);
+			FVector Along = Speed > 1e-3 ? Vel / Speed : FVector::UpVector;
+			FVector Side = FVector::CrossProduct(Along, ToCam);
+			if (Side.SizeSquared() < 1e-6) // moving straight at the eye: a round blob
+			{
+				Side = FVector::CrossProduct(FVector::UpVector, ToCam);
+				Along = FVector::CrossProduct(ToCam, Side.GetSafeNormal());
+			}
+			Side = Side.GetSafeNormal() * (0.5 * Diameter);
+			Along = Along.GetSafeNormal() * (0.5 * Streak);
+			const FVector C = Pos - Anchor;
+			SprayVerts[NumQuads * 4 + 0] = C - Along - Side;
+			SprayVerts[NumQuads * 4 + 1] = C - Along + Side;
+			SprayVerts[NumQuads * 4 + 2] = C + Along + Side;
+			SprayVerts[NumQuads * 4 + 3] = C + Along - Side;
+			const FColor Col(255, 255, 255, uint8(FMath::Clamp(Fade, 0.0, 1.0) * 255.0));
+			for (int32 K = 0; K < 4; ++K)
+			{
+				SprayColors[NumQuads * 4 + K] = Col;
+			}
+			++NumQuads;
 		}
-		SprayMesh->AddInstances(Pool, false, true, false);
-		SprayInstanceCapacity = NewCapacity;
-		return;
 	}
-	const FVector Park = SprayTransforms.Num() ? SprayTransforms[0].GetLocation() : FVector::ZeroVector;
-	SprayTransforms.SetNum(SprayInstanceCapacity);
-	for (int32 I = Live; I < SprayInstanceCapacity; ++I)
+	for (int32 V = NumQuads * 4; V < NumVerts; ++V)
 	{
-		SprayTransforms[I] = FTransform(FQuat::Identity, Park, FVector::ZeroVector);
+		SprayVerts[V] = FVector::ZeroVector;
+		SprayColors[V] = FColor(255, 255, 255, 0);
 	}
-	SprayMesh->BatchUpdateInstancesTransforms(0, SprayTransforms, true, true, true);
+	SprayMesh->SetWorldLocation(Anchor);
+	if (bGrow || SprayMesh->GetNumSections() == 0)
+	{
+		TArray<int32> Tris;
+		TArray<FVector2D> UV;
+		TArray<FVector> Normals;
+		Tris.SetNumUninitialized(SprayQuadCapacity * 6);
+		UV.SetNumUninitialized(NumVerts);
+		Normals.Init(FVector::UpVector, NumVerts); // the material sets the shading normal
+		for (int32 I = 0; I < SprayQuadCapacity; ++I)
+		{
+			const int32 B = I * 4;
+			Tris[I * 6 + 0] = B; Tris[I * 6 + 1] = B + 1; Tris[I * 6 + 2] = B + 2;
+			Tris[I * 6 + 3] = B; Tris[I * 6 + 4] = B + 2; Tris[I * 6 + 5] = B + 3;
+			UV[B + 0] = FVector2D(0, 0); UV[B + 1] = FVector2D(1, 0); UV[B + 2] = FVector2D(1, 1); UV[B + 3] = FVector2D(0, 1);
+		}
+		static const TArray<FProcMeshTangent> NoTangents;
+		SprayMesh->CreateMeshSection(0, SprayVerts, Tris, Normals, UV, SprayColors, NoTangents, false);
+		if (SprayMaterialRef)
+		{
+			SprayMesh->SetMaterial(0, SprayMaterialRef);
+		}
+	}
+	else
+	{
+		static const TArray<FVector> NoNormals;
+		static const TArray<FVector2D> NoUV;
+		static const TArray<FProcMeshTangent> NoTangents;
+		SprayMesh->UpdateMeshSection(0, SprayVerts, NoNormals, NoUV, SprayColors, NoTangents);
+	}
+	SprayMesh->SetVisibility(true);
 }
 
 // --- Reflections -------------------------------------------------------------------------------
@@ -1218,8 +1263,9 @@ void UAVWaterSubsystem::CollectOverlay(TArray<FString>& Lines) const
 		bHasOcean ? TEXT("yes") : TEXT("no"), Lakes.Num(), LakesQueryRadius / 1000.0, LastOceanBuildMs, OceanChop, WindAtCamera));
 	if (CameraDepth > -50.0)
 	{
-		Lines.Add(FString::Printf(TEXT("water     camera %+.2f m  ripples %.2f ms  spray %d (cols %d, %d queried)  splashes %d  pawns %d%s"),
-			CameraDepth, LastRippleMs, int32(Spray.Num()), SprayColumns.Num(), SprayColumnQueries, SplashCount, PawnWater.Num(), WetVisor > 0.0f ? TEXT("  wet visor") : TEXT("")));
+		Lines.Add(FString::Printf(TEXT("water     camera %+.2f m  ripples %.2f ms  spray %d (cols %d, %d queried)  splashes %d  pawns %d  ripple bad %llu/%llu%s"),
+			CameraDepth, LastRippleMs, int32(Spray.Num()), SprayColumns.Num(), SprayColumnQueries, SplashCount, PawnWater.Num(), (unsigned long long)Ripples.NonFiniteCells, (unsigned long long)Ripples.RejectedDisturbances,
+			WetVisor > 0.0f ? TEXT("  wet visor") : TEXT("")));
 	}
 }
 

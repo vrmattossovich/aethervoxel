@@ -9,6 +9,7 @@
 #include "../AVWater.h"
 
 #include <cmath>
+#include <limits>
 #include <vector>
 
 namespace AV::Tests::Water
@@ -315,6 +316,35 @@ namespace AV::Tests::Water
 		}
 		R.True("Ripple energy never grows (stable)", MaxE <= E0 * 1.0001);
 		R.True("After 50 s the ripples have died away (< 1% energy)", F.Energy() < 0.01 * E0);
+
+		// Non-finite input is refused and can never spread (Kanpeki rounds 3-5: a black sea that
+		// only cleared when the renderer's history was reset).
+		{
+			RippleField Z;
+			Z.Init(32, 0.25);
+			const double NaN = std::numeric_limits<double>::quiet_NaN();
+			Z.AddDisturbance(Z.CentreX(), Z.CentreY(), 0.6, NaN, 0.0);
+			Z.AddDisturbance(NaN, Z.CentreY(), 0.6, 0.1, 0.0);
+			Z.AddDisturbance(Z.CentreX(), Z.CentreY(), 0.6, std::numeric_limits<double>::infinity(), 0.0);
+			R.True("Non-finite disturbances are refused", Z.RejectedDisturbances == 3);
+			Z.AddDisturbance(Z.CentreX(), Z.CentreY(), 0.6, 50.0, 0.0); // absurd but finite
+			bool bFinite = true;
+			double MaxH = 0.0;
+			for (int I = 0; I < 120; ++I)
+			{
+				Z.StepOnce(Z.StepSeconds);
+			}
+			for (int J = 0; J < Z.N; ++J)
+			{
+				for (int I = 0; I < Z.N; ++I)
+				{
+					bFinite &= std::isfinite(Z.HeightAtCell(I, J)) && std::isfinite(Z.FoamAtCell(I, J));
+					MaxH = std::fmax(MaxH, std::fabs(Z.HeightAtCell(I, J)));
+				}
+			}
+			R.True("The ripple field stays finite", bFinite);
+			R.True("Ripple heights are clamped to MaxHeight", MaxH <= Z.MaxHeight + 1e-6);
+		}
 
 		// Recentring keeps a ripple fixed in the world.
 		RippleField S;

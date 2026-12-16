@@ -74,12 +74,14 @@ anything calling `IAVWaterQuery::DisturbWater`. `PlanSplash` maps impact speed a
 count, jet speed, crown radius and ripple depth; spray droplets fly ballistically and re-disturb
 the surface where they land. Every splash is published as `FAVWaterSplashEvent`. Each simulated drop is drawn as a clump of
 spray (`AV.Water.SprayVisualScale`, 4.5x its radius): millimetre drops alone are invisible.
-`M_AVSpray` is translucent (per-pixel surface lighting): opacity thins toward each clump's
-silhouette, and the normal faces the sun (`MPC_AVSky.SunDirection`), so a clump takes full
-sunlight like a cloud of drops instead of shading like a pebble (lit as spheres, or with normals
-bent to the eye under a high sun, clumps caught only bounce light off the sand and read as tan
-gravel). The instances are a pool moved with
-one batched transform update per frame (spares parked at zero scale), and the spray keeps its own
+Each droplet is a camera-facing quad stretched along its velocity, all in one procedural mesh
+section created at a power-of-two capacity; after that only positions and vertex colours (age
+fade) are streamed each frame, and spare quads collapse to a point. (An instanced mesh rebuilt or
+batch-updated every frame cost ~8 ms of render-thread time per splash.) `M_AVSpray` is masked
+with a temporal dither and deferred-lit with its normal facing the sun (`MPC_AVSky.SunDirection`),
+so a clump takes full sunlight like a cloud of drops (lit as spheres or through the translucency
+lighting volume, clumps caught mostly bounce light off the sand and read as tan gravel). The
+spray keeps its own
 2 m column cache, adding at most 6 new surface queries a frame, so a splash cannot evict the
 player's and audio's cached columns.
 
@@ -98,6 +100,12 @@ Shading adds gravity-capillary ripples (0.4 to 1.7 m, wind-scaled, faded past ~4
 wave table, and roughness grows with distance, so the sky's reflection is never a glass mirror.
 The sky light's cubemap is raised to 256 px: Lumen reflection rays that miss the scene read it, and
 at 128 px reflected clouds showed as big blurred squares.
+
+Non-finite guards: the ripple field refuses NaN/Inf disturbances and resets any cell that goes
+non-finite (counted on the overlay as `ripple bad <cells>/<refused>`), heights are clamped to
+1.5 m, and the water material and underwater post-process never output a NaN normal or colour.
+A NaN on screen is kept by Lumen's and TSR's temporal histories, which showed on Kanpeki as a black
+sea that cleared only when the water was hidden once.
 
 ## Underwater view
 
@@ -136,8 +144,9 @@ and a roar of entrained air below. Bubbles ring at their Minnaert frequency,
   splashes. It logs an `AVWaterTest:` line per phase and saves `AVWaterTest_<nn>_<phase>.png` to
   Saved/Screenshots. With Shots=1 a diagnostic pass follows at the beach: `AVWaterTest: probe`
   lines say what view rays across the lower screen hit (component, distance, where they enter
-  the water, column depth), then `AVWaterTest_<nn>_diag_<feature>.png` shots each turn one
-  suspect off for 1.5 s (water meshes, underwater post-process, clouds, Lumen reflections,
+  the water, column depth), then `AVWaterTest_<nn>_diag_<feature>.png` shots: the base view, the view after
+  `r.ResetViewState` (clears temporal history, so a value stuck in history shows up as a
+  difference), then each with one suspect off for 1.5 s (water meshes, underwater post-process, clouds, Lumen reflections,
   virtual shadow maps, Single Layer Water reflections). Building blocks: `AV.Player.Input <Fwd> <Right> <Up> <Sprint> <Seconds>`,
   `AV.Player.Look <PitchDeg> [YawDeltaDeg]`.
 * In game: `AV.Player.GotoWater [MinDepthM=8] [DropM=0.5]` teleports to open water;

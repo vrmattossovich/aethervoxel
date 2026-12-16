@@ -534,6 +534,9 @@ namespace AV::Water
 		double FoamDecay = 0.25;     // 1/s
 		double FoamFromSlope = 0.35; // slope above which crests whiten
 		int Sponge = 12;             // cells
+		double MaxHeight = 1.5;      // m; ripples never exceed this
+		uint64_t NonFiniteCells = 0;       // cells reset because they went NaN/Inf (diagnostics)
+		uint64_t RejectedDisturbances = 0; // disturbances refused for non-finite input
 		double StepSeconds = 1.0 / 60.0;
 
 		void Init(int InN, double InCell)
@@ -594,8 +597,10 @@ namespace AV::Water
 		 */
 		void AddDisturbance(double X, double Y, double Radius, double Displacement, double FoamAmount = 0.0)
 		{
-			if (!IsInitialised())
+			if (!IsInitialised() || !std::isfinite(X) || !std::isfinite(Y) || !std::isfinite(Radius)
+				|| !std::isfinite(Displacement) || !std::isfinite(FoamAmount))
 			{
+				++RejectedDisturbances; // a NaN here would spread over the whole field in seconds
 				return;
 			}
 			const double R = std::max(Radius, 0.5 * Cell);
@@ -660,7 +665,14 @@ namespace AV::Water
 						+ (J > 0 ? H[K - static_cast<size_t>(N)] : 0.0f) + (J < N - 1 ? H[K + static_cast<size_t>(N)] : 0.0f) - 4.0f * H[K];
 					double V = H[K] + (H[K] - Prev[K]) * Keep + C2 * L;
 					V *= SpongeFactor(I, J);
-					Next[K] = static_cast<float>(V);
+					// Belt and braces: a non-finite cell would poison its neighbours, the ripple
+					// texture and, through the water's normals, the renderer's temporal history.
+					if (!std::isfinite(V))
+					{
+						V = 0.0;
+						++NonFiniteCells;
+					}
+					Next[K] = static_cast<float>(std::clamp(V, -MaxHeight, MaxHeight));
 				}
 			}
 			Prev.swap(H);

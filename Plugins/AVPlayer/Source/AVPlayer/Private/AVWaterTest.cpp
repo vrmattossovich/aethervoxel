@@ -221,11 +221,16 @@ namespace AVWaterTestPrivate
 
 		// --- Diagnostics: the black far field seen from the beach (Kanpeki rounds 3 and 4) -----
 
-		struct FDiagStep { const TCHAR* Label; const TCHAR* CVar; const TCHAR* Value; };
+		struct FDiagStep { const TCHAR* Label; const TCHAR* CVar; const TCHAR* Value; const TCHAR* Command = nullptr; };
 		static const TArray<FDiagStep>& DiagSteps()
 		{
 			static const TArray<FDiagStep> Steps = {
 				{TEXT("base"), nullptr, nullptr},
+				// Round 5: the black never came back once the water had been hidden for one shot, so
+				// every later A/B shot was clean. Reset the renderer's temporal history first: if
+				// after_reset is clean the black was a bad value kept in history, not a live effect.
+				{TEXT("history_reset"), nullptr, nullptr, TEXT("r.ResetViewState")},
+				{TEXT("after_reset"), nullptr, nullptr},
 				{TEXT("no_water"), TEXT("AV.Water.Enable"), TEXT("0")},
 				{TEXT("no_underwater_pp"), TEXT("AV.Water.Underwater"), TEXT("0")},
 				{TEXT("no_ripples"), TEXT("AV.Water.Ripples"), TEXT("0")},
@@ -622,6 +627,11 @@ namespace AVWaterTestPrivate
 						Probe();
 					}
 					SetDiagCVar(Step.CVar, Step.Value);
+					if (Step.Command)
+					{
+						const bool bRan = GEngine && GEngine->Exec(P->GetWorld(), Step.Command);
+						UE_LOG(LogAVPlayer, Log, TEXT("AVWaterTest: diag command %s %s."), Step.Command, bRan ? TEXT("ran") : TEXT("is not available here"));
+					}
 				}
 				if (PhaseTime > 1.5)
 				{

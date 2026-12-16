@@ -108,6 +108,14 @@ Foam = saturate(Foam + smoothstep(0.55, 0.95, H / max(Hmax, 1e-3)) * saturate(Ch
 BaseOut = Foam * float3(0.82, 0.86, 0.88);
 // Distant water looks rougher: wave facets smaller than a pixel blur the sky's reflection.
 RoughOut = lerp(Rough + 0.07 * saturate(Dist / 350.0), 0.55, Foam);
+// Never hand the renderer a NaN normal: Lumen's and TSR's histories would keep it (as black) for
+// as long as the water stays on screen.
+if (!all(isfinite(Nw)) || !isfinite(RoughOut))
+{
+    Nw = Nv;
+    RoughOut = Rough;
+    BaseOut = 0;
+}
 return Nw;
 """
 
@@ -333,6 +341,8 @@ else
     Seen = Scene * exp(-Kd * Dp) * lerp(1.0, 0.45 + 4.0 * Cc, Lit * Shallow);
 }
 float3 Result = Seen * Trans + Inscatter + Rays;
+// Keep the scene colour finite and below half-float range (the sun disc is very bright).
+Result = all(isfinite(Result)) ? min(Result, 60000.0) : Above;
 return lerp(Above, Result, Under);
 """
 

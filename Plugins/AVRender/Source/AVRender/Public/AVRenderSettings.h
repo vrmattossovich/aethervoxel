@@ -34,11 +34,11 @@ public:
 	UPROPERTY(Config, EditAnywhere, Category = "Water")
 	TSoftObjectPtr<UMaterialInterface> UnderwaterMaterial = TSoftObjectPtr<UMaterialInterface>(FSoftObjectPath(TEXT("/Game/AVRender/Materials/M_AVUnderwater.M_AVUnderwater")));
 
-	/** Splash droplets (instanced). */
+	/** Splash droplets: camera-facing quads streamed in one procedural mesh (UV 0..1 per quad, vertex alpha = fade). */
 	UPROPERTY(Config, EditAnywhere, Category = "Water")
 	TSoftObjectPtr<UMaterialInterface> SprayMaterial = TSoftObjectPtr<UMaterialInterface>(FSoftObjectPath(TEXT("/Game/AVRender/Materials/M_AVSpray.M_AVSpray")));
 
-	/** Droplet mesh (a unit sphere, scaled per droplet and stretched along its velocity). */
+	/** Unused since the spray became streamed quads; kept so existing config still loads. */
 	UPROPERTY(Config, EditAnywhere, Category = "Water")
 	TSoftObjectPtr<UStaticMesh> SprayMesh = TSoftObjectPtr<UStaticMesh>(FSoftObjectPath(TEXT("/Engine/BasicShapes/Sphere.Sphere")));
 

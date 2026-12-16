@@ -169,12 +169,14 @@ private:
 	// Spray
 	AV::Water::SprayPool Spray;
 	std::vector<AV::Water::DropletImpact> SprayImpacts;
-	UPROPERTY() TObjectPtr<UInstancedStaticMeshComponent> SprayMesh;
-	TArray<FTransform> SprayTransforms;
+	UPROPERTY() TObjectPtr<UProceduralMeshComponent> SprayMesh;
+	UPROPERTY() TObjectPtr<UMaterialInterface> SprayMaterialRef;
+	TArray<FVector> SprayVerts;
+	TArray<FColor> SprayColors;
+	int32 SprayQuadCapacity = 0;
 	/** Surface columns under the spray, ~2 m cells; kept apart from Columns so a splash can't
 	 *  evict the player's and audio's cached columns (Kanpeki: beach splash 56 fps). */
 	TMap<int64, FAVSurfacePoint> SprayColumns;
-	int32 SprayInstanceCapacity = 0;
 	int32 SprayColumnQueries = 0;
 
 	// Pawns cutting the surface

@@ -685,54 +685,57 @@ def build_underwater():
 
 
 SPRAY_HLSL = r"""
-// Whitewater clump: a cloud of millimetre drops, so it scatters light like snow or a cloud, not
-// like a pebble. Kanpeki rounds 3-4: lit as spheres (and then with normals bent to the eye while
-// the sun stood at 74 degrees) the clumps caught only bounce light off the sand and read as tan
-// gravel. The normal now faces the sun (w of SunDirection = daylight), so every clump gets the
-// full sun like a white Lambertian cloud, with a little eye-facing shape kept for the rim.
-float3 Nn = normalize(N);
+// Whitewater clump on a camera-facing quad (AVWaterSubsystem streams one quad per droplet,
+// stretched along its motion). A clump is a cloud of millimetre drops, so it scatters like snow:
+// white, lit by the sun from any side. Rounds 3-5 on Kanpeki: shaded as spheres, or lit through
+// the translucency lighting volume, clumps took mostly bounce light off the sand and read tan.
+// Here it is opaque-lit (masked, deferred) with its normal facing the sun, so it gets the full sun.
+float2 D = UV * 2.0 - 1.0;
+float R = length(D);
+float3 L = normalize(Sun.xyz + float3(0, 0, 1e-4));
 float3 Vn = normalize(V);
-float3 L = normalize(Sun.xyz);
-float NdV = saturate(dot(Nn, Vn));
-NormalWS = normalize(L * 0.8 + Vn * 0.2 + Nn * 0.15);
-// Soft, thin edges and a dense core; a few holes so a clump breaks up.
-float Speck = frac(sin(dot(floor(Pos / 2.0), float3(12.9898, 78.233, 37.719))) * 43758.5453);
-Opacity = saturate(pow(NdV, 1.5) * 0.85 - 0.12 * Speck);
+NormalWS = normalize(L * 0.85 + Vn * 0.15);
+// Soft round core, ragged edge, faded by age (vertex alpha).
+float Speck = frac(sin(dot(floor(UV * 7.0), float2(12.9898, 78.233))) * 43758.5453);
+Opacity = saturate((1.0 - R) * 1.8 - 0.25 * Speck) * Fade;
 return float3(0.97, 0.985, 1.0);
 """
 
 
 def build_spray():
-    """M_AVSpray: splash droplets (instanced spheres stretched along their motion)."""
+    """M_AVSpray: splash droplets (camera-facing quads streamed by AVWaterSubsystem)."""
     mat = fresh_material("M_AVSpray")
-    try_set(mat, "used_with_instanced_static_meshes", True)
     try_set(mat, "tangent_space_normal", False)
-    # Translucent whitewater: ~200 clumps in one instanced draw, lit per pixel by the sun.
-    try_set(mat, "blend_mode", unreal.BlendMode.BLEND_TRANSLUCENT)
-    mode = getattr(unreal.TranslucencyLightingMode, "TLM_SURFACE_PER_PIXEL_LIGHTING", None)
-    if mode is not None:
-        try_set(mat, "translucency_lighting_mode", mode)
-    try_set(mat, "two_sided", False)
-    n = node(mat, unreal.MaterialExpressionVertexNormalWS, -1100, -100)
-    v = node(mat, unreal.MaterialExpressionCameraVectorWS, -1100, 0)
-    wp = node(mat, unreal.MaterialExpressionWorldPosition, -1100, 100)
+    try_set(mat, "two_sided", True)
+    # Masked + temporal dither: deferred lighting (full sun on a sun-facing normal) with soft edges.
+    try_set(mat, "blend_mode", unreal.BlendMode.BLEND_MASKED)
+    try_set(mat, "opacity_mask_clip_value", 0.5)
+    uv = node(mat, unreal.MaterialExpressionTextureCoordinate, -1100, -200)
+    v = node(mat, unreal.MaterialExpressionCameraVectorWS, -1100, -100)
+    vc = node(mat, unreal.MaterialExpressionVertexColor, -1100, 0)
     try:
         mpc = av_mpc.ensure_sky_mpc()
-        sun = av_mpc.collection_param(MEL, mat, mpc, "SunDirection", -1100, 200)
+        sun = av_mpc.collection_param(MEL, mat, mpc, "SunDirection", -1100, 150)
     except Exception as e:  # no sky MPC: assume a high sun
         warn("spray: sky MPC unavailable (%s); clumps assume a high sun" % e)
-        sun = node(mat, unreal.MaterialExpressionConstant3Vector, -1100, 200, constant=unreal.LinearColor(0.2, 0.2, 0.96, 1.0))
-    c = custom(mat, -700, 0, "AV spray clump", SPRAY_HLSL, ["N", "V", "Pos", "Sun"], F3,
+        sun = node(mat, unreal.MaterialExpressionConstant3Vector, -1100, 150, constant=unreal.LinearColor(0.2, 0.2, 0.96, 1.0))
+    c = custom(mat, -700, 0, "AV spray clump", SPRAY_HLSL, ["UV", "V", "Sun", "Fade"], F3,
                [("NormalWS", F3), ("Opacity", F1)])
-    link(n, "", c, "N")
+    link(uv, "", c, "UV")
     link(v, "", c, "V")
-    link(wp, "", c, "Pos")
     link(sun, "", c, "Sun")
-    rough = node(mat, unreal.MaterialExpressionConstant, -500, 200, r=0.7)
+    link_any(vc, "A", c, ["Fade"])
+    rough = node(mat, unreal.MaterialExpressionConstant, -500, 200, r=0.75)
     to_prop(c, "", unreal.MaterialProperty.MP_BASE_COLOR)
     to_prop(c, "NormalWS", unreal.MaterialProperty.MP_NORMAL)
-    to_prop(c, "Opacity", unreal.MaterialProperty.MP_OPACITY)
     to_prop(rough, "", unreal.MaterialProperty.MP_ROUGHNESS)
+    try:
+        dither = node(mat, unreal.MaterialExpressionDitherTemporalAA, -400, 300)
+        link(c, "Opacity", dither, "Alpha")
+        to_prop(dither, "", unreal.MaterialProperty.MP_OPACITY_MASK)
+    except Exception as e:  # no dither node: hard edges, still white
+        warn("spray dither unavailable (%s)" % e)
+        to_prop(c, "Opacity", unreal.MaterialProperty.MP_OPACITY_MASK)
     finish(mat)
 
 
