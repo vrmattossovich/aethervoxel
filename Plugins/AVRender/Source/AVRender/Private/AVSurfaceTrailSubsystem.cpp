@@ -1,0 +1,755 @@
+// Copyright AetherVoxel. All rights reserved.
+
+#include "AVSurfaceTrailSubsystem.h"
+#include "AVRenderSettings.h"
+#include "AVWeatherSubsystem.h"
+
+#include "AVCoreConversions.h"
+#include "AVCoreModule.h"
+#include "Contracts/AVDensitySource.h"
+#include "Contracts/AVPlanetSurface.h"
+#include "Debug/AVDebugSubsystem.h"
+#include "Debug/AVStats.h"
+#include "Frames/AVFrameSubsystem.h"
+#include "Services/AVServiceRegistry.h"
+
+#include "Camera/PlayerCameraManager.h"
+#include "Engine/TextureRenderTarget2D.h"
+#include "Engine/World.h"
+#include "GameFramework/PlayerController.h"
+#include "HAL/IConsoleManager.h"
+#include "HAL/PlatformTime.h"
+#include "Materials/MaterialParameterCollection.h"
+#include "Materials/MaterialParameterCollectionInstance.h"
+#include "RHICommandList.h"
+#include "RenderingThread.h"
+#include "TextureResource.h"
+
+DECLARE_CYCLE_STAT(TEXT("Surface trails tick"), STAT_AV_TrailsTick, STATGROUP_AetherVoxel);
+DECLARE_CYCLE_STAT(TEXT("Surface trails contact"), STAT_AV_TrailsContact, STATGROUP_AetherVoxel);
+
+namespace TR = AV::Render::Trails;
+
+static TAutoConsoleVariable<bool> CVarTrailsEnable(TEXT("AV.Trails.Enable"), true,
+	TEXT("Footprints, tracks and scour in snow and sand, trampled grass (MPC_AVSky.TrailAxisX.w)."));
+static TAutoConsoleVariable<float> CVarTrailsMaxAgl(TEXT("AV.Trails.MaxHeight"), 2000.0f,
+	TEXT("Above this height over the ground (m) the trail window stops following the camera and the materials skip it."));
+static TAutoConsoleVariable<float> CVarTrailsFootLoad(TEXT("AV.Trails.FootDepthScale"), 1.0f,
+	TEXT("Debug: multiplies the load of every reported contact (deeper or shallower prints)."));
+
+namespace
+{
+	const TCHAR* TargetPaths[3] = {
+		TEXT("/Game/AVRender/Trails/RT_AVTrail0.RT_AVTrail0"),
+		TEXT("/Game/AVRender/Trails/RT_AVTrail1.RT_AVTrail1"),
+		TEXT("/Game/AVRender/Trails/RT_AVTrail2.RT_AVTrail2"),
+	};
+
+	constexpr double LiveSeconds = 0.25;       // pushers / wash sources not refreshed for this long vanish
+	constexpr double TrackGapSeconds = 0.35;   // a wheel report older than this starts a new track
+	constexpr double TrackMinStep = 0.08;      // m between joined wheel reports
+	constexpr double TrackMaxStep = 6.0;       // m: farther than this is a teleport, start again
+
+	bool GetCameraEngine(const UWorld* World, FVector& Out)
+	{
+		const APlayerController* PC = World ? World->GetFirstPlayerController() : nullptr;
+		if (!PC || !PC->PlayerCameraManager)
+		{
+			return false;
+		}
+		Out = PC->PlayerCameraManager->GetCameraLocation();
+		return true;
+	}
+
+	AV::DVec3 Tangent(const FVector& Dir, const AV::DVec3& Up)
+	{
+		const AV::DVec3 D = AV::ToDVec(Dir);
+		const AV::DVec3 T = D - Up * AV::Dot(D, Up);
+		return T.LengthSquared() > 1e-12 ? T.Normalized() : AV::DVec3{};
+	}
+
+	FLinearColor Vec4(const FVector& V, double W)
+	{
+		return FLinearColor(float(V.X), float(V.Y), float(V.Z), float(W));
+	}
+
+	FLinearColor Vec4(const AV::DVec3& V, double W)
+	{
+		return FLinearColor(float(V.X), float(V.Y), float(V.Z), float(W));
+	}
+
+	FAutoConsoleCommandWithWorld GTestCmd(TEXT("AV.Trails.Test"),
+		TEXT("AV.Trails.Test: stamp a loop of footprints and a wheel track in front of the camera (materials under them decide how they look)."),
+		FConsoleCommandWithWorldDelegate::CreateLambda([](UWorld* World)
+		{
+			if (UAVSurfaceTrailSubsystem* T = World ? World->GetSubsystem<UAVSurfaceTrailSubsystem>() : nullptr)
+			{
+				T->StampTestPattern();
+			}
+		}));
+
+	FAutoConsoleCommandWithWorld GClearCmd(TEXT("AV.Trails.Clear"),
+		TEXT("AV.Trails.Clear: forget every footprint and track on the current body."),
+		FConsoleCommandWithWorldDelegate::CreateLambda([](UWorld* World)
+		{
+			if (UAVSurfaceTrailSubsystem* T = World ? World->GetSubsystem<UAVSurfaceTrailSubsystem>() : nullptr)
+			{
+				T->ClearActive();
+			}
+		}));
+} // namespace
+
+bool UAVSurfaceTrailSubsystem::DoesSupportWorldType(const EWorldType::Type WorldType) const
+{
+	return WorldType == EWorldType::Game || WorldType == EWorldType::PIE;
+}
+
+TStatId UAVSurfaceTrailSubsystem::GetStatId() const
+{
+	RETURN_QUICK_DECLARE_CYCLE_STAT(UAVSurfaceTrailSubsystem, STATGROUP_Tickables);
+}
+
+void UAVSurfaceTrailSubsystem::Initialize(FSubsystemCollectionBase& Collection)
+{
+	Super::Initialize(Collection);
+	Collection.InitializeDependency<UAVFrameSubsystem>();
+	Collection.InitializeDependency<UAVServiceRegistry>();
+	Collection.InitializeDependency<UAVDebugSubsystem>();
+	Collection.InitializeDependency<UAVWeatherSubsystem>();
+}
+
+void UAVSurfaceTrailSubsystem::OnWorldBeginPlay(UWorld& InWorld)
+{
+	Super::OnWorldBeginPlay(InWorld);
+	if (UAVDebugSubsystem* Debug = InWorld.GetSubsystem<UAVDebugSubsystem>())
+	{
+		OverlayHandle = Debug->OnCollectOverlayLines.AddUObject(this, &UAVSurfaceTrailSubsystem::CollectOverlay);
+	}
+	if (UAVServiceRegistry* Registry = UAVServiceRegistry::Get(this))
+	{
+		Registry->Register<IAVSurfaceTrails>(this, NAME_None, AV::DefaultServicePriority);
+	}
+}
+
+void UAVSurfaceTrailSubsystem::Deinitialize()
+{
+	if (UWorld* World = GetWorld())
+	{
+		if (UAVDebugSubsystem* Debug = World->GetSubsystem<UAVDebugSubsystem>())
+		{
+			Debug->OnCollectOverlayLines.Remove(OverlayHandle);
+		}
+	}
+	if (UAVServiceRegistry* Registry = UAVServiceRegistry::Get(this))
+	{
+		Registry->Unregister<IAVSurfaceTrails>(this);
+	}
+	FlushRenderingCommands(); // uploads hold raw resource pointers
+	Bodies.Empty();
+	Super::Deinitialize();
+}
+
+bool UAVSurfaceTrailSubsystem::ResolveAssets()
+{
+	if (bAssetsResolved)
+	{
+		return bAssetsOk;
+	}
+	bAssetsResolved = true;
+	const UAVRenderSettings* Settings = GetDefault<UAVRenderSettings>();
+	Parameters = Settings ? Settings->SkyParameters.LoadSynchronous() : nullptr;
+	bAssetsOk = Parameters != nullptr;
+	const int32 Size = TR::FieldConfig().Size;
+	for (int32 K = 0; K < 3; ++K)
+	{
+		Targets[K] = LoadObject<UTextureRenderTarget2D>(nullptr, TargetPaths[K], nullptr, LOAD_NoWarn | LOAD_Quiet);
+		if (!Targets[K])
+		{
+			bAssetsOk = false;
+			continue;
+		}
+		if (Targets[K]->SizeX != Size || Targets[K]->SizeY != Size || Targets[K]->RenderTargetFormat != RTF_RGBA32f)
+		{
+			UE_LOG(LogAetherVoxel, Warning, TEXT("AVRender: %s is %dx%d format %d; trails need %dx%d RGBA32f (re-run av_setup_trails.py). Resizing for this session."),
+				TargetPaths[K], Targets[K]->SizeX, Targets[K]->SizeY, int32(Targets[K]->RenderTargetFormat.GetValue()), Size, Size);
+			Targets[K]->RenderTargetFormat = RTF_RGBA32f;
+			Targets[K]->SizeX = Size;
+			Targets[K]->SizeY = Size;
+			Targets[K]->UpdateResourceImmediate(false);
+		}
+	}
+	if (!bAssetsOk && !bWarnedAssets)
+	{
+		bWarnedAssets = true;
+		UE_LOG(LogAetherVoxel, Warning, TEXT("AVRender: trail assets missing (render targets /Game/AVRender/Trails/RT_AVTrail0..2 or MPC_AVSky). ")
+			TEXT("Footprints and tracks are off. Run Tools/Editor/av_setup_trails.py, then av_setup_environment.py."));
+	}
+	return bAssetsOk;
+}
+
+UAVSurfaceTrailSubsystem::FBodyTrails* UAVSurfaceTrailSubsystem::ActiveTrails()
+{
+	FBodyTrails* B = ActiveBody.IsNone() ? nullptr : Bodies.Find(ActiveBody);
+	return B && B->Field.IsValid() ? B : nullptr;
+}
+
+const UAVSurfaceTrailSubsystem::FBodyTrails* UAVSurfaceTrailSubsystem::ActiveTrails() const
+{
+	const FBodyTrails* B = ActiveBody.IsNone() ? nullptr : Bodies.Find(ActiveBody);
+	return B && B->Field.IsValid() ? B : nullptr;
+}
+
+int32 UAVSurfaceTrailSubsystem::GetStampCount() const
+{
+	const FBodyTrails* B = ActiveTrails();
+	return B ? int32(B->Field->GetStamps().size()) : 0;
+}
+
+void UAVSurfaceTrailSubsystem::UpdateBody()
+{
+	const UAVFrameSubsystem* Frames = UAVFrameSubsystem::Get(this);
+	const FName Body = Frames ? Frames->GetActiveFrameId() : NAME_None;
+	if (Body == ActiveBody)
+	{
+		return;
+	}
+	ActiveBody = Body;
+	Tracks.Empty();
+	Washes.Empty();
+	Pushers.Empty();
+	MaterialCache.Empty();
+	bGroundValid = false;
+	if (!Body.IsNone() && !Bodies.Contains(Body))
+	{
+		FBodyTrails& B = Bodies.Add(Body);
+		B.Field = MakeUnique<TR::Field>();
+	}
+	// A different field: every cascade texel must be rewritten.
+	if (FBodyTrails* B = ActiveTrails())
+	{
+		for (int32 K = 0; K < B->Field->NumCascades(); ++K)
+		{
+			B->Field->GetCascade(K).MarkAllDirty();
+		}
+	}
+}
+
+void UAVSurfaceTrailSubsystem::UpdateClocks(float DeltaTime)
+{
+	FBodyTrails* B = ActiveTrails();
+	UWorld* World = GetWorld();
+	const UAVWeatherSubsystem* Weather = World ? World->GetSubsystem<UAVWeatherSubsystem>() : nullptr;
+	if (!B || !Weather)
+	{
+		return;
+	}
+	const FAVLocalWeather& L = Weather->GetLocal();
+	const FAVAtmosphereInfo Info = Weather->GetAtmosphereInfo();
+	TR::ClockInputs In;
+	In.Snowfall = L.Snow;
+	In.Rain = L.Rain;
+	In.WindSpeed = L.WindEngine.Size() * AV::UUToMetres;
+	In.DensityRatio = Weather->HasAtmosphere() ? Info.SeaLevelDensity / 1.225 : 0.0;
+	In.TemperatureC = L.GroundTemperatureC;
+	In.SnowCover = L.SnowCover;
+	TR::AdvanceClocks(B->Clocks, In, DeltaTime);
+	SnowCover = L.SnowCover;
+
+	// Prevailing wind for ripples and drifts: a ~5 minute low-pass, so dunes do not swing with gusts.
+	const float K = 1.0f - FMath::Exp(-DeltaTime / 300.0f);
+	const FVector W = L.WindEngine * AV::UUToMetres;
+	const FVector Avg = DriftDirection * DriftSpeed;
+	const FVector NewAvg = Avg + (W - Avg) * K;
+	DriftSpeed = float(NewAvg.Size());
+	DriftDirection = DriftSpeed > 1e-3f ? NewAvg / DriftSpeed : FVector::ZeroVector;
+}
+
+uint8 UAVSurfaceTrailSubsystem::MaterialAt(const AV::DVec3& P, const AV::DVec3& Up) const
+{
+	const FIntVector Cell(FMath::FloorToInt(P.X), FMath::FloorToInt(P.Y), FMath::FloorToInt(P.Z));
+	if (const uint8* Hit = MaterialCache.Find(Cell))
+	{
+		return *Hit;
+	}
+	const UAVServiceRegistry* Registry = UAVServiceRegistry::Get(this);
+	const IAVDensitySource* Density = Registry ? Registry->Get<IAVDensitySource>(ActiveBody) : nullptr;
+	uint8 Id = 0;
+	if (Density)
+	{
+		// Just under the surface: the material the top voxel layer carries.
+		const AV::DVec3 Q = P - Up * 0.2;
+		Id = Density->Sample(Q.X, Q.Y, Q.Z, 0).Material;
+	}
+	if (MaterialCache.Num() > 4096)
+	{
+		MaterialCache.Empty();
+	}
+	MaterialCache.Add(Cell, Id);
+	return Id;
+}
+
+TR::MaterialResponse UAVSurfaceTrailSubsystem::GroundAt(const AV::DVec3& P, const AV::DVec3& Up) const
+{
+	return TR::GroundResponse(MaterialAt(P, Up), SnowCover);
+}
+
+void UAVSurfaceTrailSubsystem::AddStamp(const TR::ContactParams& P, const TR::MaterialResponse& Ground)
+{
+	FBodyTrails* B = ActiveTrails();
+	if (!B)
+	{
+		return;
+	}
+	TR::Stamp S;
+	if (TR::MakeStamp(P, Ground, B->Clocks, S))
+	{
+		B->Field->Add(S);
+	}
+}
+
+void UAVSurfaceTrailSubsystem::AddContact(const FAVSurfaceContact& C)
+{
+	SCOPE_CYCLE_COUNTER(STAT_AV_TrailsContact);
+	if (!CVarTrailsEnable.GetValueOnGameThread() || !ActiveTrails())
+	{
+		return;
+	}
+	const UAVFrameSubsystem* Frames = UAVFrameSubsystem::Get(this);
+	if (!Frames)
+	{
+		return;
+	}
+	const AV::DVec3 P = Frames->EngineToFrameLocal(C.Position);
+	const AV::DVec3 Up = P.Normalized();
+	TR::ContactParams Params;
+	Params.A = Params.B = P;
+	Params.Forward = Tangent(C.Forward, Up);
+	Params.LoadN = double(FMath::Max(0.0f, C.LoadN)) * double(CVarTrailsFootLoad.GetValueOnGameThread());
+	const double Width = FMath::Max(0.02, double(C.WidthM));
+	const UWorld* World = GetWorld();
+	const double Now = World ? World->GetTimeSeconds() : 0.0;
+
+	switch (C.Kind)
+	{
+	case EAVSurfaceContactKind::Foot:
+		Params.Kind = TR::Shape::Foot;
+		Params.bLeft = C.bLeft;
+		Params.HalfWidth = Width * 0.5;
+		Params.AreaM2 = 0.03 * FMath::Square(Width / 0.10);
+		break;
+
+	case EAVSurfaceContactKind::Pad:
+		Params.Kind = TR::Shape::Disc;
+		Params.HalfWidth = Width * 0.5;
+		Params.AreaM2 = PI * FMath::Square(Width * 0.5);
+		Params.GrassHoldScale = 1.5;
+		break;
+
+	case EAVSurfaceContactKind::Wheel:
+	case EAVSurfaceContactKind::Skid:
+	{
+		Params.Kind = TR::Shape::Capsule;
+		Params.HalfWidth = Width * 0.5;
+		Params.AreaM2 = Width * FMath::Max(0.08, double(C.LengthM));
+		Params.GrassHoldScale = C.Kind == EAVSurfaceContactKind::Skid ? 2.0 : 1.0;
+		if (C.Key != 0)
+		{
+			FTrack* T = Tracks.Find(C.Key);
+			if (T && Now - T->Time < TrackGapSeconds)
+			{
+				const double Step = (P - T->Last).Length();
+				if (Step < TrackMinStep)
+				{
+					T->Time = Now; // rolling slowly or parked: wait until it has moved
+					return;
+				}
+				if (Step < TrackMaxStep)
+				{
+					Params.A = T->Last;
+					if (Params.Forward.LengthSquared() < 0.5)
+					{
+						Params.Forward = (P - T->Last).Normalized();
+					}
+				}
+			}
+			FTrack& Track = Tracks.FindOrAdd(C.Key);
+			Track.Last = P;
+			Track.Time = Now;
+		}
+		break;
+	}
+	}
+	if (Params.Forward.LengthSquared() < 0.5)
+	{
+		// No direction given: any tangent (discs and feet without heading still print).
+		const TR::Plane Pl = TR::Plane::Make(P, Up);
+		Params.Forward = Pl.AxisX;
+	}
+	AddStamp(Params, GroundAt(P, Up));
+}
+
+void UAVSurfaceTrailSubsystem::SetWashSource(uint64 Key, const FVector& GroundPosition, const FVector& Direction, float RadiusM, float SpeedMs)
+{
+	const UWorld* World = GetWorld();
+	if (!World || SpeedMs <= 0.1f)
+	{
+		Washes.Remove(Key);
+		return;
+	}
+	FWash& W = Washes.FindOrAdd(Key);
+	W.Ground = GroundPosition;
+	W.Direction = Direction.GetSafeNormal();
+	W.Radius = FMath::Max(0.2f, RadiusM);
+	W.Speed = SpeedMs;
+	W.Expire = World->GetTimeSeconds() + LiveSeconds;
+}
+
+void UAVSurfaceTrailSubsystem::SetPusher(uint64 Key, const FVector& Position, float RadiusM)
+{
+	const UWorld* World = GetWorld();
+	if (!World)
+	{
+		return;
+	}
+	FPusher& P = Pushers.FindOrAdd(Key);
+	P.Position = Position;
+	P.Radius = FMath::Max(0.05f, RadiusM);
+	P.Expire = World->GetTimeSeconds() + LiveSeconds;
+}
+
+FAVGroundSoftness UAVSurfaceTrailSubsystem::QueryGround(const FVector& EnginePosition) const
+{
+	FAVGroundSoftness Out;
+	const UAVFrameSubsystem* Frames = UAVFrameSubsystem::Get(this);
+	const FBodyTrails* B = ActiveTrails();
+	if (!Frames || !B)
+	{
+		return Out;
+	}
+	const AV::DVec3 P = Frames->EngineToFrameLocal(EnginePosition);
+	const AV::DVec3 Up = P.Normalized();
+	Out.Material = MaterialAt(P, Up);
+	const TR::MaterialResponse G = TR::GroundResponse(Out.Material, SnowCover);
+	Out.SnowDepthM = float(G.SnowDepth);
+	Out.GranularDepthM = float(G.GranularDepth);
+	Out.Grass = float(G.Grass);
+	const TR::Decoded D = B->Field->Query(P, B->Clocks);
+	Out.TraceDepthM = float(FMath::Min(D.SnowDepth, G.SnowDepth) + FMath::Min(D.SandDepth, G.GranularDepth));
+	Out.GrassFlatten = float(D.Flatten * G.Grass);
+	return Out;
+}
+
+void UAVSurfaceTrailSubsystem::UpdateLive(double Now)
+{
+	for (auto It = Pushers.CreateIterator(); It; ++It)
+	{
+		if (It.Value().Expire < Now)
+		{
+			It.RemoveCurrent();
+		}
+	}
+	FBodyTrails* B = ActiveTrails();
+	const UAVFrameSubsystem* Frames = UAVFrameSubsystem::Get(this);
+	for (auto It = Washes.CreateIterator(); It; ++It)
+	{
+		FWash& W = It.Value();
+		if (W.Expire < Now)
+		{
+			It.RemoveCurrent();
+			continue;
+		}
+		// Strong radial outwash blows loose snow and sand away into a shallow dish.
+		if (B && Frames && W.Direction.IsNearlyZero() && W.Speed > float(TR::SnowScourSpeed) && Now >= W.NextScour && CVarTrailsEnable.GetValueOnGameThread())
+		{
+			W.NextScour = Now + 1.0;
+			const AV::DVec3 P = Frames->EngineToFrameLocal(W.Ground);
+			const AV::DVec3 Up = P.Normalized();
+			TR::Stamp S;
+			if (TR::MakeScour(P, double(W.Radius) * 1.6, double(W.Speed), GroundAt(P, Up), B->Clocks, S))
+			{
+				B->Field->Add(S);
+			}
+		}
+	}
+}
+
+void UAVSurfaceTrailSubsystem::Upload()
+{
+	FBodyTrails* B = ActiveTrails();
+	UploadBytesFrame = 0;
+	if (!B || !bAssetsOk)
+	{
+		return;
+	}
+	for (int32 K = 0; K < 3 && K < B->Field->NumCascades(); ++K)
+	{
+		TR::Cascade& C = B->Field->GetCascade(K);
+		std::vector<TR::Rect> Rects = C.TakeDirty();
+		if (Rects.empty() || !Targets[K])
+		{
+			continue;
+		}
+		FTextureRenderTargetResource* Resource = Targets[K]->GameThread_GetRenderTargetResource();
+		if (!Resource)
+		{
+			C.MarkAllDirty(); // not created yet: try again next frame
+			continue;
+		}
+		// Pack every rectangle's rows into one blob for the render thread.
+		const int32 Size = C.GetSize();
+		int64 Bytes = 0;
+		for (const TR::Rect& R : Rects)
+		{
+			Bytes += int64(R.Width()) * R.Height() * int64(sizeof(TR::Texel));
+		}
+		TArray<uint8> Blob;
+		Blob.SetNumUninitialized(int32(Bytes));
+		TArray<FUpdateTextureRegion2D> Regions;
+		TArray<int64> Offsets;
+		int64 Offset = 0;
+		const std::vector<TR::Texel>& Data = C.Storage();
+		for (const TR::Rect& R : Rects)
+		{
+			Regions.Add(FUpdateTextureRegion2D(uint32(R.X0), uint32(R.Y0), 0, 0, uint32(R.Width()), uint32(R.Height())));
+			Offsets.Add(Offset);
+			const int64 RowBytes = int64(R.Width()) * int64(sizeof(TR::Texel));
+			for (int32 Y = R.Y0; Y < R.Y1; ++Y)
+			{
+				FMemory::Memcpy(Blob.GetData() + Offset, &Data[size_t(Y) * size_t(Size) + size_t(R.X0)], RowBytes);
+				Offset += RowBytes;
+			}
+		}
+		UploadBytesFrame += Bytes;
+		ENQUEUE_RENDER_COMMAND(AVTrailUpload)(
+			[Resource, Regions = MoveTemp(Regions), Offsets = MoveTemp(Offsets), Blob = MoveTemp(Blob)](FRHICommandListImmediate& RHICmdList)
+			{
+				FRHITexture* Texture = Resource->GetRenderTargetTexture();
+				if (!Texture)
+				{
+					return;
+				}
+				for (int32 I = 0; I < Regions.Num(); ++I)
+				{
+					RHICmdList.UpdateTexture2D(Texture, 0, Regions[I], Regions[I].Width * uint32(sizeof(TR::Texel)), Blob.GetData() + Offsets[I]);
+				}
+			});
+	}
+}
+
+void UAVSurfaceTrailSubsystem::WriteParameters()
+{
+	UWorld* World = GetWorld();
+	UMaterialParameterCollectionInstance* I = (World && Parameters) ? World->GetParameterCollectionInstance(Parameters) : nullptr;
+	const UAVFrameSubsystem* Frames = UAVFrameSubsystem::Get(this);
+	if (!I || !Frames)
+	{
+		return;
+	}
+	const FBodyTrails* B = ActiveTrails();
+	const bool bOn = B && B->Field->HasAnchor() && bAssetsOk && CVarTrailsEnable.GetValueOnGameThread();
+	if (!bOn)
+	{
+		I->SetVectorParameterValue(TEXT("TrailAxisX"), FLinearColor(1.0f, 0.0f, 0.0f, 0.0f));
+		return;
+	}
+	const TR::Field& F = *B->Field;
+	const TR::Plane& P = F.GetPlane();
+	const FVector Origin = Frames->FrameLocalToEngine(P.Origin);
+	I->SetVectorParameterValue(TEXT("TrailAnchor"), Vec4(Origin, double(F.GetConfig().Size)));
+	I->SetVectorParameterValue(TEXT("TrailAxisX"), Vec4(P.AxisX, 1.0));
+	I->SetVectorParameterValue(TEXT("TrailAxisY"), Vec4(P.AxisY, TR::GrassRecoverSeconds));
+	I->SetVectorParameterValue(TEXT("TrailTexel"), FLinearColor(float(F.GetCascade(0).GetTexel()), float(F.GetCascade(1).GetTexel()),
+		float(F.GetCascade(2).GetTexel()), float(TR::HeightTolerance)));
+	I->SetVectorParameterValue(TEXT("TrailCentre01"), FLinearColor(float(F.GetCascade(0).CentreU()), float(F.GetCascade(0).CentreV()),
+		float(F.GetCascade(1).CentreU()), float(F.GetCascade(1).CentreV())));
+	I->SetVectorParameterValue(TEXT("TrailCentre2"), FLinearColor(float(F.GetCascade(2).CentreU()), float(F.GetCascade(2).CentreV()), 0.0f, 0.0f));
+	I->SetVectorParameterValue(TEXT("TrailClock"), FLinearColor(float(B->Clocks.Snow), float(B->Clocks.Sand), float(B->Clocks.Time), 0.0f));
+	I->SetVectorParameterValue(TEXT("TrailDrift"), Vec4(DriftDirection, DriftSpeed));
+
+	// Live grass benders: the four pushers and two wash sources nearest the camera.
+	TArray<const FPusher*> NearPushers;
+	for (const auto& Pair : Pushers)
+	{
+		NearPushers.Add(&Pair.Value);
+	}
+	NearPushers.Sort([this](const FPusher& A, const FPusher& Bp)
+	{
+		return FVector::DistSquared(A.Position, CameraEngine) < FVector::DistSquared(Bp.Position, CameraEngine);
+	});
+	static const TCHAR* PusherNames[4] = {TEXT("TrailPusher0"), TEXT("TrailPusher1"), TEXT("TrailPusher2"), TEXT("TrailPusher3")};
+	for (int32 K = 0; K < 4; ++K)
+	{
+		I->SetVectorParameterValue(PusherNames[K], K < NearPushers.Num() ? Vec4(NearPushers[K]->Position, NearPushers[K]->Radius) : FLinearColor::Transparent);
+	}
+	TArray<const FWash*> NearWash;
+	for (const auto& Pair : Washes)
+	{
+		NearWash.Add(&Pair.Value);
+	}
+	NearWash.Sort([this](const FWash& A, const FWash& Bw)
+	{
+		return FVector::DistSquared(A.Ground, CameraEngine) < FVector::DistSquared(Bw.Ground, CameraEngine);
+	});
+	static const TCHAR* WashNames[2] = {TEXT("TrailWash0"), TEXT("TrailWash1")};
+	static const TCHAR* WashDirNames[2] = {TEXT("TrailWashDir0"), TEXT("TrailWashDir1")};
+	for (int32 K = 0; K < 2; ++K)
+	{
+		if (K < NearWash.Num())
+		{
+			I->SetVectorParameterValue(WashNames[K], Vec4(NearWash[K]->Ground, NearWash[K]->Radius));
+			I->SetVectorParameterValue(WashDirNames[K], Vec4(NearWash[K]->Direction, NearWash[K]->Speed));
+		}
+		else
+		{
+			I->SetVectorParameterValue(WashNames[K], FLinearColor::Transparent);
+			I->SetVectorParameterValue(WashDirNames[K], FLinearColor::Transparent);
+		}
+	}
+}
+
+void UAVSurfaceTrailSubsystem::Tick(float DeltaTime)
+{
+	Super::Tick(DeltaTime);
+	SCOPE_CYCLE_COUNTER(STAT_AV_TrailsTick);
+	const double T0 = FPlatformTime::Seconds();
+	UWorld* World = GetWorld();
+	if (!World || !ResolveAssets())
+	{
+		return;
+	}
+	UpdateBody();
+	UpdateClocks(DeltaTime);
+	UpdateLive(World->GetTimeSeconds());
+
+	FBodyTrails* B = ActiveTrails();
+	const UAVFrameSubsystem* Frames = UAVFrameSubsystem::Get(this);
+	bool bFollowing = false;
+	if (B && Frames && GetCameraEngine(World, CameraEngine))
+	{
+		const AV::DVec3 Cam = Frames->EngineToFrameLocal(CameraEngine);
+		const AV::DVec3 Up = Cam.Normalized();
+		// Follow the ground under the camera (anchor heights stay small for aircraft too).
+		const UAVServiceRegistry* Registry = UAVServiceRegistry::Get(this);
+		const IAVPlanetSurface* Surface = Registry ? Registry->Get<IAVPlanetSurface>(ActiveBody) : nullptr;
+		double GroundR = Cam.Length();
+		if (Surface && Surface->HasSolidSurface())
+		{
+			// The ground height under the camera changes slowly: re-query every 20 m.
+			if (!bGroundValid || (Cam - GroundQueryAt).LengthSquared() > 400.0)
+			{
+				GroundQueryAt = Cam;
+				GroundHeight = Surface->QuerySurface(Up, 0).Height;
+				bGroundValid = true;
+			}
+			GroundR = Surface->GetMeanRadius() + GroundHeight;
+		}
+		const double Agl = Cam.Length() - GroundR;
+		if (Surface && Surface->HasSolidSurface() && Agl < double(CVarTrailsMaxAgl.GetValueOnGameThread()))
+		{
+			const double R0 = FPlatformTime::Seconds();
+			if (B->Field->Follow(Up * GroundR, Up))
+			{
+				LastRebuildMs = (FPlatformTime::Seconds() - R0) * 1000.0;
+			}
+			bFollowing = true;
+		}
+	}
+	if (B && World->GetTimeSeconds() >= NextPrune)
+	{
+		NextPrune = World->GetTimeSeconds() + 10.0;
+		B->Field->Prune(B->Clocks);
+	}
+	Upload();
+	WriteParameters();
+	if (!bFollowing && Parameters)
+	{
+		if (UMaterialParameterCollectionInstance* I = World->GetParameterCollectionInstance(Parameters))
+		{
+			I->SetVectorParameterValue(TEXT("TrailAxisX"), FLinearColor(1.0f, 0.0f, 0.0f, 0.0f)); // materials skip the trail branch
+		}
+	}
+	LastTickMs = (FPlatformTime::Seconds() - T0) * 1000.0;
+}
+
+void UAVSurfaceTrailSubsystem::StampTestPattern()
+{
+	const UAVFrameSubsystem* Frames = UAVFrameSubsystem::Get(this);
+	const UWorld* World = GetWorld();
+	const APlayerController* PC = World ? World->GetFirstPlayerController() : nullptr;
+	const UAVServiceRegistry* Registry = UAVServiceRegistry::Get(this);
+	const IAVPlanetSurface* Surface = Registry ? Registry->Get<IAVPlanetSurface>(ActiveBody) : nullptr;
+	if (!Frames || !PC || !PC->PlayerCameraManager || !Surface || !ActiveTrails())
+	{
+		UE_LOG(LogAetherVoxel, Warning, TEXT("AVRender: AV.Trails.Test needs a player camera on a solid body."));
+		return;
+	}
+	const AV::DVec3 Cam = Frames->EngineToFrameLocal(PC->PlayerCameraManager->GetCameraLocation());
+	const AV::DVec3 Up = Cam.Normalized();
+	const AV::DVec3 Fwd = Tangent(PC->PlayerCameraManager->GetCameraRotation().Vector(), Up);
+	const AV::DVec3 Right = AV::Cross(Fwd, Up).Normalized();
+	auto Ground = [&](const AV::DVec3& P)
+	{
+		const AV::DVec3 D = P.Normalized();
+		return D * (Surface->GetMeanRadius() + Surface->QuerySurface(D, 0).Height);
+	};
+	// A walking loop (radius 2.5 m) 5 m ahead, then a 12 m wheel pair crossing the view 9 m ahead.
+	const AV::DVec3 Centre = Cam + Fwd * 5.0;
+	const int32 Steps = 22;
+	for (int32 S = 0; S < Steps; ++S)
+	{
+		const double A = 2.0 * PI * S / Steps;
+		const double Side = (S & 1) ? -0.12 : 0.12;
+		const AV::DVec3 Radial = Fwd * FMath::Cos(A) + Right * FMath::Sin(A);
+		const AV::DVec3 Heading = Right * FMath::Cos(A) - Fwd * FMath::Sin(A);
+		const AV::DVec3 P = Ground(Centre + Radial * (2.5 + Side));
+		FAVSurfaceContact C;
+		C.Kind = EAVSurfaceContactKind::Foot;
+		C.Position = Frames->FrameLocalToEngine(P);
+		C.Forward = AV::ToFVector(Heading);
+		C.bLeft = (S & 1) != 0;
+		C.LoadN = 80.0f * 9.81f;
+		AddContact(C);
+	}
+	for (int32 Wheel = 0; Wheel < 2; ++Wheel)
+	{
+		const uint64 Key = 0x7E57000ull + uint64(Wheel);
+		Tracks.Remove(Key);
+		for (int32 S = 0; S <= 24; ++S)
+		{
+			const AV::DVec3 P = Ground(Cam + Fwd * (9.0 + Wheel * 1.8) + Right * (-6.0 + S * 0.5));
+			FAVSurfaceContact C;
+			C.Kind = EAVSurfaceContactKind::Wheel;
+			C.Position = Frames->FrameLocalToEngine(P);
+			C.Forward = AV::ToFVector(Right);
+			C.WidthM = 0.18f;
+			C.LengthM = 0.15f;
+			C.LoadN = 4000.0f;
+			C.Key = Key;
+			AddContact(C);
+		}
+	}
+	UE_LOG(LogAetherVoxel, Log, TEXT("AVRender: AV.Trails.Test stamped %d footprints and 2 wheel tracks; %d stamps on %s."), Steps, GetStampCount(), *ActiveBody.ToString());
+}
+
+void UAVSurfaceTrailSubsystem::ClearActive()
+{
+	if (FBodyTrails* B = ActiveTrails())
+	{
+		B->Field->Clear();
+	}
+	Tracks.Empty();
+}
+
+void UAVSurfaceTrailSubsystem::CollectOverlay(TArray<FString>& Lines) const
+{
+	const FBodyTrails* B = ActiveTrails();
+	if (!B)
+	{
+		return;
+	}
+	const TR::Field& F = *B->Field;
+	Lines.Add(FString::Printf(TEXT("trails    %s  %d stamps  fill snow %.3f sand %.3f m  push %d wash %d  upload %.1f KB  tick %.2f ms  rebuild %.1f ms (%d anchors)%s"),
+		*ActiveBody.ToString(), int32(F.GetStamps().size()), B->Clocks.Snow, B->Clocks.Sand, Pushers.Num(), Washes.Num(),
+		double(UploadBytesFrame) / 1024.0, LastTickMs, LastRebuildMs, F.GetReanchorCount(),
+		bAssetsOk ? TEXT("") : TEXT("  (ASSETS MISSING: run av_setup_trails.py)")));
+}

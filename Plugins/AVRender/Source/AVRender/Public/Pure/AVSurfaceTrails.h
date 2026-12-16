@@ -1,0 +1,992 @@
+// Copyright AetherVoxel. All rights reserved.
+//
+// AVSurfaceTrails.h — deformable snow, sand and trampled grass as a pure model (no Unreal), tested in CI.
+//
+// What it does
+//   Feet, wheels, landing pads, skids and downwash leave imprints ("stamps") on the ground. Each
+//   stamp is kept in a log in the body's frame (frame-local metres), so a trail is still there when
+//   you walk back to it, and rasterised into a few camera-following grids ("cascades") that the
+//   terrain and grass materials sample. Nothing is ever baked into the voxel terrain: the visible
+//   depression is a material effect (normal, parallax, colour) driven by the grid.
+//
+// Refill without per-texel updates
+//   Snow refills from snowfall, drifting and melt; sand from wind-blown saltation. Both are global
+//   monotonic "fill clocks" (metres of fill since the session began, at the camera):
+//       SnowClock += (snowfall + drift + melt) dt,   SandClock += (saltation + rain) dt.
+//   A texel stores clock-at-stamp + depth, so the depth still visible is simply
+//       max(0, Texel.R - SnowClock) + max(0, Texel.G - SandClock),
+//   evaluated in the shader. A trail made in a blizzard fills in by itself; one on an airless moon
+//   (no wind, no snow: both clocks stand still) stays forever, like the Apollo boot prints. The log
+//   uses the same rule to forget stamps that are fully refilled.
+//
+// Texel layout (RGBA32F, one per cascade; the materials mirror this, keep them in step)
+//   R  snow fill clock at stamp + snow depth (m)        visible snow depth  = max(0, R - SnowClock)
+//   G  sand fill clock at stamp + granular depth (m)    visible sand depth  = max(0, G - SandClock)
+//   B  time at stamp + grass hold (s)                    flatten = sqrt(saturate((B - Time) / GrassRecover)):
+//      flat until Hold - GrassRecover after the stamp, standing again at Hold
+//   A  packed integer, exact in float: (q + 32768) * 256 + heading byte, where q is the stamp's
+//      height above the anchor plane in 5 cm steps (+-1638 m). The shader only applies a texel when
+//      its own height is within HeightTolerance of the stamp's, so a trail on the surface never
+//      shows on a cave floor 20 m below. 0 = empty texel (decodes to -1638 m: never matches).
+//   Because A is packed, the textures are point-sampled; the materials filter R and G by hand.
+//
+// Geometry
+//   The cascades are toroidal grids over a tangent plane (the "anchor"), centred under the camera.
+//   Moving the camera scrolls a window over the plane in steps of Size/8 texels: only the strip that
+//   enters is cleared and re-rasterised from the log, and only dirty rectangles are uploaded. When
+//   the camera is more than ReanchorDistance from the anchor (curvature) or changes body, the plane
+//   moves and every cascade is rebuilt from the log.
+//
+// Determinism: rasterisation is a pure function of (log, anchor, window); rebuilding gives exactly
+// the texels incremental updates gave (tested), so scrolling never leaves seams.
+
+#pragma once
+
+#include "Pure/AVMath.h"
+#include "Pure/AVTerrainMaterials.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <cstring>
+#include <vector>
+
+namespace AV::Render::Trails
+{
+	constexpr double Pi = 3.14159265358979323846;
+	constexpr double TwoPi = 2.0 * Pi;
+
+	inline double Sat(double X) { return X < 0.0 ? 0.0 : (X > 1.0 ? 1.0 : X); }
+	inline double ClampD(double X, double Lo, double Hi) { return X < Lo ? Lo : (X > Hi ? Hi : X); }
+	inline double SmoothStep(double E0, double E1, double X)
+	{
+		const double T = Sat((X - E0) / (E1 - E0));
+		return T * T * (3.0 - 2.0 * T);
+	}
+
+	// --- How each terrain material deforms --------------------------------------------------------
+
+	/**
+	 * Per terrain material: how deep an imprint can get in the snow-like and the granular channel,
+	 * and how much grass grows on it (0..1, scales the trampling). Tools/check_trail_table.py checks
+	 * that Tools/Editor/av_trails.py (the shader table) lists the same numbers.
+	 */
+	struct MaterialResponse
+	{
+		double SnowDepth = 0.0;      // m, refills with the snow clock
+		double GranularDepth = 0.0;  // m, refills with the sand clock (sand, ash, regolith, soils)
+		double Grass = 0.0;          // 0..1
+	};
+
+	inline MaterialResponse ResponseOf(uint8_t MaterialId)
+	{
+		namespace M = AV::Mat;
+		switch (MaterialId)
+		{
+		case M::Snow: return {0.30, 0.0, 0.0};
+		case M::Permafrost: return {0.03, 0.01, 0.0};
+		case M::Sand: return {0.0, 0.07, 0.0};
+		case M::RedSand: return {0.0, 0.07, 0.0};
+		case M::Ash: return {0.0, 0.09, 0.0};
+		case M::Silt: return {0.0, 0.05, 0.0};
+		case M::Regolith: return {0.0, 0.035, 0.0};
+		case M::DarkRegolith: return {0.0, 0.035, 0.0};
+		case M::Pumice: return {0.0, 0.03, 0.0};
+		case M::Mud: return {0.0, 0.06, 0.0};
+		case M::Clay: return {0.0, 0.025, 0.0};
+		case M::Dirt: return {0.0, 0.02, 0.1};
+		case M::Gravel: return {0.0, 0.015, 0.0};
+		case M::ForestFloor: return {0.0, 0.025, 0.3};
+		case M::Grass: return {0.0, 0.012, 1.0};
+		case M::Moss: return {0.0, 0.02, 0.5};
+		case M::SkyLoam: return {0.0, 0.02, 0.8};
+		case M::Salt: return {0.0, 0.006, 0.0};
+		default: return {};
+		}
+	}
+
+	/** Fresh snow (weather snow cover 0..1) lies this deep on flat ground at full cover, metres. */
+	constexpr double FreshSnowDepthAtFullCover = 0.25;
+
+	/** The ground under a contact: its material plus the weather's fresh snow. */
+	inline MaterialResponse GroundResponse(uint8_t MaterialId, double SnowCover01)
+	{
+		MaterialResponse R = ResponseOf(MaterialId);
+		const double Fresh = Sat(SnowCover01) * FreshSnowDepthAtFullCover;
+		if (Fresh > R.SnowDepth)
+		{
+			R.SnowDepth = Fresh;
+		}
+		if (Fresh > 0.05)
+		{
+			R.Grass *= Sat(1.0 - Fresh / 0.15); // grass under snow is buried, not trampled
+		}
+		return R;
+	}
+
+	/** Contact pressure, Pa. */
+	inline double Pressure(double LoadN, double AreaM2) { return AreaM2 > 1e-6 ? (LoadN > 0.0 ? LoadN : 0.0) / AreaM2 : 0.0; }
+
+	/**
+	 * Fraction of the deformable depth a contact sinks through. Fresh snow compacts readily (a boot
+	 * at ~25 kPa sinks almost to the base, a tyre at 200 kPa all the way); granular ground needs
+	 * more pressure (a boot sinks ~2/3 of a dune's loose layer).
+	 */
+	inline double SnowSinkFraction(double PressurePa) { return Sat(0.35 + 0.65 * (1.0 - std::exp(-PressurePa / 15000.0))); }
+	inline double GranularSinkFraction(double PressurePa) { return ClampD(PressurePa / 40000.0, 0.25, 1.0); }
+
+	// --- Fill clocks --------------------------------------------------------------------------------
+
+	struct Clocks
+	{
+		double Snow = 0.0; // m of fill
+		double Sand = 0.0; // m of fill
+		double Time = 0.0; // s since the field began
+	};
+
+	struct ClockInputs
+	{
+		double Snowfall = 0.0;      // 0..1 snow intensity (weather precipitation when it snows)
+		double Rain = 0.0;          // 0..1 rain intensity
+		double WindSpeed = 0.0;     // m/s at the surface
+		double DensityRatio = 1.0;  // air density / 1.225 (0 on airless bodies)
+		double TemperatureC = -5.0; // ground temperature
+		double SnowCover = 0.0;     // 0..1 (drifting needs loose snow)
+	};
+
+	/** Heavy snowfall (intensity 1) adds about 7 cm of snow per hour. */
+	constexpr double SnowfallRate = 2.0e-5;      // m/s at intensity 1
+	/** Bagnold-style transport: fill rate = K (u - u_t)^3, capped. */
+	constexpr double DriftK = 1.5e-7;
+	constexpr double MaxDriftRate = 1.0e-3;      // m/s
+	constexpr double MeltRate = 2.0e-6;          // m/s per degree above 0 C (tracks soften as snow melts)
+	constexpr double RainOnSandRate = 3.0e-6;    // m/s at intensity 1 (rain slumps loose prints)
+
+	/** Wind speed at which loose snow / sand starts to move; thin air needs much stronger wind. */
+	inline double SnowDriftThreshold(double DensityRatio) { return DensityRatio > 1e-3 ? 5.0 / std::sqrt(DensityRatio) : 1e30; }
+	inline double SaltationThreshold(double DensityRatio) { return DensityRatio > 1e-3 ? 5.5 / std::sqrt(DensityRatio) : 1e30; }
+
+	inline double SnowFillRate(const ClockInputs& In)
+	{
+		double R = Sat(In.Snowfall) * SnowfallRate;
+		const double Ut = SnowDriftThreshold(In.DensityRatio);
+		if (In.WindSpeed > Ut && In.SnowCover > 0.05)
+		{
+			const double X = In.WindSpeed - Ut;
+			R += std::min(MaxDriftRate, DriftK * X * X * X) * Sat(In.SnowCover * 1.5);
+		}
+		if (In.TemperatureC > 0.0)
+		{
+			R += MeltRate * In.TemperatureC;
+		}
+		return R;
+	}
+
+	inline double SandFillRate(const ClockInputs& In)
+	{
+		double R = Sat(In.Rain) * RainOnSandRate;
+		const double Ut = SaltationThreshold(In.DensityRatio);
+		if (In.WindSpeed > Ut)
+		{
+			const double X = In.WindSpeed - Ut;
+			R += std::min(MaxDriftRate, DriftK * X * X * X * std::min(1.0, In.DensityRatio));
+		}
+		return R;
+	}
+
+	inline void AdvanceClocks(Clocks& C, const ClockInputs& In, double Dt)
+	{
+		if (Dt <= 0.0)
+		{
+			return;
+		}
+		C.Snow += SnowFillRate(In) * Dt;
+		C.Sand += SandFillRate(In) * Dt;
+		C.Time += Dt;
+	}
+
+	/** Grass flattened with hold H recovers over this long once H has run out (shader constant). */
+	constexpr double GrassRecoverSeconds = 45.0;
+
+	inline double GrassFlatten(double TexelB, double Time)
+	{
+		return std::sqrt(Sat((TexelB - Time) / GrassRecoverSeconds));
+	}
+
+	// --- Downwash -------------------------------------------------------------------------------------
+
+	/** Momentum-theory induced velocity of a hovering disc, m/s: v = sqrt(T / (2 rho A)). */
+	inline double InducedVelocity(double ThrustN, double DiscAreaM2, double Density)
+	{
+		if (ThrustN <= 0.0 || DiscAreaM2 <= 0.0 || Density <= 1e-6)
+		{
+			return 0.0;
+		}
+		return std::sqrt(ThrustN / (2.0 * Density * DiscAreaM2));
+	}
+
+	/**
+	 * Radial outwash speed along the ground at distance R from the point under a disc of radius
+	 * R0 hovering H above it (m/s). The jet reaches the ground at ~2 v_i (fully contracted wake),
+	 * spreads as a wall jet decaying ~ 1/r past the disc edge, and fades out above ~2 diameters
+	 * (out of ground effect). The materials use the same profile (MPC TrailWash*).
+	 */
+	inline double OutwashSpeed(double InducedV, double R0, double H, double R)
+	{
+		if (InducedV <= 0.0 || R0 <= 0.0)
+		{
+			return 0.0;
+		}
+		const double HeightFade = std::exp(-std::pow((H > 0.0 ? H : 0.0) / (2.0 * R0), 2.0) * 1.5);
+		const double Inner = Sat(R / R0);                          // still air right under the hub
+		const double Outer = R > R0 ? std::pow(R0 / R, 1.1) : 1.0; // wall jet decay
+		return 2.0 * InducedV * HeightFade * Inner * Outer;
+	}
+
+	/** Snow and sand scour (blown away to a shallow dish) above these outwash speeds, m/s. */
+	constexpr double SnowScourSpeed = 8.0;
+	constexpr double SandScourSpeed = 11.0;
+
+	// --- Plane and packing ---------------------------------------------------------------------------
+
+	struct Plane
+	{
+		DVec3 Origin;            // frame-local m
+		DVec3 AxisX{1, 0, 0};
+		DVec3 AxisY{0, 1, 0};
+		DVec3 Up{0, 0, 1};
+
+		static Plane Make(const DVec3& Origin_, const DVec3& Up_)
+		{
+			Plane P;
+			P.Origin = Origin_;
+			P.Up = Up_.Normalized();
+			// Least-aligned world axis as the reference: well conditioned everywhere on the sphere.
+			const double Ax = std::fabs(P.Up.X), Ay = std::fabs(P.Up.Y), Az = std::fabs(P.Up.Z);
+			const DVec3 Ref = (Ax <= Ay && Ax <= Az) ? DVec3{1, 0, 0} : (Ay <= Az ? DVec3{0, 1, 0} : DVec3{0, 0, 1});
+			P.AxisX = Cross(Ref, P.Up).Normalized();
+			P.AxisY = Cross(P.Up, P.AxisX);
+			return P;
+		}
+
+		void Project(const DVec3& P, double& U, double& V, double& H) const
+		{
+			const DVec3 D = P - Origin;
+			U = Dot(D, AxisX);
+			V = Dot(D, AxisY);
+			H = Dot(D, Up);
+		}
+
+		/** Heading (rad, 0 = +AxisX, counter-clockwise seen from above) of a direction. */
+		double HeadingOf(const DVec3& Dir) const { return std::atan2(Dot(Dir, AxisY), Dot(Dir, AxisX)); }
+	};
+
+	constexpr double HeightStep = 0.05;      // m per packed height unit
+	constexpr double HeightTolerance = 1.2;  // m, stamp height vs pixel height
+	constexpr double MaxPackedHeight = 32767.0 * HeightStep;
+
+	inline float PackHeightHeading(double HeightM, double HeadingRad)
+	{
+		const double Q = ClampD(std::floor(HeightM / HeightStep + 0.5), -32767.0, 32767.0) + 32768.0;
+		double Turn = HeadingRad / TwoPi;
+		Turn -= std::floor(Turn);
+		const int HB = static_cast<int>(std::floor(Turn * 256.0 + 0.5)) & 255;
+		return static_cast<float>(Q * 256.0 + HB);
+	}
+
+	inline void UnpackHeightHeading(float Packed, double& HeightM, double& HeadingRad)
+	{
+		const double A = static_cast<double>(Packed);
+		const double Q = std::floor(A / 256.0);
+		const double HB = A - Q * 256.0;
+		HeightM = (Q - 32768.0) * HeightStep;
+		HeadingRad = HB / 256.0 * TwoPi;
+	}
+
+	// --- Stamps ----------------------------------------------------------------------------------------
+
+	enum class Shape : uint8_t
+	{
+		Foot,     // boot sole: A = centre, Heading = toe direction, HalfWidth = half sole width
+		Capsule,  // wheel or skid line from A to B, HalfWidth = half track width
+		Disc,     // pad, body or scour dish at A, HalfWidth = radius
+	};
+
+	struct Stamp
+	{
+		Shape Kind = Shape::Disc;
+		bool bLeft = false;      // feet: mirror the sole
+		DVec3 A, B;              // frame-local m
+		double HalfWidth = 0.1;  // m
+		double Heading = 0.0;    // rad in the anchor plane at creation (feet, grass lay); re-derived from A->B for capsules
+		DVec3 Forward{1, 0, 0};  // frame-local direction (feet, grass lay); planes re-derive heading from it
+		double SnowClock = 0.0, SnowDepth = 0.0;
+		double SandClock = 0.0, SandDepth = 0.0;
+		double Time = 0.0, GrassHold = 0.0;
+		double Bowl = 0.0;       // 0 = flat-bottomed imprint, 1 = smooth dish (scour, discs)
+
+		bool Expired(const Clocks& C) const
+		{
+			return SnowClock + SnowDepth <= C.Snow && SandClock + SandDepth <= C.Sand && Time + GrassHold <= C.Time;
+		}
+
+		/** Bounding radius about the midpoint, m (shape plus soft edge). */
+		double Reach() const
+		{
+			const double Edge = 0.03;
+			switch (Kind)
+			{
+			case Shape::Foot: return HalfWidth * 3.4 + Edge;
+			case Shape::Capsule: return (B - A).Length() * 0.5 + HalfWidth + Edge;
+			default: return HalfWidth + Edge;
+			}
+		}
+		DVec3 Mid() const { return Kind == Shape::Capsule ? (A + B) * 0.5 : A; }
+	};
+
+	inline double Ellipse(double X, double Y, double Rx, double Ry)
+	{
+		// Signed distance approximation (exact on the axes, good enough for 2-5 cm texels).
+		const double K = std::sqrt((X * X) / (Rx * Rx) + (Y * Y) / (Ry * Ry));
+		return (K - 1.0) * std::min(Rx, Ry);
+	}
+
+	inline double SmoothMin(double A, double B, double K)
+	{
+		const double H = Sat(0.5 + 0.5 * (B - A) / K);
+		return B + (A - B) * H - K * H * (1.0 - H);
+	}
+
+	/** Boot sole SDF in its own frame (X toward the toe, Y to the left), metres; HalfWidth 0.05 = EU 43. */
+	inline double SoleDistance(double X, double Y, double HalfWidth, bool bLeft)
+	{
+		const double S = HalfWidth / 0.05;
+		const double Mx = X / S, My = (bLeft ? -Y : Y) / S; // mirror right onto left
+		const double Toe = Ellipse(Mx - 0.075, My + 0.008, 0.068, 0.05);
+		const double Heel = Ellipse(Mx + 0.088, My - 0.004, 0.05, 0.041);
+		const double Arch = Ellipse(Mx + 0.005, My - 0.012, 0.07, 0.03);
+		return SmoothMin(SmoothMin(Toe, Heel, 0.02), Arch, 0.02) * S;
+	}
+
+	/**
+	 * Coverage 0..1 and depth profile of a stamp at plane point (U, V), given the stamp's plane
+	 * geometry. Soft edge = max(1 cm, half a texel), so coarse cascades still see thin stamps.
+	 */
+	struct PlaneStamp
+	{
+		double Au = 0, Av = 0, Bu = 0, Bv = 0, H = 0;
+		double Cs = 1, Sn = 0; // heading cos/sin
+		double Heading = 0;
+	};
+
+	inline PlaneStamp ToPlane(const Stamp& S, const Plane& P)
+	{
+		PlaneStamp O;
+		double Hb = 0.0;
+		P.Project(S.A, O.Au, O.Av, O.H);
+		if (S.Kind == Shape::Capsule)
+		{
+			P.Project(S.B, O.Bu, O.Bv, Hb);
+			O.H = 0.5 * (O.H + Hb);
+			const double Du = O.Bu - O.Au, Dv = O.Bv - O.Av;
+			O.Heading = (Du * Du + Dv * Dv > 1e-8) ? std::atan2(Dv, Du) : P.HeadingOf(S.Forward);
+		}
+		else
+		{
+			O.Bu = O.Au;
+			O.Bv = O.Av;
+			O.Heading = P.HeadingOf(S.Forward);
+		}
+		O.Cs = std::cos(O.Heading);
+		O.Sn = std::sin(O.Heading);
+		return O;
+	}
+
+	/** Coverage (0..1) of the stamp at (U, V). Depth = coverage x stamp depth. */
+	inline double Coverage(const Stamp& S, const PlaneStamp& G, double U, double V, double Texel)
+	{
+		const double Edge = std::max(0.01, 0.25 * Texel);
+		// Coarse cascades: widen thin wheels and small discs to half a texel and make them
+		// shallower in proportion, so a 20 cm rut still reads (as a shallow 50 cm one) from afar.
+		const double HalfW = std::max(S.HalfWidth, 0.5 * Texel);
+		const double Thin = S.HalfWidth / HalfW;
+		double D = 0.0;
+		double Bowl = 1.0;
+		switch (S.Kind)
+		{
+		case Shape::Foot:
+		{
+			const double X = (U - G.Au) * G.Cs + (V - G.Av) * G.Sn;
+			const double Y = -(U - G.Au) * G.Sn + (V - G.Av) * G.Cs;
+			D = SoleDistance(X, Y, S.HalfWidth, S.bLeft);
+			// Heel strike and toe push-off press deeper than the arch.
+			Bowl = 0.85 + 0.15 * SmoothStep(0.0, 0.08, std::fabs(X));
+			break;
+		}
+		case Shape::Capsule:
+		{
+			const double Du = G.Bu - G.Au, Dv = G.Bv - G.Av;
+			const double L2 = Du * Du + Dv * Dv;
+			const double T = L2 > 1e-12 ? Sat(((U - G.Au) * Du + (V - G.Av) * Dv) / L2) : 0.0;
+			const double Pu = G.Au + Du * T - U, Pv = G.Av + Dv * T - V;
+			const double R = std::sqrt(Pu * Pu + Pv * Pv);
+			D = R - HalfW;
+			// Tyre profile: flat tread, rounded shoulders.
+			Bowl = (1.0 - 0.25 * SmoothStep(0.6, 1.0, R / std::max(HalfW, 1e-3))) * Thin;
+			break;
+		}
+		case Shape::Disc:
+		{
+			const double Pu = U - G.Au, Pv = V - G.Av;
+			const double R = std::sqrt(Pu * Pu + Pv * Pv);
+			D = R - HalfW;
+			Bowl = (1.0 - S.Bowl * (R / std::max(HalfW, 1e-3)) * (R / std::max(HalfW, 1e-3))) * Thin * Thin;
+			break;
+		}
+		}
+		const double Inside = SmoothStep(Edge, -Edge, D);
+		return Inside * Sat(Bowl);
+	}
+
+	// --- Cascades -------------------------------------------------------------------------------------
+
+	struct Texel
+	{
+		float R = 0.0f, G = 0.0f, B = 0.0f, A = 0.0f;
+		bool operator==(const Texel& O) const { return R == O.R && G == O.G && B == O.B && A == O.A; }
+	};
+	static_assert(sizeof(Texel) == 16, "RGBA32F texel");
+
+	/** Storage-space rectangle [X0, X1) x [Y0, Y1) to upload. */
+	struct Rect
+	{
+		int X0 = 0, Y0 = 0, X1 = 0, Y1 = 0;
+		int Width() const { return X1 - X0; }
+		int Height() const { return Y1 - Y0; }
+		bool Empty() const { return X1 <= X0 || Y1 <= Y0; }
+	};
+
+	inline int FloorDiv(long long A, int B)
+	{
+		long long Q = A / B;
+		if ((A % B) != 0 && ((A < 0) != (B < 0)))
+		{
+			--Q;
+		}
+		return static_cast<int>(Q);
+	}
+	inline int Wrap(int I, int N)
+	{
+		const int M = I % N;
+		return M < 0 ? M + N : M;
+	}
+
+	class Cascade
+	{
+	public:
+		Cascade() = default;
+		Cascade(int InSize, double InTexel, double InMinHalfWidth = 0.0) { Init(InSize, InTexel, InMinHalfWidth); }
+
+		void Init(int InSize, double InTexel, double InMinHalfWidth = 0.0)
+		{
+			Size = InSize;
+			TexelM = InTexel;
+			MinHalfWidth = InMinHalfWidth;
+			Data.assign(static_cast<size_t>(Size) * static_cast<size_t>(Size), Texel{});
+			CentreI = CentreJ = 0;
+			Dirty.clear();
+			bFullDirty = true;
+		}
+
+		int GetSize() const { return Size; }
+		double GetTexel() const { return TexelM; }
+		int GetCentreI() const { return CentreI; }
+		int GetCentreJ() const { return CentreJ; }
+		/** Window centre in plane metres (what the materials compare against). */
+		double CentreU() const { return CentreI * TexelM; }
+		double CentreV() const { return CentreJ * TexelM; }
+		/** Plane index range of the window: [Lo, Lo + Size). */
+		int LoI() const { return CentreI - Size / 2; }
+		int LoJ() const { return CentreJ - Size / 2; }
+		bool Accepts(const Stamp& S) const { return S.HalfWidth >= MinHalfWidth; }
+
+		const Texel& At(int PlaneI, int PlaneJ) const { return Data[Index(PlaneI, PlaneJ)]; }
+		bool InWindow(int PlaneI, int PlaneJ) const
+		{
+			return PlaneI >= LoI() && PlaneI < LoI() + Size && PlaneJ >= LoJ() && PlaneJ < LoJ() + Size;
+		}
+		const std::vector<Texel>& Storage() const { return Data; }
+
+		/** Clear everything and centre the window on plane index (I, J). Caller re-rasterises. */
+		void Reset(int I, int J)
+		{
+			std::fill(Data.begin(), Data.end(), Texel{});
+			CentreI = I;
+			CentreJ = J;
+			MarkAllDirty();
+		}
+
+		/**
+		 * Move the window centre to (I, J). Returns the plane-index rectangles that entered the
+		 * window (cleared; the caller rasterises the log into them). A jump of a whole window or
+		 * more is a Reset (one rectangle: the window).
+		 */
+		std::vector<Rect> Scroll(int I, int J)
+		{
+			std::vector<Rect> Entered;
+			const int DI = I - CentreI, DJ = J - CentreJ;
+			if (DI == 0 && DJ == 0)
+			{
+				return Entered;
+			}
+			if (std::abs(DI) >= Size || std::abs(DJ) >= Size)
+			{
+				Reset(I, J);
+				Entered.push_back({LoI(), LoJ(), LoI() + Size, LoJ() + Size});
+				return Entered;
+			}
+			const int OldLoI = LoI(), OldLoJ = LoJ();
+			CentreI = I;
+			CentreJ = J;
+			const int NewLoI = LoI(), NewLoJ = LoJ();
+			// Columns that entered (full height), then rows that entered (excluding those columns).
+			Rect Cols{0, NewLoJ, 0, NewLoJ + Size};
+			if (DI > 0) { Cols.X0 = OldLoI + Size; Cols.X1 = NewLoI + Size; }
+			else if (DI < 0) { Cols.X0 = NewLoI; Cols.X1 = OldLoI; }
+			Rect Rows{NewLoI, 0, NewLoI + Size, 0};
+			if (DJ > 0) { Rows.Y0 = OldLoJ + Size; Rows.Y1 = NewLoJ + Size; }
+			else if (DJ < 0) { Rows.Y0 = NewLoJ; Rows.Y1 = OldLoJ; }
+			if (!Cols.Empty())
+			{
+				Entered.push_back(Cols);
+				if (!Rows.Empty())
+				{
+					// Trim the columns' span out of the rows.
+					if (DI > 0) { Rows.X1 = Cols.X0; } else { Rows.X0 = Cols.X1; }
+				}
+			}
+			if (!Rows.Empty())
+			{
+				Entered.push_back(Rows);
+			}
+			for (const Rect& R : Entered)
+			{
+				ClearPlaneRect(R);
+			}
+			return Entered;
+		}
+
+		/** Rasterise one stamp, clipped to a plane-index rectangle (and the window). */
+		void Rasterise(const Stamp& S, const PlaneStamp& G, const Rect& Clip)
+		{
+			if (!Accepts(S))
+			{
+				return;
+			}
+			const double Mu = 0.5 * (G.Au + G.Bu), Mv = 0.5 * (G.Av + G.Bv);
+			const double Reach = S.Reach() + TexelM;
+			int I0 = FloorDiv(static_cast<long long>(std::floor((Mu - Reach) / TexelM)), 1);
+			int I1 = FloorDiv(static_cast<long long>(std::floor((Mu + Reach) / TexelM)), 1) + 1;
+			int J0 = FloorDiv(static_cast<long long>(std::floor((Mv - Reach) / TexelM)), 1);
+			int J1 = FloorDiv(static_cast<long long>(std::floor((Mv + Reach) / TexelM)), 1) + 1;
+			I0 = std::max({I0, Clip.X0, LoI()});
+			J0 = std::max({J0, Clip.Y0, LoJ()});
+			I1 = std::min({I1, Clip.X1, LoI() + Size});
+			J1 = std::min({J1, Clip.Y1, LoJ() + Size});
+			if (I1 <= I0 || J1 <= J0)
+			{
+				return;
+			}
+			const float Packed = PackHeightHeading(G.H, G.Heading);
+			bool bAny = false;
+			for (int J = J0; J < J1; ++J)
+			{
+				for (int I = I0; I < I1; ++I)
+				{
+					const double U = (I + 0.5) * TexelM, V = (J + 0.5) * TexelM;
+					const double W = Coverage(S, G, U, V, TexelM);
+					if (W <= 1e-3)
+					{
+						continue;
+					}
+					Texel& T = Data[Index(I, J)];
+					if (S.SnowDepth > 0.0)
+					{
+						T.R = std::max(T.R, static_cast<float>(S.SnowClock + S.SnowDepth * W));
+					}
+					if (S.SandDepth > 0.0)
+					{
+						T.G = std::max(T.G, static_cast<float>(S.SandClock + S.SandDepth * W));
+					}
+					if (S.GrassHold > 0.0)
+					{
+						T.B = std::max(T.B, static_cast<float>(S.Time + S.GrassHold * W));
+					}
+					if (W > 0.25 || T.A == 0.0f)
+					{
+						T.A = Packed;
+					}
+					bAny = true;
+				}
+			}
+			if (bAny)
+			{
+				MarkPlaneRectDirty({I0, J0, I1, J1});
+			}
+		}
+
+		/** Storage rectangles changed since the last TakeDirty (merged to the whole grid when many). */
+		std::vector<Rect> TakeDirty()
+		{
+			std::vector<Rect> Out;
+			if (bFullDirty || Dirty.size() > 48)
+			{
+				Out.push_back({0, 0, Size, Size});
+			}
+			else
+			{
+				Out.swap(Dirty);
+			}
+			Dirty.clear();
+			bFullDirty = false;
+			return Out;
+		}
+
+		void MarkAllDirty()
+		{
+			bFullDirty = true;
+			Dirty.clear();
+		}
+
+	private:
+		size_t Index(int PlaneI, int PlaneJ) const
+		{
+			return static_cast<size_t>(Wrap(PlaneJ, Size)) * static_cast<size_t>(Size) + static_cast<size_t>(Wrap(PlaneI, Size));
+		}
+
+		/** Split a plane-index rectangle (at most Size wide) into storage rectangles. */
+		template <typename Fn>
+		void ForStorageRects(const Rect& R, Fn&& F) const
+		{
+			const int SX = Wrap(R.X0, Size), SY = Wrap(R.Y0, Size);
+			const int W = std::min(R.Width(), Size), H = std::min(R.Height(), Size);
+			const int W0 = std::min(W, Size - SX), H0 = std::min(H, Size - SY);
+			F(Rect{SX, SY, SX + W0, SY + H0});
+			if (W0 < W) { F(Rect{0, SY, W - W0, SY + H0}); }
+			if (H0 < H) { F(Rect{SX, 0, SX + W0, H - H0}); }
+			if (W0 < W && H0 < H) { F(Rect{0, 0, W - W0, H - H0}); }
+		}
+
+		void ClearPlaneRect(const Rect& R)
+		{
+			ForStorageRects(R, [this](const Rect& S)
+			{
+				for (int Y = S.Y0; Y < S.Y1; ++Y)
+				{
+					Texel* Row = &Data[static_cast<size_t>(Y) * static_cast<size_t>(Size)];
+					std::fill(Row + S.X0, Row + S.X1, Texel{});
+				}
+			});
+			MarkPlaneRectDirty(R);
+		}
+
+		void MarkPlaneRectDirty(const Rect& R)
+		{
+			if (bFullDirty)
+			{
+				return;
+			}
+			ForStorageRects(R, [this](const Rect& S)
+			{
+				if (!S.Empty())
+				{
+					Dirty.push_back(S);
+				}
+			});
+		}
+
+		int Size = 0;
+		double TexelM = 0.05;
+		double MinHalfWidth = 0.0;
+		int CentreI = 0, CentreJ = 0;
+		std::vector<Texel> Data;
+		std::vector<Rect> Dirty;
+		bool bFullDirty = true;
+	};
+
+	// --- What the materials compute (CPU mirror, for tests and gameplay queries) -----------------------
+
+	struct Decoded
+	{
+		double SnowDepth = 0.0;  // m still visible (before the pixel's material factor)
+		double SandDepth = 0.0;
+		double Flatten = 0.0;    // grass 0..1
+		double Heading = 0.0;    // rad in the plane
+		bool bValid = false;     // height matched
+	};
+
+	inline Decoded Decode(const Texel& T, const Clocks& C, double PixelHeight)
+	{
+		Decoded D;
+		if (T.A == 0.0f)
+		{
+			return D;
+		}
+		double H = 0.0;
+		UnpackHeightHeading(T.A, H, D.Heading);
+		if (std::fabs(H - PixelHeight) > HeightTolerance)
+		{
+			return D;
+		}
+		D.bValid = true;
+		D.SnowDepth = std::max(0.0, static_cast<double>(T.R) - C.Snow);
+		D.SandDepth = std::max(0.0, static_cast<double>(T.G) - C.Sand);
+		D.Flatten = GrassFlatten(static_cast<double>(T.B), C.Time);
+		return D;
+	}
+
+	// --- The whole field: log + cascades --------------------------------------------------------------
+
+	struct FieldConfig
+	{
+		int Size = 1024;
+		double Texels[3] = {0.025, 0.125, 0.5};
+		double MinHalfWidth[3] = {0.0, 0.0, 0.08}; // the coarsest cascade skips footprints
+		int NumCascades = 3;
+		double ReanchorDistance = 1000.0;          // m from the anchor (curvature, float precision)
+		size_t MaxStamps = 60000;
+	};
+
+	class Field
+	{
+	public:
+		explicit Field(const FieldConfig& InConfig = FieldConfig()) : Config(InConfig)
+		{
+			Cascades.resize(static_cast<size_t>(Config.NumCascades));
+			for (int K = 0; K < Config.NumCascades; ++K)
+			{
+				Cascades[static_cast<size_t>(K)].Init(Config.Size, Config.Texels[K], Config.MinHalfWidth[K]);
+			}
+		}
+
+		const FieldConfig& GetConfig() const { return Config; }
+		const Plane& GetPlane() const { return Anchor; }
+		bool HasAnchor() const { return bAnchored; }
+		int NumCascades() const { return static_cast<int>(Cascades.size()); }
+		Cascade& GetCascade(int K) { return Cascades[static_cast<size_t>(K)]; }
+		const Cascade& GetCascade(int K) const { return Cascades[static_cast<size_t>(K)]; }
+		const std::vector<Stamp>& GetStamps() const { return Stamps; }
+		int GetReanchorCount() const { return Reanchors; }
+
+		/**
+		 * Follow the camera (frame-local m, with the local up). Re-anchors past ReanchorDistance or
+		 * when the plane height range would overflow; scrolls each cascade in steps of Size/8.
+		 * Returns true when everything was rebuilt.
+		 */
+		bool Follow(const DVec3& Camera, const DVec3& Up)
+		{
+			bool bRebuilt = false;
+			double U = 0, V = 0, H = 0;
+			if (bAnchored)
+			{
+				Anchor.Project(Camera, U, V, H);
+			}
+			if (!bAnchored || U * U + V * V > Config.ReanchorDistance * Config.ReanchorDistance || std::fabs(H) > 0.7 * MaxPackedHeight
+				|| Dot(Up.Normalized(), Anchor.Up) < 0.99)
+			{
+				Anchor = Plane::Make(Camera, Up);
+				bAnchored = true;
+				++Reanchors;
+				U = V = 0.0;
+				for (Cascade& C : Cascades)
+				{
+					C.Reset(0, 0);
+				}
+				RasteriseAll();
+				bRebuilt = true;
+			}
+			for (Cascade& C : Cascades)
+			{
+				const int I = static_cast<int>(std::floor(U / C.GetTexel() + 0.5));
+				const int J = static_cast<int>(std::floor(V / C.GetTexel() + 0.5));
+				const int Step = std::max(1, C.GetSize() / 8);
+				if (std::abs(I - C.GetCentreI()) >= Step || std::abs(J - C.GetCentreJ()) >= Step)
+				{
+					const std::vector<Rect> Entered = C.Scroll(I, J);
+					for (const Rect& R : Entered)
+					{
+						RasteriseInto(C, R);
+					}
+				}
+			}
+			return bRebuilt;
+		}
+
+		/** Add a stamp to the log and every cascade. */
+		void Add(const Stamp& S)
+		{
+			if (Stamps.size() >= Config.MaxStamps)
+			{
+				// Oldest first: the log is in time order.
+				const size_t Drop = std::max<size_t>(1, Config.MaxStamps / 16);
+				Stamps.erase(Stamps.begin(), Stamps.begin() + static_cast<std::ptrdiff_t>(std::min(Drop, Stamps.size())));
+			}
+			Stamps.push_back(S);
+			if (!bAnchored)
+			{
+				return;
+			}
+			const PlaneStamp G = ToPlane(S, Anchor);
+			for (Cascade& C : Cascades)
+			{
+				C.Rasterise(S, G, Everything());
+			}
+		}
+
+		/** Forget fully refilled stamps (the texels already read as empty). Returns how many. */
+		size_t Prune(const Clocks& C)
+		{
+			const size_t Before = Stamps.size();
+			Stamps.erase(std::remove_if(Stamps.begin(), Stamps.end(), [&C](const Stamp& S) { return S.Expired(C); }), Stamps.end());
+			return Before - Stamps.size();
+		}
+
+		void Clear()
+		{
+			Stamps.clear();
+			for (Cascade& C : Cascades)
+			{
+				C.Reset(C.GetCentreI(), C.GetCentreJ());
+			}
+		}
+
+		/** Decode the finest cascade covering a frame-local point (what the materials would show). */
+		Decoded Query(const DVec3& P, const Clocks& C) const
+		{
+			if (!bAnchored)
+			{
+				return {};
+			}
+			double U = 0, V = 0, H = 0;
+			Anchor.Project(P, U, V, H);
+			for (const Cascade& K : Cascades)
+			{
+				const int I = static_cast<int>(std::floor(U / K.GetTexel()));
+				const int J = static_cast<int>(std::floor(V / K.GetTexel()));
+				if (K.InWindow(I, J))
+				{
+					const Decoded D = Decode(K.At(I, J), C, H);
+					if (D.bValid)
+					{
+						return D;
+					}
+				}
+			}
+			return {};
+		}
+
+	private:
+		static Rect Everything() { return {-(1 << 30), -(1 << 30), 1 << 30, 1 << 30}; }
+
+		void RasteriseAll()
+		{
+			for (Cascade& C : Cascades)
+			{
+				RasteriseInto(C, Everything());
+			}
+		}
+
+		void RasteriseInto(Cascade& C, const Rect& Clip)
+		{
+			// Plane-metre bounds of the clip (intersected with the window) for a cheap reject.
+			const double T = C.GetTexel();
+			const double U0 = std::max(Clip.X0, C.LoI()) * T, U1 = std::min(Clip.X1, C.LoI() + C.GetSize()) * T;
+			const double V0 = std::max(Clip.Y0, C.LoJ()) * T, V1 = std::min(Clip.Y1, C.LoJ() + C.GetSize()) * T;
+			for (const Stamp& S : Stamps)
+			{
+				if (!C.Accepts(S))
+				{
+					continue;
+				}
+				double Mu = 0, Mv = 0, Mh = 0;
+				Anchor.Project(S.Mid(), Mu, Mv, Mh);
+				const double R = S.Reach() + T;
+				if (Mu + R < U0 || Mu - R > U1 || Mv + R < V0 || Mv - R > V1)
+				{
+					continue;
+				}
+				C.Rasterise(S, ToPlane(S, Anchor), Clip);
+			}
+		}
+
+		FieldConfig Config;
+		Plane Anchor;
+		bool bAnchored = false;
+		int Reanchors = 0;
+		std::vector<Cascade> Cascades;
+		std::vector<Stamp> Stamps;
+	};
+
+	// --- Building stamps from contacts ----------------------------------------------------------------
+
+	/** What a contact did: shape, load, and the ground it hit. */
+	struct ContactParams
+	{
+		Shape Kind = Shape::Foot;
+		DVec3 A, B;              // frame-local m (B: end of a capsule)
+		DVec3 Forward{1, 0, 0};
+		bool bLeft = false;
+		double HalfWidth = 0.05; // m
+		double AreaM2 = 0.03;    // contact patch, for pressure
+		double LoadN = 800.0;
+		double GrassHoldScale = 1.0; // multiplies the default hold (vehicles flatten grass for longer)
+	};
+
+	/** Seconds grass stays flat under feet / wheels before recovering (at full grass growth). */
+	constexpr double FootGrassHold = 8.0;
+	constexpr double WheelGrassHold = 120.0;
+
+	/** A stamp for a contact on the given ground at the given clocks; false when it would leave nothing. */
+	inline bool MakeStamp(const ContactParams& P, const MaterialResponse& Ground, const Clocks& C, Stamp& Out)
+	{
+		const double Pa = Pressure(P.LoadN, P.AreaM2);
+		Out = Stamp();
+		Out.Kind = P.Kind;
+		Out.A = P.A;
+		Out.B = P.Kind == Shape::Capsule ? P.B : P.A;
+		Out.Forward = P.Forward;
+		Out.bLeft = P.bLeft;
+		Out.HalfWidth = P.HalfWidth;
+		Out.SnowClock = C.Snow;
+		Out.SandClock = C.Sand;
+		Out.Time = C.Time;
+		Out.SnowDepth = Ground.SnowDepth * SnowSinkFraction(Pa);
+		Out.SandDepth = Ground.GranularDepth * GranularSinkFraction(Pa);
+		const double BaseHold = P.Kind == Shape::Foot ? FootGrassHold : WheelGrassHold;
+		Out.GrassHold = Ground.Grass * BaseHold * P.GrassHoldScale;
+		Out.Bowl = P.Kind == Shape::Disc ? 0.3 : 0.0;
+		return Out.SnowDepth > 0.002 || Out.SandDepth > 0.002 || Out.GrassHold > 0.5;
+	}
+
+	/** A shallow dish where outwash blows the loose surface away (snow and sand only). */
+	inline bool MakeScour(const DVec3& Centre, double Radius, double OutwashMs, const MaterialResponse& Ground, const Clocks& C, Stamp& Out)
+	{
+		Out = Stamp();
+		Out.Kind = Shape::Disc;
+		Out.A = Out.B = Centre;
+		Out.HalfWidth = Radius;
+		Out.Bowl = 1.0;
+		Out.SnowClock = C.Snow;
+		Out.SandClock = C.Sand;
+		Out.Time = C.Time;
+		if (OutwashMs > SnowScourSpeed)
+		{
+			Out.SnowDepth = Ground.SnowDepth * Sat((OutwashMs - SnowScourSpeed) / 20.0) * 0.6;
+		}
+		if (OutwashMs > SandScourSpeed)
+		{
+			Out.SandDepth = Ground.GranularDepth * Sat((OutwashMs - SandScourSpeed) / 25.0) * 0.5;
+		}
+		return Out.SnowDepth > 0.002 || Out.SandDepth > 0.002;
+	}
+} // namespace AV::Render::Trails

@@ -226,6 +226,9 @@ private:
 	void UpdateMoveState();
 	void SetMoveState(EAVPlayerMoveState NewState);
 	void UpdateJump(float DeltaSeconds);
+	/** Footprints in snow/sand, trampled grass, grass parting around the body (IAVSurfaceTrails). */
+	void UpdateSurfaceTrails(float DeltaSeconds);
+	void EmitFootprint(bool bLeft, float LoadScale);
 	void UpdateSeatBlend(float DeltaSeconds);
 	void RegisterServices();
 	void UnregisterServices();
@@ -277,6 +280,8 @@ private:
 	AV::Player::JumpAssist JumpAssist;
 	/** Set for the frame JumpAssist fires, so CanJumpInternal accepts coyote jumps. */
 	bool bJumpGranted = false;
+	float StrideDistance = 0.0f;   // m walked since the last footprint
+	bool bNextFootLeft = false;
 	TWeakObjectPtr<UAVLadderComponent> ActiveLadder;
 
 	// Seat

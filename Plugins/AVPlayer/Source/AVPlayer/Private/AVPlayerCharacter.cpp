@@ -17,6 +17,7 @@
 #include "Contracts/AVDensitySource.h"
 #include "Contracts/AVPlanetSurface.h"
 #include "Contracts/AVPointsOfInterest.h"
+#include "Contracts/AVSurfaceTrails.h"
 #include "HAL/IConsoleManager.h"
 #include "Services/AVServiceRegistry.h"
 
@@ -345,6 +346,7 @@ void AAVPlayerCharacter::Tick(float DeltaSeconds)
 		ApplyMovementInput();
 		UpdateMoveState();
 		UpdateJump(DeltaSeconds);
+		UpdateSurfaceTrails(DeltaSeconds);
 	}
 
 	const float Exertion = GravityMovement->IsSprinting() ? T.SprintO2Multiplier : 1.0f;
@@ -548,6 +550,79 @@ void AAVPlayerCharacter::Landed(const FHitResult& Hit)
 	const FVector Up = AV::ToFVector(Basis.Up());
 	const float ImpactSpeed = static_cast<float>(FMath::Max(0.0, -(GetVelocity() | Up)));
 	CameraRig->AddLandingImpulse(ImpactSpeed);
+	// Both boots land together and press deeper the harder the landing.
+	const float LoadScale = 1.5f + FMath::Min(ImpactSpeed / 400.0f, 2.0f);
+	EmitFootprint(true, LoadScale);
+	EmitFootprint(false, LoadScale);
+	StrideDistance = 0.0f;
+}
+
+// --- Surface trails ----------------------------------------------------------------------------
+
+void AAVPlayerCharacter::UpdateSurfaceTrails(float DeltaSeconds)
+{
+	const UAVServiceRegistry* Registry = UAVServiceRegistry::Get(this);
+	IAVSurfaceTrails* Trails = Registry ? Registry->Get<IAVSurfaceTrails>() : nullptr;
+	if (!Trails || !GravityMovement)
+	{
+		return;
+	}
+	const FVector Up = AV::ToFVector(Basis.Up());
+	const float HalfHeight = GetCapsuleComponent() ? GetCapsuleComponent()->GetScaledCapsuleHalfHeight() : 90.0f;
+	// Grass parts around the legs whenever we stand or walk in it.
+	if (MoveState == EAVPlayerMoveState::Grounded)
+	{
+		Trails->SetPusher(uint64(GetUniqueID()) << 8, GetActorLocation() - Up * (HalfHeight - 30.0f), 0.45f);
+	}
+	else
+	{
+		StrideDistance = 0.0f;
+		return;
+	}
+	// One print per step: stride grows with speed (0.7 m walking, ~1.6 m sprinting).
+	const FVector V = GetVelocity() - Up * (GetVelocity() | Up);
+	const float Speed = static_cast<float>(V.Size()) * 0.01f;
+	if (Speed < 0.2f)
+	{
+		return;
+	}
+	StrideDistance += Speed * DeltaSeconds;
+	const float Stride = FMath::Clamp(0.55f + Speed * 0.17f, 0.6f, 1.7f);
+	if (StrideDistance >= Stride)
+	{
+		StrideDistance -= Stride;
+		EmitFootprint(bNextFootLeft, 1.0f + FMath::Clamp((Speed - 1.5f) * 0.12f, 0.0f, 0.6f));
+		bNextFootLeft = !bNextFootLeft;
+	}
+}
+
+void AAVPlayerCharacter::EmitFootprint(bool bLeft, float LoadScale)
+{
+	const UAVServiceRegistry* Registry = UAVServiceRegistry::Get(this);
+	IAVSurfaceTrails* Trails = Registry ? Registry->Get<IAVSurfaceTrails>() : nullptr;
+	if (!Trails || !GravityMovement || bSeated)
+	{
+		return;
+	}
+	const FVector Up = AV::ToFVector(Basis.Up());
+	FVector Forward = GetVelocity() - Up * (GetVelocity() | Up);
+	if (Forward.SizeSquared() < 100.0)
+	{
+		Forward = AV::ToFVector(Basis.Forward());
+	}
+	Forward.Normalize();
+	const FVector Right = FVector::CrossProduct(Up, Forward).GetSafeNormal();
+	const float HalfHeight = GetCapsuleComponent() ? GetCapsuleComponent()->GetScaledCapsuleHalfHeight() : 90.0f;
+	FAVSurfaceContact C;
+	C.Kind = EAVSurfaceContactKind::Foot;
+	// Feet 12 cm either side of the centre line; the ground is just under the capsule bottom.
+	C.Position = GetActorLocation() - Up * HalfHeight + Right * (bLeft ? -12.0f : 12.0f);
+	C.Forward = Forward;
+	C.bLeft = bLeft;
+	C.WidthM = 0.105f;
+	// Suited explorer ~95 kg; one boot carries it at each step.
+	C.LoadN = 95.0f * GravityMovement->GetGravityMagnitudeMs2() * LoadScale;
+	Trails->AddContact(C);
 }
 
 // --- Ladder ----------------------------------------------------------------------------------

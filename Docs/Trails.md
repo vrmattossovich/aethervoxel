@@ -1,0 +1,104 @@
+# Footprints, tracks and trampled grass (snow, sand, grass)
+
+Feet, wheels, landing pads, belly skids and downwash leave traces in snow and sand, and grass
+bends under the player, vehicles and wash. Voxel terrain is never edited for this: the depression
+is drawn by the terrain material (parallax, normal, rim, colour), driven by a few camera-following
+textures. Code: `AVRender/Public/Pure/AVSurfaceTrails.h` (pure model, CI-tested),
+`UAVSurfaceTrailSubsystem` (Unreal side), `AVCore/Contracts/AVSurfaceTrails.h` (who reports what),
+`Tools/Editor/av_trails.py` + `av_setup_trails.py` (assets and shaders).
+
+## Architecture
+
+```
+AVPlayer  footsteps, landings, legs in grass ─┐
+AVFlight  tyres, pads, skids, prop/saucer wash ┼─> IAVSurfaceTrails (AVCore contract)
+                                               │
+                         UAVSurfaceTrailSubsystem (AVRender)
+   ground under the contact (IAVDensitySource material + weather fresh snow)
+     -> Trails::Stamp (depth from contact pressure and the material's loose layer)
+     -> per-body stamp log, frame-local metres (survives walking away and back)
+     -> 3 toroidal cascades over a tangent plane under the camera
+          C0 1024² @ 2.5 cm (25.6 m)   boot soles
+          C1 1024² @ 12.5 cm (128 m)   prints as dimples, ruts
+          C2 1024² @ 50 cm (512 m)     ruts and scour only
+     -> dirty rectangles -> RT_AVTrail0..2 (RGBA32f render target assets)
+   weather -> snow / sand fill clocks          -> MPC_AVSky.TrailClock
+   live pushers (player) and wash sources      -> MPC_AVSky.TrailPusher*, TrailWash*
+                                               │
+   M_AVTerrain (trail node after the weather node) and MF_AVGrassInteraction (any grass)
+```
+
+Every material reads the same assets, so third-party grass gets all of it through one material
+function (see "Hooks" below).
+
+## The maths
+
+**Imprint depth.** Pressure p = load / contact area. Fresh snow compacts readily:
+sink = depth × (0.35 + 0.65 (1 − e^(−p/15 kPa))), so a 95 kg boot (~30 kPa) sinks ~90% through,
+a tyre all the way. Granular ground needs more: sink = depth × clamp(p / 40 kPa, 0.25, 1).
+Loose-layer depth per terrain material (`ResponseOf`): snowfield 30 cm, fresh snow up to 25 cm
+(weather snow cover), sand 7 cm, ash 9 cm, regolith 3.5 cm, mud 6 cm, turf 1.2 cm, rock 0.
+
+**Refill without touching texels.** Two global monotonic clocks at the camera, metres of fill:
+`SnowClock += (snowfall + drift + melt) dt` and `SandClock += (saltation + rain slump) dt`, where
+drift and saltation follow Bagnold, `K (u − u_t)³` above a threshold `u_t ∝ 1/√ρ` (thin air needs
+far stronger wind; no air, no transport). A texel stores clock-at-stamp + depth, so the visible
+depth is `max(0, texel − clock)`. A blizzard fills a 25 cm track in under an hour; on an airless
+moon both clocks stand still and prints last forever. The log forgets fully refilled stamps.
+
+**Grass.** Texel B = time + hold; flatten = √saturate((B − t) / 45 s). A step bends grass for
+~8 s; a tyre keeps it flat ~75 s, then it springs back over 45 s. Pushers part grass around the
+body; wash bends it outward (radial) or along a slipstream with flutter. Bend angle scales with
+(1.5 m / plant height)², so trees do not fold.
+
+**Downwash.** Momentum theory, v_i = √(T / 2ρA); outwash along the ground ≈ 2 v_i, wall-jet
+decay (R0/r)^1.1 past the disc edge, fading out above ~2 diameters. Above 8 m/s (snow) or 11 m/s
+(sand) it scours a shallow dish.
+
+**Texel layout (RGBA32F).** R snow fill expiry, G sand fill expiry, B grass expiry, A packed
+`(height/5 cm + 32768) × 256 + heading byte` (exact integers in float). The shader only applies a
+texel when its stamp height is within 1.2 m of the pixel, so a trail on the surface never shows on
+a cave floor below. Point-sampled; the terrain filters R and G by hand.
+
+**Streaming.** The window scrolls in steps of 1/8 of its size: the entering strip is cleared and
+re-rasterised from the log (bit-identical to a rebuild, tested), and only that strip is uploaded.
+Past 1 km from the anchor the plane moves to the ground under the camera and all cascades rebuild.
+Above `AV.Trails.MaxHeight` (2 km) the window stops following.
+
+## Terrain shading (M_AVTerrain)
+
+Per pixel: how deformable it is (palette weights × the same table + fresh snow on flats). Where it
+is: finest cascade covering the pixel, blended at the window edge. Then 8-step parallax within
+12 m, normal from the depth gradient, a rim where the blurrier cascade is deeper (snow and sand
+pushed out of the print), packed-snow colour (darker, bluer, smoother), damp disturbed sand, crevice
+AO. Untouched loose ground gets ripples (sand, 12 cm) or sastrugi (snow, 0.5 m) across the
+prevailing wind (5-minute low-pass, `TrailDrift`). Trails off or nothing deformable: one branch.
+
+## Hooks (for the Frostscape / Fab assets on Kanpeki)
+
+* **Grass and plants:** add `MF_AVGrassInteraction` to the material and Add its `WPO` output to
+  the existing World Position Offset. `Flatten` (0..1) can darken trampled blades:
+  `BaseColor × lerp(1, 0.8, Flatten)`. Needs "Used with Instanced Static Meshes" (and Nanite for
+  Nanite meshes). AVRender turns WPO off beyond `AV.Vegetation.WindDistance` (60 m).
+* **Other surfaces** (snow meshes, decals): `MF_AVTrailSample` gives Snow and Sand depth (m),
+  Flatten and Heading at the pixel.
+* **Gameplay:** `IAVSurfaceTrails::QueryGround` returns material, loose snow/sand depth, trace
+  depth and grass flatten (footstep sounds, slower walking in deep snow).
+
+## Setup and debugging
+
+1. `py "D:/AetherVoxel/Tools/Editor/av_setup_trails.py"` (render targets, material functions, MPC).
+2. `py "D:/AetherVoxel/Tools/Editor/av_setup_environment.py"` (terrain and placeholder plants pick it up).
+
+Console: `AV.Trails.Test` (a loop of footprints 5 m ahead and two wheel tracks 9 m ahead),
+`AV.Trails.Clear`, `AV.Trails.Enable 0/1`, `AV.Trails.MaxHeight`, `AV.Trails.FootDepthScale`.
+`AV.Weather.ForcePrecip 1` below freezing makes snow (fresh snow cover builds in ~15 minutes;
+`AV.Sky.Warp` speeds it up). The debug overlay has a `trails` line: stamps, fill clocks,
+pushers/wash, upload KB per frame, tick ms, rebuild ms.
+
+## Budget
+
+Game thread: ~0.05 ms per frame walking; a scroll re-rasterises one strip; a re-anchor rebuilds
+three cascades (once per km). GPU: 48 MB of render targets; the terrain branch costs only on
+deformable pixels inside the window (4 loads when untouched, ~40 near a print with parallax).
+Kanpeki target: spawn ≥ 79 fps.

@@ -1,6 +1,7 @@
 // Copyright AetherVoxel. All rights reserved.
 
 #include "AVSaucerMovementComponent.h"
+#include "AVSurfaceContactEmitter.h"
 #include "AVFlightModule.h"
 #include "AVFlightStats.h"
 #include "AVCoreConversions.h"
@@ -413,8 +414,34 @@ void UAVSaucerMovementComponent::OnFixedStep(double UniversalTime, double StepSe
 		RestSeconds = 0.0f;
 	}
 
+	EmitSurfaceTrails(*Frames);
 	Velocity = AV::ToUU(Sim.Velocity);
 	OnStepped.Broadcast(StepSeconds);
+}
+
+void UAVSaucerMovementComponent::EmitSurfaceTrails(const UAVFrameSubsystem& Frames)
+{
+	IAVSurfaceTrails* Trails = AV::FlightTrails::Get(this);
+	if (!Trails || Sim.Phase == AV::Saucer::SaucerPhase::Destroyed)
+	{
+		return;
+	}
+	const uint64 Key = uint64(GetOwner() ? GetOwner()->GetUniqueID() : GetUniqueID());
+	AV::FlightTrails::EmitContacts(*Trails, Frames, Spec.Contacts, Sim.Contacts, Spec.NumContacts, Sim.Position, Sim.Orientation, Sim.Velocity, Key);
+	// The field drive pushes air down like a hovering disc: radial outwash flattens grass and
+	// scours snow and sand when it hovers low. Momentum theory with the weight it holds up.
+	const double Height = GroundDistance;
+	const double Density = Environment.AirDensity;
+	const double Radius = 0.5 * Spec.Diameter;
+	if (Sim.Phase != AV::Saucer::SaucerPhase::Parked && Height < 4.0 * Radius && Density > 0.02)
+	{
+		const double G = Environment.Gravity.Size() * AV::UUToMetres;
+		const double Vi = FMath::Sqrt(Spec.EmptyMass * G / (2.0 * Density * PI * Radius * Radius));
+		const double Fade = FMath::Exp(-1.5 * FMath::Square(FMath::Max(0.0, Height) / (2.0 * Radius)));
+		const AV::DVec3 Up = Sim.Position.Normalized();
+		const AV::DVec3 Ground = Sim.Position - Up * FMath::Max(0.0, Height);
+		Trails->SetWashSource((Key << 6) | 63u, Frames.FrameLocalToEngine(Ground), FVector::ZeroVector, float(Radius), float(2.0 * Vi * Fade));
+	}
 }
 
 void UAVSaucerMovementComponent::PlaceActor(float Alpha)

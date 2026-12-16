@@ -4,6 +4,7 @@
 
 #include "Pure/AVWaterMesh.h"
 #include "Pure/AVWeatherModel.h"
+#include "Pure/AVSurfaceTrails.h"
 
 #include <cmath>
 #include <cstdio>
@@ -588,6 +589,521 @@ namespace
 	}
 }
 
+namespace
+{
+	namespace TR = AV::Render::Trails;
+
+	TR::Field MakeField(int Size = 256)
+	{
+		TR::FieldConfig C;
+		C.Size = Size;
+		return TR::Field(C);
+	}
+
+	// A point on a 500 km planet, its up, and tangent axes there.
+	const DVec3 GUp = DVec3{0.3, -0.5, 0.81}.Normalized();
+	const DVec3 GGround = GUp * 500000.0;
+
+	TR::Stamp Foot(const DVec3& At, const DVec3& Fwd, bool bLeft, const TR::Clocks& C, uint8_t Mat = AV::Mat::Snow, double SnowCover = 0.0)
+	{
+		TR::ContactParams P;
+		P.Kind = TR::Shape::Foot;
+		P.A = At;
+		P.Forward = Fwd;
+		P.bLeft = bLeft;
+		P.HalfWidth = 0.05;
+		P.AreaM2 = 0.03;
+		P.LoadN = 80.0 * 9.81;
+		TR::Stamp S;
+		TR::MakeStamp(P, TR::GroundResponse(Mat, SnowCover), C, S);
+		return S;
+	}
+
+	TR::Stamp Wheel(const DVec3& A, const DVec3& B, const TR::Clocks& C, uint8_t Mat = AV::Mat::Snow)
+	{
+		TR::ContactParams P;
+		P.Kind = TR::Shape::Capsule;
+		P.A = A;
+		P.B = B;
+		P.Forward = (B - A).Normalized();
+		P.HalfWidth = 0.1;
+		P.AreaM2 = 0.2 * 0.15;
+		P.LoadN = 4000.0;
+		TR::Stamp S;
+		TR::MakeStamp(P, TR::GroundResponse(Mat, 0.0), C, S);
+		return S;
+	}
+
+	void TrailMaterialTable()
+	{
+		const TR::MaterialResponse Snow = TR::ResponseOf(AV::Mat::Snow), Sand = TR::ResponseOf(AV::Mat::Sand);
+		const TR::MaterialResponse Rock = TR::ResponseOf(AV::Mat::Rock), Grass = TR::ResponseOf(AV::Mat::Grass);
+		Check(Snow.SnowDepth > Sand.GranularDepth && Sand.GranularDepth > Grass.GranularDepth, "snow deeper than sand deeper than turf");
+		Check(Rock.SnowDepth == 0.0 && Rock.GranularDepth == 0.0 && Rock.Grass == 0.0, "rock does not deform");
+		Check(TR::ResponseOf(AV::Mat::Regolith).GranularDepth > 0.02, "moon regolith takes boot prints");
+		Check(Grass.Grass == 1.0, "grass is trampled");
+		const TR::MaterialResponse Fresh = TR::GroundResponse(AV::Mat::Rock, 1.0);
+		Check(std::fabs(Fresh.SnowDepth - TR::FreshSnowDepthAtFullCover) < 1e-12, "fresh snow covers rock");
+		Check(TR::GroundResponse(AV::Mat::Grass, 1.0).Grass == 0.0, "grass under 25 cm of snow is buried");
+		Check(TR::GroundResponse(AV::Mat::Snow, 0.2).SnowDepth == Snow.SnowDepth, "light fresh snow does not thin a snowfield");
+		for (int I = 0; I < AV::DefaultMaterialCount; ++I)
+		{
+			const TR::MaterialResponse R = TR::ResponseOf(static_cast<uint8_t>(I));
+			if (R.SnowDepth < 0.0 || R.SnowDepth > 0.5 || R.GranularDepth < 0.0 || R.GranularDepth > 0.2 || R.Grass < 0.0 || R.Grass > 1.0)
+			{
+				Check(false, std::string("material response in range: ") + AV::MaterialInfo(static_cast<uint8_t>(I)).Name);
+			}
+		}
+	}
+
+	void TrailSinkFractions()
+	{
+		const double Boot = TR::Pressure(80.0 * 9.81, 0.03);
+		const double Tyre = TR::Pressure(4000.0, 0.03);
+		Check(Boot > 20000.0 && Boot < 30000.0, "boot pressure ~26 kPa");
+		Check(TR::SnowSinkFraction(Boot) > 0.8, "a boot sinks most of the way through fresh snow");
+		Check(TR::SnowSinkFraction(Tyre) > 0.99, "a tyre sinks to the base");
+		Check(TR::GranularSinkFraction(Boot) > 0.5 && TR::GranularSinkFraction(Boot) < 0.8, "a boot sinks ~2/3 into loose sand");
+		Check(TR::GranularSinkFraction(Tyre) == 1.0, "a loaded tyre ruts the full loose layer");
+		Check(TR::Pressure(100.0, 0.0) == 0.0, "zero area is no pressure (no divide by zero)");
+		double Prev = 0.0;
+		bool bMono = true;
+		for (int I = 0; I <= 100; ++I)
+		{
+			const double F = TR::SnowSinkFraction(I * 3000.0);
+			bMono = bMono && F >= Prev && F <= 1.0;
+			Prev = F;
+		}
+		Check(bMono, "snow sink grows with pressure and stays <= 1");
+	}
+
+	void TrailClocksAirlessNeverFill()
+	{
+		TR::Clocks C;
+		TR::ClockInputs In;
+		In.DensityRatio = 0.0;
+		In.WindSpeed = 50.0; // stray value: no air, no transport
+		In.TemperatureC = -150.0;
+		for (int I = 0; I < 1000; ++I)
+		{
+			TR::AdvanceClocks(C, In, 1000.0);
+		}
+		Check(C.Snow == 0.0 && C.Sand == 0.0, "airless: neither clock moves");
+		Check(std::fabs(C.Time - 1.0e6) < 1e-6, "time still advances");
+		TR::Field F = MakeField();
+		F.Follow(GGround, GUp);
+		TR::Clocks C0;
+		F.Add(Foot(GGround, F.GetPlane().AxisX, true, C0, AV::Mat::Regolith));
+		Check(F.Query(GGround, C).SandDepth > 0.015, "a moon boot print is still there after 11 days");
+	}
+
+	void TrailBlizzardFillsTracks()
+	{
+		TR::Clocks Calm, Storm;
+		TR::ClockInputs CalmIn, StormIn;
+		CalmIn.TemperatureC = -8.0;
+		StormIn.TemperatureC = -8.0;
+		StormIn.Snowfall = 1.0;
+		StormIn.WindSpeed = 15.0;
+		StormIn.SnowCover = 1.0;
+		for (int I = 0; I < 3600; ++I)
+		{
+			TR::AdvanceClocks(Calm, CalmIn, 1.0);
+			TR::AdvanceClocks(Storm, StormIn, 1.0);
+		}
+		Check(Calm.Snow == 0.0, "calm, cold, dry: tracks keep");
+		Check(Storm.Snow > 0.25, "a blizzard fills a 25 cm track within an hour (" + std::to_string(Storm.Snow) + " m)");
+		TR::Clocks Snowing;
+		TR::ClockInputs SnowIn;
+		SnowIn.Snowfall = 1.0;
+		SnowIn.TemperatureC = -3.0;
+		TR::AdvanceClocks(Snowing, SnowIn, 3600.0);
+		Check(Snowing.Snow > 0.05 && Snowing.Snow < 0.1, "heavy snowfall without wind adds 5-10 cm per hour");
+		TR::Clocks Thaw;
+		TR::ClockInputs ThawIn;
+		ThawIn.TemperatureC = 4.0;
+		TR::AdvanceClocks(Thaw, ThawIn, 3600.0);
+		Check(Thaw.Snow > 0.02, "a thaw softens tracks");
+	}
+
+	void TrailSaltationThreshold()
+	{
+		TR::ClockInputs In;
+		In.WindSpeed = 5.0;
+		Check(TR::SandFillRate(In) == 0.0, "5 m/s does not move sand");
+		In.WindSpeed = 15.0;
+		const double T = 0.05 / TR::SandFillRate(In);
+		Check(T < 1800.0 && T > 60.0, "a 15 m/s wind fills a 5 cm print in minutes (" + std::to_string(T) + " s)");
+		In.DensityRatio = 0.01; // Mars-like thin air
+		In.WindSpeed = 30.0;
+		Check(TR::SandFillRate(In) == 0.0, "thin air needs a far stronger wind");
+		In.WindSpeed = 80.0;
+		Check(TR::SandFillRate(In) > 0.0, "a thin-air gale still moves sand");
+		In.DensityRatio = 1.0;
+		In.WindSpeed = 0.0;
+		In.Rain = 1.0;
+		Check(TR::SandFillRate(In) > 0.0, "rain slumps prints in sand");
+	}
+
+	void TrailPackRoundTrip()
+	{
+		bool bOk = true;
+		for (int I = -40; I <= 40; ++I)
+		{
+			const double H = I * 37.3 + 0.013;
+			const double Hd = std::fmod(I * 0.77 + 10.0, TR::TwoPi) - TR::Pi;
+			const float P = TR::PackHeightHeading(H, Hd);
+			double H2 = 0, Hd2 = 0;
+			TR::UnpackHeightHeading(P, H2, Hd2);
+			double DA = std::fabs(Hd2 - Hd);
+			DA = std::fmod(DA, TR::TwoPi);
+			DA = DA > TR::Pi ? TR::TwoPi - DA : DA;
+			bOk = bOk && std::fabs(H2 - H) <= 0.5 * TR::HeightStep + 1e-9 && DA <= TR::Pi / 256.0 + 1e-9;
+			bOk = bOk && static_cast<double>(P) == std::floor(static_cast<double>(P)) && P > 0.0f && P < 16777216.0f;
+		}
+		Check(bOk, "packed height (2.5 cm) and heading (0.7 deg) round-trip, exact integers in float");
+		double H = 0, Hd = 0;
+		TR::UnpackHeightHeading(0.0f, H, Hd);
+		Check(std::fabs(H + 32768.0 * TR::HeightStep) < 1e-9, "empty texel decodes far below anything");
+	}
+
+	void TrailFootprintShape()
+	{
+		TR::Field F = MakeField(512);
+		F.Follow(GGround, GUp);
+		const TR::Plane& P = F.GetPlane();
+		const TR::Clocks C;
+		F.Add(Foot(GGround, P.AxisX, true, C));
+		const TR::Cascade& K = F.GetCascade(0);
+		const double T = K.GetTexel();
+		int Inside = 0;
+		double MinU = 1e9, MaxU = -1e9, MinV = 1e9, MaxV = -1e9, MaxDepth = 0.0;
+		for (int J = -20; J < 20; ++J)
+		{
+			for (int I = -20; I < 20; ++I)
+			{
+				const TR::Decoded D = TR::Decode(K.At(I, J), C, 0.0);
+				MaxDepth = std::max(MaxDepth, D.SnowDepth);
+				if (D.SnowDepth > 0.5 * 0.30 * 0.85)
+				{
+					++Inside;
+					MinU = std::min(MinU, (I + 0.5) * T);
+					MaxU = std::max(MaxU, (I + 0.5) * T);
+					MinV = std::min(MinV, (J + 0.5) * T);
+					MaxV = std::max(MaxV, (J + 0.5) * T);
+				}
+			}
+		}
+		const double Area = Inside * T * T;
+		Check(Area > 0.018 && Area < 0.04, "sole area ~0.025 m2 (" + std::to_string(Area) + ")");
+		Check(MaxU - MinU > 0.24 && MaxU - MinU < 0.34, "sole ~29 cm long along the heading");
+		Check(MaxV - MinV > 0.07 && MaxV - MinV < 0.13, "sole ~11 cm wide");
+		Check(MaxDepth > 0.24 && MaxDepth <= 0.30, "boot sinks ~26 cm into 30 cm of snow");
+		// Toe is wider than the heel.
+		auto Width = [&](double U)
+		{
+			int N = 0;
+			const int I = static_cast<int>(std::floor(U / T));
+			for (int J = -20; J < 20; ++J)
+			{
+				N += TR::Decode(K.At(I, J), C, 0.0).SnowDepth > 0.1 ? 1 : 0;
+			}
+			return N;
+		};
+		int Front = 0, Back = 0;
+		for (int J = -20; J < 20; ++J)
+		{
+			for (int I = -20; I < 20; ++I)
+			{
+				const bool bIn = TR::Decode(K.At(I, J), C, 0.0).SnowDepth > 0.1;
+				Front += bIn && I >= 0 ? 1 : 0;
+				Back += bIn && I < 0 ? 1 : 0;
+			}
+		}
+		Check(Front > Back && Width(0.075) >= Width(-0.088), "toe at +heading is broader than the heel");
+		// Left and right are mirror images.
+		TR::Field F2 = MakeField(512);
+		F2.Follow(GGround, GUp);
+		F2.Add(Foot(GGround, P.AxisX, false, C));
+		bool bMirror = true;
+		for (int J = -10; J < 10 && bMirror; ++J)
+		{
+			for (int I = -20; I < 20; ++I)
+			{
+				const double L = TR::Decode(K.At(I, J), C, 0.0).SnowDepth;
+				const double R = TR::Decode(F2.GetCascade(0).At(I, -1 - J), C, 0.0).SnowDepth;
+				if (std::fabs(L - R) > 0.02) { bMirror = false; break; }
+			}
+		}
+		Check(bMirror, "right sole mirrors the left");
+	}
+
+	void TrailWheelTrack()
+	{
+		TR::Field F = MakeField(512);
+		F.Follow(GGround, GUp);
+		const TR::Plane& P = F.GetPlane();
+		const TR::Clocks C;
+		F.Add(Wheel(GGround - P.AxisX * 2.0, GGround + P.AxisX * 2.0, C, AV::Mat::Sand));
+		// 2.5 cm cascade: 4 m x 0.2 m.
+		const TR::Cascade& K = F.GetCascade(0);
+		int N = 0;
+		double MaxD = 0.0;
+		for (int J = -20; J < 20; ++J)
+		{
+			for (int I = -100; I < 100; ++I)
+			{
+				const double D = TR::Decode(K.At(I, J), C, 0.0).SandDepth;
+				N += D > 0.035 ? 1 : 0;
+				MaxD = std::max(MaxD, D);
+			}
+		}
+		const double Area = N * K.GetTexel() * K.GetTexel();
+		Check(Area > 0.75 && Area < 0.95, "4 m x 20 cm track (" + std::to_string(Area) + " m2)");
+		Check(std::fabs(MaxD - 0.07) < 1e-3, "tyre ruts the full 7 cm of loose sand");
+		const TR::Decoded Mid = F.Query(GGround, C);
+		Check(Mid.bValid && std::fabs(std::cos(Mid.Heading)) > 0.99, "track heading follows the wheel");
+		Check(Mid.Flatten == 0.0, "no grass on sand");
+		// The coarsest cascade sees the rut too.
+		const TR::Cascade& K2 = F.GetCascade(2);
+		Check(TR::Decode(K2.At(0, 0), C, 0.0).SandDepth > 0.01 && TR::Decode(K2.At(0, -1), C, 0.0).SandDepth > 0.01, "50 cm cascade shows the rut (area-preserving)");
+	}
+
+	void TrailScrollEqualsRebuild()
+	{
+		TR::FieldConfig Cfg;
+		Cfg.Size = 128;
+		TR::Field A(Cfg);
+		A.Follow(GGround, GUp);
+		const TR::Plane P0 = A.GetPlane();
+		std::vector<TR::Stamp> All;
+		TR::Clocks C;
+		DVec3 Cam = GGround;
+		uint32_t Seed = 12345u;
+		auto Rnd = [&Seed]() { Seed = Seed * 1664525u + 1013904223u; return (Seed >> 8) * (1.0 / 16777216.0); };
+		for (int Step = 0; Step < 600; ++Step)
+		{
+			const double Ang = Rnd() * TR::TwoPi;
+			const DVec3 Dir = P0.AxisX * std::cos(Ang) + P0.AxisY * std::sin(Ang);
+			Cam = Cam + Dir * (0.6 + 3.0 * Rnd());
+			C.Time += 0.5;
+			C.Snow += 0.0001;
+			TR::Stamp S = (Step % 3 == 0) ? Wheel(Cam, Cam + Dir * 1.5, C) : Foot(Cam, Dir, (Step & 1) != 0, C, AV::Mat::Grass, 0.5);
+			All.push_back(S);
+			A.Add(S);
+			A.Follow(Cam, GUp);
+		}
+		Check(A.GetReanchorCount() == 1, "random walk stays on one anchor");
+		TR::Field B(Cfg);
+		for (const TR::Stamp& S : All) { B.Add(S); }
+		B.Follow(GGround, GUp);
+		B.Follow(Cam, GUp);
+		bool bSame = true;
+		int Covered = 0;
+		for (int K = 0; K < A.NumCascades(); ++K)
+		{
+			const TR::Cascade& KA = A.GetCascade(K);
+			const TR::Cascade& KB = B.GetCascade(K);
+			if (KA.GetCentreI() != KB.GetCentreI() || KA.GetCentreJ() != KB.GetCentreJ())
+			{
+				// Scroll hysteresis can leave the windows a step apart: compare the overlap.
+			}
+			for (int J = KA.LoJ(); J < KA.LoJ() + KA.GetSize(); ++J)
+			{
+				for (int I = KA.LoI(); I < KA.LoI() + KA.GetSize(); ++I)
+				{
+					if (!KB.InWindow(I, J)) { continue; }
+					const TR::Texel& TA = KA.At(I, J);
+					const TR::Texel& TB = KB.At(I, J);
+					Covered += TA.A != 0.0f ? 1 : 0;
+					if (!(TA == TB)) { bSame = false; }
+				}
+			}
+		}
+		Check(Covered > 100, "the walk left texels in the windows");
+		Check(bSame, "scrolling incrementally gives exactly the texels of a rebuild");
+	}
+
+	void TrailRefillAndPrune()
+	{
+		TR::Field F = MakeField();
+		F.Follow(GGround, GUp);
+		TR::Clocks C;
+		F.Add(Foot(GGround, F.GetPlane().AxisX, true, C));
+		const double D0 = F.Query(GGround, C).SnowDepth;
+		TR::ClockInputs Snow;
+		Snow.Snowfall = 1.0;
+		Snow.TemperatureC = -5.0;
+		TR::AdvanceClocks(C, Snow, 1800.0);
+		const double D1 = F.Query(GGround, C).SnowDepth;
+		Check(std::fabs((D0 - D1) - 1800.0 * TR::SnowfallRate) < 1e-4, "print refills by exactly the snow that fell");
+		Check(F.Prune(C) == 0, "a part-filled print is kept");
+		TR::AdvanceClocks(C, Snow, 4.0 * 3600.0 * 3.0);
+		Check(F.Query(GGround, C).SnowDepth == 0.0, "a long snowfall buries it");
+		Check(F.Prune(C) == 1 && F.GetStamps().empty(), "a buried print leaves the log");
+	}
+
+	void TrailHeightTolerance()
+	{
+		TR::Field F = MakeField();
+		F.Follow(GGround, GUp);
+		const TR::Clocks C;
+		F.Add(Foot(GGround, F.GetPlane().AxisX, true, C));
+		Check(F.Query(GGround, C).SnowDepth > 0.1, "print on the surface");
+		Check(!F.Query(GGround - GUp * 20.0, C).bValid, "not on a cave floor 20 m below");
+		Check(F.Query(GGround + GUp * 0.5, C).bValid, "still matches 50 cm off (slopes, filtering)");
+	}
+
+	void TrailReanchorKeepsLog()
+	{
+		TR::Field F = MakeField();
+		F.Follow(GGround, GUp);
+		const TR::Clocks C;
+		const TR::Plane P0 = F.GetPlane();
+		F.Add(Foot(GGround, P0.AxisX, true, C));
+		// Walk 1.5 km away along the surface, leave a print, come back.
+		const DVec3 FarDir = (GGround + P0.AxisX * 1500.0).Normalized();
+		const DVec3 Far = FarDir * 500000.0;
+		F.Follow(Far, FarDir);
+		Check(F.GetReanchorCount() == 2, "1.5 km away re-anchors");
+		Check(!F.Query(GGround, C).bValid, "the first print is outside every window now");
+		F.Add(Foot(Far, F.GetPlane().AxisY, false, C));
+		Check(F.Query(Far, C).SnowDepth > 0.1, "a print at the far site");
+		F.Follow(GGround, GUp);
+		Check(F.GetReanchorCount() == 3, "walking back re-anchors again");
+		Check(F.Query(GGround, C).SnowDepth > 0.1, "the first print is still there (log persistence)");
+	}
+
+	void TrailDirtyRects()
+	{
+		TR::Field F = MakeField(256);
+		F.Follow(GGround, GUp);
+		for (int K = 0; K < F.NumCascades(); ++K) { F.GetCascade(K).TakeDirty(); }
+		const TR::Clocks C;
+		// A print right on the storage seam of the 2.5 cm cascade (plane index 0 = storage column 0).
+		F.Add(Foot(GGround, F.GetPlane().AxisY, true, C));
+		std::vector<TR::Rect> D = F.GetCascade(0).TakeDirty();
+		int Pixels = 0;
+		bool bInside = true;
+		for (const TR::Rect& R : D)
+		{
+			Pixels += R.Width() * R.Height();
+			bInside = bInside && R.X0 >= 0 && R.Y0 >= 0 && R.X1 <= 256 && R.Y1 <= 256 && !R.Empty();
+		}
+		Check(D.size() >= 2 && D.size() <= 4, "a stamp across the seam splits into wrapped rectangles");
+		Check(bInside && Pixels > 20 && Pixels < 1000, "dirty area is the stamp's, not the grid's");
+		Check(F.GetCascade(0).TakeDirty().empty(), "taking dirty clears it");
+		F.Follow(GGround + F.GetPlane().AxisX * 2.0, GUp); // 80 texels: past the 32-texel step
+		std::vector<TR::Rect> S = F.GetCascade(0).TakeDirty();
+		int Strip = 0;
+		for (const TR::Rect& R : S) { Strip += R.Width() * R.Height(); }
+		Check(Strip == 80 * 256, "scrolling uploads only the entering strip (" + std::to_string(Strip) + ")");
+	}
+
+	void TrailOutwash()
+	{
+		const double Weight = 15500.0 * 9.81;
+		const double Vi = TR::InducedVelocity(Weight, TR::Pi * 8.0 * 8.0, 1.225);
+		Check(std::fabs(Vi - 17.6) < 0.2, "saucer-sized disc: v_i ~17.6 m/s (" + std::to_string(Vi) + ")");
+		Check(TR::InducedVelocity(Weight, 10.0, 0.0) == 0.0, "no air, no downwash");
+		Check(TR::OutwashSpeed(Vi, 8.0, 2.0, 0.0) == 0.0, "still air under the hub");
+		const double AtEdge = TR::OutwashSpeed(Vi, 8.0, 2.0, 8.0);
+		Check(AtEdge > Vi, "outwash peaks near the disc edge");
+		Check(TR::OutwashSpeed(Vi, 8.0, 2.0, 30.0) < 0.5 * AtEdge, "decays past the edge");
+		Check(TR::OutwashSpeed(Vi, 8.0, 40.0, 8.0) < 0.05 * AtEdge, "out of ground effect at 2.5 diameters");
+		double Prev = 1e9;
+		bool bMono = true;
+		for (int I = 0; I <= 50; ++I)
+		{
+			const double V = TR::OutwashSpeed(Vi, 8.0, I * 1.0, 10.0);
+			bMono = bMono && V <= Prev + 1e-12;
+			Prev = V;
+		}
+		Check(bMono, "outwash weakens as the disc climbs");
+	}
+
+	void TrailScour()
+	{
+		const TR::Clocks C;
+		TR::Stamp S;
+		Check(TR::MakeScour(GGround, 10.0, 30.0, TR::ResponseOf(AV::Mat::Snow), C, S) && S.SnowDepth > 0.05, "30 m/s outwash scours snow");
+		Check(!TR::MakeScour(GGround, 10.0, 6.0, TR::ResponseOf(AV::Mat::Snow), C, S), "6 m/s does not");
+		Check(!TR::MakeScour(GGround, 10.0, 40.0, TR::ResponseOf(AV::Mat::Rock), C, S), "bare rock is not scoured");
+		Check(TR::MakeScour(GGround, 10.0, 30.0, TR::ResponseOf(AV::Mat::Sand), C, S) && S.SandDepth > 0.0, "sand is scoured");
+		TR::Field F = MakeField();
+		F.Follow(GGround, GUp);
+		TR::MakeScour(GGround, 6.0, 30.0, TR::ResponseOf(AV::Mat::Snow), C, S);
+		F.Add(S);
+		const double Centre = F.Query(GGround, C).SnowDepth;
+		const double Off = F.Query(GGround + F.GetPlane().AxisX * 4.0, C).SnowDepth;
+		Check(Centre > Off && Off > 0.0, "scour is a smooth dish, deepest in the middle");
+	}
+
+	void TrailCoarseCascadeSkipsFeet()
+	{
+		TR::Field F = MakeField();
+		F.Follow(GGround, GUp);
+		const TR::Clocks C;
+		F.Add(Foot(GGround, F.GetPlane().AxisX, true, C));
+		const TR::Cascade& K2 = F.GetCascade(2);
+		bool bEmpty = true;
+		for (int J = -4; J < 4; ++J)
+		{
+			for (int I = -4; I < 4; ++I)
+			{
+				bEmpty = bEmpty && K2.At(I, J).A == 0.0f;
+			}
+		}
+		Check(bEmpty, "footprints stay out of the 50 cm cascade");
+		const TR::Cascade& K1 = F.GetCascade(1);
+		double Max = 0.0;
+		for (int J = -4; J < 4; ++J)
+		{
+			for (int I = -4; I < 4; ++I)
+			{
+				Max = std::max(Max, TR::Decode(K1.At(I, J), C, 0.0).SnowDepth);
+			}
+		}
+		Check(Max > 0.05, "the 12.5 cm cascade keeps a dimple for distant trails");
+	}
+
+	void TrailStampCap()
+	{
+		TR::FieldConfig Cfg;
+		Cfg.Size = 64;
+		Cfg.MaxStamps = 160;
+		TR::Field F(Cfg);
+		TR::Clocks C;
+		for (int I = 0; I < 1000; ++I)
+		{
+			C.Time = I;
+			F.Add(Foot(GGround, DVec3{1, 0, 0}, true, C));
+		}
+		Check(F.GetStamps().size() <= 160, "log is capped");
+		Check(F.GetStamps().back().Time == 999.0, "newest stamps are kept");
+	}
+
+	void TrailGrassFlatten()
+	{
+		TR::Field F = MakeField();
+		F.Follow(GGround, GUp);
+		TR::Clocks C;
+		C.Time = 100.0;
+		F.Add(Wheel(GGround - F.GetPlane().AxisX, GGround + F.GetPlane().AxisX, C, AV::Mat::Grass));
+		TR::Clocks Later = C;
+		Later.Time = 100.0 + 60.0;
+		Check(F.Query(GGround, Later).Flatten == 1.0, "a wheel keeps grass flat for a minute");
+		Later.Time = 100.0 + 120.0 - 0.5 * TR::GrassRecoverSeconds;
+		const double Half = F.Query(GGround, Later).Flatten;
+		Check(Half > 0.5 && Half < 0.9, "then it springs back");
+		Later.Time = 100.0 + 120.0 + 1.0;
+		Check(F.Query(GGround, Later).Flatten == 0.0, "and stands again");
+		TR::Clocks C2;
+		const TR::Stamp FootGrass = Foot(GGround, DVec3{1, 0, 0}, true, C2, AV::Mat::Grass);
+		Check(FootGrass.GrassHold == TR::FootGrassHold && FootGrass.SandDepth < 0.012, "a step bends grass briefly and barely marks turf");
+	}
+}
+
 int main()
 {
 	const std::pair<const char*, std::function<void()>> Tests[] = {
@@ -604,6 +1120,24 @@ int main()
 		{"ForceZone", ForceZone},
 		{"AtlasFillSmoke", AtlasFillSmoke},
 		{"PrecipitationStopsAboveTheClouds", PrecipitationStopsAboveTheClouds},
+		{"TrailMaterialTable", TrailMaterialTable},
+		{"TrailSinkFractions", TrailSinkFractions},
+		{"TrailClocksAirlessNeverFill", TrailClocksAirlessNeverFill},
+		{"TrailBlizzardFillsTracks", TrailBlizzardFillsTracks},
+		{"TrailSaltationThreshold", TrailSaltationThreshold},
+		{"TrailPackRoundTrip", TrailPackRoundTrip},
+		{"TrailFootprintShape", TrailFootprintShape},
+		{"TrailWheelTrack", TrailWheelTrack},
+		{"TrailScrollEqualsRebuild", TrailScrollEqualsRebuild},
+		{"TrailRefillAndPrune", TrailRefillAndPrune},
+		{"TrailHeightTolerance", TrailHeightTolerance},
+		{"TrailReanchorKeepsLog", TrailReanchorKeepsLog},
+		{"TrailDirtyRects", TrailDirtyRects},
+		{"TrailOutwash", TrailOutwash},
+		{"TrailScour", TrailScour},
+		{"TrailCoarseCascadeSkipsFeet", TrailCoarseCascadeSkipsFeet},
+		{"TrailStampCap", TrailStampCap},
+		{"TrailGrassFlatten", TrailGrassFlatten},
 	};
 	for (const auto& T : Tests)
 	{
