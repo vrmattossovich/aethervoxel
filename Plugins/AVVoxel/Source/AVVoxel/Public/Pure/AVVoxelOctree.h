@@ -149,6 +149,13 @@ namespace AV::Voxel
 		int32_t MaxNewNodes = 384;
 		double ShellMin = 0.0; // metres from body centre
 		double ShellMax = 0.0;
+
+		// Shore priority: nodes whose radial range contains SeaRadius (the coastline band) are
+		// refined, and spend the budget, before other nodes with up to ShorePriority x their
+		// error. Only the order changes, never what splits: the converged leaf set is the same,
+		// it just gets there coast first. SeaRadius <= 0 or ShorePriority <= 1 turns it off.
+		double SeaRadius = 0.0;
+		double ShorePriority = 1.0;
 	};
 
 	struct SelectionStats
@@ -375,16 +382,33 @@ namespace AV::Voxel
 
 			struct Item
 			{
+				double Order; // queue key: Error, times ShorePriority on the coastline band
 				double Error;
 				uint64_t Packed;
-				bool operator<(const Item& O) const { return Error < O.Error || (Error == O.Error && Packed > O.Packed); }
+				bool operator<(const Item& O) const { return Order < O.Order || (Order == O.Order && Packed > O.Packed); }
+			};
+			const bool bShore = Settings.SeaRadius > 0.0 && Settings.ShorePriority > 1.0;
+			auto MakeItem = [&](const ChunkKey& K) -> Item
+			{
+				const double E = Error(K, Foci, Settings.ViewScale);
+				double O = E;
+				if (bShore)
+				{
+					double R0, R1;
+					Lattice->RadialRange(K, R0, R1);
+					if (R0 <= Settings.SeaRadius && Settings.SeaRadius <= R1)
+					{
+						O = E * Settings.ShorePriority;
+					}
+				}
+				return {O, E, K.Pack()};
 			};
 			std::priority_queue<Item> Queue;
 			std::vector<ChunkKey> RootKeys;
 			Roots(RootKeys);
 			for (const ChunkKey& K : RootKeys)
 			{
-				Queue.push({Error(K, Foci, Settings.ViewScale), K.Pack()});
+				Queue.push(MakeItem(K));
 			}
 
 			const double SplitAt = Settings.PixelError * (1.0 + Settings.Hysteresis);
@@ -449,7 +473,7 @@ namespace AV::Voxel
 				{
 					for (int32_t I = 0; I < NumChildren; ++I)
 					{
-						Queue.push({Error(Children[I], Foci, Settings.ViewScale), Children[I].Pack()});
+						Queue.push(MakeItem(Children[I]));
 					}
 				}
 				else if (!bSplit)
