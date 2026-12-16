@@ -74,18 +74,19 @@ anything calling `IAVWaterQuery::DisturbWater`. `PlanSplash` maps impact speed a
 count, jet speed, crown radius and ripple depth; spray droplets fly ballistically and re-disturb
 the surface where they land. Every splash is published as `FAVWaterSplashEvent`. Each simulated drop is drawn as a clump of
 spray (`AV.Water.SprayVisualScale`, 4.5x its radius): millimetre drops alone are invisible.
-`M_AVSpray` is masked with a temporal dither: opacity thins toward each clump's silhouette and the
-normal is bent toward the eye, so a clump is lit evenly like a cloud of drops instead of shading
-like a pebble; the subsurface model lets backlit spray glow. The instances are a pool moved with
+`M_AVSpray` is translucent (per-pixel surface lighting): opacity thins toward each clump's
+silhouette, and the normal faces the sun (`MPC_AVSky.SunDirection`), so a clump takes full
+sunlight like a cloud of drops instead of shading like a pebble (lit as spheres, or with normals
+bent to the eye under a high sun, clumps caught only bounce light off the sand and read as tan
+gravel). The instances are a pool moved with
 one batched transform update per frame (spares parked at zero scale), and the spray keeps its own
 2 m column cache, adding at most 6 new surface queries a frame, so a splash cannot evict the
 player's and audio's cached columns.
 
-Far reflections: the voxel terrain has no Lumen surface-cache cards, so with
-`r.Lumen.HardwareRayTracing.LightingMode=0` reflection rays from distant water that hit terrain
-came back black. Within 1.5 km of the sea (or over a lake) the water subsystem switches to hit
-lighting for reflections (mode 1) and restores the project value elsewhere:
-`AV.Water.ReflectionHitLighting` (0 off, 1 near water, 2 always).
+Far reflections: `AV.Water.ReflectionHitLighting` (0 off by default, 1 within 1.5 km of water,
+2 always) switches Lumen to hit lighting for reflections. Kanpeki round 4 showed it does not cause
+or cure the black far field seen from the beach and costs ~35 fps there, so it stays off. The
+water test's diagnostic pass (below) A/B-tests the suspects instead.
 
 The saucer's auto-parking pad search rejects any probe point at or under the water surface (the
 ground trace goes through the water, which has no collision, and found flat seabed).
@@ -133,7 +134,11 @@ and a roar of entrained air below. Bubbles ring at their Minnaert frequency,
   then floats, looks down at the surface, swims, sprints, dives to 20 m, holds still, looks up
   (Snell's window) and down (caustics), surfaces, swims to the nearest shore and climbs out, then
   splashes. It logs an `AVWaterTest:` line per phase and saves `AVWaterTest_<nn>_<phase>.png` to
-  Saved/Screenshots. Building blocks: `AV.Player.Input <Fwd> <Right> <Up> <Sprint> <Seconds>`,
+  Saved/Screenshots. With Shots=1 a diagnostic pass follows at the beach: `AVWaterTest: probe`
+  lines say what view rays across the lower screen hit (component, distance, where they enter
+  the water, column depth), then `AVWaterTest_<nn>_diag_<feature>.png` shots each turn one
+  suspect off for 1.5 s (water meshes, underwater post-process, clouds, Lumen reflections,
+  virtual shadow maps, Single Layer Water reflections). Building blocks: `AV.Player.Input <Fwd> <Right> <Up> <Sprint> <Seconds>`,
   `AV.Player.Look <PitchDeg> [YawDeltaDeg]`.
 * In game: `AV.Player.GotoWater [MinDepthM=8] [DropM=0.5]` teleports to open water;
   `AV.Water.Splash [SizeM] [SpeedMs]`; cvars `AV.Water.Ripples`, `AV.Water.Spray`,

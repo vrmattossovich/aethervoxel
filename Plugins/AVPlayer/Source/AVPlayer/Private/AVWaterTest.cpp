@@ -11,7 +11,9 @@
 // The sequence: go to open water, float, look down at the surface, swim, sprint, dive to 20 m
 // (or 70 % of the column), hold still (sinks: past neutral buoyancy), look up (Snell's window),
 // look down (caustics on the bed), rise and surface (wet visor), swim to the nearest shore and
-// climb out, then a splash. Each phase logs depth, mode, speed, buoyancy and suit pressure to
+// climb out, then a splash. With Shots=1 a diagnostic pass follows at the beach: it logs what
+// view rays toward the sea hit ("AVWaterTest: probe" lines) and takes A/B screenshots with one
+// render feature off at a time (diag_<feature>), to find the black far field. Each phase logs depth, mode, speed, buoyancy and suit pressure to
 // LogAVPlayer as "AVWaterTest:" lines, and with Shots=1 saves a screenshot
 // (Saved/Screenshots/.../AVWaterTest_<nn>_<phase>.png).
 
@@ -22,6 +24,8 @@
 #include "Contracts/AVPlanetSurface.h"
 #include "Contracts/AVWeatherQuery.h"
 #include "Contracts/AVWaterQuery.h"
+#include "Camera/PlayerCameraManager.h"
+#include "Components/PrimitiveComponent.h"
 #include "Engine/Engine.h"
 #include "Engine/World.h"
 #include "Frames/AVFrameSubsystem.h"
@@ -100,7 +104,7 @@ namespace AVWaterTestPrivate
 	public:
 		enum class EPhase : uint8
 		{
-			Arrive, Float, LookDown, Swim, Sprint, Dive, HoldDeep, LookUp, LookBed, Ascend, Surfaced, ToShore, Splash, Done
+			Arrive, Float, LookDown, Swim, Sprint, Dive, HoldDeep, LookUp, LookBed, Ascend, Surfaced, ToShore, Splash, Diag, Done
 		};
 
 		void Start(AAVPlayerCharacter* P, double InMinDepth, bool bInShots)
@@ -141,6 +145,11 @@ namespace AVWaterTestPrivate
 				Handle.Reset();
 				UE_LOG(LogAVPlayer, Log, TEXT("AVWaterTest: stopped (%s)."), Why);
 			}
+			if (Phase == EPhase::Diag && DiagIndex < DiagSteps().Num())
+			{
+				RestoreDiagCVar(DiagSteps()[DiagIndex].CVar);
+			}
+			Phase = EPhase::Done;
 			Release();
 		}
 
@@ -148,7 +157,7 @@ namespace AVWaterTestPrivate
 		static const TCHAR* PhaseName(EPhase P)
 		{
 			static const TCHAR* Names[] = {TEXT("arrive"), TEXT("float"), TEXT("look_down"), TEXT("swim"), TEXT("sprint"), TEXT("dive"),
-				TEXT("hold_deep"), TEXT("look_up"), TEXT("look_bed"), TEXT("ascend"), TEXT("surfaced"), TEXT("to_shore"), TEXT("splash"), TEXT("done")};
+				TEXT("hold_deep"), TEXT("look_up"), TEXT("look_bed"), TEXT("ascend"), TEXT("surfaced"), TEXT("to_shore"), TEXT("splash"), TEXT("diag"), TEXT("done")};
 			return Names[static_cast<int32>(P)];
 		}
 
@@ -194,18 +203,126 @@ namespace AVWaterTestPrivate
 				S.PressureKPa, S.O2Fraction * 100.0f, S.bHelmetSealed ? TEXT("sealed") : TEXT("open"), S.bDepthWarning ? TEXT(" DEPTH WARNING") : TEXT(""));
 		}
 
-		void Shot()
+		void Shot(const TCHAR* Label = nullptr)
 		{
 			if (bShotTaken)
 			{
 				return;
 			}
 			bShotTaken = true;
-			Report(TEXT("check"));
+			Report(Label ? Label : TEXT("check"));
 			if (bShots)
 			{
-				const FString Name = FPaths::Combine(FPaths::ScreenShotDir(), FString::Printf(TEXT("AVWaterTest_%02d_%s.png"), ++ShotIndex, PhaseName(Phase)));
+				const FString Tag = Label ? FString::Printf(TEXT("diag_%s"), Label) : FString(PhaseName(Phase));
+				const FString Name = FPaths::Combine(FPaths::ScreenShotDir(), FString::Printf(TEXT("AVWaterTest_%02d_%s.png"), ++ShotIndex, *Tag));
 				FScreenshotRequest::RequestScreenshot(Name, /*bShowUI*/ true, /*bAddFilenameSuffix*/ false);
+			}
+		}
+
+		// --- Diagnostics: the black far field seen from the beach (Kanpeki rounds 3 and 4) -----
+
+		struct FDiagStep { const TCHAR* Label; const TCHAR* CVar; const TCHAR* Value; };
+		static const TArray<FDiagStep>& DiagSteps()
+		{
+			static const TArray<FDiagStep> Steps = {
+				{TEXT("base"), nullptr, nullptr},
+				{TEXT("no_water"), TEXT("AV.Water.Enable"), TEXT("0")},
+				{TEXT("no_underwater_pp"), TEXT("AV.Water.Underwater"), TEXT("0")},
+				{TEXT("no_ripples"), TEXT("AV.Water.Ripples"), TEXT("0")},
+				{TEXT("no_clouds"), TEXT("AV.Clouds.Enable"), TEXT("0")},
+				{TEXT("no_lumen_reflections"), TEXT("r.Lumen.Reflections.Allow"), TEXT("0")},
+				{TEXT("no_vsm"), TEXT("r.Shadow.Virtual.Enable"), TEXT("0")},
+				{TEXT("no_slw_lumen"), TEXT("r.Water.SingleLayer.Reflection"), TEXT("0")},
+			};
+			return Steps;
+		}
+
+		void SetDiagCVar(const TCHAR* Name, const TCHAR* Value)
+		{
+			if (!Name)
+			{
+				return;
+			}
+			if (IConsoleVariable* V = IConsoleManager::Get().FindConsoleVariable(Name))
+			{
+				DiagSaved = V->GetString();
+				V->Set(Value, ECVF_SetByConsole);
+				UE_LOG(LogAVPlayer, Log, TEXT("AVWaterTest: diag %s = %s (was %s)."), Name, Value, *DiagSaved);
+			}
+			else
+			{
+				UE_LOG(LogAVPlayer, Log, TEXT("AVWaterTest: diag %s does not exist here; shot is a repeat of base."), Name);
+			}
+		}
+
+		void RestoreDiagCVar(const TCHAR* Name)
+		{
+			if (Name && !DiagSaved.IsEmpty())
+			{
+				if (IConsoleVariable* V = IConsoleManager::Get().FindConsoleVariable(Name))
+				{
+					V->Set(*DiagSaved, ECVF_SetByConsole);
+				}
+			}
+			DiagSaved.Reset();
+		}
+
+		/** What view rays across the lower screen hit: terrain distance, the sea surface, the water there. */
+		void Probe() const
+		{
+			AAVPlayerCharacter* P = Player.Get();
+			APlayerController* PC = P ? Cast<APlayerController>(P->GetController()) : nullptr;
+			UWorld* World = P ? P->GetWorld() : nullptr;
+			const UAVServiceRegistry* Registry = UAVServiceRegistry::Get(P);
+			const IAVWaterQuery* WaterQ = Registry ? Registry->Get<IAVWaterQuery>() : nullptr;
+			if (!PC || !World || !WaterQ)
+			{
+				return;
+			}
+			int32 SX = 0, SY = 0;
+			PC->GetViewportSize(SX, SY);
+			const FAVWaterSample Here = WaterQ->QueryWater(PC->PlayerCameraManager->GetCameraLocation());
+			UE_LOG(LogAVPlayer, Log, TEXT("AVWaterTest: probe camera water %s depth %+.2f column %.2f surface normal z-dot %.3f"),
+				Here.bHasWater ? TEXT("yes") : TEXT("no"), Here.Depth, Here.ColumnDepth, Here.bHasWater ? (Here.SurfaceNormal | Here.Up) : 0.0);
+			for (const double Fy : {0.45, 0.55, 0.7, 0.85})
+			{
+				for (const double Fx : {0.1, 0.5, 0.75, 0.9})
+				{
+					FVector O, D;
+					if (!PC->DeprojectScreenPositionToWorld(Fx * SX, Fy * SY, O, D))
+					{
+						continue;
+					}
+					FHitResult Hit;
+					FCollisionQueryParams Q(SCENE_QUERY_STAT(AVWaterProbe), true, P);
+					const bool bHit = World->LineTraceSingleByChannel(Hit, O, O + D * 1.0e6, ECC_Visibility, Q);
+					// March for the first point under the water surface (5 m steps, then 2 cm bisection).
+					double WetAt = -1.0, Column = 0.0;
+					double Prev = 0.0;
+					const double MaxT = bHit ? Hit.Distance : 1.0e6;
+					for (double T = 50.0; T <= FMath::Min(MaxT, 300000.0); T += 500.0)
+					{
+						const FAVWaterSample S = WaterQ->QueryWater(O + D * T);
+						if (S.bHasWater && S.Depth > 0.0)
+						{
+							double A = Prev, B = T;
+							for (int32 K = 0; K < 14; ++K)
+							{
+								const double M = 0.5 * (A + B);
+								const FAVWaterSample SM = WaterQ->QueryWater(O + D * M);
+								(SM.bHasWater && SM.Depth > 0.0 ? B : A) = M;
+							}
+							WetAt = B;
+							Column = S.ColumnDepth;
+							break;
+						}
+						Prev = T;
+					}
+					const FString What = bHit && Hit.GetComponent() ? Hit.GetComponent()->GetName() : FString(TEXT("-"));
+					UE_LOG(LogAVPlayer, Log, TEXT("AVWaterTest: probe screen (%.2f, %.2f) pitch %+.1f deg | hit %s at %.1f m | water surface at %.1f m (column %.1f m)"),
+						Fx, Fy, FMath::RadiansToDegrees(FMath::Asin(FMath::Clamp(D | P->GetActorUpVector(), -1.0, 1.0))),
+						*What, bHit ? Hit.Distance * 0.01 : -1.0, WetAt * 0.01, Column);
+				}
 			}
 		}
 
@@ -402,7 +519,9 @@ namespace AVWaterTestPrivate
 				if (PhaseTime > 4.0) { Shot(); Enter(EPhase::LookUp); }
 				break;
 			case EPhase::LookUp:
-				P->SetViewPitchDegrees(80.0f);
+				// 45 degrees up: the window's edge (48.6 degrees from the zenith) crosses the middle of
+				// the view. At 80 (rounds 1-4) the whole frame sat inside the window, so no edge showed.
+				P->SetViewPitchDegrees(45.0f);
 				if (PhaseTime > 2.5) { Shot(); Enter(EPhase::LookBed); }
 				break;
 			case EPhase::LookBed:
@@ -477,8 +596,46 @@ namespace AVWaterTestPrivate
 						}
 					}
 				}
-				if (PhaseTime > 1.35) { Shot(); Enter(EPhase::Done); }
+				if (PhaseTime > 1.35)
+				{
+					Shot();
+					Enter(bShots ? EPhase::Diag : EPhase::Done);
+					DiagIndex = 0;
+				}
 				break;
+			case EPhase::Diag:
+			{
+				// Each step: switch one feature off, let Lumen and the shadows settle 1.5 s, shoot, restore.
+				Input(FVector2D::ZeroVector, 0.0f, false);
+				P->SetViewPitchDegrees(-12.0f);
+				const TArray<FDiagStep>& Steps = DiagSteps();
+				if (DiagIndex >= Steps.Num())
+				{
+					Enter(EPhase::Done);
+					break;
+				}
+				const FDiagStep& Step = Steps[DiagIndex];
+				if (PhaseTime - Dt <= 0.0)
+				{
+					if (DiagIndex == 0)
+					{
+						Probe();
+					}
+					SetDiagCVar(Step.CVar, Step.Value);
+				}
+				if (PhaseTime > 1.5)
+				{
+					Shot(Step.Label);
+				}
+				if (PhaseTime > 1.9)
+				{
+					RestoreDiagCVar(Step.CVar);
+					++DiagIndex;
+					PhaseTime = 0.0;
+					bShotTaken = false;
+				}
+				break;
+			}
 			case EPhase::Done:
 				UE_LOG(LogAVPlayer, Log, TEXT("AVWaterTest: finished, deepest %.1f m, %d screenshots."), PeakDepth, ShotIndex);
 				Release();
@@ -497,6 +654,8 @@ namespace AVWaterTestPrivate
 		bool bShots = true;
 		bool bShotTaken = false;
 		int32 ShotIndex = 0;
+		int32 DiagIndex = 0;
+		FString DiagSaved;
 		FVector ShoreDir = FVector::ForwardVector;
 		double ShoreLimit = 150.0;
 	};

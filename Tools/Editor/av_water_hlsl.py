@@ -325,10 +325,12 @@ else
     float Dp = max(CamDepth - Vup * Dist, 0.0);
     float Cw = F.Caustic(float2(dot(Pw, T1), dot(Pw, T2)) * 0.7);
     float Lit = saturate(dot(normalize(SceneN), SunDir));
-    float Shallow = exp(-Dp * 0.06) * saturate(Dp * 3.0);
-    // Caustics are sharp near the surface and blur with depth (the focus spreads).
-    float Cc = lerp(Cw * Cw * Cw, Cw, saturate(Dp / 25.0));
-    Seen = Scene * exp(-Kd * Dp) * (1.0 + 3.0 * Cc * Lit * Shallow);
+    float Shallow = exp(-Dp * 0.035) * saturate(Dp * 3.0);
+    // Caustics are sharp near the surface and blur with depth (the focus spreads). The pattern
+    // redistributes light (bright filaments, darker cells) rather than only adding it, which is
+    // what makes it read on a bed 20 m down (Kanpeki round 4: faint lines on plain blue).
+    float Cc = pow(saturate(Cw), lerp(3.0, 1.6, saturate(Dp / 40.0)));
+    Seen = Scene * exp(-Kd * Dp) * lerp(1.0, 0.45 + 4.0 * Cc, Lit * Shallow);
 }
 float3 Result = Seen * Trans + Inscatter + Rays;
 return lerp(Above, Result, Under);

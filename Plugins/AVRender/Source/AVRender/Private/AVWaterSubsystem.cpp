@@ -40,11 +40,12 @@ static TAutoConsoleVariable<float> CVarLakeRadius(TEXT("AV.Water.LakeSearchKm"),
 static TAutoConsoleVariable<bool> CVarRipples(TEXT("AV.Water.Ripples"), true, TEXT("Interactive ripples, wakes and foam around the camera."));
 static TAutoConsoleVariable<float> CVarSprayVisualScale(TEXT("AV.Water.SprayVisualScale"), 4.5f,
 	TEXT("Each simulated spray drop is drawn this many times its radius (a clump of spray, visible at a distance)."));
-static TAutoConsoleVariable<int32> CVarReflectionHitLighting(TEXT("AV.Water.ReflectionHitLighting"), 1,
+static TAutoConsoleVariable<int32> CVarReflectionHitLighting(TEXT("AV.Water.ReflectionHitLighting"), 0,
 	TEXT("Lumen hit lighting for reflections near water. 0 = leave r.Lumen.HardwareRayTracing.LightingMode alone, ")
 	TEXT("1 = switch to hit lighting for reflections (mode 1) while the camera is within 1.5 km of the sea or a lake, ")
 	TEXT("2 = always. The voxel terrain has no Lumen surface cache cards, so with surface-cache lighting the ")
-	TEXT("far-water reflection rays that hit terrain come back black (Kanpeki round 3: black far field at the beach)."));
+	TEXT("far-water reflection rays that hit terrain could come back dark. Off by default: Kanpeki round 4 found it ")
+	TEXT("did not change the black far field at the beach and cost ~35 fps there (render-thread Draw time)."));
 static TAutoConsoleVariable<bool> CVarSpray(TEXT("AV.Water.Spray"), true, TEXT("Splash droplets."));
 static TAutoConsoleVariable<bool> CVarUnderwater(TEXT("AV.Water.Underwater"), true, TEXT("Underwater post-process (absorption, caustics, light shafts, Snell's window)."));
 static TAutoConsoleVariable<float> CVarForceChop(TEXT("AV.Water.ForceChop"), -1.0f, TEXT("Override the sea state (wave amplitude scale, 1 = moderate sea); -1 = follow the wind."));
