@@ -323,7 +323,9 @@ namespace AV::Render::Trails
 		double SnowClock = 0.0, SnowDepth = 0.0;
 		double SandClock = 0.0, SandDepth = 0.0;
 		double Time = 0.0, GrassHold = 0.0;
-		double Bowl = 0.0;       // 0 = flat-bottomed imprint, 1 = smooth dish (scour, discs)
+		double Bowl = 0.0;       // 0 = flat-bottomed imprint, 1 = smooth dish
+		bool bScour = false;     // blown out by outwash (MakeScour): deposit ring, not a pushed berm
+		uint64_t Serial = 0;     // set by Field::Add; Field::Deepen finds a stamp by it
 
 		/**
 		 * Rim: loose snow and sand pushed out of the print pile up in a berm around it. Width grows
@@ -331,9 +333,10 @@ namespace AV::Render::Trails
 		 */
 		double RimWidth() const
 		{
-			if (Bowl > 0.5)
+			if (bScour)
 			{
-				return 0.0;
+				// Blown snow and sand settle where the wall jet slows: a broad ring at the dish edge.
+				return ClampD(0.2 * HalfWidth, 0.3, 2.5);
 			}
 			const double D = SnowDepth > SandDepth ? SnowDepth : SandDepth;
 			return ClampD(0.25 * D + 0.5 * HalfWidth, 0.04, 0.3);
@@ -388,6 +391,9 @@ namespace AV::Render::Trails
 	 */
 	constexpr double SnowRimFraction = 0.12;
 	constexpr double SandRimFraction = 0.35;
+	/** Deposit ring of a scour dish, as a fraction of the dish depth (most of it blows further). */
+	constexpr double ScourSnowRimFraction = 0.3;
+	constexpr double ScourSandRimFraction = 0.4;
 
 	/** Berm profile across the rim, x = 0 at the print edge .. 1 at the outer toe; peak 1 at x = 1/3. */
 	inline double RimProfile(double X)
@@ -688,12 +694,12 @@ namespace AV::Render::Trails
 							bool bRim = false;
 							if (S.SnowDepth > 0.0 && T.R <= 0.0f)
 							{
-								T.R = std::min(T.R, -static_cast<float>(S.SnowClock + SnowRimFraction * S.SnowDepth * Rim));
+								T.R = std::min(T.R, -static_cast<float>(S.SnowClock + (S.bScour ? ScourSnowRimFraction : SnowRimFraction) * S.SnowDepth * Rim));
 								bRim = true;
 							}
 							if (S.SandDepth > 0.0 && T.G <= 0.0f)
 							{
-								T.G = std::min(T.G, -static_cast<float>(S.SandClock + SandRimFraction * S.SandDepth * Rim));
+								T.G = std::min(T.G, -static_cast<float>(S.SandClock + (S.bScour ? ScourSandRimFraction : SandRimFraction) * S.SandDepth * Rim));
 								bRim = true;
 							}
 							if (bRim)
@@ -917,7 +923,19 @@ namespace AV::Render::Trails
 			{
 				Anchor.Project(Camera, U, V, H);
 			}
-			if (!bAnchored || U * U + V * V > Config.ReanchorDistance * Config.ReanchorDistance || std::fabs(H) > 0.7 * MaxPackedHeight
+			// A jump of a whole finest window or more (a teleport, a frame with a stale camera) would
+			// re-rasterise whole windows from the log in one frame: re-anchor instead, which rebuilds
+			// nearest first within the per-frame budget (Kanpeki round 3: a 207 ms return frame).
+			bool bJump = false;
+			if (bAnchored && !Cascades.empty())
+			{
+				const Cascade& C0 = Cascades[0];
+				const double Window = C0.GetSize() * C0.GetTexel();
+				bJump = std::fabs(U - C0.CentreU()) >= Window || std::fabs(V - C0.CentreV()) >= Window;
+			}
+			LastScrollTexels = 0;
+			LastRebuildTexels = 0;
+			if (!bAnchored || bJump || U * U + V * V > Config.ReanchorDistance * Config.ReanchorDistance || std::fabs(H) > 0.7 * MaxPackedHeight
 				|| Dot(Up.Normalized(), Anchor.Up) < 0.99)
 			{
 				Anchor = Plane::Make(Camera, Up);
@@ -941,11 +959,11 @@ namespace AV::Render::Trails
 					const std::vector<Rect> Entered = C.Scroll(I, J);
 					for (const Rect& R : Entered)
 					{
-						RasteriseInto(C, R);
+						LastScrollTexels += RasteriseInto(C, R);
 					}
 				}
 			}
-			RebuildStep(Config.RebuildBudget);
+			LastRebuildTexels = RebuildStep(Config.RebuildBudget);
 			return bRebuilt;
 		}
 
@@ -954,6 +972,45 @@ namespace AV::Render::Trails
 
 		/** Finish any pending rebuild now (tests, teleports). */
 		void FinishRebuild() { RebuildStep(-1); }
+
+		/** Texels the last Follow evaluated: scrolled-in strips, and the amortised rebuild step. */
+		long long GetLastScrollTexels() const { return LastScrollTexels; }
+		long long GetLastRebuildTexels() const { return LastRebuildTexels; }
+
+		/**
+		 * Deepen a recent stamp in place (a scour dish that grows while the wash keeps blowing):
+		 * depths only increase, so re-rasterising it over the old one with max-writes is exact.
+		 * Returns false when the stamp is gone (pruned or trimmed): add a new one then.
+		 */
+		bool Deepen(uint64_t Serial, double SnowDepth, double SandDepth)
+		{
+			for (size_t I = Stamps.size(); I-- > 0;)
+			{
+				Stamp& S = Stamps[I];
+				if (S.Serial != Serial)
+				{
+					continue;
+				}
+				if (SnowDepth <= S.SnowDepth * 1.05 + 1e-4 && SandDepth <= S.SandDepth * 1.05 + 1e-4)
+				{
+					return true; // under 5 % deeper: not worth re-rasterising a 20 m dish yet
+				}
+				S.SnowDepth = std::max(S.SnowDepth, SnowDepth);
+				S.SandDepth = std::max(S.SandDepth, SandDepth);
+				if (bAnchored)
+				{
+					const PlaneStamp G = ToPlane(S, Anchor);
+					for (Cascade& C : Cascades)
+					{
+						C.Rasterise(S, G, Everything());
+					}
+				}
+				return true;
+			}
+			return false;
+		}
+
+		uint64_t GetLastSerial() const { return NextSerial; }
 
 		/** Add a stamp to the log and every cascade. */
 		void Add(const Stamp& S)
@@ -966,6 +1023,7 @@ namespace AV::Render::Trails
 				ShiftPending(Drop);
 			}
 			Stamps.push_back(S);
+			Stamps.back().Serial = ++NextSerial;
 			if (!bAnchored)
 			{
 				return;
@@ -1041,8 +1099,8 @@ namespace AV::Render::Trails
 			PendingNext = 0;
 		}
 
-		/** Rasterise pending stamps until Budget texels were evaluated (< 0: all). */
-		void RebuildStep(long long Budget)
+		/** Rasterise pending stamps until Budget texels were evaluated (< 0: all). Returns texels evaluated. */
+		long long RebuildStep(long long Budget)
 		{
 			long long Spent = 0;
 			while (PendingNext < Pending.size() && (Budget < 0 || Spent < Budget))
@@ -1064,6 +1122,7 @@ namespace AV::Render::Trails
 				Pending.clear();
 				PendingNext = 0;
 			}
+			return Spent;
 		}
 
 		/** The log lost its Drop oldest entries: renumber the pending queue. */
@@ -1075,8 +1134,9 @@ namespace AV::Render::Trails
 			}
 		}
 
-		void RasteriseInto(Cascade& C, const Rect& Clip)
+		long long RasteriseInto(Cascade& C, const Rect& Clip)
 		{
+			long long Spent = 0;
 			// Plane-metre bounds of the clip (intersected with the window) for a cheap reject.
 			const double T = C.GetTexel();
 			const double U0 = std::max(Clip.X0, C.LoI()) * T, U1 = std::min(Clip.X1, C.LoI() + C.GetSize()) * T;
@@ -1094,14 +1154,17 @@ namespace AV::Render::Trails
 				{
 					continue;
 				}
-				C.Rasterise(S, ToPlane(S, Anchor), Clip);
+				Spent += C.Rasterise(S, ToPlane(S, Anchor), Clip);
 			}
+			return Spent;
 		}
 
 		FieldConfig Config;
 		Plane Anchor;
 		bool bAnchored = false;
 		int Reanchors = 0;
+		uint64_t NextSerial = 0;
+		long long LastScrollTexels = 0, LastRebuildTexels = 0;
 		std::vector<Cascade> Cascades;
 		std::vector<Stamp> Stamps;
 		std::vector<uint32_t> Pending;
@@ -1149,24 +1212,35 @@ namespace AV::Render::Trails
 		return Out.SnowDepth > 0.002 || Out.SandDepth > 0.002 || Out.GrassHold > 0.5;
 	}
 
-	/** A shallow dish where outwash blows the loose surface away (snow and sand only). */
-	inline bool MakeScour(const DVec3& Centre, double Radius, double OutwashMs, const MaterialResponse& Ground, const Clocks& C, Stamp& Out)
+	/** Seconds of steady outwash for a scour to reach 63 % of its final depth. */
+	constexpr double ScourTimeConstant = 8.0;
+
+	/**
+	 * A dish where outwash blows the loose surface away (snow and sand only): nearly flat-bottomed
+	 * with a crisp edge and a deposit ring (a smooth 20 m bowl had no slope to see). Depth grows
+	 * with ExposureSeconds of steady wash, 1 - e^(-t/8 s), toward a fraction of the loose layer set
+	 * by how far the wind at the ground exceeds the threshold.
+	 */
+	inline bool MakeScour(const DVec3& Centre, double Radius, double OutwashMs, const MaterialResponse& Ground, const Clocks& C, Stamp& Out,
+		double ExposureSeconds = 1.0e9)
 	{
 		Out = Stamp();
 		Out.Kind = Shape::Disc;
 		Out.A = Out.B = Centre;
 		Out.HalfWidth = Radius;
-		Out.Bowl = 1.0;
+		Out.Bowl = 0.35;
+		Out.bScour = true;
 		Out.SnowClock = C.Snow;
 		Out.SandClock = C.Sand;
 		Out.Time = C.Time;
+		const double Grow = 1.0 - std::exp(-std::max(0.0, ExposureSeconds) / ScourTimeConstant);
 		if (OutwashMs > SnowScourSpeed)
 		{
-			Out.SnowDepth = Ground.SnowDepth * Sat((OutwashMs - SnowScourSpeed) / 20.0) * 0.6;
+			Out.SnowDepth = Ground.SnowDepth * Sat((OutwashMs - SnowScourSpeed) / 12.0) * 0.85 * Grow;
 		}
 		if (OutwashMs > SandScourSpeed)
 		{
-			Out.SandDepth = Ground.GranularDepth * Sat((OutwashMs - SandScourSpeed) / 25.0) * 0.5;
+			Out.SandDepth = Ground.GranularDepth * Sat((OutwashMs - SandScourSpeed) / 15.0) * 0.7 * Grow;
 		}
 		return Out.SnowDepth > 0.002 || Out.SandDepth > 0.002;
 	}

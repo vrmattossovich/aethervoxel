@@ -879,6 +879,7 @@ namespace
 		A.Follow(GGround, GUp);
 		const TR::Plane P0 = A.GetPlane();
 		std::vector<TR::Stamp> All;
+		std::vector<DVec3> Path;
 		TR::Clocks C;
 		DVec3 Cam = GGround;
 		uint32_t Seed = 12345u;
@@ -887,20 +888,22 @@ namespace
 		{
 			const double Ang = Rnd() * TR::TwoPi;
 			const DVec3 Dir = P0.AxisX * std::cos(Ang) + P0.AxisY * std::sin(Ang);
-			Cam = Cam + Dir * (0.6 + 3.0 * Rnd());
+			Cam = Cam + Dir * (0.6 + 2.0 * Rnd()); // under a finest window (3.2 m) per step: scrolls, not jumps
 			C.Time += 0.5;
 			C.Snow += 0.0001;
 			TR::Stamp S = (Step % 3 == 0) ? Wheel(Cam, Cam + Dir * 1.5, C) : Foot(Cam, Dir, (Step & 1) != 0, C, AV::Mat::Grass, 0.5);
 			All.push_back(S);
 			A.Add(S);
 			A.Follow(Cam, GUp);
+			Path.push_back(Cam);
 		}
 		Check(A.GetReanchorCount() == 1, "random walk stays on one anchor");
 		TR::Field B(Cfg);
 		for (const TR::Stamp& S : All) { B.Add(S); }
 		B.Follow(GGround, GUp);
 		B.FinishRebuild();
-		B.Follow(Cam, GUp);
+		// The same path (a jump of a whole window would re-anchor onto another plane).
+		for (const DVec3& Q : Path) { B.Follow(Q, GUp); }
 		B.FinishRebuild();
 		bool bSame = true;
 		int Covered = 0;
@@ -1038,9 +1041,64 @@ namespace
 		F.Follow(GGround, GUp);
 		TR::MakeScour(GGround, 6.0, 30.0, TR::ResponseOf(AV::Mat::Snow), C, S);
 		F.Add(S);
+		const DVec3 X = F.GetPlane().AxisX;
 		const double Centre = F.Query(GGround, C).SnowDepth;
-		const double Off = F.Query(GGround + F.GetPlane().AxisX * 4.0, C).SnowDepth;
-		Check(Centre > Off && Off > 0.0, "scour is a smooth dish, deepest in the middle");
+		const double Off = F.Query(GGround + X * 4.0, C).SnowDepth;
+		Check(Centre > Off && Off > 0.6 * Centre, "scour is a flat-bottomed dish, a little deeper in the middle");
+		Check(F.Query(GGround + X * 6.6, C).SnowRim > 0.01, "blown snow settles in a ring past the edge");
+		Check(F.Query(GGround + X * 9.5, C).SnowRim == 0.0 && F.Query(GGround + X * 9.5, C).SnowDepth == 0.0, "and the ground beyond is untouched");
+
+		// Depth grows with exposure; Deepen updates the dish in place (one stamp per wash).
+		TR::Stamp S1, S10, S60;
+		TR::MakeScour(GGround, 6.0, 30.0, TR::ResponseOf(AV::Mat::Snow), C, S1, 1.0);
+		TR::MakeScour(GGround, 6.0, 30.0, TR::ResponseOf(AV::Mat::Snow), C, S10, 10.0);
+		TR::MakeScour(GGround, 6.0, 30.0, TR::ResponseOf(AV::Mat::Snow), C, S60, 60.0);
+		Check(S1.SnowDepth < S10.SnowDepth && S10.SnowDepth < S60.SnowDepth && S60.SnowDepth > 0.2, "the dish deepens over a minute of hover");
+		TR::Field G = MakeField();
+		G.Follow(GGround, GUp);
+		G.Add(S1);
+		const uint64_t Id = G.GetLastSerial();
+		const double D1 = G.Query(GGround, C).SnowDepth;
+		Check(G.Deepen(Id, S60.SnowDepth, S60.SandDepth) && G.GetStamps().size() == 1, "deepened in place, still one stamp");
+		Check(G.Query(GGround, C).SnowDepth > 2.0 * D1, "the texels follow");
+		TR::Field H = MakeField();
+		H.Follow(GGround, GUp);
+		S60.Serial = 0;
+		H.Add(S60);
+		bool bSame = true;
+		for (int K = 0; K < 3; ++K)
+		{
+			for (int J = -60; J < 60; ++J) for (int I = -60; I < 60; ++I) bSame = bSame && G.GetCascade(K).At(I, J) == H.GetCascade(K).At(I, J);
+		}
+		Check(bSame, "a deepened dish equals one stamped at full depth");
+	}
+
+	void TrailJumpIsAmortised()
+	{
+		// Teleport-sized jumps (a frame's stale camera, AV.Player.GotoDirection) take the budgeted
+		// path: no frame evaluates more than the budget plus one stamp.
+		TR::Field F = MakeField(1024);
+		F.Follow(GGround, GUp);
+		const DVec3 X = F.GetPlane().AxisX, Y = F.GetPlane().AxisY;
+		const TR::Clocks C;
+		for (int I = 0; I < 400; ++I) { F.Add(Foot(GGround + X * (0.6 * I), X, (I & 1) != 0, C)); }
+		TR::Stamp Sc;
+		TR::MakeScour(GGround + Y * 15.0, 11.0, 25.0, TR::ResponseOf(AV::Mat::Snow), C, Sc);
+		F.Add(Sc);
+		for (const DVec3& To : {GGround + Y * 700.0, GGround, GGround + X * 30.0})
+		{
+			const DVec3 U = To.Normalized();
+			long long Worst = 0;
+			int Frames = 0;
+			do
+			{
+				F.Follow(U * GGround.Length(), U);
+				Worst = std::max(Worst, F.GetLastScrollTexels() + F.GetLastRebuildTexels());
+				++Frames;
+			} while (F.PendingRebuild() > 0 && Frames < 10000);
+			Check(Worst <= F.GetConfig().RebuildBudget + 3 * 1024 * 1024, "a jump never rasterises whole windows of the log in one frame (" + std::to_string(Worst) + " texels)");
+		}
+		Check(F.GetReanchorCount() >= 4, "each jump re-anchored (" + std::to_string(F.GetReanchorCount()) + ")");
 	}
 
 	void TrailCoarseCascadeSkipsFeet()
@@ -1242,7 +1300,7 @@ namespace
 		// Scour dishes and coarse cascades get no berm.
 		TR::Stamp Sc;
 		TR::MakeScour(GGround, 4.0, 40.0, TR::GroundResponse(AV::Mat::Sand, 0.0), C, Sc);
-		Check(Sc.RimWidth() == 0.0, "scour blows the sand away: no berm");
+		Check(Sc.RimWidth() >= 0.3, "scour leaves a broad deposit ring, not a narrow berm");
 		double CoarseRim = 0.0;
 		for (int J = -6; J < 6; ++J) for (int I = -6; I < 6; ++I) CoarseRim = std::max(CoarseRim, TR::Decode(F.GetCascade(1).At(I, J), C, 0.0).SandRim);
 		Check(CoarseRim == 0.0, "a 12.5 cm cascade does not alias a 8 cm foot berm");
@@ -1286,6 +1344,7 @@ int main()
 		{"TrailAmortisedRebuild", TrailAmortisedRebuild},
 		{"TrailResetClearsOnlyOccupiedTiles", TrailResetClearsOnlyOccupiedTiles},
 		{"TrailRimsAroundPrints", TrailRimsAroundPrints},
+		{"TrailJumpIsAmortised", TrailJumpIsAmortised},
 	};
 	for (const auto& T : Tests)
 	{

@@ -83,6 +83,8 @@ MPC_VECTORS = {
 # Inputs every trail custom node takes from MPC_AVSky, in this order.
 TRAIL_MPC_INPUTS = [("Anchor", "TrailAnchor"), ("AX", "TrailAxisX"), ("AY", "TrailAxisY"), ("Tex", "TrailTexel"),
                     ("C01", "TrailCentre01"), ("C2", "TrailCentre2"), ("Clock", "TrailClock")]
+# The terrain node also needs the sun (shadow inside prints): written by AVSkySubsystem.
+TERRAIN_MPC_INPUTS = TRAIL_MPC_INPUTS + [("Sun", "SunDirection")]
 
 
 def log(msg):
@@ -326,22 +328,51 @@ Grad = clamp(Grad, -3.0, 3.0);
 float3 Tilt = Tr.X * Grad.x + Tr.Y * Grad.y;
 NormalOut = normalize(Nv - Tilt);
 
-// Packed snow is smoother, slightly darker and bluer (fewer air gaps); disturbed sand shows the
-// damper, darker grains below; rims are loose and rough.
-// The shape (parallax, berm and wall normals, occlusion) carries the print; the colour shift stays
-// subtle: round 2 on Kanpeki read as flat dark decals with the old 14 % darkening.
-float InPrint = saturate(D0 / 0.03);
+// Sun shadow inside the print: what makes a dent read as a dent (Kanpeki round 3: soft grey blobs
+// under a low sun). Near the camera, march from the floor point toward the sun through the depth
+// field; further out, the expected shaded share of the floor, depth x tan(zenith) / ~12 cm.
+float Shadow = 0.0;
+float3 Ls = normalize(Sun.xyz + 1e-6);
+float SunN = dot(Ls, Tr.U);
+if (Sun.w > 0.01 && SunN > 0.03 && D0 > 0.003)
+{
+    if (Dist < 12.0 && K == 0)
+    {
+        float2 Sl = float2(dot(Ls, Tr.X), dot(Ls, Tr.Y)) / SunN;   // sideways m per m of rise
+        [loop] for (int q = 1; q <= 6; ++q)
+        {
+            float Rise = D0 * q / 6.0;
+            float Dq;
+            AV_DEPTH(T0, 0, uvP + Sl * Rise, Dq);
+            if (Dq < D0 - Rise - 0.003) { Shadow = 1.0; break; }   // the wall is above the sun ray
+        }
+    }
+    else
+    {
+        float TanZ = sqrt(saturate(1.0 - SunN * SunN)) / SunN;
+        Shadow = 0.85 * saturate(D0 * TanZ / 0.12);
+    }
+}
+Shadow *= Sun.w * saturate(SunN * 5.0);
+
+// Colour: packed snow is smoother and a little bluer, disturbed sand shows damper grains. Up close
+// the shape (parallax, walls, berm, sun shadow) carries the print and the tint stays light; with
+// distance the tint grows, as the eye then reads prints by tone (round 3: faint dots at 15 m).
+float FarW = saturate((Dist - 8.0) / 20.0);
+float InPrint = saturate(D0 / lerp(0.03, 0.012, FarW));
 float Rim = saturate(max(Hc, 0.0) / 0.008);
 float SnowW = SnowF / max(SnowF + GranF, 1e-3);
-float3 Packed = BaseColor * float3(0.94, 0.96, 1.0);
-float3 Damp = BaseColor * 0.84;
-float3 C = lerp(BaseColor, lerp(Damp, Packed, SnowW), InPrint * 0.8);
+float3 Packed = BaseColor * lerp(float3(0.93, 0.95, 1.0), float3(0.8, 0.85, 0.97), FarW);
+float3 Damp = BaseColor * lerp(0.9, 0.8, FarW);
+float3 C = lerp(BaseColor, lerp(Damp, Packed, SnowW), InPrint * 0.85);
 // Berms: broken crust and loose spill catch the light (snow sparkles, dry sand is paler).
-C *= 1.0 + Rim * lerp(0.06, 0.04, SnowW);
+C *= 1.0 + Rim * lerp(0.07, 0.05, SnowW);
+// Direct light blocked by the wall (base-colour shading: Lumen's sky light still fills it).
+C *= 1.0 - 0.42 * Shadow;
 RoughOut = lerp(Rough, lerp(0.75, 0.42, SnowW), InPrint * 0.7);
 RoughOut = lerp(RoughOut, 0.9, Rim * 0.5);
 // Crevice occlusion: steep walls of deep, narrow prints trap skylight; the floor a little.
-AOOut = AO * (1.0 - 0.35 * saturate(D0 / 0.25) * saturate(length(Grad) * 0.5)) * (1.0 - 0.12 * saturate(D0 / 0.2));
+AOOut = AO * (1.0 - 0.35 * saturate(D0 / 0.25) * saturate(length(Grad) * 0.5)) * (1.0 - lerp(0.05, 0.12, SnowW) * saturate(D0 / 0.2));
 return C;
 """
 

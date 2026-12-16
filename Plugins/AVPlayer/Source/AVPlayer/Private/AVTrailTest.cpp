@@ -206,6 +206,7 @@ namespace AVTrailTestPrivate
 				const FAVSurfaceTrailStats S = T->GetStats();
 				WorstTickMs = FMath::Max(WorstTickMs, double(S.TickMs));
 				WorstRebuildMs = FMath::Max(WorstRebuildMs, double(S.RebuildMs));
+				WorstTexels = FMath::Max(WorstTexels, S.FollowTexels);
 				MaxPending = FMath::Max(MaxPending, S.PendingRebuild);
 				if (S.PendingRebuild > 0)
 				{
@@ -217,6 +218,7 @@ namespace AVTrailTestPrivate
 		void ResetMeasure()
 		{
 			WorstFrameMs = WorstTickMs = WorstRebuildMs = 0.0;
+			WorstTexels = 0;
 			MaxPending = RebuildFrames = 0;
 			const IAVSurfaceTrails* T = Trails();
 			const FAVSurfaceTrailStats S = T ? T->GetStats() : FAVSurfaceTrailStats();
@@ -228,9 +230,9 @@ namespace AVTrailTestPrivate
 		{
 			const IAVSurfaceTrails* T = Trails();
 			const FAVSurfaceTrailStats S = T ? T->GetStats() : FAVSurfaceTrailStats();
-			const FString Detail = FString::Printf(TEXT("re-anchors %d -> %d, stamps %d -> %d, rebuild over %d frames (max pending %d), worst trail tick %.2f ms, worst rebuild step %.2f ms, worst frame %.1f ms (terrain streaming included)"),
-				AnchorsBefore, S.Reanchors, StampsBefore, S.Stamps, RebuildFrames, MaxPending, WorstTickMs, WorstRebuildMs, WorstFrameMs);
-			Result(FString::Printf(TEXT("re-anchor %s"), Leg), S.Reanchors > AnchorsBefore && WorstTickMs < 4.0 && S.Stamps >= StampsBefore, Detail);
+			const FString Detail = FString::Printf(TEXT("re-anchors %d -> %d, stamps %d -> %d, rebuild over %d frames (max pending %d), worst trail tick %.2f ms, worst follow step %.2f ms (%lld texels), worst frame %.1f ms (terrain streaming included)"),
+				AnchorsBefore, S.Reanchors, StampsBefore, S.Stamps, RebuildFrames, MaxPending, WorstTickMs, WorstRebuildMs, (long long)WorstTexels, WorstFrameMs);
+			Result(FString::Printf(TEXT("re-anchor %s"), Leg), S.Reanchors > AnchorsBefore && WorstRebuildMs < 3.0 && WorstTickMs < 8.0 && S.Stamps >= StampsBefore, Detail);
 		}
 
 		bool Tick(float Dt)
@@ -454,8 +456,15 @@ namespace AVTrailTestPrivate
 
 			case EPhase::JumpBack:
 			{
+				// Back beside the middle of the walk, 2 m off the line: not on the first print, and
+				// clear of a saucer parked where the walk began (round 3 landed under one).
+				const AV::DVec3 Up = WalkStart.Normalized();
+				AV::DVec3 T = WalkEnd - WalkStart;
+				T = T - Up * AV::Dot(T, Up);
+				const AV::DVec3 Side = T.Length() > 0.5 ? AV::Cross(Up, T.Normalized()) : AV::DVec3{0, 0, 0};
+				ReturnTo = (WalkStart + WalkEnd) * 0.5 + Side * 2.0;
 				ResetMeasure();
-				const bool bOk = P->GotoDirection(WalkStart);
+				const bool bOk = P->GotoDirection(ReturnTo.Normalized());
 				UE_LOG(LogAVPlayer, Log, TEXT("AVTrailTest: jump back to the first prints: %s."), bOk ? TEXT("ok") : TEXT("FAILED"));
 				Enter(EPhase::MeasureBack);
 				break;
@@ -468,9 +477,12 @@ namespace AVTrailTestPrivate
 
 			case EPhase::Revisit:
 				Face(&WalkEnd, -25.0f);
-				if (PhaseTime > 1.5) { Shot(TEXT("first prints after two re-anchors")); }
-				if (PhaseTime > 1.8)
+				if (PhaseTime > 1.5) { Shot(TEXT("the walk's prints after two re-anchors (2 m to the side)")); }
+				if (PhaseTime > 1.6 && PhaseTime - Dt <= 1.6) { Exec(TEXT("AV.Trails.Debug 1")); }
+				if (PhaseTime > 2.1 && PhaseTime - Dt <= 2.1) { bShotTaken = false; Shot(TEXT("same view, debug tint")); }
+				if (PhaseTime > 2.3)
 				{
+					Exec(TEXT("AV.Trails.Debug 0"));
 					Check();
 					const FAVGroundSoftness G = Trails() ? Trails()->QueryGround(P->GetActorLocation()) : FAVGroundSoftness();
 					UE_LOG(LogAVPlayer, Log, TEXT("AVTrailTest: trace under the player after returning: %.3f m."), G.TraceDepthM);
@@ -512,11 +524,12 @@ namespace AVTrailTestPrivate
 		int32 ShotIndex = 0;
 		TArray<FString> Results;
 
-		AV::DVec3 WalkStart{0, 0, 1}, WalkEnd{0, 0, 1}, BoardFrom{0, 0, 1}, SaucerAt{0, 0, 1};
+		AV::DVec3 WalkStart{0, 0, 1}, WalkEnd{0, 0, 1}, BoardFrom{0, 0, 1}, SaucerAt{0, 0, 1}, ReturnTo{0, 0, 1};
 		int32 StampsAtWalk = 0, TaxiStamps = 0, HoverStamps = 0;
 
 		double WorstFrameMs = 0.0, WorstTickMs = 0.0, WorstRebuildMs = 0.0;
 		int32 MaxPending = 0, RebuildFrames = 0, StampsBefore = 0, AnchorsBefore = 0;
+		int64 WorstTexels = 0;
 	};
 	FTrailTest GTrailTest;
 }

@@ -82,6 +82,10 @@ private:
 		float Speed = 0.0f;
 		double Expire = 0.0;
 		double NextScour = 0.0;
+		// One dish per wash, deepened in place while the wash stays over it (not a stamp a second).
+		uint64 ScourSerial = 0;
+		AV::DVec3 ScourCentre;
+		double ScourSeconds = 0.0;
 	};
 
 	struct FPusher

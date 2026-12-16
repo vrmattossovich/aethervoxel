@@ -534,7 +534,7 @@ def build_terrain_trails(mat, mpc, layers, targets, w, c, wp, centre, weather, l
     """The trail node after the weather node: depressions, rims, parallax, ripples (av_trails.py)."""
     inputs = (["BaseColor", "Rough", "NormalWS", "AO", "WP", "Centre", "Weather", "VC", "W45", "W67"] +
               ["P%d" % k for k in range(8)] + ["LocalCm", "Org", "CamPos", "Drift"] +
-              [p for p, _ in av_trails.TRAIL_MPC_INPUTS] + ["T0", "T1", "T2"])
+              [p for p, _ in av_trails.TERRAIN_MPC_INPUTS] + ["T0", "T1", "T2"])
     t = custom(mat, 0, 300, "AV footprints and tracks", av_trails.terrain_trail_hlsl(layers), inputs, F3,
                [("RoughOut", F1), ("NormalOut", F3), ("AOOut", F1)])
     link(w, "", t, "BaseColor")
@@ -553,7 +553,7 @@ def build_terrain_trails(mat, mpc, layers, targets, w, c, wp, centre, weather, l
     link(org, "", t, "Org")
     link(node(mat, unreal.MaterialExpressionCameraPositionWS, -300, 1300), "", t, "CamPos")
     link(av_mpc.collection_param(MEL, mat, mpc, "TrailDrift", -300, 1380), "", t, "Drift")
-    for i, (pin, param) in enumerate(av_trails.TRAIL_MPC_INPUTS):
+    for i, (pin, param) in enumerate(av_trails.TERRAIN_MPC_INPUTS):
         link(av_mpc.collection_param(MEL, mat, mpc, param, -300, 1460 + 80 * i), "", t, pin)
     for i, pin in enumerate(["T0", "T1", "T2"]):
         link(node(mat, unreal.MaterialExpressionTextureObject, -300, 2100 + 120 * i, texture=targets[i]), "", t, pin)

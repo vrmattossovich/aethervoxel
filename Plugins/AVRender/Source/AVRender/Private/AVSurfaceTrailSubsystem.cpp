@@ -490,10 +490,17 @@ void UAVSurfaceTrailSubsystem::UpdateLive(double Now)
 			W.NextScour = Now + 1.0;
 			const AV::DVec3 P = Frames->EngineToFrameLocal(W.Ground);
 			const AV::DVec3 Up = P.Normalized();
+			const bool bSameSpot = W.ScourSerial != 0 && (P - W.ScourCentre).Length() < 1.0;
+			W.ScourSeconds = bSameSpot ? W.ScourSeconds + 1.0 : 1.0;
 			TR::Stamp S;
-			if (TR::MakeScour(P, double(W.Radius) * 1.6, double(W.Speed), GroundAt(P, Up), B->Clocks, S))
+			if (TR::MakeScour(bSameSpot ? W.ScourCentre : P, double(W.Radius) * 1.6, double(W.Speed), GroundAt(P, Up), B->Clocks, S, W.ScourSeconds))
 			{
-				B->Field->Add(S);
+				if (!bSameSpot || !B->Field->Deepen(W.ScourSerial, S.SnowDepth, S.SandDepth))
+				{
+					B->Field->Add(S);
+					W.ScourSerial = B->Field->GetLastSerial();
+					W.ScourCentre = P;
+				}
 			}
 		}
 	}
@@ -714,6 +721,7 @@ FAVSurfaceTrailStats UAVSurfaceTrailSubsystem::GetStats() const
 		S.Stamps = int32(B->Field->GetStamps().size());
 		S.PendingRebuild = int32(B->Field->PendingRebuild());
 		S.Reanchors = B->Field->GetReanchorCount();
+		S.FollowTexels = B->Field->GetLastScrollTexels() + B->Field->GetLastRebuildTexels();
 	}
 	S.TickMs = float(LastTickMs);
 	S.RebuildMs = float(FollowMs);
@@ -818,7 +826,25 @@ void UAVSurfaceTrailSubsystem::LogCheck()
 	UE_LOG(LogAetherVoxel, Log, TEXT("  nearest stamp %.1f m away: kind %d, snow %.3f sand %.3f m, grass hold %.0f s; ground mat %d (snow %.3f gran %.3f grass %.1f)"),
 		FMath::Sqrt(Best), int32(Near->Kind), Near->SnowDepth, Near->SandDepth, Near->GrassHold, int32(MaterialAt(Near->Mid(), Near->Mid().Normalized())),
 		G.SnowDepth, G.GranularDepth, G.Grass);
-	UE_LOG(LogAetherVoxel, Log, TEXT("  CPU decode there: valid %d snow %.3f sand %.3f flatten %.2f (berm snow %.3f sand %.3f m)"), int32(D.bValid), D.SnowDepth, D.SandDepth, D.Flatten, D.SnowRim, D.SandRim);
+	UE_LOG(LogAetherVoxel, Log, TEXT("  CPU decode there: valid %d snow %.3f sand %.3f flatten %.2f"), int32(D.bValid), D.SnowDepth, D.SandDepth, D.Flatten);
+	{
+		// The stamp's centre is inside the print, so its berm reads 0 there: probe the ring around it.
+		const TR::Plane& Pl = F.GetPlane();
+		const double Reach = FMath::Min(Near->Reach() + 0.05, 3.0);
+		const double Step = FMath::Max(0.025, Reach / 60.0);
+		double SnowRim = 0.0, SandRim = 0.0, Deepest = 0.0;
+		for (double Dy = -Reach; Dy <= Reach; Dy += Step)
+		{
+			for (double Dx = -Reach; Dx <= Reach; Dx += Step)
+			{
+				const TR::Decoded Q = F.Query(Near->Mid() + Pl.AxisX * Dx + Pl.AxisY * Dy, B->Clocks);
+				SnowRim = FMath::Max(SnowRim, Q.SnowRim);
+				SandRim = FMath::Max(SandRim, Q.SandRim);
+				Deepest = FMath::Max(Deepest, FMath::Max(Q.SnowDepth, Q.SandDepth));
+			}
+		}
+		UE_LOG(LogAetherVoxel, Log, TEXT("  around it (%.2f m): deepest %.3f m, highest berm snow %.3f sand %.3f m"), Reach, Deepest, SnowRim, SandRim);
+	}
 	// Read the same texel back from the GPU (cascade 1 covers the most): proves the upload.
 	double Su = 0, Sv = 0, Sh = 0;
 	P.Project(Near->Mid(), Su, Sv, Sh);

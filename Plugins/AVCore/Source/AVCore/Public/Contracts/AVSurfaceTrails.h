@@ -85,6 +85,7 @@ struct FAVSurfaceTrailStats
 	int32 Reanchors = 0;        // re-anchors of that body's plane so far
 	float TickMs = 0.0f;        // last tick, game thread (rebuild and upload included)
 	float RebuildMs = 0.0f;     // last tick's share spent re-rasterising
+	int64 FollowTexels = 0;     // texels the last window follow evaluated (scrolled strips + rebuild step)
 };
 
 UINTERFACE(MinimalAPI, meta = (CannotImplementInterfaceInBlueprint))
