@@ -7,14 +7,15 @@ UAVSuitComponent::UAVSuitComponent()
 	PrimaryComponentTick.bCanEverTick = false;
 }
 
-void UAVSuitComponent::UpdateSuit(const FAVEnvironmentSample& Env, double GravityMs2, float Dt, float Exertion, const AV::Player::SuitParams& Params)
+void UAVSuitComponent::UpdateSuit(const FAVEnvironmentSample& Env, double GravityMs2, float Dt, float Exertion, const AV::Player::SuitParams& Params,
+	const AV::Player::SuitWater& Water)
 {
 	if (!bInitialised)
 	{
 		State.O2Seconds = Params.O2CapacitySeconds;
 	}
 
-	const AV::Player::SuitReadoutValues V = State.Step(Params, GravityMs2, Env.Pressure, Env.Temperature, Dt, Exertion);
+	const AV::Player::SuitReadoutValues V = State.Step(Params, GravityMs2, Env.Pressure, Env.Temperature, Dt, Exertion, Water);
 
 	const FAVSuitReadout Previous = Readout;
 	Readout.GravityG = static_cast<float>(V.GravityG);
@@ -26,8 +27,13 @@ void UAVSuitComponent::UpdateSuit(const FAVEnvironmentSample& Env, double Gravit
 	Readout.bHelmetSealed = V.bHelmetSealed;
 	Readout.bO2Warning = V.bO2Warning;
 	Readout.bTemperatureWarning = V.bTemperatureWarning;
+	Readout.bSubmerged = V.bSubmerged;
+	Readout.DepthM = static_cast<float>(V.DepthM);
+	Readout.MaxDepthM = static_cast<float>(V.MaxDepthM);
+	Readout.bDepthWarning = V.bDepthWarning;
 
-	if (!bInitialised || Previous.bO2Warning != Readout.bO2Warning || Previous.bTemperatureWarning != Readout.bTemperatureWarning)
+	if (!bInitialised || Previous.bO2Warning != Readout.bO2Warning || Previous.bTemperatureWarning != Readout.bTemperatureWarning
+		|| Previous.bDepthWarning != Readout.bDepthWarning)
 	{
 		OnWarningsChanged.Broadcast(Readout.bO2Warning, Readout.bTemperatureWarning);
 	}

@@ -2,10 +2,12 @@
 
 #include "AVWaterSubsystem.h"
 #include "AVRenderSettings.h"
+#include "AVSkySubsystem.h"
 #include "Pure/AVWaterMesh.h"
 
 #include "AVCoreConversions.h"
 #include "AVCoreModule.h"
+#include "Contracts/AVEnvironmentQuery.h"
 #include "Debug/AVDebugSubsystem.h"
 #include "Debug/AVStats.h"
 #include "Events/AVCoreEvents.h"
@@ -13,11 +15,20 @@
 #include "Services/AVServiceRegistry.h"
 
 #include "Camera/PlayerCameraManager.h"
+#include "Components/DirectionalLightComponent.h"
+#include "Components/InstancedStaticMeshComponent.h"
+#include "Engine/CollisionProfile.h"
+#include "Engine/PostProcessVolume.h"
+#include "Engine/StaticMesh.h"
+#include "Engine/Texture2D.h"
 #include "Engine/World.h"
+#include "EngineUtils.h"
 #include "GameFramework/Actor.h"
+#include "GameFramework/Pawn.h"
 #include "GameFramework/PlayerController.h"
 #include "HAL/IConsoleManager.h"
 #include "HAL/PlatformTime.h"
+#include "Materials/MaterialInstanceDynamic.h"
 #include "Materials/MaterialInterface.h"
 #include "ProceduralMeshComponent.h"
 
@@ -26,6 +37,20 @@ DECLARE_CYCLE_STAT(TEXT("Water update"), STAT_AV_WaterUpdate, STATGROUP_AetherVo
 static TAutoConsoleVariable<bool> CVarWaterEnable(TEXT("AV.Water.Enable"), true, TEXT("Draw the active body's ocean and lakes."));
 static TAutoConsoleVariable<bool> CVarWaterLakes(TEXT("AV.Water.Lakes"), true, TEXT("Draw lakes."));
 static TAutoConsoleVariable<float> CVarLakeRadius(TEXT("AV.Water.LakeSearchKm"), 12.0f, TEXT("Lake search radius on the ground (km); grows with altitude."));
+static TAutoConsoleVariable<bool> CVarRipples(TEXT("AV.Water.Ripples"), true, TEXT("Interactive ripples, wakes and foam around the camera."));
+static TAutoConsoleVariable<bool> CVarSpray(TEXT("AV.Water.Spray"), true, TEXT("Splash droplets."));
+static TAutoConsoleVariable<bool> CVarUnderwater(TEXT("AV.Water.Underwater"), true, TEXT("Underwater post-process (absorption, caustics, light shafts, Snell's window)."));
+static TAutoConsoleVariable<float> CVarForceChop(TEXT("AV.Water.ForceChop"), -1.0f, TEXT("Override the sea state (wave amplitude scale, 1 = moderate sea); -1 = follow the wind."));
+
+namespace
+{
+	constexpr int32 RippleCells = 192;
+	constexpr double RippleCellM = 0.25;
+	constexpr int32 SprayCapacity = 600;
+
+	/** Pawns farther than this from the camera neither ripple nor splash (nobody would see it). */
+	constexpr double PawnScanRadiusM = 400.0;
+} // namespace
 
 /** One cap in Unreal layout (cm, relative to its origin). */
 struct FAVCapUpload
@@ -71,7 +96,16 @@ namespace
 		const double M = FMath::Fmod(V, P);
 		return float(M < 0.0 ? M + P : M);
 	}
+
+	FLinearColor ToLinear(const AV::DVec3& V) { return FLinearColor(float(V.X), float(V.Y), float(V.Z), 0.0f); }
+	FLinearColor ToLinear(const FVector& V) { return FLinearColor(float(V.X), float(V.Y), float(V.Z), 0.0f); }
 } // namespace
+
+UAVWaterSubsystem* UAVWaterSubsystem::Get(const UObject* WorldContext)
+{
+	const UWorld* World = WorldContext ? WorldContext->GetWorld() : nullptr;
+	return World ? World->GetSubsystem<UAVWaterSubsystem>() : nullptr;
+}
 
 bool UAVWaterSubsystem::DoesSupportWorldType(const EWorldType::Type WorldType) const
 {
@@ -90,6 +124,9 @@ void UAVWaterSubsystem::Initialize(FSubsystemCollectionBase& Collection)
 	Collection.InitializeDependency<UAVServiceRegistry>();
 	Collection.InitializeDependency<UAVEventBus>();
 	Collection.InitializeDependency<UAVDebugSubsystem>();
+	Ripples.Init(RippleCells, RippleCellM);
+	Spray.Reserve(SprayCapacity);
+	Spray.Seed(0xA11CEull);
 }
 
 void UAVWaterSubsystem::OnWorldBeginPlay(UWorld& InWorld)
@@ -111,6 +148,11 @@ void UAVWaterSubsystem::OnWorldBeginPlay(UWorld& InWorld)
 	{
 		OverlayHandle = Debug->OnCollectOverlayLines.AddUObject(this, &UAVWaterSubsystem::CollectOverlay);
 	}
+	if (UAVServiceRegistry* Registry = UAVServiceRegistry::Get(this))
+	{
+		Registry->Register<IAVWaterQuery>(this, NAME_None, AV::DefaultServicePriority);
+		bServiceRegistered = true;
+	}
 	FActorSpawnParameters Params;
 	Params.Name = TEXT("AV_Water");
 	Params.ObjectFlags |= RF_Transient;
@@ -121,6 +163,20 @@ void UAVWaterSubsystem::OnWorldBeginPlay(UWorld& InWorld)
 		WaterActor->SetRootComponent(Root);
 		Root->RegisterComponent();
 	}
+
+	// Ripple texture: height (m), slope x, slope y, foam. Bilinear, clamped, linear colour.
+	RippleTexture = UTexture2D::CreateTransient(RippleCells, RippleCells, PF_FloatRGBA, TEXT("AV_WaterRipples"));
+	if (RippleTexture)
+	{
+		RippleTexture->SRGB = false;
+		RippleTexture->Filter = TF_Bilinear;
+		RippleTexture->AddressX = TA_Clamp;
+		RippleTexture->AddressY = TA_Clamp;
+		RippleTexture->CompressionSettings = TC_HDR;
+		RippleTexture->NeverStream = true;
+		RippleTexture->UpdateResource();
+	}
+	RippleTexels.SetNumZeroed(RippleCells * RippleCells);
 }
 
 void UAVWaterSubsystem::Deinitialize()
@@ -140,6 +196,14 @@ void UAVWaterSubsystem::Deinitialize()
 	{
 		Debug->OnCollectOverlayLines.Remove(OverlayHandle);
 	}
+	if (bServiceRegistered)
+	{
+		if (UAVServiceRegistry* Registry = UAVServiceRegistry::Get(this))
+		{
+			Registry->Unregister<IAVWaterQuery>(this, NAME_None);
+		}
+		bServiceRegistered = false;
+	}
 	Super::Deinitialize();
 }
 
@@ -154,6 +218,13 @@ bool UAVWaterSubsystem::CameraFrameLocal(AV::DVec3& Out) const
 	}
 	Out = Frames->EngineToFrameLocal(PC->PlayerCameraManager->GetCameraLocation());
 	return true;
+}
+
+double UAVWaterSubsystem::WorldTime() const
+{
+	// The material's Time node is the world's game time: the waves must use the same clock.
+	const UWorld* World = GetWorld();
+	return World ? double(World->GetTimeSeconds()) : 0.0;
 }
 
 UMaterialInterface* UAVWaterSubsystem::LoadMaterial(const TSoftObjectPtr<UMaterialInterface>& Path, const TCHAR* What)
@@ -182,6 +253,7 @@ void UAVWaterSubsystem::ResetBody()
 		{
 			It.Value.Component->ClearAllMeshSections();
 			It.Value.Component->SetVisibility(false);
+			It.Value.Component->SetCollisionEnabled(ECollisionEnabled::NoCollision);
 			LakePool.Add(It.Value.Component);
 		}
 	}
@@ -196,6 +268,13 @@ void UAVWaterSubsystem::ResetBody()
 	Surface = nullptr;
 	SurfaceObject = nullptr;
 	bHasOcean = false;
+	bRippleAnchored = false;
+	Spray.Clear();
+	PawnWater.Reset();
+	for (FColumn& C : Columns)
+	{
+		C.Key = MIN_int64;
+	}
 
 	const UAVFrameSubsystem* Frames = UAVFrameSubsystem::Get(this);
 	const UAVServiceRegistry* Registry = UAVServiceRegistry::Get(this);
@@ -218,6 +297,18 @@ void UAVWaterSubsystem::ResetBody()
 	{
 		IceMaterial = LoadMaterial(Settings->IceMaterial, TEXT("Ice"));
 	}
+	if (WaterMaterial && !OceanMID)
+	{
+		OceanMID = UMaterialInstanceDynamic::Create(WaterMaterial, this, TEXT("AV_OceanMID"));
+		LakeMID = UMaterialInstanceDynamic::Create(WaterMaterial, this, TEXT("AV_LakeMID"));
+		for (UMaterialInstanceDynamic* M : {OceanMID.Get(), LakeMID.Get()})
+		{
+			if (M && RippleTexture)
+			{
+				M->SetTextureParameterValue(TEXT("RippleTex"), RippleTexture);
+			}
+		}
+	}
 }
 
 UProceduralMeshComponent* UAVWaterSubsystem::NewWaterComponent(const TCHAR* Name)
@@ -229,22 +320,31 @@ UProceduralMeshComponent* UAVWaterSubsystem::NewWaterComponent(const TCHAR* Name
 	UProceduralMeshComponent* C = NewObject<UProceduralMeshComponent>(WaterActor, MakeUniqueObjectName(WaterActor, UProceduralMeshComponent::StaticClass(), Name));
 	C->SetMobility(EComponentMobility::Movable);
 	C->SetupAttachment(WaterActor->GetRootComponent());
-	C->SetCollisionEnabled(ECollisionEnabled::NoCollision); // swimming reads IAVPlanetSurface, not collision
+	C->SetCollisionEnabled(ECollisionEnabled::NoCollision); // swimming reads IAVWaterQuery, not collision
+	C->bUseAsyncCooking = true;
 	C->SetCastShadow(false);
 	// Water rebuilds often and Single Layer Water needs no ray-traced geometry; keeping it out of
 	// the ray tracing scene avoids rebuilding BLASes every time the ocean grid follows the camera.
 	C->SetVisibleInRayTracing(false);
+	// The material displaces the surface by up to ~2 m (waves at storm chop).
+	C->SetBoundsScale(1.05f);
 	C->RegisterComponent();
 	return C;
 }
 
-void UAVWaterSubsystem::UploadCap(UProceduralMeshComponent* C, const FAVCapUpload& Mesh, UMaterialInterface* Material)
+void UAVWaterSubsystem::UploadCap(UProceduralMeshComponent* C, const FAVCapUpload& Mesh, UMaterialInterface* Material, bool bCollision)
 {
 	const UAVFrameSubsystem* Frames = UAVFrameSubsystem::Get(this);
 	C->SetWorldLocation(Frames ? Frames->FrameLocalToEngine(Mesh.Origin) : AV::ToUU(Mesh.Origin));
 	static const TArray<FColor> NoColors;
 	static const TArray<FProcMeshTangent> NoTangents;
-	C->CreateMeshSection(0, Mesh.Vertices, Mesh.Triangles, Mesh.Normals, Mesh.UV0, NoColors, NoTangents, false);
+	C->CreateMeshSection(0, Mesh.Vertices, Mesh.Triangles, Mesh.Normals, Mesh.UV0, NoColors, NoTangents, bCollision);
+	// Ice holds you up; open water is felt through IAVWaterQuery.
+	C->SetCollisionEnabled(bCollision ? ECollisionEnabled::QueryAndPhysics : ECollisionEnabled::NoCollision);
+	if (bCollision)
+	{
+		C->SetCollisionProfileName(UCollisionProfile::BlockAll_ProfileName);
+	}
 	C->SetMaterial(0, Material);
 	// Same texture-space convention as the terrain: 8-10 = origin frame-local metres mod 1024.
 	C->SetCustomPrimitiveDataFloat(8, WrapMetres(Mesh.Origin.X));
@@ -264,6 +364,10 @@ void UAVWaterSubsystem::Tick(float DeltaTime)
 		{
 			Ocean->SetVisibility(false);
 		}
+		if (UnderwaterVolume)
+		{
+			UnderwaterVolume->BlendWeight = 0.0f;
+		}
 		return;
 	}
 	if (bResetRequested || Frames->GetActiveFrameId() != ActiveBody)
@@ -273,13 +377,195 @@ void UAVWaterSubsystem::Tick(float DeltaTime)
 	AV::DVec3 Cam;
 	if (!Surface || !CameraFrameLocal(Cam))
 	{
+		if (UnderwaterVolume)
+		{
+			UnderwaterVolume->BlendWeight = 0.0f;
+		}
 		return;
 	}
+	UpdateSeaState(DeltaTime);
 	if (bHasOcean)
 	{
 		UpdateOcean(Cam);
 	}
 	UpdateLakes(Cam);
+	UpdateRipples(DeltaTime, Cam);
+	UpdatePawns(DeltaTime);
+	UpdateSpray(DeltaTime);
+	UpdateMaterialParameters();
+	UpdateUnderwater(DeltaTime);
+}
+
+// --- Query -----------------------------------------------------------------------------------
+
+const FAVSurfacePoint& UAVWaterSubsystem::Column(const AV::DVec3& Dir) const
+{
+	// ~2 m columns on a 500 km world: quantise the direction to 4e-6 rad cells.
+	const double Q = 250000.0;
+	const int64 Kx = int64(FMath::FloorToDouble(Dir.X * Q));
+	const int64 Ky = int64(FMath::FloorToDouble(Dir.Y * Q));
+	const int64 Kz = int64(FMath::FloorToDouble(Dir.Z * Q));
+	const int64 Key = (Kx * 73856093LL) ^ (Ky * 19349663LL) ^ (Kz * 83492791LL);
+	for (const FColumn& C : Columns)
+	{
+		if (C.Key == Key)
+		{
+			return C.Point;
+		}
+	}
+	FColumn& Slot = Columns[NextColumn];
+	NextColumn = (NextColumn + 1) % UE_ARRAY_COUNT(Columns);
+	Slot.Key = Key;
+	Slot.Point = Surface->QuerySurface(FVector3d(Dir.X, Dir.Y, Dir.Z), 0);
+	return Slot.Point;
+}
+
+FAVWaterSample UAVWaterSubsystem::QueryWater(const FVector& EnginePosition) const
+{
+	FAVWaterSample S;
+	const UAVFrameSubsystem* Frames = UAVFrameSubsystem::Get(this);
+	if (!Surface || !Frames)
+	{
+		return S;
+	}
+	const AV::DVec3 P = Frames->EngineToFrameLocal(EnginePosition);
+	const double R = P.Length();
+	if (R < 1.0)
+	{
+		return S;
+	}
+	const AV::DVec3 Dir = P / R;
+	const FAVSurfacePoint& C = Column(Dir);
+	if (!C.bUnderwater)
+	{
+		return S;
+	}
+	// A frozen lake is ice (with collision), not water.
+	for (const auto& It : Lakes)
+	{
+		const FAVWaterBody& B = It.Value.Body;
+		if (B.bFrozen)
+		{
+			const FVector3d& D = B.CentreDirection;
+			const double CosA = Dir.X * D.X + Dir.Y * D.Y + Dir.Z * D.Z;
+			if (CosA > FMath::Cos(B.ShoreRadius / FMath::Max(B.SurfaceRadius, 1.0)))
+			{
+				return S;
+			}
+		}
+	}
+	const double Mean = Surface->GetMeanRadius();
+	const double SurfaceR = Mean + C.WaterSurfaceHeight;
+	if (R < Mean + C.Height - 3.0)
+	{
+		return S; // inside the rock below the bed (a cave under the sea is dry)
+	}
+	const double Chop = ChopFor(C.WaterKind);
+	const AV::Water::WaveSample W = AV::Water::SampleWaves(Dir * SurfaceR, WorldTime(), Chop);
+	S.bHasWater = true;
+	S.MeanDepth = SurfaceR - R;
+	S.Depth = S.MeanDepth + W.Height;
+	S.ColumnDepth = FMath::Max(0.0, C.WaterSurfaceHeight - C.Height);
+	S.Up = AV::ToFVector(Dir);
+	S.SurfaceNormal = AV::ToFVector(W.Normal(Dir));
+	S.SurfacePosition = Frames->FrameLocalToEngine(Dir * (SurfaceR + W.Height));
+	S.SurfaceVerticalSpeed = W.VerticalSpeed;
+	S.Density = C.WaterKind == EAVWaterKind::Lake ? AV::Water::FreshDensity : AV::Water::OceanDensity;
+	S.Chop = Chop;
+	S.Kind = C.WaterKind;
+	return S;
+}
+
+void UAVWaterSubsystem::RipplePlane(const AV::DVec3& P, double& X, double& Y) const
+{
+	const AV::DVec3 D = P - RippleAnchor;
+	X = AV::Dot(D, RippleAxisX);
+	Y = AV::Dot(D, RippleAxisY);
+}
+
+void UAVWaterSubsystem::DisturbWater(const FVector& EnginePosition, float RadiusM, float DisplacementM, float FoamAmount,
+	const FVector& VelocityCmS, float SplashSpeedMs)
+{
+	const UAVFrameSubsystem* Frames = UAVFrameSubsystem::Get(this);
+	if (!Frames || !Surface)
+	{
+		return;
+	}
+	const AV::DVec3 P = Frames->EngineToFrameLocal(EnginePosition);
+	if (bRippleAnchored && CVarRipples.GetValueOnGameThread())
+	{
+		double X = 0.0, Y = 0.0;
+		RipplePlane(P, X, Y);
+		Ripples.AddDisturbance(X, Y, RadiusM, DisplacementM, FoamAmount);
+		bRippleDirty = true;
+	}
+	if (SplashSpeedMs > 0.4f)
+	{
+		const FAVWaterSample W = QueryWater(EnginePosition);
+		if (W.bHasWater)
+		{
+			Splash(Frames->EngineToFrameLocal(W.SurfacePosition), AV::ToDVec(W.Up), SplashSpeedMs, RadiusM * 2.0, AV::ToDVec(VelocityCmS) * 0.01, true);
+		}
+	}
+}
+
+void UAVWaterSubsystem::Splash(const AV::DVec3& SurfacePoint, const AV::DVec3& Up, double ImpactSpeed, double SizeM, const AV::DVec3& Carry, bool bEntering)
+{
+	const AV::Water::SplashPlan Plan = AV::Water::PlanSplash(ImpactSpeed, SizeM, bEntering ? 400 : 120);
+	if (Plan.Energy01 <= 0.0)
+	{
+		return;
+	}
+	++SplashCount;
+	if (bRippleAnchored && CVarRipples.GetValueOnGameThread())
+	{
+		double X = 0.0, Y = 0.0;
+		RipplePlane(SurfacePoint, X, Y);
+		Ripples.AddDisturbance(X, Y, Plan.RippleRadius, bEntering ? Plan.RippleDepth : -0.5 * Plan.RippleDepth, 0.4 + 0.6 * Plan.Energy01);
+		bRippleDirty = true;
+	}
+	if (CVarSpray.GetValueOnGameThread())
+	{
+		AV::Water::SplashPlan Drops = Plan;
+		if (!bEntering)
+		{
+			Drops.Droplets /= 2; // bursting out sheds water, it does not throw a crown
+			Drops.JetSpeed *= 0.5;
+		}
+		Spray.Spawn(SurfacePoint, Up, Drops, Carry);
+	}
+	if (UAVEventBus* Bus = UAVEventBus::Get(this))
+	{
+		const UAVFrameSubsystem* Frames = UAVFrameSubsystem::Get(this);
+		FAVWaterSplashEvent E;
+		E.EnginePosition = Frames ? Frames->FrameLocalToEngine(SurfacePoint) : AV::ToUU(SurfacePoint);
+		E.Energy01 = float(Plan.Energy01);
+		E.ImpactSpeedMs = float(ImpactSpeed);
+		E.SizeM = float(SizeM);
+		E.bEntering = bEntering;
+		Bus->Publish(E);
+	}
+}
+
+// --- Ocean, lakes, sea state -------------------------------------------------------------------
+
+void UAVWaterSubsystem::UpdateSeaState(float DeltaTime)
+{
+	// Wind at the camera from the weather (IAVEnvironmentQuery). Seas build over ~20 s.
+	const UWorld* World = GetWorld();
+	APlayerController* PC = World ? World->GetFirstPlayerController() : nullptr;
+	const UAVServiceRegistry* Registry = UAVServiceRegistry::Get(this);
+	const IAVEnvironmentQuery* Env = Registry ? Registry->Get<IAVEnvironmentQuery>() : nullptr;
+	if (Env && PC && PC->PlayerCameraManager)
+	{
+		WindAtCamera = Env->QueryEnvironment(PC->PlayerCameraManager->GetCameraLocation()).Wind.Size() * 0.01;
+	}
+	const float Forced = CVarForceChop.GetValueOnGameThread();
+	const double OceanTarget = Forced >= 0.0f ? Forced : AV::Water::ChopFromWind(WindAtCamera);
+	const double LakeTarget = Forced >= 0.0f ? Forced * AV::Water::LakeChopScale : AV::Water::ChopFromWind(WindAtCamera, true);
+	const double K = Forced >= 0.0f ? 1.0 : 1.0 - FMath::Exp(-double(DeltaTime) / 20.0);
+	OceanChop += (OceanTarget - OceanChop) * K;
+	LakeChop += (LakeTarget - LakeChop) * K;
 }
 
 void UAVWaterSubsystem::UpdateOcean(const AV::DVec3& Cam)
@@ -306,7 +592,7 @@ void UAVWaterSubsystem::UpdateOcean(const AV::DVec3& Cam)
 	}
 	if (Ocean)
 	{
-		UploadCap(Ocean, Up, WaterMaterial);
+		UploadCap(Ocean, Up, OceanMID ? static_cast<UMaterialInterface*>(OceanMID) : WaterMaterial.Get(), false);
 	}
 	OceanBuiltAt = P.Centre * SeaRadius;
 	OceanBuiltSpacing = P.InnerSpacing;
@@ -351,7 +637,8 @@ void UAVWaterSubsystem::UpdateLakes(const AV::DVec3& Cam)
 			UProceduralMeshComponent* C = LakePool.IsEmpty() ? NewWaterComponent(TEXT("Lake")) : LakePool.Pop(EAllowShrinking::No).Get();
 			if (C)
 			{
-				UploadCap(C, Up, W.bFrozen ? IceMaterial : WaterMaterial);
+				UMaterialInterface* Open = LakeMID ? static_cast<UMaterialInterface*>(LakeMID) : WaterMaterial.Get();
+				UploadCap(C, Up, W.bFrozen ? IceMaterial.Get() : Open, W.bFrozen);
 				Lakes.Add(W.Id, FLakeEntry{W, C});
 			}
 		}
@@ -363,6 +650,7 @@ void UAVWaterSubsystem::UpdateLakes(const AV::DVec3& Cam)
 				{
 					It.Value().Component->ClearAllMeshSections();
 					It.Value().Component->SetVisibility(false);
+					It.Value().Component->SetCollisionEnabled(ECollisionEnabled::NoCollision);
 					LakePool.Add(It.Value().Component);
 				}
 				It.RemoveCurrent();
@@ -409,12 +697,426 @@ void UAVWaterSubsystem::UpdateLakes(const AV::DVec3& Cam)
 	}
 }
 
+// --- Ripples ---------------------------------------------------------------------------------
+
+void UAVWaterSubsystem::UpdateRipples(float DeltaTime, const AV::DVec3& Cam)
+{
+	if (!CVarRipples.GetValueOnGameThread())
+	{
+		return;
+	}
+	const double T0 = FPlatformTime::Seconds();
+	const double CamR = Cam.Length();
+	if (CamR < 1.0)
+	{
+		return;
+	}
+	const AV::DVec3 Up = Cam / CamR;
+	// Ripples only matter within a few hundred metres of the water.
+	const FAVSurfacePoint& Col = Column(Up);
+	const double WaterR = Surface->GetMeanRadius() + (Col.bUnderwater ? Col.WaterSurfaceHeight : (bHasOcean ? SeaRadius - Surface->GetMeanRadius() : Col.Height));
+	if (FMath::Abs(CamR - WaterR) > 600.0)
+	{
+		return;
+	}
+	// Anchor a tangent plane under the camera; re-anchor (clearing ripples) after 1.5 km.
+	const AV::DVec3 Nadir = Up * WaterR;
+	if (!bRippleAnchored || (Nadir - RippleAnchor).Length() > 1500.0 || FMath::Abs(RippleAnchor.Length() - WaterR) > 50.0)
+	{
+		RippleAnchor = Nadir;
+		AV::Render::TangentBasis(Up, RippleAxisX, RippleAxisY);
+		Ripples.Init(RippleCells, RippleCellM);
+		bRippleAnchored = true;
+		bRippleDirty = true;
+	}
+	double X = 0.0, Y = 0.0;
+	RipplePlane(Cam, X, Y);
+	Ripples.Recentre(X, Y);
+	if (Ripples.Step(DeltaTime) > 0)
+	{
+		bRippleDirty = true;
+	}
+	if (bRippleDirty && RippleTexture && RippleTexture->GetResource())
+	{
+		bRippleDirty = false;
+		const int32 N = Ripples.N;
+		for (int32 J = 0; J < N; ++J)
+		{
+			for (int32 I = 0; I < N; ++I)
+			{
+				float Gx = 0.0f, Gy = 0.0f;
+				Ripples.GradientAtCell(I, J, Gx, Gy);
+				RippleTexels[J * N + I] = FFloat16Color(FLinearColor(Ripples.HeightAtCell(I, J), Gx, Gy, Ripples.FoamAtCell(I, J)));
+			}
+		}
+		// The render thread reads the upload later: hand it its own copy and region, freed by the
+		// callback, so next frame's simulation never races the copy (~300 KB per frame).
+		const SIZE_T Bytes = SIZE_T(RippleTexels.Num()) * sizeof(FFloat16Color);
+		uint8* Copy = new uint8[Bytes];
+		FMemory::Memcpy(Copy, RippleTexels.GetData(), Bytes);
+		FUpdateTextureRegion2D* Region = new FUpdateTextureRegion2D(0, 0, 0, 0, N, N);
+		RippleTexture->UpdateTextureRegions(0, 1, Region, uint32(N * sizeof(FFloat16Color)), uint32(sizeof(FFloat16Color)), Copy,
+			[](uint8* Data, const FUpdateTextureRegion2D* Regions)
+			{
+				delete[] Data;
+				delete Regions;
+			});
+	}
+	LastRippleMs = (FPlatformTime::Seconds() - T0) * 1000.0;
+}
+
+void UAVWaterSubsystem::UpdatePawns(float DeltaTime)
+{
+	UWorld* World = GetWorld();
+	const UAVFrameSubsystem* Frames = UAVFrameSubsystem::Get(this);
+	APlayerController* PC = World ? World->GetFirstPlayerController() : nullptr;
+	if (!World || !Frames || !PC || !PC->PlayerCameraManager || DeltaTime <= 0.0f)
+	{
+		return;
+	}
+	const FVector CamE = PC->PlayerCameraManager->GetCameraLocation();
+	const double Now = World->GetTimeSeconds();
+	for (TActorIterator<APawn> It(World); It; ++It)
+	{
+		APawn* Pawn = *It;
+		if (!Pawn || Pawn->IsHidden() || !Pawn->GetRootComponent())
+		{
+			continue;
+		}
+		const FVector Loc = Pawn->GetActorLocation();
+		if (FVector::DistSquared(Loc, CamE) > FMath::Square(PawnScanRadiusM * 100.0))
+		{
+			continue;
+		}
+		const FAVWaterSample W = QueryWater(Loc);
+		if (!W.bHasWater || W.Depth < -60.0)
+		{
+			PawnWater.Remove(Pawn);
+			continue;
+		}
+		FVector Origin, Extent;
+		Pawn->GetActorBounds(true, Origin, Extent);
+		const FVector UpE = W.Up;
+		// Half-height along the water's up, and width across the surface, of the bounding box.
+		const double Half = (FMath::Abs(UpE.X) * Extent.X + FMath::Abs(UpE.Y) * Extent.Y + FMath::Abs(UpE.Z) * Extent.Z) * 0.01;
+		const double Width = FMath::Clamp(2.0 * FMath::Max3(Extent.X, Extent.Y, Extent.Z) * 0.01, 0.3, 40.0);
+		const double CentreDepth = W.Depth + ((Loc - Origin) | UpE) * 0.01; // depth of the bounds centre
+		const double Bottom = CentreDepth + Half;
+		const double Top = CentreDepth - Half;
+		const FVector VelE = Pawn->GetVelocity();
+		const double VUp = (VelE | UpE) * 0.01;
+		const double VHor = (VelE - UpE * (VelE | UpE)).Size() * 0.01;
+
+		FPawnWater& State = PawnWater.FindOrAdd(Pawn);
+		const bool bKnown = Now - State.LastSeen < 0.5;
+		const AV::DVec3 SurfaceP = Frames->EngineToFrameLocal(W.SurfacePosition);
+		// Entering: the lowest point just went under, moving down.
+		if (bKnown && State.BottomDepth <= 0.0 && Bottom > 0.0 && -VUp > 0.6)
+		{
+			Splash(SurfaceP, AV::ToDVec(UpE), -VUp, Width, AV::ToDVec(VelE) * 0.01, true);
+		}
+		// Breaching: the top just came out, moving up fast (a hop out, a vehicle surfacing).
+		if (bKnown && State.TopDepth > 0.0 && Top <= 0.0 && VUp > 2.0)
+		{
+			Splash(SurfaceP, AV::ToDVec(UpE), VUp, Width * 0.6, AV::ToDVec(VelE) * 0.01, false);
+		}
+		// Cutting the surface: wake and bow wave proportional to speed, foam when fast.
+		if (bRippleAnchored && Bottom > 0.0 && Top < 0.25 && (VHor > 0.1 || FMath::Abs(VUp) > 0.25))
+		{
+			double X = 0.0, Y = 0.0;
+			RipplePlane(Frames->EngineToFrameLocal(Loc), X, Y);
+			const double Radius = FMath::Clamp(0.35 * Width, 0.3, 4.0);
+			const double Push = FMath::Min(0.0012 * (VHor + FMath::Abs(VUp)) * DeltaTime * 60.0 * FMath::Sqrt(Width), 0.05);
+			const double Foam = FMath::Clamp((VHor - 1.0) / 6.0, 0.0, 1.0) * 0.25 * DeltaTime * 60.0;
+			Ripples.AddDisturbance(X, Y, Radius, Push, Foam);
+			bRippleDirty = true;
+		}
+		State.BottomDepth = Bottom;
+		State.TopDepth = Top;
+		State.LastSeen = Now;
+	}
+	// Forget pawns that are gone.
+	for (auto It = PawnWater.CreateIterator(); It; ++It)
+	{
+		if (!It.Key().IsValid() || Now - It.Value().LastSeen > 5.0)
+		{
+			It.RemoveCurrent();
+		}
+	}
+}
+
+// --- Spray -----------------------------------------------------------------------------------
+
+void UAVWaterSubsystem::UpdateSpray(float DeltaTime)
+{
+	const UAVFrameSubsystem* Frames = UAVFrameSubsystem::Get(this);
+	if (!Frames)
+	{
+		return;
+	}
+	if (Spray.Num() == 0)
+	{
+		if (SprayMesh && SprayMesh->GetInstanceCount() > 0)
+		{
+			SprayMesh->ClearInstances();
+		}
+		return;
+	}
+	// Gravity at the spray: the planet's, toward its centre (droplets live for seconds near one spot).
+	const UAVServiceRegistry* Registry = UAVServiceRegistry::Get(this);
+	const IAVEnvironmentQuery* Env = Registry ? Registry->Get<IAVEnvironmentQuery>() : nullptr;
+	const AV::DVec3 First = Spray.Droplets()[0].Position;
+	AV::DVec3 G = First.Normalized() * -9.81;
+	if (Env)
+	{
+		G = AV::ToDVec(Env->QueryEnvironment(Frames->FrameLocalToEngine(First)).Gravity) * 0.01;
+	}
+	SprayImpacts.clear();
+	const double Mean = Surface ? Surface->GetMeanRadius() : 0.0;
+	const double Time = WorldTime();
+	Spray.Step(DeltaTime, G, [&](const AV::DVec3& P)
+	{
+		const double R = P.Length();
+		const AV::DVec3 Dir = P / FMath::Max(R, 1.0);
+		const FAVSurfacePoint& C = Column(Dir);
+		const double SurfaceR = Mean + (C.bUnderwater ? C.WaterSurfaceHeight : C.Height);
+		const double Wave = C.bUnderwater ? AV::Water::SampleWaves(Dir * SurfaceR, Time, ChopFor(C.WaterKind)).Height : 0.0;
+		return R - (SurfaceR + Wave);
+	}, SprayImpacts);
+	if (bRippleAnchored)
+	{
+		for (const AV::Water::DropletImpact& I : SprayImpacts)
+		{
+			double X = 0.0, Y = 0.0;
+			RipplePlane(I.Position, X, Y);
+			Ripples.AddDisturbance(X, Y, FMath::Max(I.Radius * 20.0, 0.12), FMath::Min(0.002 * I.Speed, 0.02), 0.05);
+			bRippleDirty = true;
+		}
+	}
+
+	if (!SprayMesh && WaterActor)
+	{
+		const UAVRenderSettings* Settings = GetDefault<UAVRenderSettings>();
+		UStaticMesh* Mesh = Settings->SprayMesh.LoadSynchronous();
+		UMaterialInterface* Mat = Settings->SprayMaterial.LoadSynchronous();
+		if (Mesh)
+		{
+			SprayMesh = NewObject<UInstancedStaticMeshComponent>(WaterActor, TEXT("Spray"));
+			SprayMesh->SetStaticMesh(Mesh);
+			if (Mat)
+			{
+				SprayMesh->SetMaterial(0, Mat);
+			}
+			SprayMesh->SetMobility(EComponentMobility::Movable);
+			SprayMesh->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+			SprayMesh->SetCastShadow(false);
+			SprayMesh->SetVisibleInRayTracing(false);
+			SprayMesh->SetupAttachment(WaterActor->GetRootComponent());
+			SprayMesh->SetAbsolute(true, true, true);
+			SprayMesh->RegisterComponent();
+		}
+	}
+	if (!SprayMesh)
+	{
+		return;
+	}
+	// Each droplet: a sphere of its radius, stretched along its velocity by the distance it moves
+	// in ~1/60 s (a motion streak the eye reads as a fast drop).
+	const float MeshDiameterUU = FMath::Max(float(SprayMesh->GetStaticMesh()->GetBounds().BoxExtent.GetMax()) * 2.0f, 1.0f);
+	SprayTransforms.Reset(int32(Spray.Num()));
+	for (const AV::Water::Droplet& D : Spray.Droplets())
+	{
+		const FVector Pos = Frames->FrameLocalToEngine(D.Position);
+		const FVector Vel = AV::ToFVector(D.Velocity);
+		const double Speed = Vel.Size();
+		const double Diameter = D.Radius * 200.0; // cm
+		const double Fade = FMath::Clamp(1.0 - (D.Age - (D.Life - 0.4)) / 0.4, 0.15, 1.0);
+		const double Streak = FMath::Max(Diameter, Speed * 100.0 / 60.0 * 0.6);
+		const FQuat Rot = Speed > 1e-3 ? FRotationMatrix::MakeFromZ(Vel / Speed).ToQuat() : FQuat::Identity;
+		const FVector Scale(Diameter * Fade / MeshDiameterUU, Diameter * Fade / MeshDiameterUU, Streak * Fade / MeshDiameterUU);
+		SprayTransforms.Add(FTransform(Rot, Pos, Scale));
+	}
+	SprayMesh->ClearInstances();
+	SprayMesh->AddInstances(SprayTransforms, false, true, false);
+}
+
+// --- Materials and the underwater view ---------------------------------------------------------
+
+void UAVWaterSubsystem::UpdateMaterialParameters()
+{
+	const UAVFrameSubsystem* Frames = UAVFrameSubsystem::Get(this);
+	if (!Frames)
+	{
+		return;
+	}
+	const bool bRipples = bRippleAnchored && CVarRipples.GetValueOnGameThread();
+	FVector CentreE = FVector::ZeroVector;
+	if (bRipples)
+	{
+		CentreE = Frames->FrameLocalToEngine(RippleAnchor + RippleAxisX * Ripples.CentreX() + RippleAxisY * Ripples.CentreY());
+	}
+	const float InvSize = float(1.0 / (Ripples.N * Ripples.Cell * 100.0));
+	auto Apply = [&](UMaterialInstanceDynamic* M, double Chop)
+	{
+		if (!M)
+		{
+			return;
+		}
+		M->SetScalarParameterValue(TEXT("Choppiness"), float(Chop));
+		M->SetScalarParameterValue(TEXT("RippleStrength"), bRipples ? 1.0f : 0.0f);
+		M->SetVectorParameterValue(TEXT("RippleCentre"), ToLinear(CentreE));
+		M->SetVectorParameterValue(TEXT("RippleAxisX"), ToLinear(RippleAxisX));
+		M->SetVectorParameterValue(TEXT("RippleAxisY"), ToLinear(RippleAxisY));
+		M->SetScalarParameterValue(TEXT("RippleInvSize"), InvSize);
+	};
+	Apply(OceanMID, OceanChop);
+	Apply(LakeMID, LakeChop);
+}
+
+void UAVWaterSubsystem::UpdateUnderwater(float DeltaTime)
+{
+	UWorld* World = GetWorld();
+	const UAVFrameSubsystem* Frames = UAVFrameSubsystem::Get(this);
+	APlayerController* PC = World ? World->GetFirstPlayerController() : nullptr;
+	if (!World || !Frames || !PC || !PC->PlayerCameraManager)
+	{
+		return;
+	}
+	const FVector CamE = PC->PlayerCameraManager->GetCameraLocation();
+	const FAVWaterSample W = QueryWater(CamE);
+	CameraDepth = W.bHasWater ? W.Depth : -1.0e9;
+	const bool bUnder = W.bHasWater && W.Depth > 0.0;
+	if (bCameraWasUnder && !bUnder)
+	{
+		WetVisor = 1.0f; // surfaced: water runs off the visor
+	}
+	bCameraWasUnder = bUnder;
+	WetVisor = FMath::Max(0.0f, WetVisor - DeltaTime / 5.0f);
+
+	// Active while the camera is within reach of the surface (half-in views, waves washing over
+	// the visor) or the visor is still wet.
+	const bool bActive = CVarUnderwater.GetValueOnGameThread() && ((W.bHasWater && W.Depth > -2.5) || WetVisor > 0.0f);
+	if (!bActive)
+	{
+		if (UnderwaterVolume)
+		{
+			UnderwaterVolume->BlendWeight = 0.0f;
+		}
+		return;
+	}
+	if (!UnderwaterVolume)
+	{
+		UMaterialInterface* Base = GetDefault<UAVRenderSettings>()->UnderwaterMaterial.LoadSynchronous();
+		if (!Base)
+		{
+			return;
+		}
+		UnderwaterMID = UMaterialInstanceDynamic::Create(Base, this, TEXT("AV_UnderwaterMID"));
+		FActorSpawnParameters SP;
+		SP.Name = TEXT("AV_UnderwaterPostProcess");
+		SP.ObjectFlags |= RF_Transient;
+		UnderwaterVolume = World->SpawnActor<APostProcessVolume>(APostProcessVolume::StaticClass(), FTransform::Identity, SP);
+		if (!UnderwaterVolume || !UnderwaterMID)
+		{
+			return;
+		}
+		UnderwaterVolume->bUnbound = true;
+		UnderwaterVolume->Priority = 5.0f;
+		UnderwaterVolume->Settings.WeightedBlendables.Array.Add(FWeightedBlendable(1.0f, UnderwaterMID));
+		if (RippleTexture)
+		{
+			UnderwaterMID->SetTextureParameterValue(TEXT("RippleTex"), RippleTexture);
+		}
+	}
+	UnderwaterVolume->BlendWeight = 1.0f;
+
+	// Frame-local mean-surface depth of the camera, its texture-space position, the light.
+	const AV::DVec3 CamL = Frames->EngineToFrameLocal(CamE);
+	const AV::DVec3 Up = CamL.Normalized();
+	const double MeanDepth = W.bHasWater ? W.MeanDepth : -10.0;
+	const double Chop = W.bHasWater ? W.Chop : OceanChop;
+
+	FVector SunDir = FVector(0.3, 0.2, 0.93).GetSafeNormal();
+	FLinearColor SunE = FLinearColor::Black;
+	float Daylight = 1.0f;
+	if (const UAVSkySubsystem* Sky = World->GetSubsystem<UAVSkySubsystem>())
+	{
+		Daylight = Sky->GetDaylight();
+		if (const UDirectionalLightComponent* Sun = Sky->GetSunLight())
+		{
+			SunDir = -Sun->GetDirection();
+			SunE = Sun->GetLightColor() * Sun->Intensity * (Sun->IsVisible() ? 1.0f : 0.0f);
+		}
+	}
+	// Sky light on the water: a fraction of the clear-day sun, fading at night.
+	const FLinearColor SkyE = FLinearColor(0.55f, 0.75f, 1.0f) * (0.18f * FMath::Max(SunE.GetLuminance(), 1.0f) + 0.6f) * FMath::Max(Daylight, 0.002f);
+	// Sunlight refracts into the water: steeper below the surface (Snell).
+	AV::DVec3 SunW = -Up;
+	AV::Water::Refract(-AV::ToDVec(SunDir), Up, 1.0, AV::Water::RefractiveIndex, SunW);
+
+	const AV::Water::Optics O;
+	const FVector CamRight = PC->PlayerCameraManager->GetCameraRotation().Quaternion().GetRightVector();
+	const FVector CamUp = PC->PlayerCameraManager->GetCameraRotation().Quaternion().GetUpVector();
+	FVector RipCentreRel = FVector::ZeroVector;
+	if (bRippleAnchored)
+	{
+		RipCentreRel = Frames->FrameLocalToEngine(RippleAnchor + RippleAxisX * Ripples.CentreX() + RippleAxisY * Ripples.CentreY()) - CamE;
+	}
+	UMaterialInstanceDynamic* M = UnderwaterMID;
+	M->SetScalarParameterValue(TEXT("CamDepth"), float(MeanDepth));
+	M->SetVectorParameterValue(TEXT("WaterUp"), ToLinear(Up));
+	M->SetVectorParameterValue(TEXT("TexOrigin"), FLinearColor(WrapMetres(CamL.X), WrapMetres(CamL.Y), WrapMetres(CamL.Z), 0.0f));
+	M->SetScalarParameterValue(TEXT("Chop"), float(Chop));
+	M->SetVectorParameterValue(TEXT("SunDir"), ToLinear(SunDir));
+	M->SetVectorParameterValue(TEXT("SunDirWater"), ToLinear(SunW));
+	M->SetVectorParameterValue(TEXT("SunE"), SunE);
+	M->SetVectorParameterValue(TEXT("SkyE"), SkyE);
+	M->SetVectorParameterValue(TEXT("Absorption"), ToLinear(O.Absorption));
+	M->SetVectorParameterValue(TEXT("Scattering"), ToLinear(O.Scattering));
+	M->SetScalarParameterValue(TEXT("WetVisor"), WetVisor);
+	M->SetVectorParameterValue(TEXT("CamRight"), ToLinear(CamRight));
+	M->SetVectorParameterValue(TEXT("CamUp"), ToLinear(CamUp));
+	M->SetVectorParameterValue(TEXT("RippleCentreRel"), ToLinear(RipCentreRel));
+	M->SetVectorParameterValue(TEXT("RippleAxisX"), ToLinear(RippleAxisX));
+	M->SetVectorParameterValue(TEXT("RippleAxisY"), ToLinear(RippleAxisY));
+	M->SetScalarParameterValue(TEXT("RippleInvSize"), float(1.0 / (Ripples.N * Ripples.Cell * 100.0)));
+	M->SetScalarParameterValue(TEXT("RippleStrength"), bRippleAnchored ? 1.0f : 0.0f);
+}
+
 void UAVWaterSubsystem::CollectOverlay(TArray<FString>& Lines) const
 {
 	if (!Surface)
 	{
 		return;
 	}
-	Lines.Add(FString::Printf(TEXT("water     ocean %s  lakes %d (search %.0f km)  ocean build %.2f ms"),
-		bHasOcean ? TEXT("yes") : TEXT("no"), Lakes.Num(), LakesQueryRadius / 1000.0, LastOceanBuildMs));
+	Lines.Add(FString::Printf(TEXT("water     ocean %s  lakes %d (search %.0f km)  ocean build %.2f ms  chop %.2f (wind %.1f m/s)"),
+		bHasOcean ? TEXT("yes") : TEXT("no"), Lakes.Num(), LakesQueryRadius / 1000.0, LastOceanBuildMs, OceanChop, WindAtCamera));
+	if (CameraDepth > -50.0)
+	{
+		Lines.Add(FString::Printf(TEXT("water     camera %+.2f m  ripples %.2f ms  spray %d  splashes %d  pawns %d%s"),
+			CameraDepth, LastRippleMs, int32(Spray.Num()), SplashCount, PawnWater.Num(), WetVisor > 0.0f ? TEXT("  wet visor") : TEXT("")));
+	}
 }
+
+static FAutoConsoleCommandWithWorldAndArgs GAVWaterSplashCmd(
+	TEXT("AV.Water.Splash"),
+	TEXT("AV.Water.Splash [SizeM=1] [SpeedMs=8] — splash on the water 6 m in front of the camera (spray, ripples, sound)."),
+	FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& Args, UWorld* World)
+	{
+		UAVWaterSubsystem* Water = UAVWaterSubsystem::Get(World);
+		APlayerController* PC = World ? World->GetFirstPlayerController() : nullptr;
+		if (!Water || !PC || !PC->PlayerCameraManager)
+		{
+			return;
+		}
+		const float Size = Args.Num() > 0 ? FCString::Atof(*Args[0]) : 1.0f;
+		const float Speed = Args.Num() > 1 ? FCString::Atof(*Args[1]) : 8.0f;
+		const FVector At = PC->PlayerCameraManager->GetCameraLocation() + PC->PlayerCameraManager->GetCameraRotation().Vector() * 600.0;
+		const FAVWaterSample W = Water->QueryWater(At);
+		if (!W.bHasWater)
+		{
+			UE_LOG(LogAetherVoxel, Warning, TEXT("AV.Water.Splash: no water 6 m ahead."));
+			return;
+		}
+		Water->DisturbWater(W.SurfacePosition, Size * 0.5f, 0.0f, 0.0f, FVector::ZeroVector, Speed);
+	}));

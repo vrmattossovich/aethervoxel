@@ -1,42 +1,74 @@
 // Copyright AetherVoxel. All rights reserved.
 //
-// UAVWaterSubsystem — the ocean and lakes of the active body (IAVPlanetSurface).
+// UAVWaterSubsystem — the ocean and lakes of the active body (IAVPlanetSurface), and the water
+// everyone else feels (IAVWaterQuery).
 //
-//   Ocean  one camera-centred sphere cap at sea level (AV::Render::OceanParams), rebuilt when the
-//          camera has moved a few inner-ring spacings or changed altitude by 30%. Terrain above
-//          sea level hides it by depth, so coastlines come from the voxel mesh for free.
-//   Lakes  queried on a worker (IAVPlanetSurface::GetLakes) around the camera with a radius that
-//          grows with altitude, one small cap per lake at its own level, kept by lake id.
+//   Ocean      one camera-centred sphere cap at sea level (AV::Render::OceanParams), rebuilt when
+//              the camera has moved a few inner-ring spacings or changed altitude by 30%. Terrain
+//              above sea level hides it by depth, so coastlines come from the voxel mesh for free.
+//   Lakes      queried on a worker (IAVPlanetSurface::GetLakes) around the camera with a radius
+//              that grows with altitude, one small cap per lake at its own level, kept by lake id.
+//              Frozen lakes are ice with collision (you walk on them).
+//   Waves      AV::Water::SampleWaves: the material displaces the surface (WPO) and shades it with
+//              the same six waves the physics samples, so swimmers ride the crests you see. The
+//              sea state follows the wind at the camera (IAVEnvironmentQuery), lakes are calmer.
+//   Ripples    AV::Water::RippleField, 192 x 192 cells of 25 cm around the camera in the tangent
+//              plane, uploaded each frame as an RGBA16F texture (height, slope x/y, foam): every
+//              pawn that cuts the surface leaves rings, wakes and foam; spray falling back adds more.
+//   Spray      AV::Water::SprayPool droplets on an instanced mesh; splashes publish
+//              FAVWaterSplashEvent for audio.
+//   Underwater an unbound post-process (M_AVUnderwater) while the camera is near or below the
+//              surface: Beer-Lambert absorption and in-scatter, depth darkening, Snell's window and
+//              total internal reflection seen from below, caustics on the bed, light shafts, the
+//              meniscus line when half in, and drops running off the visor after surfacing.
 //
 // Components are attached to one actor, so floating-origin rebases move them with everything
 // else; positions are recomputed from frame-local metres on every rebuild.
+//
+// Console: AV.Water.Enable, AV.Water.Lakes, AV.Water.LakeSearchKm, AV.Water.Ripples,
+//          AV.Water.Spray, AV.Water.Underwater, AV.Water.ForceChop, AV.Water.Splash <size m> <speed>.
 
 #pragma once
 
 #include "CoreMinimal.h"
 #include "Subsystems/WorldSubsystem.h"
 #include "Pure/AVMath.h"
+#include "Pure/AVWater.h"
 #include "Events/AVEventBus.h"
 #include "Contracts/AVPlanetSurface.h"
+#include "Contracts/AVWaterQuery.h"
 #include "Tasks/Task.h"
 #include "AVWaterSubsystem.generated.h"
 
-class UProceduralMeshComponent;
+class APawn;
+class APostProcessVolume;
+class UInstancedStaticMeshComponent;
+class UMaterialInstanceDynamic;
 class UMaterialInterface;
+class UProceduralMeshComponent;
+class UTexture2D;
 
 UCLASS()
-class AVRENDER_API UAVWaterSubsystem final : public UTickableWorldSubsystem
+class AVRENDER_API UAVWaterSubsystem final : public UTickableWorldSubsystem, public IAVWaterQuery
 {
 	GENERATED_BODY()
 
 public:
+	static UAVWaterSubsystem* Get(const UObject* WorldContext);
+
 	virtual void Initialize(FSubsystemCollectionBase& Collection) override;
 	virtual void Deinitialize() override;
 	virtual void OnWorldBeginPlay(UWorld& InWorld) override;
 	virtual void Tick(float DeltaTime) override;
 	virtual TStatId GetStatId() const override;
 
+	// IAVWaterQuery
+	virtual FAVWaterSample QueryWater(const FVector& EnginePosition) const override;
+	virtual void DisturbWater(const FVector& EnginePosition, float RadiusM, float DisplacementM, float FoamAmount,
+		const FVector& VelocityCmS, float SplashSpeedMs) override;
+
 	int32 GetLakeCount() const { return Lakes.Num(); }
+	double GetOceanChop() const { return OceanChop; }
 
 protected:
 	virtual bool DoesSupportWorldType(const EWorldType::Type WorldType) const override;
@@ -48,14 +80,42 @@ private:
 		TObjectPtr<UProceduralMeshComponent> Component = nullptr;
 	};
 
+	/** Cached IAVPlanetSurface::QuerySurface per ~2 m column (the physics asks every frame). */
+	struct FColumn
+	{
+		int64 Key = MIN_int64;
+		FAVSurfacePoint Point;
+	};
+
+	/** Last known relation of a pawn to the water (for entry splashes and wakes). */
+	struct FPawnWater
+	{
+		double BottomDepth = -1.0e9; // m, depth of the pawn's lowest point below the surface
+		double TopDepth = -1.0e9;
+		double LastSeen = 0.0;
+	};
+
 	bool CameraFrameLocal(AV::DVec3& Out) const;
 	void ResetBody();
 	void UpdateOcean(const AV::DVec3& Cam);
 	void UpdateLakes(const AV::DVec3& Cam);
+	void UpdateSeaState(float DeltaTime);
+	void UpdateRipples(float DeltaTime, const AV::DVec3& Cam);
+	void UpdatePawns(float DeltaTime);
+	void UpdateSpray(float DeltaTime);
+	void UpdateUnderwater(float DeltaTime);
+	void UpdateMaterialParameters();
 	UProceduralMeshComponent* NewWaterComponent(const TCHAR* Name);
-	void UploadCap(UProceduralMeshComponent* Component, const struct FAVCapUpload& Mesh, UMaterialInterface* Material);
+	void UploadCap(UProceduralMeshComponent* Component, const struct FAVCapUpload& Mesh, UMaterialInterface* Material, bool bCollision);
 	UMaterialInterface* LoadMaterial(const TSoftObjectPtr<UMaterialInterface>& Path, const TCHAR* What);
 	void CollectOverlay(TArray<FString>& Lines) const;
+
+	const FAVSurfacePoint& Column(const AV::DVec3& Dir) const;
+	double ChopFor(EAVWaterKind Kind) const { return Kind == EAVWaterKind::Lake ? LakeChop : OceanChop; }
+	/** Frame-local point -> tangent-plane metres of the ripple grid. */
+	void RipplePlane(const AV::DVec3& P, double& X, double& Y) const;
+	void Splash(const AV::DVec3& SurfacePoint, const AV::DVec3& Up, double ImpactSpeed, double SizeM, const AV::DVec3& Carry, bool bEntering);
+	double WorldTime() const;
 
 	FName ActiveBody;
 	UPROPERTY() TObjectPtr<UObject> SurfaceObject;
@@ -64,6 +124,9 @@ private:
 	UPROPERTY() TObjectPtr<UProceduralMeshComponent> Ocean;
 	UPROPERTY() TObjectPtr<UMaterialInterface> WaterMaterial;
 	UPROPERTY() TObjectPtr<UMaterialInterface> IceMaterial;
+	/** Ocean and lake instances of M_AVWater (each with its own sea state, shared ripples). */
+	UPROPERTY() TObjectPtr<UMaterialInstanceDynamic> OceanMID;
+	UPROPERTY() TObjectPtr<UMaterialInstanceDynamic> LakeMID;
 	UPROPERTY() TArray<TObjectPtr<UProceduralMeshComponent>> LakePool;
 	TMap<uint64, FLakeEntry> Lakes;
 
@@ -81,10 +144,47 @@ private:
 	double LakesQueryRadius = 0.0;
 	bool bLakesQueried = false;
 
+	// Sea state (smoothed: seas build and fall over tens of seconds).
+	double OceanChop = 0.25;
+	double LakeChop = 0.25 * AV::Water::LakeChopScale;
+	double WindAtCamera = 0.0;
+
+	mutable FColumn Columns[16];
+	mutable int32 NextColumn = 0;
+
+	// Ripples
+	AV::Water::RippleField Ripples;
+	AV::DVec3 RippleAnchor;    // frame-local metres, on the water sphere
+	AV::DVec3 RippleAxisX;     // frame-local unit tangents
+	AV::DVec3 RippleAxisY;
+	bool bRippleAnchored = false;
+	bool bRippleDirty = false;
+	UPROPERTY() TObjectPtr<UTexture2D> RippleTexture;
+	TArray<FFloat16Color> RippleTexels;
+
+	// Spray
+	AV::Water::SprayPool Spray;
+	std::vector<AV::Water::DropletImpact> SprayImpacts;
+	UPROPERTY() TObjectPtr<UInstancedStaticMeshComponent> SprayMesh;
+	TArray<FTransform> SprayTransforms;
+
+	// Pawns cutting the surface
+	TMap<TWeakObjectPtr<APawn>, FPawnWater> PawnWater;
+
+	// Underwater view
+	UPROPERTY() TObjectPtr<APostProcessVolume> UnderwaterVolume;
+	UPROPERTY() TObjectPtr<UMaterialInstanceDynamic> UnderwaterMID;
+	float WetVisor = 0.0f;
+	bool bCameraWasUnder = false;
+	double CameraDepth = -1.0e9;
+
 	FDelegateHandle OverlayHandle;
 	FAVEventHandle HandoffHandle;
 	FAVEventHandle RebaseHandle;
 	FAVEventHandle ServiceHandle;
 	bool bResetRequested = true;
+	bool bServiceRegistered = false;
 	double LastOceanBuildMs = 0.0;
+	double LastRippleMs = 0.0;
+	int32 SplashCount = 0;
 };

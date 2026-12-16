@@ -7,6 +7,9 @@
 #include "Contracts/AVEnvironmentQuery.h"
 #include "Services/AVServiceRegistry.h"
 #include "Pure/AVPlayerMath.h"
+#include "Contracts/AVWaterQuery.h"
+#include "Components/CapsuleComponent.h"
+#include "Engine/World.h"
 #include "GameFramework/Character.h"
 #include "GameFramework/PhysicsVolume.h"
 
@@ -43,8 +46,70 @@ void UAVGravityMovementComponent::TickComponent(float DeltaTime, ELevelTick Tick
 	{
 		AV_SCOPE_CYCLE(STAT_AV_PlayerGravity, AetherVoxel_PlayerGravity);
 		RefreshGravity();
+		RefreshWater();
+		ClimbCooldown = FMath::Max(0.0f, ClimbCooldown - DeltaTime);
+		UpdateSwimMode();
 	}
 	Super::TickComponent(DeltaTime, TickType, ThisTickFunction);
+}
+
+void UAVGravityMovementComponent::RefreshWater()
+{
+	WaterAtEye = FAVWaterSample();
+	if (!UpdatedComponent)
+	{
+		return;
+	}
+	const UAVServiceRegistry* Registry = UAVServiceRegistry::Get(this);
+	const IAVWaterQuery* Water = Registry ? Registry->Get<IAVWaterQuery>() : nullptr;
+	if (!Water)
+	{
+		return;
+	}
+	const FVector Eye = UpdatedComponent->GetComponentLocation() + UpdatedComponent->GetUpVector() * EyeHeight;
+	WaterAtEye = Water->QueryWater(Eye);
+}
+
+void UAVGravityMovementComponent::UpdateSwimMode()
+{
+	if (!UpdatedComponent || !CharacterOwner || MovementMode == MOVE_None || MovementMode == MOVE_Flying || IsOnLadder())
+	{
+		return;
+	}
+	const bool bSwimming = IsSwimming();
+	if (!WaterAtEye.bHasWater)
+	{
+		if (bSwimming)
+		{
+			SetMovementMode(MOVE_Falling);
+		}
+		return;
+	}
+	const float HalfHeight = CharacterOwner->GetCapsuleComponent()->GetScaledCapsuleHalfHeight();
+	// How deep the water stands over the soles: eye depth plus the eye's height above them.
+	const double Wade = WaterAtEye.Depth + (EyeHeight + HalfHeight) * 0.01;
+	const AV::Water::SwimModeParams Params = Tuning ? Tuning->MakeSwimModeParams() : AV::Water::SwimModeParams();
+
+	bool bFloor = IsMovingOnGround();
+	if (bSwimming && Wade >= 0.0 && Wade < Params.ExitWadeDepth)
+	{
+		FFindFloorResult Floor;
+		FindFloor(UpdatedComponent->GetComponentLocation(), Floor, false);
+		bFloor = Floor.IsWalkableFloor() && Floor.GetDistanceToFloor() < 2.0f * MAX_FLOOR_DIST;
+	}
+	if (!bSwimming && ClimbCooldown > 0.0f)
+	{
+		return; // just hopped out onto a bank: do not fall straight back into swimming
+	}
+	const bool bWant = AV::Water::ShouldSwim(bSwimming, Wade, bFloor, Params);
+	if (bWant && !bSwimming)
+	{
+		SetMovementMode(MOVE_Custom, AVPlayerMove::Swim);
+	}
+	else if (!bWant && bSwimming)
+	{
+		SetMovementMode(bFloor ? MOVE_Walking : MOVE_Falling);
+	}
 }
 
 void UAVGravityMovementComponent::RefreshEnvironment()
@@ -130,6 +195,10 @@ float UAVGravityMovementComponent::GetMaxAcceleration() const
 	{
 		return Tuning->ThrusterAcceleration;
 	}
+	if (IsSwimming())
+	{
+		return Base; // only the direction and size of the input are used (StepSwim sets the thrust)
+	}
 	if (!IsMovingOnGround())
 	{
 		return Base;
@@ -190,7 +259,134 @@ void UAVGravityMovementComponent::PhysCustom(float DeltaTime, int32 Iterations)
 		PhysLadder(DeltaTime, Iterations);
 		return;
 	}
+	if (CustomMovementMode == AVPlayerMove::Swim)
+	{
+		PhysSwim(DeltaTime, Iterations);
+		return;
+	}
 	Super::PhysCustom(DeltaTime, Iterations);
+}
+
+// --- Swim ------------------------------------------------------------------------------------
+
+void UAVGravityMovementComponent::PhysSwim(float DeltaTime, int32 Iterations)
+{
+	if (DeltaTime < MIN_TICK_TIME || !UpdatedComponent)
+	{
+		return;
+	}
+	if (!WaterAtEye.bHasWater)
+	{
+		SetMovementMode(MOVE_Falling);
+		StartNewPhysics(DeltaTime, Iterations);
+		return;
+	}
+
+	const AV::Water::DiverParams Diver = Tuning ? Tuning->MakeDiverParams() : AV::Water::DiverParams();
+	AV::Water::SwimEnvironment Env;
+	Env.Gravity = AV::ToDVec(EffectiveGravity) * 0.01;
+	Env.Up = AV::ToDVec(WaterAtEye.Up);
+	Env.EyeDepth = WaterAtEye.Depth;
+	Env.SurfaceVerticalSpeed = WaterAtEye.SurfaceVerticalSpeed;
+	Env.Density = WaterAtEye.Density;
+	Env.SurfacePressure = Environment.Pressure > 0.0 ? Environment.Pressure : 101325.0;
+
+	// Input arrives as CMC acceleration (direction x input size x max acceleration).
+	AV::Water::SwimInput In;
+	In.Wish = AV::ToDVec(Acceleration / FMath::Max(GetMaxAcceleration(), 1.0f));
+	In.bSprint = bSprinting;
+
+	const AV::DVec3 NewV = AV::Water::StepSwim(Diver, Env, In, AV::ToDVec(Velocity) * 0.01, DeltaTime, &SwimForces);
+	Velocity = AV::ToFVector(NewV) * 100.0;
+
+	const FVector OldLocation = UpdatedComponent->GetComponentLocation();
+	const FVector Delta = Velocity * DeltaTime;
+	FHitResult Hit(1.0f);
+	SafeMoveUpdatedComponent(Delta, UpdatedComponent->GetComponentQuat(), true, Hit);
+	if (Hit.IsValidBlockingHit())
+	{
+		const FVector Up = WaterAtEye.Up;
+		const FVector Forward = Acceleration - Up * (Acceleration | Up);
+		if (ClimbCooldown <= 0.0f && WaterAtEye.Depth < 0.6 && Forward.SizeSquared() > 1.0 && (Hit.ImpactNormal | Up) < 0.5
+			&& TryClimbOutOfWater(Forward.GetSafeNormal()))
+		{
+			return;
+		}
+		HandleImpact(Hit, DeltaTime, Delta);
+		SlideAlongSurface(Delta, 1.0f - Hit.Time, Hit.Normal, Hit, true);
+	}
+	// Velocity is what actually happened, so pushing into a wall or the bed builds nothing up.
+	if (!bJustTeleported)
+	{
+		Velocity = (UpdatedComponent->GetComponentLocation() - OldLocation) / DeltaTime;
+	}
+}
+
+bool UAVGravityMovementComponent::TryClimbOutOfWater(const FVector& Forward)
+{
+	if (!CharacterOwner || !GetWorld())
+	{
+		return false;
+	}
+	const UCapsuleComponent* Capsule = CharacterOwner->GetCapsuleComponent();
+	const float Radius = Capsule->GetScaledCapsuleRadius();
+	const float HalfHeight = Capsule->GetScaledCapsuleHalfHeight();
+	const FVector Up = WaterAtEye.Up;
+	const FVector Loc = UpdatedComponent->GetComponentLocation();
+	const FQuat Rot = UpdatedComponent->GetComponentQuat();
+	const float MaxLedge = Tuning ? Tuning->SwimLedgeClimbHeight : 110.0f;
+
+	// Soles relative to the water surface (cm, negative while swimming).
+	const double SolesAbove = ((Loc - Up * HalfHeight) - WaterAtEye.SurfacePosition) | Up;
+	const double Raise = MaxLedge + 10.0 - SolesAbove;
+	if (Raise <= 0.0)
+	{
+		return false;
+	}
+
+	FCollisionQueryParams Query(SCENE_QUERY_STAT(AVSwimClimb), false, CharacterOwner);
+	FCollisionResponseParams Response;
+	InitCollisionParams(Query, Response);
+	const ECollisionChannel Channel = UpdatedComponent->GetCollisionObjectType();
+	const FCollisionShape Shape = FCollisionShape::MakeCapsule(Radius, HalfHeight);
+	FHitResult Probe;
+
+	// Room to rise, room to move over the bank, and a walkable top to land on.
+	const FVector Lifted = Loc + Up * Raise;
+	if (GetWorld()->SweepSingleByChannel(Probe, Loc, Lifted, Rot, Channel, Shape, Query, Response))
+	{
+		return false;
+	}
+	const FVector Over = Lifted + Forward * (Radius + 30.0f);
+	if (GetWorld()->SweepSingleByChannel(Probe, Lifted, Over, Rot, Channel, Shape, Query, Response))
+	{
+		return false;
+	}
+	FHitResult Down;
+	if (!GetWorld()->SweepSingleByChannel(Down, Over, Over - Up * (Raise + 20.0), Rot, Channel, Shape, Query, Response))
+	{
+		return false;
+	}
+	if ((Down.ImpactNormal | Up) < GetWalkableFloorZ())
+	{
+		return false;
+	}
+	const double LedgeAboveWater = ((Down.Location - Up * HalfHeight) - WaterAtEye.SurfacePosition) | Up;
+	if (LedgeAboveWater > MaxLedge)
+	{
+		return false;
+	}
+	// A pull-and-hop: rise from where the soles are now to the top of the bank.
+	const double Rise = (LedgeAboveWater - SolesAbove) * 0.01;
+	const double Speed = AV::Water::LedgeClimbSpeed(Rise, EffectiveGravity.Size() * 0.01, Rise + 1.0, 0.2);
+	if (Speed <= 0.0)
+	{
+		return false;
+	}
+	Velocity = Up * (Speed * 100.0) + Forward * 220.0;
+	SetMovementMode(MOVE_Falling);
+	ClimbCooldown = 0.8f;
+	return true;
 }
 
 void UAVGravityMovementComponent::PhysLadder(float DeltaTime, int32 Iterations)

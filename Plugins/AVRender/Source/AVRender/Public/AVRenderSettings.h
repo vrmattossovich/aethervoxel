@@ -30,6 +30,18 @@ public:
 	UPROPERTY(Config, EditAnywhere, Category = "Water")
 	TSoftObjectPtr<UMaterialInterface> IceMaterial = TSoftObjectPtr<UMaterialInterface>(FSoftObjectPath(TEXT("/Game/AVRender/Materials/M_AVIce.M_AVIce")));
 
+	/** Underwater view: post-process (absorption, Snell's window, caustics, light shafts, wet visor). */
+	UPROPERTY(Config, EditAnywhere, Category = "Water")
+	TSoftObjectPtr<UMaterialInterface> UnderwaterMaterial = TSoftObjectPtr<UMaterialInterface>(FSoftObjectPath(TEXT("/Game/AVRender/Materials/M_AVUnderwater.M_AVUnderwater")));
+
+	/** Splash droplets (instanced). */
+	UPROPERTY(Config, EditAnywhere, Category = "Water")
+	TSoftObjectPtr<UMaterialInterface> SprayMaterial = TSoftObjectPtr<UMaterialInterface>(FSoftObjectPath(TEXT("/Game/AVRender/Materials/M_AVSpray.M_AVSpray")));
+
+	/** Droplet mesh (a unit sphere, scaled per droplet and stretched along its velocity). */
+	UPROPERTY(Config, EditAnywhere, Category = "Water")
+	TSoftObjectPtr<UStaticMesh> SprayMesh = TSoftObjectPtr<UStaticMesh>(FSoftObjectPath(TEXT("/Engine/BasicShapes/Sphere.Sphere")));
+
 	/** Meshes per vegetation type name and per kind (bound by Tools/Editor/av_bind_vegetation.py). */
 	UPROPERTY(Config, EditAnywhere, Category = "Vegetation")
 	TSoftObjectPtr<UAVVegetationLibrary> VegetationLibrary = TSoftObjectPtr<UAVVegetationLibrary>(FSoftObjectPath(TEXT("/Game/AVRender/Vegetation/DA_AVVegetationLibrary.DA_AVVegetationLibrary")));

@@ -1,0 +1,101 @@
+# Interactive water, swimming and diving
+
+Oceans and lakes you can swim in, dive under and splash through. One wave model drives the
+physics, the surface shader and the underwater view, so a swell that lifts the diver is the same
+swell that is drawn. Sea life (corals, fish, sharks) is deliberately not part of this work.
+
+## Architecture
+
+```
+              AVCore                                  feature plugins (depend on AVCore only)
+ Pure/AVWater.h  (no Unreal types, CI-tested)
+   waves · optics · pressure · diver buoyancy        AVRender  UAVWaterSubsystem
+   swim step · ripple field · splash plan · spray      implements IAVWaterQuery
+ Contracts/AVWaterQuery.h  IAVWaterQuery ◄───────────  ocean/lake surfaces (M_AVWater, WPO waves)
+   QueryWater(pos) -> FAVWaterSample                    ripple field -> RippleTex (RGBA16F)
+   DisturbWater(pos, radius, depth, foam, vel, speed)   spray pool (ISM droplets)
+ Events  FAVWaterSplashEvent ───────────────────────►  underwater post process (M_AVUnderwater)
+ FAVSuitReadout  bSubmerged / DepthM / MaxDepthM     AVPlayer  swim movement mode, suit depth
+ EAVAcousticSpace::Underwater                        AVAudio   UAVWaterSoundComponent, mix
+                                                     AVUI      HUD DEPTH row
+```
+
+Tools/Editor/av_water_hlsl.py parses the wave table out of `AVWater.h` (between
+`AV_WAVES_BEGIN` / `AV_WAVES_END`) and writes it into the material HLSL, so C++ and shaders can
+not drift apart. `Tools/check_water_hlsl.py` (CI, dependency-rule job) fails if they do.
+
+## Waves
+
+Six sine waves in texture space (frame-local metres mod 1024 m). Each wave vector is a whole
+number of cycles per 1024 m, so the field tiles exactly with the 1024 m texture origin and stays
+continuous across floating-origin rebases. Frequencies follow deep-water dispersion,
+`omega = sqrt(g k)`. Amplitude scales with a chop factor from the local wind,
+`0.25 + 0.75 (U/10)^2` clamped to 0.25..2.2, smoothed over 20 s; lakes use a quarter of it and
+frozen lakes are flat. Waves fade with camera distance so the far ocean does not shimmer.
+
+`SampleWaves` returns height, gradient, vertical speed and normal. The physics uses the vertical
+speed too: a rising swell lifts a floating diver instead of washing over them.
+
+## Swimming and diving
+
+Custom movement mode `AVPlayerMove::Swim`, entered when the water at the eye is deeper than
+1.25 m wade depth with no floor, left below 1.05 m (hysteresis stops flicker on beaches).
+
+* **Buoyancy** (Boyle's law): body tissue volume plus a gas volume (lungs, suit) that shrinks with
+  pressure `p = p0 + rho g d`. Tuned neutral at 12 m: shallower you float, deeper you sink.
+* **Floating line**: the body is a slab whose submerged fraction sets the buoyancy near the
+  surface, so the player settles with the eyes just above the water.
+* **Drag**: quadratic (`0.5 rho Cd A v^2`) plus linear damping, integrated implicitly relative to
+  the water's own vertical motion, with sub-steps of at most 1/120 s. Added mass (0.5) makes
+  starts and stops feel heavy.
+* **Thrust** is sized so the steady speed is exactly 1.6 m/s cruising, 3.2 m/s sprinting.
+  Upward thrust fades as the eye clears the surface (no rocketing out of the water).
+* **Climbing out**: when blocked near the surface, capsule sweeps look for a walkable top up to
+  1.1 m above the water and vault the player onto it.
+
+The suit reports depth and water pressure, seals the helmet and stops refilling O2 under water.
+O2 use is 1.3x when swimming and 2x when sprinting. A depth warning fires at 80 % of the rated
+300 m. The HUD swaps GRAVITY for DEPTH while submerged.
+
+## Interactive surface
+
+A camera-centred 192 x 192 grid of 0.25 m cells (48 m) runs a damped 2D wave equation at a fixed
+60 Hz, with sponge edges and a separate foam field. It scrolls in whole cells as the camera moves
+and re-anchors its tangent plane after 1.5 km. The result goes to the water material as
+`RippleTex` (height, gradient X/Y, foam). Disturbances come from pawns within 400 m (entry and
+breach splashes, wakes from moving swimmers and vehicles), from falling spray droplets, and from
+anything calling `IAVWaterQuery::DisturbWater`. `PlanSplash` maps impact speed and size to droplet
+count, jet speed, crown radius and ripple depth; spray droplets fly ballistically and re-disturb
+the surface where they land. Every splash is published as `FAVWaterSplashEvent`.
+
+## Underwater view
+
+`M_AVUnderwater` is a post-process material (before bloom, in pre-exposed units):
+
+* Beer-Lambert absorption per channel (sea water: red goes first, blue last) on the view path and
+  on the light's path down from the surface, so the world darkens and turns blue with depth.
+* In-scattering with a Henyey-Greenstein phase (g = 0.8): visible god rays toward the sun.
+* Caustics: animated voronoi pattern projected along the refracted sun direction; the same
+  projection carves the light shafts.
+* Snell's window: looking up you see the sky inside 48.6 degrees, and total internal reflection
+  outside it.
+* A wet visor (running drops) for five seconds after surfacing.
+
+## Audio
+
+`EAVAcousticSpace::Underwater` cuts airborne sound by about 22 dB with a 450 Hz low-pass, keeps
+the radio in the suit's band, and switches the speed of sound to 1482 m/s. `WaterSound` adds the
+sea's rumble and the surf overhead (fading with depth), regulator breathing with exhale bubbles,
+slosh while swimming at the surface, and splashes: a crack and falling spray above water, a thump
+and a roar of entrained air below. Bubbles ring at their Minnaert frequency,
+`f = sqrt(3 gamma p / rho) / (2 pi r)` (1 mm is about 3.3 kHz), which rises with depth.
+
+## Testing
+
+* Pure: `AV::Tests::Water::RunAll` (Tools/CoreMathTests, editor `AetherVoxel.Core.Water`),
+  player suit-underwater cases, `AV::AudioTests::WaterSounds`.
+* `Plugins/AVAudio/Tests --render <dir>` writes `water_swim_splash_dive.wav`.
+* In game: `AV.Player.GotoWater [MinDepthM=8] [DropM=0.5]` teleports to open water;
+  `AV.Water.Splash [SizeM] [SpeedMs]`; cvars `AV.Water.Ripples`, `AV.Water.Spray`,
+  `AV.Water.Underwater`, `AV.Water.ForceChop`. Run `Tools/Editor/av_setup_environment.py` once to
+  build `M_AVWater`, `M_AVUnderwater` and `M_AVSpray`.

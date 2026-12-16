@@ -12,6 +12,7 @@
 #include "Engine/DataAsset.h"
 #include "Curves/CurveFloat.h"
 #include "Pure/AVPlayerMath.h"
+#include "Pure/AVWater.h"
 #include "AVPlayerTuning.generated.h"
 
 UCLASS(BlueprintType)
@@ -188,5 +189,51 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Suit", meta = (Units = "Celsius"))
 	float ComfortMaxC = 45.0f;
 
+	/** Depth the suit is rated for under water; the HUD warns past 80%. */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Suit", meta = (Units = "m"))
+	float SuitMaxDepth = 300.0f;
+
+	// --- Swimming (physics in AVCore Pure/AVWater.h) ---------------------------------------
+
+	/** Cruise speed with full input (a strong swimmer in a suit). */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Swim", meta = (Units = "cm/s"))
+	float SwimSpeed = 160.0f;
+
+	/** Sprint: the suit's hydro-jets. */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Swim", meta = (Units = "cm/s"))
+	float SwimSprintSpeed = 320.0f;
+
+	/** Body + suit. */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Swim", meta = (Units = "kg"))
+	float DiverMass = 95.0f;
+
+	/** Air in lungs and suit at the surface; it compresses with depth (Boyle), so you sink deeper down. */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Swim", meta = (Units = "l"))
+	float DiverGasLitres = 10.0f;
+
+	/** Depth of sea water at which the diver neither rises nor sinks; deeper you free-fall. */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Swim", meta = (Units = "m"))
+	float NeutralDepth = 12.0f;
+
+	/** Start swimming when the water stands this high over the feet (chest deep). */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Swim", meta = (Units = "cm"))
+	float SwimEnterWadeDepth = 125.0f;
+
+	/** Stand up again (with a floor under the feet) below this. */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Swim", meta = (Units = "cm"))
+	float SwimExitWadeDepth = 105.0f;
+
+	/** Highest bank above the water you can pull yourself onto. */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Swim", meta = (Units = "cm"))
+	float SwimLedgeClimbHeight = 110.0f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Swim")
+	float SwimO2Multiplier = 1.3f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Swim")
+	float SwimSprintO2Multiplier = 2.0f;
+
 	AV::Player::SuitParams MakeSuitParams() const;
+	AV::Water::DiverParams MakeDiverParams() const;
+	AV::Water::SwimModeParams MakeSwimModeParams() const;
 };

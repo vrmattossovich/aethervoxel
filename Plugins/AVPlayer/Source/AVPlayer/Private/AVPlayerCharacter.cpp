@@ -17,6 +17,7 @@
 #include "Contracts/AVDensitySource.h"
 #include "Contracts/AVPlanetSurface.h"
 #include "Contracts/AVPointsOfInterest.h"
+#include "Contracts/AVWaterQuery.h"
 #include "HAL/IConsoleManager.h"
 #include "Services/AVServiceRegistry.h"
 
@@ -86,6 +87,7 @@ void AAVPlayerCharacter::ApplyTuning()
 	if (GravityMovement)
 	{
 		GravityMovement->ApplyTuning(T);
+		GravityMovement->SetEyeHeight(T.EyeHeight);
 	}
 	JumpMaxHoldTime = T.JumpMaxHoldTime;
 	JumpAssist.CoyoteTime = T.CoyoteTime;
@@ -347,8 +349,18 @@ void AAVPlayerCharacter::Tick(float DeltaSeconds)
 		UpdateJump(DeltaSeconds);
 	}
 
-	const float Exertion = GravityMovement->IsSprinting() ? T.SprintO2Multiplier : 1.0f;
-	Suit->UpdateSuit(GravityMovement->GetEnvironment(), GravityMovement->GetGravityMagnitudeMs2(), DeltaSeconds, Exertion, T.MakeSuitParams());
+	float Exertion = GravityMovement->IsSprinting() ? T.SprintO2Multiplier : 1.0f;
+	if (MoveState == EAVPlayerMoveState::Swimming)
+	{
+		Exertion = GravityMovement->IsSwimSprinting() ? T.SwimSprintO2Multiplier : T.SwimO2Multiplier;
+	}
+	// The helmet is where the eye is: under water it seals and the depth reads out.
+	const FAVWaterSample& Water = GravityMovement->GetWaterAtEye();
+	AV::Player::SuitWater SuitWater;
+	SuitWater.bSubmerged = !bSeated && Water.IsSubmerged();
+	SuitWater.DepthM = Water.Depth;
+	SuitWater.Density = Water.Density;
+	Suit->UpdateSuit(GravityMovement->GetEnvironment(), GravityMovement->GetGravityMagnitudeMs2(), DeltaSeconds, Exertion, T.MakeSuitParams(), SuitWater);
 }
 
 void AAVPlayerCharacter::UpdateBodyFrame(float DeltaSeconds)
@@ -443,7 +455,9 @@ void AAVPlayerCharacter::ResyncBodyFrame()
 
 void AAVPlayerCharacter::ApplyMovementInput()
 {
-	GravityMovement->SetSprinting(bWantsSprint && MoveInput.Y > 0.1);
+	// Swimming sprints in any direction you push (the suit's hydro-jets); walking only forward.
+	const bool bSwim = MoveState == EAVPlayerMoveState::Swimming;
+	GravityMovement->SetSprinting(bWantsSprint && (bSwim ? (MoveInput.Size() > 0.1 || FMath::Abs(VerticalThrustInput) > 0.1f) : MoveInput.Y > 0.1));
 
 	switch (MoveState)
 	{
@@ -693,6 +707,12 @@ FAVListenerContext AAVPlayerCharacter::GetListenerContext() const
 		Context.Space = AcousticOverrideSpace;
 		Context.CabinSeal01 = AcousticOverrideSeal;
 	}
+	else if (IsCameraUnderwater())
+	{
+		// Ears under water: airborne sound barely crosses the surface, the water rumbles.
+		Context.Space = EAVAcousticSpace::Underwater;
+		Context.CabinSeal01 = 1.0f;
+	}
 	else if (Suit->GetReadout().bHelmetSealed)
 	{
 		// Vacuum or thin air: the world reaches you through the helmet only.
@@ -705,6 +725,17 @@ FAVListenerContext AAVPlayerCharacter::GetListenerContext() const
 		Context.CabinSeal01 = 0.0f;
 	}
 	return Context;
+}
+
+bool AAVPlayerCharacter::IsCameraUnderwater() const
+{
+	const UAVServiceRegistry* Registry = UAVServiceRegistry::Get(this);
+	const IAVWaterQuery* Water = Registry ? Registry->Get<IAVWaterQuery>() : nullptr;
+	if (!Water || !Camera)
+	{
+		return false;
+	}
+	return Water->QueryWater(Camera->GetComponentLocation()).Depth > 0.02;
 }
 
 FAVSuitReadout AAVPlayerCharacter::GetSuitReadout() const
@@ -846,7 +877,12 @@ void AAVPlayerCharacter::UpdateAwaitGround(float DeltaSeconds)
 	FHitResult Hit;
 	const bool bGround = bPlacedOnSurface && GetWorld()->LineTraceSingleByChannel(Hit, Start, End, ECC_Pawn, Params);
 	const bool bFall = bPlacedOnSurface && bFallFromAbove;
-	if (bGround || bFall || AwaitGroundElapsed > Timeout)
+	// In open water (or just above it) the water holds us: no need to wait for the sea bed.
+	const UAVServiceRegistry* Registry = UAVServiceRegistry::Get(this);
+	const IAVWaterQuery* WaterQuery = Registry ? Registry->Get<IAVWaterQuery>() : nullptr;
+	const FAVWaterSample WaterHere = WaterQuery ? WaterQuery->QueryWater(Start) : FAVWaterSample();
+	const bool bWater = bPlacedOnSurface && WaterHere.bHasWater && WaterHere.Depth > -4.0 && WaterHere.ColumnDepth > 1.5;
+	if (bGround || bFall || bWater || AwaitGroundElapsed > Timeout)
 	{
 		bAwaitingGround = false;
 		bFallFromAbove = false;
@@ -854,7 +890,11 @@ void AAVPlayerCharacter::UpdateAwaitGround(float DeltaSeconds)
 		{
 			GravityMovement->SetMovementMode(MOVE_Falling);
 		}
-		if (bFall && !bGround)
+		if (bWater && !bGround)
+		{
+			UE_LOG(LogAVPlayer, Log, TEXT("Over open water (%.1f m deep): released into the water."), WaterHere.ColumnDepth);
+		}
+		else if (bFall && !bGround)
 		{
 			UE_LOG(LogAVPlayer, Log, TEXT("Well above the terrain: falling to it."));
 		}
@@ -1032,6 +1072,89 @@ bool AAVPlayerCharacter::GotoPointOfInterest(int32 Index)
 	return true;
 }
 
+bool AAVPlayerCharacter::GotoWater(double MinColumnDepthM, double DropHeightM)
+{
+	UAVFrameSubsystem* Frames = UAVFrameSubsystem::Get(this);
+	const UAVServiceRegistry* Registry = UAVServiceRegistry::Get(this);
+	if (!Frames || !Registry)
+	{
+		return false;
+	}
+	const FName BodyId = Frames->GetActiveFrameId();
+	const IAVPlanetSurface* Surface = Cast<IAVPlanetSurface>(Registry->GetRaw(UAVPlanetSurface::StaticClass(), BodyId));
+	if (!Surface || !Surface->HasSolidSurface())
+	{
+		UE_LOG(LogAVPlayer, Warning, TEXT("AV.Player.GotoWater: %s has no surface water."), *BodyId.ToString());
+		return false;
+	}
+	// Rings outwards from the player in the tangent plane; ring spacing grows with distance so
+	// a 60 km search stays under ~40k surface queries. The first hit is (about) the nearest.
+	const AV::DVec3 Here = Frames->EngineToFrameLocal(GetActorLocation());
+	const AV::DVec3 Up = Here.Normalized();
+	const AV::DVec3 Axis = FMath::Abs(Up.Z) < 0.9 ? AV::DVec3{0, 0, 1} : AV::DVec3{1, 0, 0};
+	const AV::DVec3 East = AV::Cross(Axis, Up).Normalized();
+	const AV::DVec3 North = AV::Cross(Up, East);
+	const double R = Surface->GetMeanRadius();
+	auto Try = [&](const AV::DVec3& Dir, FAVSurfacePoint& Out)
+	{
+		Out = Surface->QuerySurface(FVector3d(Dir.X, Dir.Y, Dir.Z), 0);
+		return Out.bUnderwater && (Out.WaterSurfaceHeight - Out.Height) >= MinColumnDepthM;
+	};
+	FAVSurfacePoint Found;
+	AV::DVec3 FoundDir = Up;
+	bool bFound = Try(Up, Found);
+	int32 Queries = 1;
+	for (double Ring = 120.0; !bFound && Ring <= 60000.0; Ring += FMath::Max(120.0, Ring * 0.04))
+	{
+		const int32 N = FMath::Max(12, FMath::CeilToInt32(UE_DOUBLE_TWO_PI * Ring / FMath::Max(120.0, Ring * 0.04)));
+		for (int32 I = 0; I < N && !bFound; ++I)
+		{
+			const double A = UE_DOUBLE_TWO_PI * I / N;
+			const double Arc = Ring / R;
+			const AV::DVec3 Tangent = East * FMath::Cos(A) + North * FMath::Sin(A);
+			const AV::DVec3 Dir = (Up * FMath::Cos(Arc) + Tangent * FMath::Sin(Arc)).Normalized();
+			++Queries;
+			if (Try(Dir, Found))
+			{
+				FoundDir = Dir;
+				bFound = true;
+			}
+		}
+	}
+	if (!bFound)
+	{
+		UE_LOG(LogAVPlayer, Warning, TEXT("AV.Player.GotoWater: no water %.0f m deep within 60 km (%d queries)."), MinColumnDepthM, Queries);
+		return false;
+	}
+	const double TargetR = R + Found.WaterSurfaceHeight + GetCapsuleComponent()->GetScaledCapsuleHalfHeight() * 0.01 + FMath::Max(DropHeightM, 0.0);
+	if (!Frames->TeleportFocus(BodyId, FoundDir * TargetR))
+	{
+		UE_LOG(LogAVPlayer, Warning, TEXT("AV.Player.GotoWater: this player is not the frame focus."));
+		return false;
+	}
+	bSpawnRelocated = true;
+	UE_LOG(LogAVPlayer, Log, TEXT("AV.Player.GotoWater: %s %.1f m deep, %.1f km away (%d queries), %.1f m above the surface."),
+		Found.WaterKind == EAVWaterKind::Lake ? TEXT("lake") : TEXT("ocean"), Found.WaterSurfaceHeight - Found.Height,
+		(FoundDir * R - Up * R).Length() / 1000.0, Queries, DropHeightM);
+	return true;
+}
+
+static FAutoConsoleCommandWithWorldAndArgs GAVPlayerGotoWaterCmd(
+	TEXT("AV.Player.GotoWater"),
+	TEXT("AV.Player.GotoWater [MinDepthM=8] [DropM=0.5] — debug travel: float on the nearest water at least MinDepthM deep, DropM above it (try 6 for a dive)."),
+	FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& Args, UWorld* World)
+	{
+		if (!World)
+		{
+			return;
+		}
+		APlayerController* PC = World->GetFirstPlayerController();
+		if (AAVPlayerCharacter* Player = PC ? Cast<AAVPlayerCharacter>(PC->GetPawn()) : nullptr)
+		{
+			Player->GotoWater(Args.Num() > 0 ? FCString::Atod(*Args[0]) : 8.0, Args.Num() > 1 ? FCString::Atod(*Args[1]) : 0.5);
+		}
+	}));
+
 static FAutoConsoleCommandWithWorldAndArgs GAVPlayerGotoPoiCmd(
 	TEXT("AV.Player.GotoPOI"),
 	TEXT("AV.Player.GotoPOI [Index=0] — debug travel: stand beside the Index-th nearest ruin or landmark (see AV.POI.List), at rest."),
@@ -1088,6 +1211,20 @@ void AAVPlayerCharacter::CollectOverlay(TArray<FString>& Lines) const
 		S.GravityG, S.PressureKPa, S.TemperatureC, S.O2Fraction * 100.0f, S.O2SecondsRemaining,
 		S.bHelmetSealed ? TEXT("helmet sealed") : TEXT("helmet open"),
 		S.bO2Warning ? TEXT("  O2 LOW") : TEXT(""), S.bTemperatureWarning ? TEXT("  TEMP") : TEXT("")));
+
+	const FAVWaterSample& W = GravityMovement ? GravityMovement->GetWaterAtEye() : FAVWaterSample();
+	if (W.bHasWater && W.Depth > -5.0)
+	{
+		const AV::Water::SwimForces& F = GravityMovement->GetSwimForces();
+		Lines.Add(FString::Printf(TEXT("Water   %s  eye %+.2f m  column %.1f m  chop %.2f  %s  in water %.0f%%  buoyancy %.2f g  %.0f kPa"),
+			W.Kind == EAVWaterKind::Lake ? TEXT("lake") : TEXT("ocean"), W.Depth, W.ColumnDepth, W.Chop,
+			MoveState == EAVPlayerMoveState::Swimming ? (GravityMovement->IsSwimSprinting() ? TEXT("swim (jets)") : TEXT("swim")) : TEXT("wading"),
+			F.SubmergedFraction * 100.0, F.BuoyancyAccel / FMath::Max(GravityMovement->GetGravityMagnitudeMs2(), 0.01f), F.AbsolutePressure / 1000.0));
+	}
+	if (S.bSubmerged)
+	{
+		Lines.Add(FString::Printf(TEXT("Depth   %.1f m of %.0f m rated%s"), S.DepthM, S.MaxDepthM, S.bDepthWarning ? TEXT("  DEPTH WARNING") : TEXT("")));
+	}
 
 	if (const UObject* Focused = Interaction->GetFocused())
 	{

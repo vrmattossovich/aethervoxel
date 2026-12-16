@@ -25,8 +25,12 @@ class AVPLAYER_API UAVSuitComponent : public UActorComponent
 public:
 	UAVSuitComponent();
 
-	/** Advance the suit by Dt. GravityMs2 is the effective gravity magnitude (m/s^2). */
-	void UpdateSuit(const FAVEnvironmentSample& Env, double GravityMs2, float Dt, float Exertion, const AV::Player::SuitParams& Params);
+	/**
+	 * Advance the suit by Dt. GravityMs2 is the effective gravity magnitude (m/s^2). Water is the
+	 * helmet's relation to open water (sealed, draining and deeper pressure when submerged).
+	 */
+	void UpdateSuit(const FAVEnvironmentSample& Env, double GravityMs2, float Dt, float Exertion, const AV::Player::SuitParams& Params,
+		const AV::Player::SuitWater& Water = AV::Player::SuitWater());
 
 	UFUNCTION(BlueprintPure, Category = "AetherVoxel|Suit")
 	const FAVSuitReadout& GetReadout() const { return Readout; }

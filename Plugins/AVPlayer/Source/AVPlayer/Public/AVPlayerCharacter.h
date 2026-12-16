@@ -76,6 +76,16 @@ public:
 	 */
 	bool GotoPointOfInterest(int32 Index);
 
+	/**
+	 * Debug travel: float on the nearest open water at least MinColumnDepthM deep (ocean or lake,
+	 * searched outwards up to 60 km), DropHeightM above its surface (a few metres = a splash).
+	 * Console: AV.Player.GotoWater [MinDepthM=8] [DropM=0.5].
+	 */
+	bool GotoWater(double MinColumnDepthM, double DropHeightM);
+
+	/** The camera is below the water surface (waves included). */
+	bool IsCameraUnderwater() const;
+
 	AAVPlayerCharacter(const FObjectInitializer& ObjectInitializer);
 
 	// --- AActor / APawn / ACharacter -----------------------------------------------------------
