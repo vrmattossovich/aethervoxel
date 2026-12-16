@@ -111,6 +111,8 @@ private:
 	void AddStamp(const AV::Render::Trails::ContactParams& P, const AV::Render::Trails::MaterialResponse& Ground);
 
 	UPROPERTY() TObjectPtr<UTextureRenderTarget2D> Targets[3];
+	/** Dirty bands still to upload, per cascade (budgeted per frame). */
+	TArray<AV::Render::Trails::Rect> UploadQueue[3];
 	UPROPERTY() TObjectPtr<UMaterialParameterCollection> Parameters;
 
 	TMap<FName, FBodyTrails> Bodies;

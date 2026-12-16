@@ -45,7 +45,7 @@ namespace AVTrailTestPrivate
 		{
 			WaitReady, Goto, Arrive, Walk, Stop, LookBack, DebugTint, CloseUp, Pattern,
 			AirSpawn, AirBoard, Taxi, AirExit, Ruts,
-			SaucerSpawn, SaucerBoard, Hover, SaucerExit, Wash,
+			SaucerSpawn, SaucerBoard, Hover, SaucerExit, WashWalk, Wash,
 			JumpAway, MeasureAway, JumpBack, MeasureBack, Revisit, Done
 		};
 
@@ -59,6 +59,7 @@ namespace AVTrailTestPrivate
 			bShots = bInShots;
 			ShotIndex = 0;
 			Results.Reset();
+			bSaucerAt = bAircraftNear = bTimeSet = false;
 			Enter(EPhase::WaitReady);
 			Handle = FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateLambda([this](float Dt) { return Tick(Dt); }));
 			UE_LOG(LogAVPlayer, Log, TEXT("AVTrailTest: started (material %s, body %s, vehicles %s, screenshots %s)."), *Material,
@@ -85,7 +86,7 @@ namespace AVTrailTestPrivate
 		{
 			static const TCHAR* Names[] = {TEXT("wait_ready"), TEXT("goto"), TEXT("arrive"), TEXT("walk"), TEXT("stop"), TEXT("look_back"),
 				TEXT("debug_tint"), TEXT("close_up"), TEXT("pattern"), TEXT("air_spawn"), TEXT("air_board"), TEXT("taxi"), TEXT("air_exit"),
-				TEXT("ruts"), TEXT("saucer_spawn"), TEXT("saucer_board"), TEXT("hover"), TEXT("saucer_exit"), TEXT("wash"),
+				TEXT("ruts"), TEXT("saucer_spawn"), TEXT("saucer_board"), TEXT("hover"), TEXT("saucer_exit"), TEXT("wash_walk"), TEXT("wash"),
 				TEXT("jump_away"), TEXT("measure_away"), TEXT("jump_back"), TEXT("measure_back"), TEXT("revisit"), TEXT("done")};
 			return Names[static_cast<int32>(P)];
 		}
@@ -265,7 +266,15 @@ namespace AVTrailTestPrivate
 			}
 
 			case EPhase::Arrive:
-				if ((OnGround() && PhaseTime > 3.0) || PhaseTime > 60.0)
+				// Noon at this spot, set now that the sky runs (an -ExecCmds SetTime at frame 1 does not
+				// stick), then a moment for the light to settle.
+				if (!bTimeSet && OnGround() && PhaseTime > 1.0)
+				{
+					bTimeSet = true;
+					TimeSetAt = PhaseTime;
+					Exec(TEXT("AV.Sky.SetTime 12"));
+				}
+				if ((OnGround() && bTimeSet && PhaseTime > TimeSetAt + 3.0) || PhaseTime > 60.0)
 				{
 					Report(OnGround() ? TEXT("arrived") : TEXT("WARNING: no collision after 60 s"));
 					const FAVGroundSoftness G = Trails() ? Trails()->QueryGround(P->GetActorLocation()) : FAVGroundSoftness();
@@ -364,6 +373,7 @@ namespace AVTrailTestPrivate
 				break;
 
 			case EPhase::Ruts:
+				if (!bEntered) { AircraftNear = HereFrameLocal(); bAircraftNear = true; }
 				Face(&BoardFrom, -22.0f);
 				if (PhaseTime > 1.2) { Shot(TEXT("looking back along the taxi ruts")); }
 				if (PhaseTime > 1.5) { Check(); Enter(EPhase::SaucerSpawn); }
@@ -398,11 +408,29 @@ namespace AVTrailTestPrivate
 
 			case EPhase::SaucerExit:
 				if (!bEntered) { bEntered = true; Exec(TEXT("AV.Saucer.Exit")); }
-				if ((PhaseTime > 2.0 && OnGround()) || PhaseTime > 15.0) { Enter(EPhase::Wash); }
+				if ((PhaseTime > 2.0 && OnGround()) || PhaseTime > 15.0) { bSaucerAt = true; Enter(EPhase::WashWalk); }
 				break;
 
+			case EPhase::WashWalk:
+			{
+				// Out of the dish first (it is ~25 m across, and the exit puts the pilot inside it):
+				// from the floor it is all one flat colour; from outside the edge and the deposit ring show.
+				const AV::DVec3 Here = HereFrameLocal();
+				const AV::DVec3 Away = Here * 2.0 - SaucerAt;
+				Face(&Away, 0.0f);
+				P->SetMoveInput(FVector2D(0.0, 1.0));
+				P->SetSprint(true);
+				if (PhaseTime > 5.0)
+				{
+					P->SetMoveInput(FVector2D::ZeroVector);
+					P->SetSprint(false);
+					Enter(EPhase::Wash);
+				}
+				break;
+			}
+
 			case EPhase::Wash:
-				Face(&SaucerAt, -8.0f);
+				Face(&SaucerAt, -12.0f);
 				if (PhaseTime > 2.0 && PhaseTime - Dt <= 2.0) { bShotTaken = false; Shot(TEXT("beside the hovering saucer: bent grass, scour")); }
 				if (PhaseTime > 6.0 && PhaseTime - Dt <= 6.0) { bShotTaken = false; Shot(TEXT("4 s later (scour deepens, grass flutters)")); }
 				if (PhaseTime > 6.3)
@@ -462,7 +490,25 @@ namespace AVTrailTestPrivate
 				AV::DVec3 T = WalkEnd - WalkStart;
 				T = T - Up * AV::Dot(T, Up);
 				const AV::DVec3 Side = T.Length() > 0.5 ? AV::Cross(Up, T.Normalized()) : AV::DVec3{0, 0, 0};
-				ReturnTo = (WalkStart + WalkEnd) * 0.5 + Side * 2.0;
+				// Of six spots 2 m beside the walk, the one furthest from the parked vehicles (round 4
+				// landed on top of the hovering saucer, 9 m up).
+				double BestClear = -1.0;
+				for (const double Along : {0.15, 0.5, 0.85})
+				{
+					for (const double Off : {2.0, -2.0})
+					{
+						const AV::DVec3 Cand = WalkStart + (WalkEnd - WalkStart) * Along + Side * Off;
+						double Clear = 1.0e9;
+						if (bSaucerAt) { Clear = FMath::Min(Clear, (Cand - SaucerAt).Length()); }
+						if (bAircraftNear) { Clear = FMath::Min(Clear, (Cand - AircraftNear).Length()); }
+						if (Clear > BestClear)
+						{
+							BestClear = Clear;
+							ReturnTo = Cand;
+						}
+					}
+				}
+				UE_LOG(LogAVPlayer, Log, TEXT("AVTrailTest: return spot %.0f m from the nearest parked vehicle."), BestClear > 1.0e8 ? -1.0 : BestClear);
 				ResetMeasure();
 				const bool bOk = P->GotoDirection(ReturnTo.Normalized());
 				UE_LOG(LogAVPlayer, Log, TEXT("AVTrailTest: jump back to the first prints: %s."), bOk ? TEXT("ok") : TEXT("FAILED"));
@@ -524,7 +570,9 @@ namespace AVTrailTestPrivate
 		int32 ShotIndex = 0;
 		TArray<FString> Results;
 
-		AV::DVec3 WalkStart{0, 0, 1}, WalkEnd{0, 0, 1}, BoardFrom{0, 0, 1}, SaucerAt{0, 0, 1}, ReturnTo{0, 0, 1};
+		AV::DVec3 WalkStart{0, 0, 1}, WalkEnd{0, 0, 1}, BoardFrom{0, 0, 1}, SaucerAt{0, 0, 1}, ReturnTo{0, 0, 1}, AircraftNear{0, 0, 1};
+		bool bSaucerAt = false, bAircraftNear = false, bTimeSet = false;
+		double TimeSetAt = 0.0;
 		int32 StampsAtWalk = 0, TaxiStamps = 0, HoverStamps = 0;
 
 		double WorstFrameMs = 0.0, WorstTickMs = 0.0, WorstRebuildMs = 0.0;

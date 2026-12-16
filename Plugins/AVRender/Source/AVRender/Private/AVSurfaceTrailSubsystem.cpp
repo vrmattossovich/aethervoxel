@@ -241,6 +241,7 @@ void UAVSurfaceTrailSubsystem::UpdateBody()
 	{
 		for (int32 K = 0; K < B->Field->NumCascades(); ++K)
 		{
+			UploadQueue[K].Reset();
 			B->Field->GetCascade(K).MarkAllDirty();
 		}
 	}
@@ -514,18 +515,47 @@ void UAVSurfaceTrailSubsystem::Upload()
 	{
 		return;
 	}
+	// Dirty rectangles join a per-cascade queue in bands of at most 64 rows, and at most
+	// UploadBudgetBytes go up per frame, finest cascade first: a re-anchor dirties up to 48 MB,
+	// which took ~6 ms to pack in one frame (Kanpeki round 4). Queued bands read the storage when
+	// they go up, so a late band still carries the newest texels.
+	constexpr int32 BandRows = 64;
+	constexpr int64 UploadBudgetBytes = 8 * 1024 * 1024;
+	int64 BudgetLeft = UploadBudgetBytes;
 	for (int32 K = 0; K < 3 && K < B->Field->NumCascades(); ++K)
 	{
 		TR::Cascade& C = B->Field->GetCascade(K);
-		std::vector<TR::Rect> Rects = C.TakeDirty();
-		if (Rects.empty() || !Targets[K])
+		for (const TR::Rect& R : C.TakeDirty())
+		{
+			if (R.X0 == 0 && R.Y0 == 0 && R.X1 == C.GetSize() && R.Y1 == C.GetSize())
+			{
+				UploadQueue[K].Reset(); // the whole grid supersedes anything queued
+			}
+			for (int32 Y = R.Y0; Y < R.Y1; Y += BandRows)
+			{
+				UploadQueue[K].Add(TR::Rect{R.X0, Y, R.X1, FMath::Min(R.Y1, Y + BandRows)});
+			}
+		}
+		if (UploadQueue[K].Num() == 0 || !Targets[K])
 		{
 			continue;
 		}
 		FTextureRenderTargetResource* Resource = Targets[K]->GameThread_GetRenderTargetResource();
 		if (!Resource)
 		{
-			C.MarkAllDirty(); // not created yet: try again next frame
+			continue; // not created yet: the queue waits
+		}
+		std::vector<TR::Rect> Rects;
+		int32 Taken = 0;
+		while (Taken < UploadQueue[K].Num() && (BudgetLeft > 0 || (K == 0 && Taken == 0)))
+		{
+			const TR::Rect& R = UploadQueue[K][Taken++];
+			Rects.push_back(R);
+			BudgetLeft -= int64(R.Width()) * R.Height() * int64(sizeof(TR::Texel));
+		}
+		UploadQueue[K].RemoveAt(0, Taken, EAllowShrinking::No);
+		if (Rects.empty())
+		{
 			continue;
 		}
 		// Pack every rectangle's rows into one blob for the render thread.
@@ -830,7 +860,7 @@ void UAVSurfaceTrailSubsystem::LogCheck()
 	{
 		// The stamp's centre is inside the print, so its berm reads 0 there: probe the ring around it.
 		const TR::Plane& Pl = F.GetPlane();
-		const double Reach = FMath::Min(Near->Reach() + 0.05, 3.0);
+		const double Reach = FMath::Min(Near->Reach() + 0.05, 16.0); // a scour's deposit ring sits ~11-14 m out
 		const double Step = FMath::Max(0.025, Reach / 60.0);
 		double SnowRim = 0.0, SandRim = 0.0, Deepest = 0.0;
 		for (double Dy = -Reach; Dy <= Reach; Dy += Step)

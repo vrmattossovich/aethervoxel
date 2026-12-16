@@ -1060,6 +1060,8 @@ namespace
 		const uint64_t Id = G.GetLastSerial();
 		const double D1 = G.Query(GGround, C).SnowDepth;
 		Check(G.Deepen(Id, S60.SnowDepth, S60.SandDepth) && G.GetStamps().size() == 1, "deepened in place, still one stamp");
+		Check(G.PendingRebuild() == 1, "the redraw is queued, not drawn at once");
+		G.FinishRebuild();
 		Check(G.Query(GGround, C).SnowDepth > 2.0 * D1, "the texels follow");
 		TR::Field H = MakeField();
 		H.Follow(GGround, GUp);
@@ -1096,7 +1098,7 @@ namespace
 				Worst = std::max(Worst, F.GetLastScrollTexels() + F.GetLastRebuildTexels());
 				++Frames;
 			} while (F.PendingRebuild() > 0 && Frames < 10000);
-			Check(Worst <= F.GetConfig().RebuildBudget + 3 * 1024 * 1024, "a jump never rasterises whole windows of the log in one frame (" + std::to_string(Worst) + " texels)");
+			Check(Worst <= F.GetConfig().RebuildBudget + 4096, "a jump never evaluates much more than the budget in one frame, even a 25 m scour (" + std::to_string(Worst) + " texels)");
 		}
 		Check(F.GetReanchorCount() >= 4, "each jump re-anchored (" + std::to_string(F.GetReanchorCount()) + ")");
 	}

@@ -46,6 +46,7 @@
 #include "Pure/AVTerrainMaterials.h"
 
 #include <algorithm>
+#include <climits>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
@@ -655,26 +656,31 @@ namespace AV::Render::Trails
 
 		/** Rasterise one stamp, clipped to a plane-index rectangle (and the window). */
 		/** Returns how many texels it evaluated (the amortised rebuild's budget unit). */
-		int Rasterise(const Stamp& S, const PlaneStamp& G, const Rect& Clip)
+		/** Plane-index rectangle a stamp touches in this window, clipped (empty when none or not accepted). */
+		Rect StampBounds(const Stamp& S, const PlaneStamp& G, const Rect& Clip) const
 		{
 			if (!Accepts(S))
 			{
-				return 0;
+				return {};
 			}
 			const double Mu = 0.5 * (G.Au + G.Bu), Mv = 0.5 * (G.Av + G.Bv);
 			const double Reach = S.Reach() + TexelM;
-			int I0 = FloorDiv(static_cast<long long>(std::floor((Mu - Reach) / TexelM)), 1);
-			int I1 = FloorDiv(static_cast<long long>(std::floor((Mu + Reach) / TexelM)), 1) + 1;
-			int J0 = FloorDiv(static_cast<long long>(std::floor((Mv - Reach) / TexelM)), 1);
-			int J1 = FloorDiv(static_cast<long long>(std::floor((Mv + Reach) / TexelM)), 1) + 1;
-			I0 = std::max({I0, Clip.X0, LoI()});
-			J0 = std::max({J0, Clip.Y0, LoJ()});
-			I1 = std::min({I1, Clip.X1, LoI() + Size});
-			J1 = std::min({J1, Clip.Y1, LoJ() + Size});
-			if (I1 <= I0 || J1 <= J0)
+			Rect R;
+			R.X0 = std::max({static_cast<int>(std::floor((Mu - Reach) / TexelM)), Clip.X0, LoI()});
+			R.X1 = std::min({static_cast<int>(std::floor((Mu + Reach) / TexelM)) + 1, Clip.X1, LoI() + Size});
+			R.Y0 = std::max({static_cast<int>(std::floor((Mv - Reach) / TexelM)), Clip.Y0, LoJ()});
+			R.Y1 = std::min({static_cast<int>(std::floor((Mv + Reach) / TexelM)) + 1, Clip.Y1, LoJ() + Size});
+			return R;
+		}
+
+		int Rasterise(const Stamp& S, const PlaneStamp& G, const Rect& Clip)
+		{
+			const Rect Bounds = StampBounds(S, G, Clip);
+			if (Bounds.Empty())
 			{
 				return 0;
 			}
+			const int I0 = Bounds.X0, I1 = Bounds.X1, J0 = Bounds.Y0, J1 = Bounds.Y1;
 			const float Packed = PackHeightHeading(G.H, G.Heading);
 			bool bAny = false;
 			for (int J = J0; J < J1; ++J)
@@ -979,7 +985,8 @@ namespace AV::Render::Trails
 
 		/**
 		 * Deepen a recent stamp in place (a scour dish that grows while the wash keeps blowing):
-		 * depths only increase, so re-rasterising it over the old one with max-writes is exact.
+		 * depths only increase, so re-rasterising it over the old one with max-writes is exact. The
+		 * redraw joins the rebuild queue (budgeted per Follow).
 		 * Returns false when the stamp is gone (pruned or trimmed): add a new one then.
 		 */
 		bool Deepen(uint64_t Serial, double SnowDepth, double SandDepth)
@@ -999,11 +1006,9 @@ namespace AV::Render::Trails
 				S.SandDepth = std::max(S.SandDepth, SandDepth);
 				if (bAnchored)
 				{
-					const PlaneStamp G = ToPlane(S, Anchor);
-					for (Cascade& C : Cascades)
-					{
-						C.Rasterise(S, G, Everything());
-					}
+					// Redrawn through the budgeted queue (a dish is ~1M texels): depths only grow, so
+					// drawing it again over the old one with max-writes is exact whenever it lands.
+					Pending.push_back(static_cast<uint32_t>(I));
 				}
 				return true;
 			}
@@ -1088,6 +1093,8 @@ namespace AV::Render::Trails
 
 		void QueueRebuild(const DVec3& Camera)
 		{
+			PendingCascade = 0;
+			PendingRow = INT_MIN;
 			Pending.resize(Stamps.size());
 			std::vector<double> Dist(Stamps.size());
 			for (size_t I = 0; I < Stamps.size(); ++I)
@@ -1099,23 +1106,56 @@ namespace AV::Render::Trails
 			PendingNext = 0;
 		}
 
-		/** Rasterise pending stamps until Budget texels were evaluated (< 0: all). Returns texels evaluated. */
+		/**
+		 * Rasterise pending stamps until Budget texels were evaluated (< 0: all). Returns texels
+		 * evaluated. A stamp bigger than the budget (a 25 m scour dish is ~1M texels in the finest
+		 * cascade) is drawn in bands of rows across frames, resuming where it stopped: Kanpeki round 4
+		 * still had a 790k-texel step on the return. Rows are independent, so this is exact.
+		 */
 		long long RebuildStep(long long Budget)
 		{
 			long long Spent = 0;
 			while (PendingNext < Pending.size() && (Budget < 0 || Spent < Budget))
 			{
-				const uint32_t Index = Pending[PendingNext++];
+				const uint32_t Index = Pending[PendingNext];
 				if (Index == UINT32_MAX || Index >= Stamps.size())
 				{
+					++PendingNext;
+					PendingCascade = 0;
+					PendingRow = INT_MIN;
 					continue;
 				}
 				const Stamp& S = Stamps[Index];
 				const PlaneStamp G = ToPlane(S, Anchor);
-				for (Cascade& C : Cascades)
+				bool bStampDone = true;
+				for (; PendingCascade < static_cast<int>(Cascades.size()); ++PendingCascade, PendingRow = INT_MIN)
 				{
-					Spent += C.Rasterise(S, G, Everything()) + 1;
+					Cascade& C = Cascades[static_cast<size_t>(PendingCascade)];
+					const Rect B = C.StampBounds(S, G, Everything());
+					Spent += 1;
+					if (B.Empty())
+					{
+						continue;
+					}
+					const int From = std::max(PendingRow, B.Y0);
+					const long long Left = Budget < 0 ? (1LL << 60) : std::max(1LL, Budget - Spent);
+					const int Rows = static_cast<int>(std::max(1LL, std::min<long long>(B.Y1 - From, Left / std::max(1, B.Width()))));
+					const int To = std::min(B.Y1, From + Rows);
+					Spent += C.Rasterise(S, G, Rect{B.X0, From, B.X1, To});
+					if (To < B.Y1)
+					{
+						PendingRow = To;
+						bStampDone = false;
+						break;
+					}
 				}
+				if (!bStampDone)
+				{
+					break;
+				}
+				++PendingNext;
+				PendingCascade = 0;
+				PendingRow = INT_MIN;
 			}
 			if (PendingNext >= Pending.size())
 			{
@@ -1165,6 +1205,8 @@ namespace AV::Render::Trails
 		int Reanchors = 0;
 		uint64_t NextSerial = 0;
 		long long LastScrollTexels = 0, LastRebuildTexels = 0;
+		int PendingCascade = 0;        // the stamp at PendingNext is done in cascades below this one
+		int PendingRow = INT_MIN;      // and in PendingCascade up to this plane row
 		std::vector<Cascade> Cascades;
 		std::vector<Stamp> Stamps;
 		std::vector<uint32_t> Pending;

@@ -73,7 +73,10 @@ texel when its stamp height is within 1.2 m of the pixel, so a trail on the surf
 a cave floor below. Point-sampled; the terrain filters R and G by hand.
 
 **Rebuilds are amortised.** Re-anchoring clears only the 32² tiles that ever held a stamp and
-re-rasterises the log nearest-first, about 50k texel evaluations (~1.5 ms) per frame. Texel writes
+re-rasterises the log nearest-first, about 50k texel evaluations (~1.5 ms) per frame; a stamp
+bigger than that (a scour dish) is drawn in bands of rows over several frames, resuming where it
+stopped. A deepened scour is redrawn through the same queue. Texture uploads go up in 64-row
+bands, at most 8 MB per frame, finest cascade first. Texel writes
 are order-independent (max), so the result equals a one-shot rebuild exactly (tested). Resting
 pads and slow wheels print once, not every physics step.
 
@@ -95,7 +98,8 @@ the print (`SunDirection` from MPC_AVSky): within 12 m a 6-step march from the f
 through the depth field, further out the expected shaded share of the floor, depth × tan(zenith) /
 12 cm. Packed-snow colour (slightly bluer and smoother) and damp disturbed sand, light up close
 (the shape carries the print) and stronger with distance (the eye then reads prints by tone), a
-lighter loose berm, wall and floor AO. Untouched loose ground gets ripples (sand, 12 cm) or sastrugi (snow, 0.5 m) across the
+lighter loose berm, wall and floor AO. The floor occlusion grows as direct sun fades (a deep print
+sees under half the sky, and under overcast that is all the shading it gets), with a cooler tint. Untouched loose ground gets ripples (sand, 12 cm) or sastrugi (snow, 0.5 m) across the
 prevailing wind (5-minute low-pass, `TrailDrift`). Trails off or nothing deformable: one branch.
 
 ## Hooks (for the Frostscape / Fab assets on Kanpeki)
@@ -130,9 +134,10 @@ without a keyboard: `AV.Flight.Input <Throttle> <Rudder> <Brake> <Seconds>`, `AV
 **Self-test (no input needed):** `AV.Trails.SelfTest [Material=Snow] [Body=-] [Vehicles=1] [Shots=1]`
 waits for streaming and collision, goes to that ground, walks and looks back at the prints (with a
 debug-tint shot and a close-up), runs `AV.Trails.Test`, taxis the aircraft and looks back along the
-ruts, hovers the saucer 4 m up and watches it from beside, then jumps 1.5 km away and back (two
-re-anchors) logging the worst trail tick, follow step and texels, and lands 2 m beside the middle of
-the walk to look at its prints again (plus a debug-tint shot). Log lines start `AVTrailTest:`, shots are
+ruts, hovers the saucer 4 m up, steps out, walks clear of the dish and looks back at it, then jumps 1.5 km away and back (two
+re-anchors) logging the worst trail tick, follow step and texels, and lands 2 m beside the walk, at
+the spot furthest from the parked vehicles, to look at its prints again (plus a debug-tint shot).
+It sets noon (`AV.Sky.SetTime 12`) once streaming is done. Log lines start `AVTrailTest:`, shots are
 `Saved/Screenshots/<platform>/AVTrailTest_<nn>_<phase>.png`, and the run ends with a PASS/FAIL list.
 Example: `-ExecCmds="AV.Trails.SelfTest Snow"`, then `AV.Trails.SelfTest Sand DuneWorld 0`.
 `AV.Weather.ForcePrecip 1` below freezing makes snow (fresh snow cover builds in ~15 minutes;

@@ -371,8 +371,15 @@ C *= 1.0 + Rim * lerp(0.07, 0.05, SnowW);
 C *= 1.0 - 0.42 * Shadow;
 RoughOut = lerp(Rough, lerp(0.75, 0.42, SnowW), InPrint * 0.7);
 RoughOut = lerp(RoughOut, 0.9, Rim * 0.5);
-// Crevice occlusion: steep walls of deep, narrow prints trap skylight; the floor a little.
-AOOut = AO * (1.0 - 0.35 * saturate(D0 / 0.25) * saturate(length(Grad) * 0.5)) * (1.0 - lerp(0.05, 0.12, SnowW) * saturate(D0 / 0.2));
+// Sky occlusion the terrain mesh cannot see (the print is parallax, not geometry): the floor of a
+// 25 cm boot hole 10 cm wide sees well under half the sky. Under overcast skies that is all the
+// shading a snow print gets (Kanpeki round 4: faint prints in flat light), so the floor term grows
+// as direct sun fades.
+float Direct = Sun.w * saturate(SunN * 3.0);
+float FloorOcc = (lerp(0.05, 0.12, SnowW) + 0.3 * SnowW * (1.0 - Direct)) * saturate(D0 / 0.2);
+AOOut = AO * (1.0 - 0.35 * saturate(D0 / 0.25) * saturate(length(Grad) * 0.5)) * (1.0 - FloorOcc);
+// Overcast light is blue: an occluded snow floor reads cooler.
+C *= lerp(float3(1, 1, 1), float3(0.9, 0.94, 1.0), SnowW * (1.0 - Direct) * saturate(D0 / 0.15));
 return C;
 """
 
