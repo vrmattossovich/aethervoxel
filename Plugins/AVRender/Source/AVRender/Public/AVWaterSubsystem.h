@@ -110,6 +110,7 @@ private:
 	void SetWaterVisible(bool bVisible);
 	void EnsureSprayMesh();
 	void WarmSpray();
+	bool IsSprayMaterialReady() const;
 	void RestoreReflectionLighting();
 	void UpdateMaterialParameters();
 	UProceduralMeshComponent* NewWaterComponent(const TCHAR* Name);
@@ -197,7 +198,8 @@ private:
 	bool bWaterHidden = false;
 	bool bLakesHidden = false;
 	bool bSprayAnchored = false;
-	int32 SprayWarmFrames = 0;   // frames the spray material has been pre-drawn (WarmSpray)
+	int32 SprayWarmFrames = 0;
+	int32 SprayWarmExtra = 0;   // frames the spray material has been pre-drawn (WarmSpray)
 	double SeaDistanceM = 1.0e9; // camera height above the mean sea, metres
 	/** Surface columns under the spray, ~2 m cells; kept apart from Columns so a splash can't
 	 *  evict the player's and audio's cached columns (Kanpeki: beach splash 56 fps). */

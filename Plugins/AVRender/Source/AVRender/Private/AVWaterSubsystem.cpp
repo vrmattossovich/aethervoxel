@@ -28,6 +28,7 @@
 #include "GameFramework/PlayerController.h"
 #include "HAL/IConsoleManager.h"
 #include "HAL/PlatformTime.h"
+#include "Materials/Material.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "Materials/MaterialInterface.h"
 #include "ProceduralMeshComponent.h"
@@ -986,6 +987,24 @@ void UAVWaterSubsystem::EnsureSprayMesh()
 	SprayMaterialRef = LoadMaterial(GetDefault<UAVRenderSettings>()->SprayMaterial, TEXT("Spray"));
 }
 
+bool UAVWaterSubsystem::IsSprayMaterialReady() const
+{
+#if WITH_EDITOR
+	// In the editor and PIE, a new or rebuilt material compiles in the background and draws as
+	// the grey default material meanwhile (Kanpeki rounds 7-9: grey squares on the first splash).
+	// Hide the spray until it is ready; cooked games ship compiled shaders.
+	if (SprayMaterialRef)
+	{
+		if (UMaterial* M = SprayMaterialRef->GetMaterial())
+		{
+			const UWorld* World = GetWorld();
+			return !M->IsCompilingOrHadCompileError(World ? World->GetFeatureLevel() : GMaxRHIFeatureLevel);
+		}
+	}
+#endif
+	return true;
+}
+
 void UAVWaterSubsystem::WarmSpray()
 {
 	// Draw one tiny spray quad for a couple of seconds near water, before any splash, so its
@@ -1044,7 +1063,12 @@ void UAVWaterSubsystem::WarmSpray()
 	}
 	SprayMesh->SetWorldLocation(PC->PlayerCameraManager->GetCameraLocation() + PC->PlayerCameraManager->GetCameraRotation().Vector() * 300.0);
 	SprayMesh->SetVisibility(true);
-	if (++SprayWarmFrames >= 120)
+	++SprayWarmFrames;
+	if (SprayWarmFrames >= 120 && !IsSprayMaterialReady() && ++SprayWarmExtra < 6000)
+	{
+		SprayWarmFrames = 119; // keep it on screen until the shaders have compiled
+	}
+	if (SprayWarmFrames >= 120)
 	{
 		SprayMesh->SetVisibility(false);
 		bSprayAnchored = false;
@@ -1143,7 +1167,7 @@ void UAVWaterSubsystem::UpdateSpray(float DeltaTime)
 	{
 		return;
 	}
-	if (!CVarSprayDraw.GetValueOnGameThread() || bWaterHidden)
+	if (!CVarSprayDraw.GetValueOnGameThread() || bWaterHidden || !IsSprayMaterialReady())
 	{
 		SprayMesh->SetVisibility(false);
 		return;

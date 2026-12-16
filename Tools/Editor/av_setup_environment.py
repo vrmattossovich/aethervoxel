@@ -629,7 +629,7 @@ def build_water():
     camv = node(mat, unreal.MaterialExpressionCameraVectorWS, -1600, 1400)
     c = custom(mat, -900, 200, "AV water waves, ripples and foam (world-space normal)", av_water_hlsl.water_shade_hlsl(),
                ["LocalCm", "Org", "N", "T", "Depth", "Chop", "Rough", "WP", "RipC", "RipAX", "RipAY", "RipInv", "RipOn", "RipTex", "Vcam"], F3,
-               [("BaseOut", F3), ("RoughOut", F1)])
+               [("BaseOut", F3), ("RoughOut", F1), ("OpacityOut", F1)])
     for n, src in (("LocalCm", local), ("Org", org), ("N", nrm), ("T", t), ("Depth", depth), ("Chop", chop),
                    ("Rough", rough), ("WP", wp), ("RipC", ripc), ("RipAX", ripx), ("RipAY", ripy),
                    ("RipInv", ripinv), ("RipOn", ripon), ("RipTex", riptex), ("Vcam", camv)):
@@ -637,6 +637,8 @@ def build_water():
     to_prop(c, "", unreal.MaterialProperty.MP_NORMAL)
     to_prop(c, "BaseOut", unreal.MaterialProperty.MP_BASE_COLOR)
     to_prop(c, "RoughOut", unreal.MaterialProperty.MP_ROUGHNESS)
+    # Must be connected: Single Layer Water treats an unconnected Opacity as 1 (opaque, dark).
+    to_prop(c, "OpacityOut", unreal.MaterialProperty.MP_OPACITY)
     spec = node(mat, unreal.MaterialExpressionConstant, -400, 20, r=0.5)
     to_prop(spec, "", unreal.MaterialProperty.MP_SPECULAR)
 

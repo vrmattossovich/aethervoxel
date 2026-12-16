@@ -106,6 +106,11 @@ if (RipOn > 0.5)
 }
 Foam = saturate(Foam + smoothstep(0.55, 0.95, H / max(Hmax, 1e-3)) * saturate(Chop - 0.9) * 0.7);
 BaseOut = Foam * float3(0.82, 0.86, 0.88);
+// Single Layer Water Opacity: 0 = clear water (light enters, scatters, the bed shows through),
+// 1 = an opaque surface shaded with Base Color. Left unconnected it is 1, so the whole sea was an
+// opaque black surface showing only its reflections: black wherever the reflection was dark,
+// such as shallow water seen from a beach (Kanpeki rounds 3-9). Only foam is opaque.
+OpacityOut = saturate(Foam * 0.9);
 // Distant water looks rougher: wave facets smaller than a pixel blur the sky's reflection.
 // Keep every reflection above the horizon. At grazing angles (a swimmer's or wader's eye, the
 // far sea from a beach) wave and ripple tilt send many reflection rays below the horizon, where
@@ -126,11 +131,12 @@ float3 Vc = normalize(Vcam);
 RoughOut = lerp(Rough + 0.07 * saturate(Dist / 350.0), 0.55, Foam);
 // Never hand the renderer a NaN normal: Lumen's and TSR's histories would keep it (as black) for
 // as long as the water stays on screen.
-if (!all(isfinite(Nw)) || !isfinite(RoughOut))
+if (!all(isfinite(Nw)) || !isfinite(RoughOut) || !isfinite(OpacityOut))
 {
     Nw = Nv;
     RoughOut = Rough;
     BaseOut = 0;
+    OpacityOut = 0;
 }
 return Nw;
 """

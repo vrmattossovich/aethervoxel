@@ -83,7 +83,8 @@ squares), masked to a round blob that shrinks with age and deferred-lit with its
 so a clump takes full sunlight like a cloud of drops (lit as spheres or through the translucency
 lighting volume, clumps caught mostly bounce light off the sand and read as tan gravel). The
 first time the camera comes within 2 km of water, one tiny spray quad is drawn for 120 frames
-so the material's shaders and pipeline state exist before the first splash. The spray keeps its own
+(longer while the material still compiles) so its shaders and pipeline state exist before the
+first splash; in the editor the spray stays hidden until M_AVSpray has compiled. The spray keeps its own
 2 m column cache, adding at most 6 new surface queries a frame, so a splash cannot evict the
 player's and audio's cached columns.
 
@@ -104,6 +105,11 @@ hides the lakes.
 
 Coral and kelp have no meshes yet (sea life comes later), and their engine-shape stand-ins are off
 (`AV.Vegetation.SeaLifePlaceholders 0`): under water a 2 m sphere below the diver filled the view.
+
+Opacity is connected (foam only): Single Layer Water treats an unconnected Opacity as 1, an
+opaque surface shaded with Base Color, so for rounds 3-9 the sea was an opaque black surface that
+showed only its reflections. It read as water at sea, where the sky reflection dominates, and as
+black over a shallow beach.
 
 Reflections are kept above the horizon: where wave or ripple tilt would send the reflected ray
 below it (grazing views, such as the far sea from a beach or a swimmer's eye), the normal is
