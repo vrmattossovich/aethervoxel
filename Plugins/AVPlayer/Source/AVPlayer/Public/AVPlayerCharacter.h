@@ -76,6 +76,13 @@ public:
 	 */
 	bool GotoPointOfInterest(int32 Index);
 
+	/**
+	 * Debug travel: stand on the nearest flat, dry ground whose surface terrain material is
+	 * MaterialName ("Snow", "Sand", "Grass", ...; AV::DefaultMaterialTable names), on BodyId (None =
+	 * the current body). Searches outward in rings up to the whole body. For testing footprints.
+	 */
+	bool GotoGround(const FString& MaterialName, FName BodyId = NAME_None);
+
 	AAVPlayerCharacter(const FObjectInitializer& ObjectInitializer);
 
 	// --- AActor / APawn / ACharacter -----------------------------------------------------------

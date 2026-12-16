@@ -433,11 +433,13 @@ void UAVSaucerMovementComponent::EmitSurfaceTrails(const UAVFrameSubsystem& Fram
 	const double Height = GroundDistance;
 	const double Density = Environment.AirDensity;
 	const double Radius = 0.5 * Spec.Diameter;
-	if (Sim.Phase != AV::Saucer::SaucerPhase::Parked && Height < 4.0 * Radius && Density > 0.02)
+	if (Sim.Phase != AV::Saucer::SaucerPhase::Parked && Height < 6.0 * Radius && Density > 0.02)
 	{
+		// The field's downwash reaches further than a rotor's wake (Kanpeki round 1: nothing
+		// moved at 22 m, the lowest hover): fade over ~3 diameters instead of ~1.6.
 		const double G = Environment.Gravity.Size() * AV::UUToMetres;
 		const double Vi = FMath::Sqrt(Spec.EmptyMass * G / (2.0 * Density * PI * Radius * Radius));
-		const double Fade = FMath::Exp(-1.5 * FMath::Square(FMath::Max(0.0, Height) / (2.0 * Radius)));
+		const double Fade = FMath::Exp(-0.5 * FMath::Square(FMath::Max(0.0, Height) / (2.0 * Radius)));
 		const AV::DVec3 Up = Sim.Position.Normalized();
 		const AV::DVec3 Ground = Sim.Position - Up * FMath::Max(0.0, Height);
 		Trails->SetWashSource((Key << 6) | 63u, Frames.FrameLocalToEngine(Ground), FVector::ZeroVector, float(Radius), float(2.0 * Vi * Fade));

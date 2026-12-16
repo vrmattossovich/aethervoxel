@@ -37,7 +37,7 @@ function (see "Hooks" below).
 sink = depth × (0.35 + 0.65 (1 − e^(−p/15 kPa))), so a 95 kg boot (~30 kPa) sinks ~90% through,
 a tyre all the way. Granular ground needs more: sink = depth × clamp(p / 40 kPa, 0.25, 1).
 Loose-layer depth per terrain material (`ResponseOf`): snowfield 30 cm, fresh snow up to 25 cm
-(weather snow cover), sand 7 cm, ash 9 cm, regolith 3.5 cm, mud 6 cm, turf 1.2 cm, rock 0.
+(weather snow cover), sand 7 cm, ash 9 cm, regolith 3.5 cm, mud 6 cm, forest floor 4 cm, turf 3 cm, rock 0.
 
 **Refill without touching texels.** Two global monotonic clocks at the camera, metres of fill:
 `SnowClock += (snowfall + drift + melt) dt` and `SandClock += (saltation + rain slump) dt`, where
@@ -59,6 +59,11 @@ decay (R0/r)^1.1 past the disc edge, fading out above ~2 diameters. Above 8 m/s 
 `(height/5 cm + 32768) × 256 + heading byte` (exact integers in float). The shader only applies a
 texel when its stamp height is within 1.2 m of the pixel, so a trail on the surface never shows on
 a cave floor below. Point-sampled; the terrain filters R and G by hand.
+
+**Rebuilds are amortised.** Re-anchoring clears only the 32² tiles that ever held a stamp and
+re-rasterises the log nearest-first, about 50k texel evaluations (~1.5 ms) per frame. Texel writes
+are order-independent (max), so the result equals a one-shot rebuild exactly (tested). Resting
+pads and slow wheels print once, not every physics step.
 
 **Streaming.** The window scrolls in steps of 1/8 of its size: the entering strip is cleared and
 re-rasterised from the log (bit-identical to a rebuild, tested), and only that strip is uploaded.
@@ -92,6 +97,12 @@ prevailing wind (5-minute low-pass, `TrailDrift`). Trails off or nothing deforma
 
 Console: `AV.Trails.Test` (a loop of footprints 5 m ahead and two wheel tracks 9 m ahead),
 `AV.Trails.Clear`, `AV.Trails.Enable 0/1`, `AV.Trails.MaxHeight`, `AV.Trails.FootDepthScale`.
+`AV.Trails.Debug 1` tints the terrain: blue = inside a trail window (darker blue = finer cascade),
+green = deformable ground, red = a stamp in this texel, bright red = its height matches, yellow
+= still deep. `AV.Trails.Check` logs assets, the window, the nearest stamp, its CPU texel and the
+same texel read back from the GPU, and the MPC values. `AV.Player.GotoGround Snow` (or Sand,
+RedSand, Grass, Regolith, ... and an optional body id) stands you on the nearest flat, dry ground
+of that material. Vehicles: `AV.Flight.Spawn` + `AV.Flight.Board`, `AV.Saucer.Spawn` + `AV.Saucer.Board`.
 `AV.Weather.ForcePrecip 1` below freezing makes snow (fresh snow cover builds in ~15 minutes;
 `AV.Sky.Warp` speeds it up). The debug overlay has a `trails` line: stamps, fill clocks,
 pushers/wash, upload KB per frame, tick ms, rebuild ms.

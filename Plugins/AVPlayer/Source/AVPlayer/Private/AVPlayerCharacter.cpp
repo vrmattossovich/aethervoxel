@@ -18,6 +18,7 @@
 #include "Contracts/AVPlanetSurface.h"
 #include "Contracts/AVPointsOfInterest.h"
 #include "Contracts/AVSurfaceTrails.h"
+#include "Pure/AVTerrainMaterials.h"
 #include "HAL/IConsoleManager.h"
 #include "Services/AVServiceRegistry.h"
 
@@ -1120,6 +1121,112 @@ static FAutoConsoleCommandWithWorldAndArgs GAVPlayerGotoPoiCmd(
 		if (AAVPlayerCharacter* Player = PC ? Cast<AAVPlayerCharacter>(PC->GetPawn()) : nullptr)
 		{
 			Player->GotoPointOfInterest(Args.Num() > 0 ? FCString::Atoi(*Args[0]) : 0);
+		}
+	}));
+
+bool AAVPlayerCharacter::GotoGround(const FString& MaterialName, FName BodyId)
+{
+	UAVFrameSubsystem* Frames = UAVFrameSubsystem::Get(this);
+	const UAVServiceRegistry* Registry = UAVServiceRegistry::Get(this);
+	if (!Frames || !Registry)
+	{
+		return false;
+	}
+	if (BodyId.IsNone())
+	{
+		BodyId = Frames->GetActiveFrameId();
+	}
+	const uint8 Wanted = AV::MaterialIdByName(TCHAR_TO_ANSI(*MaterialName));
+	const IAVDensitySource* Density = Cast<IAVDensitySource>(Registry->GetRaw(UAVDensitySource::StaticClass(), BodyId));
+	const IAVPlanetSurface* Surface = Cast<IAVPlanetSurface>(Registry->GetRaw(UAVPlanetSurface::StaticClass(), BodyId));
+	if (Wanted == 0 || !Density || !Surface || !Surface->HasSolidSurface())
+	{
+		UE_LOG(LogAVPlayer, Warning, TEXT("AV.Player.GotoGround: unknown material '%s' or %s has no solid ground (names: Snow, Sand, RedSand, Grass, Regolith, Ash, Mud, ...)."),
+			*MaterialName, *BodyId.ToString());
+		return false;
+	}
+	// Start from here on the current body, else the body's recommended start.
+	AV::DVec3 Start{0.0, 0.0, 1.0};
+	if (BodyId == Frames->GetActiveFrameId())
+	{
+		Start = Frames->EngineToFrameLocal(GetActorLocation()).Normalized();
+	}
+	else if (FVector3d Rec; Surface->FindSpawnDirection(Rec))
+	{
+		Start = AV::DVec3{Rec.X, Rec.Y, Rec.Z}.Normalized();
+	}
+	const double MeanR = Surface->GetMeanRadius();
+	auto Probe = [&](const AV::DVec3& Dir) -> bool
+	{
+		const FAVSurfacePoint P = Surface->QuerySurface(FVector3d(Dir.X, Dir.Y, Dir.Z), 0);
+		if (P.bUnderwater || P.SlopeDegrees > 18.0)
+		{
+			return false;
+		}
+		const AV::DVec3 Q = Dir * (MeanR + P.Height - 0.25);
+		return Density->Sample(Q.X, Q.Y, Q.Z, 0).Material == Wanted;
+	};
+	// Rings of growing angular radius around Start (100 m first, then x1.5 to the antipode).
+	AV::DVec3 E1 = AV::Cross(std::fabs(Start.Z) < 0.9 ? AV::DVec3{0, 0, 1} : AV::DVec3{1, 0, 0}, Start).Normalized();
+	const AV::DVec3 E2 = AV::Cross(Start, E1);
+	AV::DVec3 Found;
+	bool bFound = Probe(Start);
+	if (bFound)
+	{
+		Found = Start;
+	}
+	int32 Probes = 1;
+	for (double Arc = 100.0; !bFound && Arc / MeanR < PI; Arc *= 1.5)
+	{
+		const double Theta = Arc / MeanR;
+		const int32 N = FMath::Clamp(int32(2.0 * PI * FMath::Sin(Theta) * MeanR / FMath::Max(Arc * 0.35, 50.0)), 12, 720);
+		for (int32 I = 0; I < N && !bFound; ++I)
+		{
+			const double A = 2.0 * PI * (I + 0.5 * (int32(Arc) & 1)) / N;
+			const AV::DVec3 Dir = (Start * FMath::Cos(Theta) + (E1 * FMath::Cos(A) + E2 * FMath::Sin(A)) * FMath::Sin(Theta)).Normalized();
+			++Probes;
+			if (Probe(Dir))
+			{
+				bFound = true;
+				Found = Dir;
+			}
+		}
+	}
+	if (!bFound)
+	{
+		UE_LOG(LogAVPlayer, Warning, TEXT("AV.Player.GotoGround: no flat, dry %s on %s (%d probes)."), *MaterialName, *BodyId.ToString(), Probes);
+		return false;
+	}
+	double Air = 0.0;
+	if (!FindOuterSurface(*Density, Found, Air))
+	{
+		Air = MeanR + Surface->QuerySurface(FVector3d(Found.X, Found.Y, Found.Z), 0).Height;
+	}
+	const double TargetR = Air + GetCapsuleComponent()->GetScaledCapsuleHalfHeight() * 0.01 + 0.5;
+	if (!Frames->TeleportFocus(BodyId, Found * TargetR))
+	{
+		UE_LOG(LogAVPlayer, Warning, TEXT("AV.Player.GotoGround: this player is not the frame focus."));
+		return false;
+	}
+	bSpawnRelocated = true;
+	const double Km = FMath::Acos(FMath::Clamp(AV::Dot(Start, Found), -1.0, 1.0)) * MeanR * 0.001;
+	UE_LOG(LogAVPlayer, Log, TEXT("AV.Player.GotoGround: on %s %s, %.1f km from the start (%d probes)."), *MaterialName, *BodyId.ToString(), Km, Probes);
+	return true;
+}
+
+static FAutoConsoleCommandWithWorldAndArgs GAVPlayerGotoGroundCmd(
+	TEXT("AV.Player.GotoGround"),
+	TEXT("AV.Player.GotoGround <Material> [BodyId] — debug travel: nearest flat, dry ground of that terrain material (Snow, Sand, RedSand, Grass, Regolith, Ash, Mud, ...)."),
+	FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& Args, UWorld* World)
+	{
+		if (!World || Args.Num() == 0)
+		{
+			return;
+		}
+		APlayerController* PC = World->GetFirstPlayerController();
+		if (AAVPlayerCharacter* Player = PC ? Cast<AAVPlayerCharacter>(PC->GetPawn()) : nullptr)
+		{
+			Player->GotoGround(Args[0], Args.Num() > 1 ? FName(*Args[1]) : NAME_None);
 		}
 	}));
 

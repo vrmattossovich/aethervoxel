@@ -50,6 +50,8 @@ public:
 
 	/** Debug: stamp a walk loop of footprints and a wheel track in front of the camera. */
 	void StampTestPattern();
+	/** Debug: log assets, window, CPU and read-back GPU texels and MPC values (AV.Trails.Check). */
+	void LogCheck();
 	/** Debug: forget every trace on the active body. */
 	void ClearActive();
 

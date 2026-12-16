@@ -34,6 +34,8 @@ static TAutoConsoleVariable<bool> CVarTrailsEnable(TEXT("AV.Trails.Enable"), tru
 	TEXT("Footprints, tracks and scour in snow and sand, trampled grass (MPC_AVSky.TrailAxisX.w)."));
 static TAutoConsoleVariable<float> CVarTrailsMaxAgl(TEXT("AV.Trails.MaxHeight"), 2000.0f,
 	TEXT("Above this height over the ground (m) the trail window stops following the camera and the materials skip it."));
+static TAutoConsoleVariable<int32> CVarTrailsDebug(TEXT("AV.Trails.Debug"), 0,
+	TEXT("1: terrain debug tint (blue = inside a trail window, green = deformable, red = stamp here, yellow = still deep). See AV.Trails.Check."));
 static TAutoConsoleVariable<float> CVarTrailsFootLoad(TEXT("AV.Trails.FootDepthScale"), 1.0f,
 	TEXT("Debug: multiplies the load of every reported contact (deeper or shallower prints)."));
 
@@ -47,7 +49,7 @@ namespace
 
 	constexpr double LiveSeconds = 0.25;       // pushers / wash sources not refreshed for this long vanish
 	constexpr double TrackGapSeconds = 0.35;   // a wheel report older than this starts a new track
-	constexpr double TrackMinStep = 0.08;      // m between joined wheel reports
+	constexpr double TrackMinStep = 0.4;       // m between joined wheel reports (rounded caps overlap smoothly)
 	constexpr double TrackMaxStep = 6.0;       // m: farther than this is a teleport, start again
 
 	bool GetCameraEngine(const UWorld* World, FVector& Out)
@@ -85,6 +87,16 @@ namespace
 			if (UAVSurfaceTrailSubsystem* T = World ? World->GetSubsystem<UAVSurfaceTrailSubsystem>() : nullptr)
 			{
 				T->StampTestPattern();
+			}
+		}));
+
+	FAutoConsoleCommandWithWorld GCheckCmd(TEXT("AV.Trails.Check"),
+		TEXT("AV.Trails.Check: log what the trail system sees under the camera (assets, window, CPU texel, the GPU texel read back, MPC)."),
+		FConsoleCommandWithWorldDelegate::CreateLambda([](UWorld* World)
+		{
+			if (UAVSurfaceTrailSubsystem* T = World ? World->GetSubsystem<UAVSurfaceTrailSubsystem>() : nullptr)
+			{
+				T->LogCheck();
 			}
 		}));
 
@@ -343,6 +355,20 @@ void UAVSurfaceTrailSubsystem::AddContact(const FAVSurfaceContact& C)
 		Params.HalfWidth = Width * 0.5;
 		Params.AreaM2 = PI * FMath::Square(Width * 0.5);
 		Params.GrassHoldScale = 1.5;
+		if (C.Key != 0)
+		{
+			// A pad resting (or shuffling) in place prints once, not every physics step: Kanpeki
+			// round 1 had a parked saucer add 360 stamps a second (21k stamps, slow rebuilds).
+			FTrack* T = Tracks.Find(C.Key);
+			if (T && Now - T->Time < TrackGapSeconds && (P - T->Last).Length() < 0.25 * Width + 0.05)
+			{
+				T->Time = Now;
+				return;
+			}
+			FTrack& Track = Tracks.FindOrAdd(C.Key);
+			Track.Last = P;
+			Track.Time = Now;
+		}
 		break;
 
 	case EAVSurfaceContactKind::Wheel:
@@ -563,7 +589,8 @@ void UAVSurfaceTrailSubsystem::WriteParameters()
 	I->SetVectorParameterValue(TEXT("TrailCentre01"), FLinearColor(float(F.GetCascade(0).CentreU()), float(F.GetCascade(0).CentreV()),
 		float(F.GetCascade(1).CentreU()), float(F.GetCascade(1).CentreV())));
 	I->SetVectorParameterValue(TEXT("TrailCentre2"), FLinearColor(float(F.GetCascade(2).CentreU()), float(F.GetCascade(2).CentreV()), 0.0f, 0.0f));
-	I->SetVectorParameterValue(TEXT("TrailClock"), FLinearColor(float(B->Clocks.Snow), float(B->Clocks.Sand), float(B->Clocks.Time), 0.0f));
+	I->SetVectorParameterValue(TEXT("TrailClock"), FLinearColor(float(B->Clocks.Snow), float(B->Clocks.Sand), float(B->Clocks.Time),
+		float(CVarTrailsDebug.GetValueOnGameThread())));
 	I->SetVectorParameterValue(TEXT("TrailDrift"), Vec4(DriftDirection, DriftSpeed));
 
 	// Live grass benders: the four pushers and two wash sources nearest the camera.
@@ -729,6 +756,79 @@ void UAVSurfaceTrailSubsystem::StampTestPattern()
 		}
 	}
 	UE_LOG(LogAetherVoxel, Log, TEXT("AVRender: AV.Trails.Test stamped %d footprints and 2 wheel tracks; %d stamps on %s."), Steps, GetStampCount(), *ActiveBody.ToString());
+}
+
+void UAVSurfaceTrailSubsystem::LogCheck()
+{
+	UWorld* World = GetWorld();
+	const UAVFrameSubsystem* Frames = UAVFrameSubsystem::Get(this);
+	const FBodyTrails* B = ActiveTrails();
+	UE_LOG(LogAetherVoxel, Log, TEXT("AV.Trails.Check: body %s, assets %s, enabled %d, debug %d, stamps %d, pending rebuild %d"),
+		*ActiveBody.ToString(), bAssetsOk ? TEXT("ok") : TEXT("MISSING"), int32(CVarTrailsEnable.GetValueOnGameThread()),
+		CVarTrailsDebug.GetValueOnGameThread(), GetStampCount(), B ? int32(B->Field->PendingRebuild()) : -1);
+	if (!B || !Frames || !World || !B->Field->HasAnchor())
+	{
+		UE_LOG(LogAetherVoxel, Log, TEXT("AV.Trails.Check: no anchor yet (not following: too high, no solid surface, or no camera)."));
+		return;
+	}
+	const TR::Field& F = *B->Field;
+	const TR::Plane& P = F.GetPlane();
+	const AV::DVec3 Cam = Frames->EngineToFrameLocal(CameraEngine);
+	double U = 0, V = 0, H = 0;
+	P.Project(Cam, U, V, H);
+	UE_LOG(LogAetherVoxel, Log, TEXT("  camera in plane: u %.2f v %.2f h %.2f m (anchor engine %s); fill snow %.4f sand %.4f t %.1f; snow cover %.2f"),
+		U, V, H, *Frames->FrameLocalToEngine(P.Origin).ToString(), B->Clocks.Snow, B->Clocks.Sand, B->Clocks.Time, SnowCover);
+	// Nearest stamp and what the CPU grid holds there.
+	double Best = 1e30;
+	const TR::Stamp* Near = nullptr;
+	for (const TR::Stamp& S : F.GetStamps())
+	{
+		const double D = (S.Mid() - Cam).LengthSquared();
+		if (D < Best) { Best = D; Near = &S; }
+	}
+	if (!Near)
+	{
+		UE_LOG(LogAetherVoxel, Log, TEXT("  no stamps on this body yet (walk, or AV.Trails.Test)."));
+		return;
+	}
+	const TR::MaterialResponse G = GroundAt(Near->Mid(), Near->Mid().Normalized());
+	const TR::Decoded D = F.Query(Near->Mid(), B->Clocks);
+	UE_LOG(LogAetherVoxel, Log, TEXT("  nearest stamp %.1f m away: kind %d, snow %.3f sand %.3f m, grass hold %.0f s; ground mat %d (snow %.3f gran %.3f grass %.1f)"),
+		FMath::Sqrt(Best), int32(Near->Kind), Near->SnowDepth, Near->SandDepth, Near->GrassHold, int32(MaterialAt(Near->Mid(), Near->Mid().Normalized())),
+		G.SnowDepth, G.GranularDepth, G.Grass);
+	UE_LOG(LogAetherVoxel, Log, TEXT("  CPU decode there: valid %d snow %.3f sand %.3f flatten %.2f"), int32(D.bValid), D.SnowDepth, D.SandDepth, D.Flatten);
+	// Read the same texel back from the GPU (cascade 1 covers the most): proves the upload.
+	double Su = 0, Sv = 0, Sh = 0;
+	P.Project(Near->Mid(), Su, Sv, Sh);
+	for (int32 K = 0; K < 3; ++K)
+	{
+		const TR::Cascade& C = F.GetCascade(K);
+		const int32 I = FMath::FloorToInt(Su / C.GetTexel()), J = FMath::FloorToInt(Sv / C.GetTexel());
+		if (!C.InWindow(I, J) || !Targets[K])
+		{
+			continue;
+		}
+		const TR::Texel& Cpu = C.At(I, J);
+		const int32 X = ((I % C.GetSize()) + C.GetSize()) % C.GetSize(), Y = ((J % C.GetSize()) + C.GetSize()) % C.GetSize();
+		TArray<FLinearColor> Px;
+		FTextureRenderTargetResource* Res = Targets[K]->GameThread_GetRenderTargetResource();
+		FReadSurfaceDataFlags Flags(RCM_MinMax);
+		Flags.SetLinearToGamma(false);
+		const bool bRead = Res && Res->ReadLinearColorPixels(Px, Flags, FIntRect(X, Y, X + 1, Y + 1)) && Px.Num() > 0;
+		UE_LOG(LogAetherVoxel, Log, TEXT("  cascade %d texel (%d,%d): CPU %.4f %.4f %.1f %.0f | GPU %s"), K, X, Y, Cpu.R, Cpu.G, Cpu.B, Cpu.A,
+			bRead ? *FString::Printf(TEXT("%.4f %.4f %.1f %.0f"), Px[0].R, Px[0].G, Px[0].B, Px[0].A) : TEXT("(read failed)"));
+	}
+	if (Parameters)
+	{
+		if (UMaterialParameterCollectionInstance* I = World->GetParameterCollectionInstance(Parameters))
+		{
+			FLinearColor AX, Clock;
+			const bool bA = I->GetVectorParameterValue(FName(TEXT("TrailAxisX")), AX);
+			const bool bC = I->GetVectorParameterValue(FName(TEXT("TrailClock")), Clock);
+			UE_LOG(LogAetherVoxel, Log, TEXT("  MPC TrailAxisX %s (found %d), TrailClock %s (found %d) - not found means MPC_AVSky lacks the Trail* parameters: run av_setup_trails.py"),
+				*AX.ToString(), int32(bA), *Clock.ToString(), int32(bC));
+		}
+	}
 }
 
 void UAVSurfaceTrailSubsystem::ClearActive()

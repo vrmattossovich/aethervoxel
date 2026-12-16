@@ -94,12 +94,12 @@ namespace AV::Render::Trails
 		case M::Pumice: return {0.0, 0.03, 0.0};
 		case M::Mud: return {0.0, 0.06, 0.0};
 		case M::Clay: return {0.0, 0.025, 0.0};
-		case M::Dirt: return {0.0, 0.02, 0.1};
+		case M::Dirt: return {0.0, 0.03, 0.1};
 		case M::Gravel: return {0.0, 0.015, 0.0};
-		case M::ForestFloor: return {0.0, 0.025, 0.3};
-		case M::Grass: return {0.0, 0.012, 1.0};
-		case M::Moss: return {0.0, 0.02, 0.5};
-		case M::SkyLoam: return {0.0, 0.02, 0.8};
+		case M::ForestFloor: return {0.0, 0.04, 0.3};
+		case M::Grass: return {0.0, 0.03, 1.0};
+		case M::Moss: return {0.0, 0.035, 0.5};
+		case M::SkyLoam: return {0.0, 0.03, 0.8};
 		case M::Salt: return {0.0, 0.006, 0.0};
 		default: return {};
 		}
@@ -493,6 +493,7 @@ namespace AV::Render::Trails
 			TexelM = InTexel;
 			MinHalfWidth = InMinHalfWidth;
 			Data.assign(static_cast<size_t>(Size) * static_cast<size_t>(Size), Texel{});
+			Occupied.assign(static_cast<size_t>(TileCount()) * static_cast<size_t>(TileCount()), uint8_t(0));
 			CentreI = CentreJ = 0;
 			Dirty.clear();
 			bFullDirty = true;
@@ -520,10 +521,40 @@ namespace AV::Render::Trails
 		/** Clear everything and centre the window on plane index (I, J). Caller re-rasterises. */
 		void Reset(int I, int J)
 		{
-			std::fill(Data.begin(), Data.end(), Texel{});
+			// Only tiles that ever held a stamp: cost and upload follow the content, not the grid.
+			const int Tiles = TileCount();
+			for (int TY = 0; TY < Tiles; ++TY)
+			{
+				for (int TX = 0; TX < Tiles; ++TX)
+				{
+					uint8_t& Occ = Occupied[static_cast<size_t>(TY) * static_cast<size_t>(Tiles) + static_cast<size_t>(TX)];
+					if (!Occ)
+					{
+						continue;
+					}
+					Occ = 0;
+					const Rect R{TX * TileSize, TY * TileSize, std::min(Size, (TX + 1) * TileSize), std::min(Size, (TY + 1) * TileSize)};
+					for (int Y = R.Y0; Y < R.Y1; ++Y)
+					{
+						Texel* Row = &Data[static_cast<size_t>(Y) * static_cast<size_t>(Size)];
+						std::fill(Row + R.X0, Row + R.X1, Texel{});
+					}
+					if (!bFullDirty)
+					{
+						Dirty.push_back(R);
+					}
+				}
+			}
 			CentreI = I;
 			CentreJ = J;
-			MarkAllDirty();
+		}
+
+		/** Tiles (TileSize^2 texels) holding any stamp. */
+		int OccupiedTiles() const
+		{
+			int N = 0;
+			for (uint8_t O : Occupied) { N += O ? 1 : 0; }
+			return N;
 		}
 
 		/**
@@ -577,11 +608,12 @@ namespace AV::Render::Trails
 		}
 
 		/** Rasterise one stamp, clipped to a plane-index rectangle (and the window). */
-		void Rasterise(const Stamp& S, const PlaneStamp& G, const Rect& Clip)
+		/** Returns how many texels it evaluated (the amortised rebuild's budget unit). */
+		int Rasterise(const Stamp& S, const PlaneStamp& G, const Rect& Clip)
 		{
 			if (!Accepts(S))
 			{
-				return;
+				return 0;
 			}
 			const double Mu = 0.5 * (G.Au + G.Bu), Mv = 0.5 * (G.Av + G.Bv);
 			const double Reach = S.Reach() + TexelM;
@@ -595,7 +627,7 @@ namespace AV::Render::Trails
 			J1 = std::min({J1, Clip.Y1, LoJ() + Size});
 			if (I1 <= I0 || J1 <= J0)
 			{
-				return;
+				return 0;
 			}
 			const float Packed = PackHeightHeading(G.H, G.Heading);
 			bool bAny = false;
@@ -622,24 +654,27 @@ namespace AV::Render::Trails
 					{
 						T.B = std::max(T.B, static_cast<float>(S.Time + S.GrassHold * W));
 					}
-					if (W > 0.25 || T.A == 0.0f)
-					{
-						T.A = Packed;
-					}
+					// Order-independent (max: the higher stamp wins, then the larger heading byte),
+					// so rebuilding in any order - amortised, nearest first - gives identical texels.
+					T.A = std::max(T.A, Packed);
 					bAny = true;
 				}
 			}
 			if (bAny)
 			{
 				MarkPlaneRectDirty({I0, J0, I1, J1});
+				MarkPlaneRectOccupied({I0, J0, I1, J1});
 			}
+			return (I1 - I0) * (J1 - J0);
 		}
 
 		/** Storage rectangles changed since the last TakeDirty (merged to the whole grid when many). */
 		std::vector<Rect> TakeDirty()
 		{
 			std::vector<Rect> Out;
-			if (bFullDirty || Dirty.size() > 48)
+			long long Area = 0;
+			for (const Rect& R : Dirty) { Area += static_cast<long long>(R.Width()) * R.Height(); }
+			if (bFullDirty || Dirty.size() > 1024 || Area * 2 > static_cast<long long>(Size) * Size)
 			{
 				Out.push_back({0, 0, Size, Size});
 			}
@@ -690,6 +725,24 @@ namespace AV::Render::Trails
 			MarkPlaneRectDirty(R);
 		}
 
+		static constexpr int TileSize = 32;
+		int TileCount() const { return (Size + TileSize - 1) / TileSize; }
+
+		void MarkPlaneRectOccupied(const Rect& R)
+		{
+			const int Tiles = TileCount();
+			ForStorageRects(R, [this, Tiles](const Rect& S)
+			{
+				for (int TY = S.Y0 / TileSize; TY <= (S.Y1 - 1) / TileSize; ++TY)
+				{
+					for (int TX = S.X0 / TileSize; TX <= (S.X1 - 1) / TileSize; ++TX)
+					{
+						Occupied[static_cast<size_t>(TY) * static_cast<size_t>(Tiles) + static_cast<size_t>(TX)] = 1;
+					}
+				}
+			});
+		}
+
 		void MarkPlaneRectDirty(const Rect& R)
 		{
 			if (bFullDirty)
@@ -711,6 +764,7 @@ namespace AV::Render::Trails
 		int CentreI = 0, CentreJ = 0;
 		std::vector<Texel> Data;
 		std::vector<Rect> Dirty;
+		std::vector<uint8_t> Occupied; // per tile
 		bool bFullDirty = true;
 	};
 
@@ -755,6 +809,7 @@ namespace AV::Render::Trails
 		int NumCascades = 3;
 		double ReanchorDistance = 1000.0;          // m from the anchor (curvature, float precision)
 		size_t MaxStamps = 60000;
+		long long RebuildBudget = 50000;           // texels evaluated per Follow while a re-anchor rebuild is pending (~1.5 ms)
 	};
 
 	class Field
@@ -802,7 +857,7 @@ namespace AV::Render::Trails
 				{
 					C.Reset(0, 0);
 				}
-				RasteriseAll();
+				QueueRebuild(Camera);
 				bRebuilt = true;
 			}
 			for (Cascade& C : Cascades)
@@ -819,8 +874,15 @@ namespace AV::Render::Trails
 					}
 				}
 			}
+			RebuildStep(Config.RebuildBudget);
 			return bRebuilt;
 		}
+
+		/** Stamps still waiting to be rasterised after a re-anchor (drawn nearest first, a budget per Follow). */
+		size_t PendingRebuild() const { return Pending.size() - PendingNext; }
+
+		/** Finish any pending rebuild now (tests, teleports). */
+		void FinishRebuild() { RebuildStep(-1); }
 
 		/** Add a stamp to the log and every cascade. */
 		void Add(const Stamp& S)
@@ -828,8 +890,9 @@ namespace AV::Render::Trails
 			if (Stamps.size() >= Config.MaxStamps)
 			{
 				// Oldest first: the log is in time order.
-				const size_t Drop = std::max<size_t>(1, Config.MaxStamps / 16);
-				Stamps.erase(Stamps.begin(), Stamps.begin() + static_cast<std::ptrdiff_t>(std::min(Drop, Stamps.size())));
+				const size_t Drop = std::min(std::max<size_t>(1, Config.MaxStamps / 16), Stamps.size());
+				Stamps.erase(Stamps.begin(), Stamps.begin() + static_cast<std::ptrdiff_t>(Drop));
+				ShiftPending(Drop);
 			}
 			Stamps.push_back(S);
 			if (!bAnchored)
@@ -846,6 +909,10 @@ namespace AV::Render::Trails
 		/** Forget fully refilled stamps (the texels already read as empty). Returns how many. */
 		size_t Prune(const Clocks& C)
 		{
+			if (PendingRebuild() > 0)
+			{
+				return 0; // indices are in flight; prune next time
+			}
 			const size_t Before = Stamps.size();
 			Stamps.erase(std::remove_if(Stamps.begin(), Stamps.end(), [&C](const Stamp& S) { return S.Expired(C); }), Stamps.end());
 			return Before - Stamps.size();
@@ -854,6 +921,8 @@ namespace AV::Render::Trails
 		void Clear()
 		{
 			Stamps.clear();
+			Pending.clear();
+			PendingNext = 0;
 			for (Cascade& C : Cascades)
 			{
 				C.Reset(C.GetCentreI(), C.GetCentreJ());
@@ -888,11 +957,50 @@ namespace AV::Render::Trails
 	private:
 		static Rect Everything() { return {-(1 << 30), -(1 << 30), 1 << 30, 1 << 30}; }
 
-		void RasteriseAll()
+		void QueueRebuild(const DVec3& Camera)
 		{
-			for (Cascade& C : Cascades)
+			Pending.resize(Stamps.size());
+			std::vector<double> Dist(Stamps.size());
+			for (size_t I = 0; I < Stamps.size(); ++I)
 			{
-				RasteriseInto(C, Everything());
+				Pending[I] = static_cast<uint32_t>(I);
+				Dist[I] = (Stamps[I].Mid() - Camera).LengthSquared();
+			}
+			std::stable_sort(Pending.begin(), Pending.end(), [&Dist](uint32_t A, uint32_t B) { return Dist[A] < Dist[B]; });
+			PendingNext = 0;
+		}
+
+		/** Rasterise pending stamps until Budget texels were evaluated (< 0: all). */
+		void RebuildStep(long long Budget)
+		{
+			long long Spent = 0;
+			while (PendingNext < Pending.size() && (Budget < 0 || Spent < Budget))
+			{
+				const uint32_t Index = Pending[PendingNext++];
+				if (Index == UINT32_MAX || Index >= Stamps.size())
+				{
+					continue;
+				}
+				const Stamp& S = Stamps[Index];
+				const PlaneStamp G = ToPlane(S, Anchor);
+				for (Cascade& C : Cascades)
+				{
+					Spent += C.Rasterise(S, G, Everything()) + 1;
+				}
+			}
+			if (PendingNext >= Pending.size())
+			{
+				Pending.clear();
+				PendingNext = 0;
+			}
+		}
+
+		/** The log lost its Drop oldest entries: renumber the pending queue. */
+		void ShiftPending(size_t Drop)
+		{
+			for (size_t I = PendingNext; I < Pending.size(); ++I)
+			{
+				Pending[I] = Pending[I] < Drop ? UINT32_MAX : static_cast<uint32_t>(Pending[I] - Drop);
 			}
 		}
 
@@ -925,6 +1033,8 @@ namespace AV::Render::Trails
 		int Reanchors = 0;
 		std::vector<Cascade> Cascades;
 		std::vector<Stamp> Stamps;
+		std::vector<uint32_t> Pending;
+		size_t PendingNext = 0;
 	};
 
 	// --- Building stamps from contacts ----------------------------------------------------------------

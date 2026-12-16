@@ -63,8 +63,7 @@ namespace AV::FlightTrails
 			else
 			{
 				C.Kind = EAVSurfaceContactKind::Pad;
-				C.WidthM = 0.9f;
-				C.Key = 0; // pads do not join into tracks
+				C.WidthM = 0.9f; // keyed: the trail system prints a resting pad once, not every step
 			}
 			Trails.AddContact(C);
 		}

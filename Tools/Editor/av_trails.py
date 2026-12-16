@@ -50,12 +50,12 @@ TRAIL_RESPONSE = {
     "Pumice": (0.0, 0.03, 0.0),
     "Mud": (0.0, 0.06, 0.0),
     "Clay": (0.0, 0.025, 0.0),
-    "Dirt": (0.0, 0.02, 0.1),
+    "Dirt": (0.0, 0.03, 0.1),
     "Gravel": (0.0, 0.015, 0.0),
-    "ForestFloor": (0.0, 0.025, 0.3),
-    "Grass": (0.0, 0.012, 1.0),
-    "Moss": (0.0, 0.02, 0.5),
-    "SkyLoam": (0.0, 0.02, 0.8),
+    "ForestFloor": (0.0, 0.04, 0.3),
+    "Grass": (0.0, 0.03, 1.0),
+    "Moss": (0.0, 0.035, 0.5),
+    "SkyLoam": (0.0, 0.03, 0.8),
     "Salt": (0.0, 0.006, 0.0),
 }
 FRESH_SNOW_DEPTH = 0.25  # m at full weather snow cover (TR::FreshSnowDepthAtFullCover)
@@ -203,7 +203,6 @@ float Flat = saturate((dot(Nv, Up) - 0.55) / 0.35);
 SnowM = max(SnowM, Weather.y * FRESH * Flat);
 float SnowF = saturate(SnowM / 0.05);
 float GranF = saturate(GranM / 0.02);
-if (SnowF + GranF < 0.01) return BaseColor;
 
 float3 Rel = (WP - Tr.O) * 0.01;
 float2 uv = float2(dot(Rel, Tr.X), dot(Rel, Tr.Y));
@@ -218,7 +217,27 @@ float Fade = 0.0;
     float f = Tr.Inside(c, uv);
     if (f > 0.0) { K = c; Fade = f; }
 }
-if (K > 2) return BaseColor;
+
+// AV.Trails.Debug 1: blue tint = inside a cascade window (darker = finer), green = deformable
+// ground, red = a texel with a matching stamp (any depth), yellow = matching stamp still deep.
+if (Clock.w > 0.5)
+{
+    float3 Dbg = BaseColor * 0.5;
+    if (K <= 2)
+    {
+        Dbg.b += 0.15 * (3 - K);
+        float tx = Tr.TexelOf(K);
+        int2 ij = int2(floor(uv / tx));
+        float4 raw = K == 0 ? AV_FETCH(T0, ij) : (K == 1 ? AV_FETCH(T1, ij) : AV_FETCH(T2, ij));
+        float4 dd = Tr.Decode(raw, h);
+        if (raw.a > 0.5) Dbg.r += 0.25;                       // any stamp (height may not match)
+        if (dot(dd, float4(1, 1, 1, 0)) > 0.0 || (raw.a > 0.5 && abs((floor(raw.a / 256.0) - 32768.0) * 0.05 - h) <= Tr.Tx.w)) Dbg.r += 0.6;
+        if (dd.x + dd.y > 0.01) Dbg.g += 0.6;
+    }
+    Dbg.g += 0.2 * saturate(SnowF + GranF);
+    return Dbg;
+}
+if (SnowF + GranF < 0.01 || K > 2) return BaseColor;
 
 // Bilinear depth (m) on cascade k at plane point p: the material factors weight snow and sand.
 #define AV_DEPTH(TT, kk, p, outD) { \
@@ -322,10 +341,12 @@ def terrain_trail_hlsl(layers):
 GRASS_HLSL = TRAIL_COMMON_HLSL + r"""
 Flatten = 0.0;
 float3 Up = normalize(Pivot - Centre.xyz);
-float Height = max(max(Bounds.z, max(Bounds.x, Bounds.y) * 0.5), 5.0);   // cm
-float Stiff = saturate(150.0 / Height); Stiff *= Stiff;                  // grass 1, shrubs ~1, trees ~0
 float3 V = WP - Pivot;
 float Hv = dot(V, Up);
+// Plant height: ObjectBounds when it is per-instance sized; instanced components can report the
+// whole cluster's bounds (tens of metres), so past 25 m fall back to this vertex's own height.
+float Height = Bounds.z > 1.0 && Bounds.z < 2500.0 ? max(Bounds.z, Hv) : max(Hv * 1.2, 20.0);   // cm
+float Stiff = saturate(150.0 / Height); Stiff *= Stiff;                  // grass 1, shrubs ~1, trees ~0
 float Frac = saturate(Hv / Height);
 float3 B = 0;
 

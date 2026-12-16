@@ -6,7 +6,9 @@
 #include "Pure/AVWeatherModel.h"
 #include "Pure/AVSurfaceTrails.h"
 
+#include <chrono>
 #include <cmath>
+#include <cstring>
 #include <cstdio>
 #include <functional>
 #include <string>
@@ -897,7 +899,9 @@ namespace
 		TR::Field B(Cfg);
 		for (const TR::Stamp& S : All) { B.Add(S); }
 		B.Follow(GGround, GUp);
+		B.FinishRebuild();
 		B.Follow(Cam, GUp);
+		B.FinishRebuild();
 		bool bSame = true;
 		int Covered = 0;
 		for (int K = 0; K < A.NumCascades(); ++K)
@@ -1100,7 +1104,77 @@ namespace
 		Check(F.Query(GGround, Later).Flatten == 0.0, "and stands again");
 		TR::Clocks C2;
 		const TR::Stamp FootGrass = Foot(GGround, DVec3{1, 0, 0}, true, C2, AV::Mat::Grass);
-		Check(FootGrass.GrassHold == TR::FootGrassHold && FootGrass.SandDepth < 0.012, "a step bends grass briefly and barely marks turf");
+		Check(FootGrass.GrassHold == TR::FootGrassHold && FootGrass.SandDepth < 0.03, "a step bends grass briefly and lightly marks turf");
+	}
+	void TrailAmortisedRebuild()
+	{
+		// A long session: 10 km of walking and 3 km of taxiing near the anchor's area.
+		TR::Field F = MakeField(1024);
+		F.Follow(GGround, GUp);
+		const TR::Plane P0 = F.GetPlane();
+		TR::Clocks C;
+		for (int I = 0; I < 14000; ++I)
+		{
+			const double A = I * 0.013;
+			const DVec3 At = GGround + (P0.AxisX * std::cos(A) + P0.AxisY * std::sin(A)) * (30.0 + 0.01 * I);
+			F.Add(Foot(At, P0.AxisY, (I & 1) != 0, C, AV::Mat::Snow));
+		}
+		for (int I = 0; I < 7500; ++I)
+		{
+			const DVec3 At = GGround + P0.AxisX * (-200.0 + I * 0.4) + P0.AxisY * (I % 3 - 1) * 1.8;
+			F.Add(Wheel(At, At + P0.AxisX * 0.4, C, AV::Mat::Snow));
+		}
+		// Walk away 1.2 km and back: re-anchors twice; each rebuild is spread over frames.
+		const DVec3 FarDir = (GGround + P0.AxisX * 1200.0).Normalized();
+		F.Follow(FarDir * 500000.0, FarDir);
+		F.FinishRebuild();
+		int Frames = 0;
+		double Worst = 0.0;
+		do
+		{
+			const auto T0 = std::chrono::steady_clock::now();
+			F.Follow(GGround, GUp);
+			const double Ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - T0).count();
+			Worst = std::max(Worst, Ms);
+			++Frames;
+		} while (F.PendingRebuild() > 0 && Frames < 1000);
+		Check(F.PendingRebuild() == 0 && F.GetReanchorCount() == 3, "the rebuild finishes");
+		Check(Frames >= 2, "a 21,500-stamp rebuild is spread over frames (" + std::to_string(Frames) + ")");
+		std::printf("  21.5k stamps: rebuild over %d frames, worst frame %.2f ms\n", Frames, Worst);
+		Check(F.Query(GGround + P0.AxisX * 30.0, C).SnowDepth > 0.1, "nearest stamps are back");
+		// Same texels as an all-at-once rebuild.
+		TR::Field G = MakeField(1024);
+		for (const TR::Stamp& S : F.GetStamps()) { G.Add(S); }
+		G.Follow(GGround, GUp);
+		G.FinishRebuild();
+		bool bSame = true;
+		for (int K = 0; K < 3 && bSame; ++K)
+		{
+			const auto& A = F.GetCascade(K).Storage();
+			const auto& B = G.GetCascade(K).Storage();
+			bSame = A.size() == B.size() && std::memcmp(A.data(), B.data(), A.size() * sizeof(TR::Texel)) == 0;
+		}
+		Check(bSame, "amortised, nearest-first rebuild gives exactly the texels of a one-shot rebuild");
+	}
+
+	void TrailResetClearsOnlyOccupiedTiles()
+	{
+		TR::Field F = MakeField(1024);
+		F.Follow(GGround, GUp);
+		for (int K = 0; K < 3; ++K) { F.GetCascade(K).TakeDirty(); }
+		const TR::Clocks C;
+		F.Add(Foot(GGround, F.GetPlane().AxisX, true, C));
+		for (int K = 0; K < 3; ++K) { F.GetCascade(K).TakeDirty(); }
+		Check(F.GetCascade(0).OccupiedTiles() >= 1 && F.GetCascade(0).OccupiedTiles() <= 4, "one print occupies a tile or few");
+		F.GetCascade(0).Reset(0, 0);
+		std::vector<TR::Rect> D = F.GetCascade(0).TakeDirty();
+		int Area = 0;
+		for (const TR::Rect& R : D) { Area += R.Width() * R.Height(); }
+		Check(Area > 0 && Area <= 4 * 32 * 32, "a reset uploads only the occupied tiles (" + std::to_string(Area) + " texels, not 1M)");
+		Check(F.GetCascade(0).OccupiedTiles() == 0, "and frees them");
+		bool bEmpty = true;
+		for (const TR::Texel& T : F.GetCascade(0).Storage()) { bEmpty = bEmpty && T.A == 0.0f; }
+		Check(bEmpty, "the cleared cascade is empty");
 	}
 }
 
@@ -1138,6 +1212,8 @@ int main()
 		{"TrailCoarseCascadeSkipsFeet", TrailCoarseCascadeSkipsFeet},
 		{"TrailStampCap", TrailStampCap},
 		{"TrailGrassFlatten", TrailGrassFlatten},
+		{"TrailAmortisedRebuild", TrailAmortisedRebuild},
+		{"TrailResetClearsOnlyOccupiedTiles", TrailResetClearsOnlyOccupiedTiles},
 	};
 	for (const auto& T : Tests)
 	{
