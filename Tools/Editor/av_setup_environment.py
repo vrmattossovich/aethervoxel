@@ -626,12 +626,13 @@ def build_water():
         link(src, "", wpo, n)
     to_prop(wpo, "", unreal.MaterialProperty.MP_WORLD_POSITION_OFFSET)
 
+    camv = node(mat, unreal.MaterialExpressionCameraVectorWS, -1600, 1400)
     c = custom(mat, -900, 200, "AV water waves, ripples and foam (world-space normal)", av_water_hlsl.water_shade_hlsl(),
-               ["LocalCm", "Org", "N", "T", "Depth", "Chop", "Rough", "WP", "RipC", "RipAX", "RipAY", "RipInv", "RipOn", "RipTex"], F3,
+               ["LocalCm", "Org", "N", "T", "Depth", "Chop", "Rough", "WP", "RipC", "RipAX", "RipAY", "RipInv", "RipOn", "RipTex", "Vcam"], F3,
                [("BaseOut", F3), ("RoughOut", F1)])
     for n, src in (("LocalCm", local), ("Org", org), ("N", nrm), ("T", t), ("Depth", depth), ("Chop", chop),
                    ("Rough", rough), ("WP", wp), ("RipC", ripc), ("RipAX", ripx), ("RipAY", ripy),
-                   ("RipInv", ripinv), ("RipOn", ripon), ("RipTex", riptex)):
+                   ("RipInv", ripinv), ("RipOn", ripon), ("RipTex", riptex), ("Vcam", camv)):
         link(src, "", c, n)
     to_prop(c, "", unreal.MaterialProperty.MP_NORMAL)
     to_prop(c, "BaseOut", unreal.MaterialProperty.MP_BASE_COLOR)

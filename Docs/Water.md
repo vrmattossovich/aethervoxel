@@ -82,7 +82,8 @@ batch-updated every frame cost ~8 ms of render-thread time per splash.) `M_AVSpr
 squares), masked to a round blob that shrinks with age and deferred-lit with its normal facing the sun (`MPC_AVSky.SunDirection`),
 so a clump takes full sunlight like a cloud of drops (lit as spheres or through the translucency
 lighting volume, clumps caught mostly bounce light off the sand and read as tan gravel). The
-spray keeps its own
+first time the camera comes within 2 km of water, one tiny spray quad is drawn for 120 frames
+so the material's shaders and pipeline state exist before the first splash. The spray keeps its own
 2 m column cache, adding at most 6 new surface queries a frame, so a splash cannot evict the
 player's and audio's cached columns.
 
@@ -103,6 +104,13 @@ hides the lakes.
 
 Coral and kelp have no meshes yet (sea life comes later), and their engine-shape stand-ins are off
 (`AV.Vegetation.SeaLifePlaceholders 0`): under water a 2 m sphere below the diver filled the view.
+
+Reflections are kept above the horizon: where wave or ripple tilt would send the reflected ray
+below it (grazing views, such as the far sea from a beach or a swimmer's eye), the normal is
+tilted back toward the up vector until the ray is ~2 degrees up. Rays below the horizon found
+nothing lit (the sky light's lower hemisphere is dark by design and the terrain has no Lumen
+surface cache), and the transmitted part fades with Fresnel there, so shallow water seen from the
+beach went black.
 
 Shading adds gravity-capillary ripples (0.4 to 1.7 m, wind-scaled, faded past ~45 m) below the
 wave table, and roughness grows with distance, so the sky's reflection is never a glass mirror.

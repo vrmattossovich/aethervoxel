@@ -422,6 +422,7 @@ void UAVWaterSubsystem::Tick(float DeltaTime)
 		}
 		return;
 	}
+	SeaDistanceM = bHasOcean ? FMath::Abs(Cam.Length() - SeaRadius) : 1.0e9;
 	UpdateSeaState(DeltaTime);
 	if (bHasOcean)
 	{
@@ -964,11 +965,102 @@ void UAVWaterSubsystem::UpdatePawns(float DeltaTime)
 
 // --- Spray -----------------------------------------------------------------------------------
 
+void UAVWaterSubsystem::EnsureSprayMesh()
+{
+	if (SprayMesh || !WaterActor)
+	{
+		return;
+	}
+	SprayMesh = NewObject<UProceduralMeshComponent>(WaterActor, TEXT("Spray"));
+	SprayMesh->SetMobility(EComponentMobility::Movable);
+	SprayMesh->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+	SprayMesh->SetCastShadow(false);
+	SprayMesh->SetVisibleInRayTracing(false);
+	// Short-lived, small, bright: keep it out of Lumen's scene and the distance fields, so a
+	// splash adds one dynamic draw and nothing else to the frame.
+	SprayMesh->SetAffectDynamicIndirectLighting(false);
+	SprayMesh->bAffectDistanceFieldLighting = false;
+	SprayMesh->SetupAttachment(WaterActor->GetRootComponent());
+	SprayMesh->SetAbsolute(true, true, true);
+	SprayMesh->RegisterComponent();
+	SprayMaterialRef = LoadMaterial(GetDefault<UAVRenderSettings>()->SprayMaterial, TEXT("Spray"));
+}
+
+void UAVWaterSubsystem::WarmSpray()
+{
+	// Draw one tiny spray quad for a couple of seconds near water, before any splash, so its
+	// material shaders and pipeline state exist by the first splash (Kanpeki round 8: the first
+	// splash hitched ~6 ms and drew grey default-material squares while M_AVSpray compiled).
+	const APlayerController* PC = GetWorld() ? GetWorld()->GetFirstPlayerController() : nullptr;
+	if (SprayWarmFrames >= 120 || !PC || !PC->PlayerCameraManager || bWaterHidden || !CVarSprayDraw.GetValueOnGameThread())
+	{
+		return;
+	}
+	if (!(CameraDepth > -2000.0) && !(bHasOcean && SeaDistanceM < 2000.0))
+	{
+		return; // only near water
+	}
+	EnsureSprayMesh();
+	if (!SprayMesh)
+	{
+		return;
+	}
+	if (SprayWarmFrames == 0)
+	{
+		SprayQuadCapacity = 128;
+		const int32 NumVerts = SprayQuadCapacity * 4;
+		TArray<FVector> V;
+		TArray<int32> Tris;
+		TArray<FVector2D> UV;
+		TArray<FVector> Normals;
+		TArray<FColor> Col;
+		V.Init(FVector::ZeroVector, NumVerts);
+		Col.Init(FColor(255, 255, 255, 0), NumVerts);
+		Normals.Init(FVector::UpVector, NumVerts);
+		Tris.SetNumUninitialized(SprayQuadCapacity * 6);
+		UV.SetNumUninitialized(NumVerts);
+		for (int32 I = 0; I < SprayQuadCapacity; ++I)
+		{
+			const int32 B = I * 4;
+			Tris[I * 6 + 0] = B; Tris[I * 6 + 1] = B + 1; Tris[I * 6 + 2] = B + 2;
+			Tris[I * 6 + 3] = B; Tris[I * 6 + 4] = B + 2; Tris[I * 6 + 5] = B + 3;
+			UV[B + 0] = FVector2D(0, 0); UV[B + 1] = FVector2D(1, 0); UV[B + 2] = FVector2D(1, 1); UV[B + 3] = FVector2D(0, 1);
+		}
+		// One 1 cm quad 3 m ahead of the eye: about a pixel, so it really rasterises.
+		const FVector Fwd = PC->PlayerCameraManager->GetCameraRotation().Vector();
+		const FVector Right = PC->PlayerCameraManager->GetCameraRotation().Quaternion().GetRightVector();
+		const FVector UpV = FVector::CrossProduct(Fwd, Right);
+		V[0] = -Right * 0.5 - UpV * 0.5; V[1] = Right * 0.5 - UpV * 0.5; V[2] = Right * 0.5 + UpV * 0.5; V[3] = -Right * 0.5 + UpV * 0.5;
+		for (int32 K = 0; K < 4; ++K)
+		{
+			Col[K] = FColor(255, 255, 255, 255);
+		}
+		static const TArray<FProcMeshTangent> NoTangents;
+		SprayMesh->CreateMeshSection(0, V, Tris, Normals, UV, Col, NoTangents, false);
+		if (SprayMaterialRef)
+		{
+			SprayMesh->SetMaterial(0, SprayMaterialRef);
+		}
+	}
+	SprayMesh->SetWorldLocation(PC->PlayerCameraManager->GetCameraLocation() + PC->PlayerCameraManager->GetCameraRotation().Vector() * 300.0);
+	SprayMesh->SetVisibility(true);
+	if (++SprayWarmFrames >= 120)
+	{
+		SprayMesh->SetVisibility(false);
+		bSprayAnchored = false;
+	}
+}
+
 void UAVWaterSubsystem::UpdateSpray(float DeltaTime)
 {
 	const UAVFrameSubsystem* Frames = UAVFrameSubsystem::Get(this);
 	if (!Frames)
 	{
+		return;
+	}
+	if (Spray.Num() == 0 && SprayWarmFrames < 120)
+	{
+		WarmSpray();
 		return;
 	}
 	if (Spray.Num() == 0)
@@ -1046,22 +1138,7 @@ void UAVWaterSubsystem::UpdateSpray(float DeltaTime)
 		}
 	}
 
-	if (!SprayMesh && WaterActor)
-	{
-		SprayMesh = NewObject<UProceduralMeshComponent>(WaterActor, TEXT("Spray"));
-		SprayMesh->SetMobility(EComponentMobility::Movable);
-		SprayMesh->SetCollisionEnabled(ECollisionEnabled::NoCollision);
-		SprayMesh->SetCastShadow(false);
-		SprayMesh->SetVisibleInRayTracing(false);
-		// Short-lived, small, bright: keep it out of Lumen's scene and the distance fields, so a
-		// splash adds one dynamic draw and nothing else to the frame.
-		SprayMesh->SetAffectDynamicIndirectLighting(false);
-		SprayMesh->bAffectDistanceFieldLighting = false;
-		SprayMesh->SetupAttachment(WaterActor->GetRootComponent());
-		SprayMesh->SetAbsolute(true, true, true);
-		SprayMesh->RegisterComponent();
-		SprayMaterialRef = LoadMaterial(GetDefault<UAVRenderSettings>()->SprayMaterial, TEXT("Spray"));
-	}
+	EnsureSprayMesh();
 	if (!SprayMesh)
 	{
 		return;

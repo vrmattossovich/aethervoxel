@@ -107,6 +107,22 @@ if (RipOn > 0.5)
 Foam = saturate(Foam + smoothstep(0.55, 0.95, H / max(Hmax, 1e-3)) * saturate(Chop - 0.9) * 0.7);
 BaseOut = Foam * float3(0.82, 0.86, 0.88);
 // Distant water looks rougher: wave facets smaller than a pixel blur the sky's reflection.
+// Keep every reflection above the horizon. At grazing angles (a swimmer's or wader's eye, the
+// far sea from a beach) wave and ripple tilt send many reflection rays below the horizon, where
+// nothing lights them: the sky light's lower hemisphere is dark by design and the terrain has no
+// Lumen surface cache. The transmitted part fades with Fresnel there too, so the water went black
+// (Kanpeki rounds 3-8). Tilting the normal back toward the up vector just enough keeps the
+// reflected ray at least ~2 degrees up; real waves do the same by hiding their back faces.
+float3 Vc = normalize(Vcam);
+[unroll] for (int r = 0; r < 3; ++r)
+{
+    float3 Rf = reflect(-Vc, Nw);
+    float Up = dot(Rf, Nv);
+    if (Up < 0.035)
+    {
+        Nw = normalize(Nw + Nv * (0.035 - Up + 0.01));
+    }
+}
 RoughOut = lerp(Rough + 0.07 * saturate(Dist / 350.0), 0.55, Foam);
 // Never hand the renderer a NaN normal: Lumen's and TSR's histories would keep it (as black) for
 // as long as the water stays on screen.
