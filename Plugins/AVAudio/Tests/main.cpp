@@ -134,6 +134,46 @@ namespace
 			std::printf("wrote %s/engine_runup.wav\n", Dir.c_str());
 			WriteWav(Dir + "/engine_runup.wav", Out, 1, Rate);
 		}
+		// Water: swim at the surface, jump in (heard above, then from below), dive with the regulator.
+		{
+			const int Len = 24 * Rate;
+			std::vector<float> Out(static_cast<size_t>(Len) * 2, 0.0f);
+			WaterSound W(Rate, 11);
+			const int Block = 480;
+			bool bSplash1 = false, bSplash2 = false;
+			for (int I = 0; I < Len; I += Block)
+			{
+				const double T = static_cast<double>(I) / Rate;
+				WaterSoundParams P;
+				if (T < 6.0)
+				{
+					P.Slosh = 0.8f; // swimming at the surface
+				}
+				else if (T >= 8.0)
+				{
+					P.Submerged = 1.0f;
+					P.DepthM = static_cast<float>(std::min((T - 8.0) * 1.2, 15.0));
+					P.bRegulator = true;
+					P.Exertion = 1.4f;
+				}
+				W.SetParams(P);
+				if (!bSplash1 && T >= 6.5)
+				{
+					SplashSound S; S.Gain = 0.7f; S.Energy01 = 0.6f; S.Pan = 0.3f;
+					W.TriggerSplash(S);
+					bSplash1 = true;
+				}
+				if (!bSplash2 && T >= 18.0)
+				{
+					SplashSound S; S.Gain = 0.6f; S.Energy01 = 0.8f; S.Pan = -0.5f; S.bHeardUnderwater = true; S.LowpassHz = 900.0f;
+					W.TriggerSplash(S);
+					bSplash2 = true;
+				}
+				W.Render(Out.data() + static_cast<size_t>(I) * 2, std::min(Block, Len - I), 2);
+			}
+			std::printf("wrote %s/water_swim_splash_dive.wav\n", Dir.c_str());
+			WriteWav(Dir + "/water_swim_splash_dive.wav", Out, 2, Rate);
+		}
 		return 0;
 	}
 

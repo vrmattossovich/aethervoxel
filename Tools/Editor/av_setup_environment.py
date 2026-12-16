@@ -12,7 +12,10 @@ sets per layer and stop).
 
 It creates or rebuilds, under /Game/AVRender/Materials:
   M_AVTerrain                 triplanar terrain for the voxel mesh (AV.Voxel.Material default)
-  M_AVWater                   Single Layer Water for the ocean and lakes
+  M_AVWater                   Single Layer Water for the ocean and lakes (waves displaced from
+                              AVWater.h, interactive ripples and foam from AVRender)
+  M_AVUnderwater              post-process: the view near and under water
+  M_AVSpray                   splash droplets
   M_AVIce                     frozen lakes
   M_AVVegetationPlaceholder   tinted stand-in for vegetation types with no mesh bound yet
 M_AVTerrain also reads MPC_AVSky (created here if missing; see av_mpc.py and av_setup_sky.py)
@@ -35,6 +38,7 @@ bumpiness, periodic 3D noise) until the layer lists scanned textures; with textu
 
 import json
 import os
+import re
 import sys
 
 import unreal
@@ -537,28 +541,10 @@ return C;
 # Water and ice
 # --------------------------------------------------------------------------------------------
 
-# Wave vectors are whole multiples of 2*pi/1024 per axis, so the wave field is periodic in the
-# 1024 m texture space; wavelengths 27, 21, 15, 9.6, 6.9 and 3.8 m. Dispersion w = sqrt(g k).
-WATER_HLSL = r"""
-static const float3 Kn[6] = {float3(37, 11, 5), float3(-23, 41, 9), float3(61, -17, 29),
-                             float3(5, 97, -44), float3(-130, 31, 72), float3(157, -201, 88)};
-static const float Amp[6] = {0.30, 0.22, 0.14, 0.07, 0.045, 0.02};
-float3 Pm = LocalCm * 0.01 + Org;
-float3 Nv = normalize(N);
-float Dist = Depth * 0.01;
-float3 G = 0;
-[unroll] for (int i = 0; i < 6; ++i)
-{
-    float3 K = Kn[i] * (6.2831853 / 1024.0);
-    float k = length(K);
-    float w = sqrt(9.81 * k);
-    float fade = exp(-Dist * k / 250.0);   // waves smaller than a few pixels fade out
-    float a = Amp[i] * Chop * fade;
-    G += a * k * cos(dot(K, Pm) - w * T) * (K / k);
-}
-G -= dot(G, Nv) * Nv;
-return normalize(Nv - G);
-"""
+# Water HLSL (waves read from AVWater.h, ripples, underwater view) lives in av_water_hlsl.py,
+# plain Python so CI can check it against the C++ physics without the editor.
+import av_water_hlsl  # noqa: E402
+
 
 ICE_HLSL = NOISE_HLSL + r"""
 AVNoise Nz;
@@ -579,36 +565,87 @@ return lerp(float3(0.55, 0.70, 0.80), float3(0.80, 0.88, 0.93), A) * (1.0 - 0.35
 """
 
 
+def try_set(obj, prop, value):
+    try:
+        obj.set_editor_property(prop, value)
+        return True
+    except Exception as e:
+        warn("could not set %s.%s (%s)" % (obj.get_name(), prop, e))
+        return False
+
+
+def world_position(mat, x, y, mode_names):
+    """World Position node with the first offset mode the engine knows (names differ by version)."""
+    wp = node(mat, unreal.MaterialExpressionWorldPosition, x, y)
+    for name in mode_names:
+        mode = getattr(unreal.WorldPositionIncludedOffsets, name, None)
+        if mode is not None and try_set(wp, "world_position_shader_offset", mode):
+            break
+    return wp
+
+
+def ripple_texture_param(mat, x, y):
+    t = node(mat, unreal.MaterialExpressionTextureObjectParameter, x, y, parameter_name="RippleTex")
+    black = unreal.load_asset("/Engine/EngineResources/Black.Black")
+    if black:
+        try_set(t, "texture", black)
+    return t
+
+
 def build_water():
     mat = fresh_material("M_AVWater")
     mat.set_editor_property("shading_model", unreal.MaterialShadingModel.MSM_SINGLE_LAYER_WATER)
     mat.set_editor_property("tangent_space_normal", False)
     mat.set_editor_property("two_sided", False)
-    local, org = texture_space_inputs(mat, -1400, -200)
-    nrm = node(mat, unreal.MaterialExpressionVertexNormalWS, -1400, 300)
-    t = node(mat, unreal.MaterialExpressionTime, -1400, 400)
-    depth = node(mat, unreal.MaterialExpressionPixelDepth, -1400, 500)
-    chop = node(mat, unreal.MaterialExpressionScalarParameter, -1400, 600, parameter_name="Choppiness", default_value=1.0)
-    c = custom(mat, -900, 100, "AV water waves (periodic, world-space normal)", WATER_HLSL,
-               ["LocalCm", "Org", "N", "T", "Depth", "Chop"], F3)
-    link(local, "", c, "LocalCm")
-    link(org, "", c, "Org")
-    link(nrm, "", c, "N")
-    link(t, "", c, "T")
-    link(depth, "", c, "Depth")
-    link(chop, "", c, "Chop")
-    to_prop(c, "", unreal.MaterialProperty.MP_NORMAL)
+    local, org = texture_space_inputs(mat, -1600, -300)
+    nrm = node(mat, unreal.MaterialExpressionVertexNormalWS, -1600, 200)
+    t = node(mat, unreal.MaterialExpressionTime, -1600, 300)
+    depth = node(mat, unreal.MaterialExpressionPixelDepth, -1600, 400)
+    chop = node(mat, unreal.MaterialExpressionScalarParameter, -1600, 500, parameter_name="Choppiness", default_value=1.0)
+    rough = node(mat, unreal.MaterialExpressionScalarParameter, -1600, 600, parameter_name="Roughness", default_value=0.04)
+    wp = world_position(mat, -1600, 700, ("WPT_EXCLUDE_ALL_SHADER_OFFSETS", "WPT_EXCLUDING_MATERIAL_OFFSETS"))
+    ripc = node(mat, unreal.MaterialExpressionVectorParameter, -1600, 800, parameter_name="RippleCentre",
+                default_value=unreal.LinearColor(0.0, 0.0, 0.0, 0.0))
+    ripx = node(mat, unreal.MaterialExpressionVectorParameter, -1600, 900, parameter_name="RippleAxisX",
+                default_value=unreal.LinearColor(1.0, 0.0, 0.0, 0.0))
+    ripy = node(mat, unreal.MaterialExpressionVectorParameter, -1600, 1000, parameter_name="RippleAxisY",
+                default_value=unreal.LinearColor(0.0, 1.0, 0.0, 0.0))
+    ripinv = node(mat, unreal.MaterialExpressionScalarParameter, -1600, 1100, parameter_name="RippleInvSize", default_value=1.0 / 4800.0)
+    ripon = node(mat, unreal.MaterialExpressionScalarParameter, -1600, 1200, parameter_name="RippleStrength", default_value=0.0)
+    riptex = ripple_texture_param(mat, -1600, 1300)
 
-    base = node(mat, unreal.MaterialExpressionConstant3Vector, -400, -200, constant=unreal.LinearColor(0.0, 0.0, 0.0, 1.0))
-    rough = node(mat, unreal.MaterialExpressionScalarParameter, -400, -80, parameter_name="Roughness", default_value=0.03)
+    # Waves displace the surface (vertex shader): camera distance for the fade.
+    wpv = world_position(mat, -1300, -500, ("WPT_DEFAULT",))
+    cam = node(mat, unreal.MaterialExpressionCameraPositionWS, -1300, -420)
+    dist = node(mat, unreal.MaterialExpressionDistance, -1150, -460)
+    link(wpv, "", dist, "A")
+    link(cam, "", dist, "B")
+    wpo = custom(mat, -900, -300, "AV water displacement (AVWater.h waves)", av_water_hlsl.water_wpo_hlsl(),
+                 ["LocalCm", "Org", "N", "T", "Dist", "Chop"], F3)
+    for n, src in (("LocalCm", local), ("Org", org), ("N", nrm), ("T", t), ("Dist", dist), ("Chop", chop)):
+        link(src, "", wpo, n)
+    to_prop(wpo, "", unreal.MaterialProperty.MP_WORLD_POSITION_OFFSET)
+
+    camv = node(mat, unreal.MaterialExpressionCameraVectorWS, -1600, 1400)
+    minup = node(mat, unreal.MaterialExpressionScalarParameter, -1600, 1500, parameter_name="MinReflectUp", default_value=0.09)
+    c = custom(mat, -900, 200, "AV water waves, ripples and foam (world-space normal)", av_water_hlsl.water_shade_hlsl(),
+               ["LocalCm", "Org", "N", "T", "Depth", "Chop", "Rough", "WP", "RipC", "RipAX", "RipAY", "RipInv", "RipOn", "RipTex", "Vcam", "MinReflectUp"], F3,
+               [("BaseOut", F3), ("RoughOut", F1), ("OpacityOut", F1)])
+    for n, src in (("LocalCm", local), ("Org", org), ("N", nrm), ("T", t), ("Depth", depth), ("Chop", chop),
+                   ("Rough", rough), ("WP", wp), ("RipC", ripc), ("RipAX", ripx), ("RipAY", ripy),
+                   ("RipInv", ripinv), ("RipOn", ripon), ("RipTex", riptex), ("Vcam", camv), ("MinReflectUp", minup)):
+        link(src, "", c, n)
+    to_prop(c, "", unreal.MaterialProperty.MP_NORMAL)
+    to_prop(c, "BaseOut", unreal.MaterialProperty.MP_BASE_COLOR)
+    to_prop(c, "RoughOut", unreal.MaterialProperty.MP_ROUGHNESS)
+    # Must be connected: Single Layer Water treats an unconnected Opacity as 1 (opaque, dark).
+    to_prop(c, "OpacityOut", unreal.MaterialProperty.MP_OPACITY)
     spec = node(mat, unreal.MaterialExpressionConstant, -400, 20, r=0.5)
-    to_prop(base, "", unreal.MaterialProperty.MP_BASE_COLOR)
-    to_prop(rough, "", unreal.MaterialProperty.MP_ROUGHNESS)
     to_prop(spec, "", unreal.MaterialProperty.MP_SPECULAR)
 
     out = node(mat, unreal.MaterialExpressionSingleLayerWaterMaterialOutput, -200, 300)
     scat = node(mat, unreal.MaterialExpressionVectorParameter, -500, 250, parameter_name="ScatteringCoefficients",
-                default_value=unreal.LinearColor(0.004, 0.016, 0.022, 1.0))
+                default_value=unreal.LinearColor(0.0025, 0.010, 0.014, 1.0))
     absn = node(mat, unreal.MaterialExpressionVectorParameter, -500, 400, parameter_name="AbsorptionCoefficients",
                 default_value=unreal.LinearColor(0.35, 0.065, 0.035, 1.0))
     phase = node(mat, unreal.MaterialExpressionConstant, -500, 550, r=0.1)
@@ -616,6 +653,92 @@ def build_water():
     link_any(absn, "", out, ["Absorption Coefficients", "AbsorptionCoefficients"])
     link_any(phase, "", out, ["Phase G", "PhaseG"])
     finish(mat)
+
+
+def build_underwater():
+    """M_AVUnderwater: post-process for the camera near or under water (see av_water_hlsl.py)."""
+    mat = fresh_material("M_AVUnderwater")
+    mat.set_editor_property("material_domain", unreal.MaterialDomain.MD_POST_PROCESS)
+    for name in ("BL_SCENE_COLOR_BEFORE_BLOOM", "BL_BEFORE_BLOOM", "BL_SCENE_COLOR_AFTER_DOF"):
+        loc = getattr(unreal.BlendableLocation, name, None)
+        if loc is not None and try_set(mat, "blendable_location", loc):
+            break
+    scene = node(mat, unreal.MaterialExpressionSceneTexture, -1600, -400,
+                 scene_texture_id=unreal.SceneTextureId.PPI_POST_PROCESS_INPUT0)
+    normal = node(mat, unreal.MaterialExpressionSceneTexture, -1600, -280,
+                  scene_texture_id=unreal.SceneTextureId.PPI_WORLD_NORMAL)
+    rel = world_position(mat, -1600, -160, ("WPT_CAMERA_RELATIVE", "WPT_CAMERA_RELATIVE_WORLD_POSITION"))
+    sp = node(mat, unreal.MaterialExpressionScreenPosition, -1600, -60)
+    t = node(mat, unreal.MaterialExpressionTime, -1600, 40)
+    ins = {"Scene": (scene, "Color"), "SceneN": (normal, "Color"), "Rel": (rel, ""), "UV": (sp, "ViewportUV"), "Time": (t, "")}
+    y = 140
+    for name, default in av_water_hlsl.UNDERWATER_SCALARS:
+        ins[name] = (node(mat, unreal.MaterialExpressionScalarParameter, -1600, y, parameter_name=name, default_value=default), "")
+        y += 80
+    for name, v in av_water_hlsl.UNDERWATER_VECTORS:
+        ins[name] = (node(mat, unreal.MaterialExpressionVectorParameter, -1600, y, parameter_name=name,
+                          default_value=unreal.LinearColor(v[0], v[1], v[2], 0.0)), "")
+        y += 80
+    ins["RipTex"] = (ripple_texture_param(mat, -1600, y), "")
+    c = custom(mat, -900, 0, "AV underwater view (absorption, Snell's window, caustics, shafts, wet visor)",
+               av_water_hlsl.underwater_hlsl(), list(ins.keys()), F3)
+    for n, (src, out) in ins.items():
+        link(src, out, c, n)
+    to_prop(c, "", unreal.MaterialProperty.MP_EMISSIVE_COLOR)
+    finish(mat)
+
+
+def build_spray():
+    """M_AVSpray: splash droplets (camera-facing quads streamed by AVWaterSubsystem).
+
+    Built from stock nodes only (no Custom HLSL), so it cannot fail to compile into the grey
+    WorldGridMaterial squares seen on Kanpeki in round 7. A clump is a cloud of millimetre drops:
+    white, lit by the sun from any side, so it is deferred-lit with its normal facing the sun
+    (MPC_AVSky.SunDirection) and masked to a round blob that shrinks as it ages (vertex alpha).
+    """
+    mat = fresh_material("M_AVSpray")
+    try_set(mat, "tangent_space_normal", False)
+    try_set(mat, "two_sided", True)
+    try_set(mat, "blend_mode", unreal.BlendMode.BLEND_MASKED)
+    try_set(mat, "opacity_mask_clip_value", 0.33)
+
+    # Round mask: 1 - 2 * distance(UV, centre), times (0.35 + 0.65 * age fade).
+    uv = node(mat, unreal.MaterialExpressionTextureCoordinate, -1200, 200)
+    centre = node(mat, unreal.MaterialExpressionConstant2Vector, -1200, 300, r=0.5, g=0.5)
+    dist = node(mat, unreal.MaterialExpressionDistance, -1000, 250)
+    link(uv, "", dist, "A")
+    link(centre, "", dist, "B")
+    two = node(mat, unreal.MaterialExpressionMultiply, -850, 250, const_b=2.0)
+    link(dist, "", two, "A")
+    radial = node(mat, unreal.MaterialExpressionOneMinus, -700, 250)
+    link_any(two, "", radial, ["", "Input"])
+    vc = node(mat, unreal.MaterialExpressionVertexColor, -1000, 450)
+    fade = node(mat, unreal.MaterialExpressionLinearInterpolate, -850, 450, const_a=0.35, const_b=1.0)
+    link_any(vc, "A", fade, ["Alpha"])
+    mask = node(mat, unreal.MaterialExpressionMultiply, -550, 300)
+    link(radial, "", mask, "A")
+    link(fade, "", mask, "B")
+    to_prop(mask, "", unreal.MaterialProperty.MP_OPACITY_MASK)
+
+    # Sun-facing normal (world space).
+    try:
+        mpc = av_mpc.ensure_sky_mpc()
+        sun = av_mpc.collection_param(MEL, mat, mpc, "SunDirection", -1000, -100)
+        rgb = node(mat, unreal.MaterialExpressionComponentMask, -800, -100, r=True, g=True, b=True, a=False)
+        link_any(sun, "", rgb, ["", "Input"])
+        nrm = node(mat, unreal.MaterialExpressionNormalize, -650, -100)
+        link_any(rgb, "", nrm, ["", "VectorInput", "Input"])
+        to_prop(nrm, "", unreal.MaterialProperty.MP_NORMAL)
+    except Exception as e:  # no sky MPC: shade with the quad's own normal
+        warn("spray: sky MPC unavailable (%s); clumps use the quad normal" % e)
+
+    base = node(mat, unreal.MaterialExpressionConstant3Vector, -500, -250, constant=unreal.LinearColor(0.97, 0.985, 1.0, 1.0))
+    rough = node(mat, unreal.MaterialExpressionConstant, -500, 0, r=0.75)
+    to_prop(base, "", unreal.MaterialProperty.MP_BASE_COLOR)
+    to_prop(rough, "", unreal.MaterialProperty.MP_ROUGHNESS)
+    finish(mat)
+    if not EAL.does_asset_exist(MAT_DIR + "/M_AVSpray"):
+        warn("M_AVSpray was not saved: the spray will draw with the default material")
 
 
 def build_ice():
@@ -786,6 +909,8 @@ def main(argv):
         build_arrays(layers)
     build_terrain(layers)
     build_water()
+    build_underwater()
+    build_spray()
     build_ice()
     build_vegetation_placeholder()
     build_placeholder_meshes()

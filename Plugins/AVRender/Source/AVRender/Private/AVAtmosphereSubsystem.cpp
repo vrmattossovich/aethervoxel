@@ -151,6 +151,16 @@ void UAVAtmosphereSubsystem::Bind()
 			// (grey 0.4 albedo by default). That grey lower hemisphere fed the ambient of the
 			// Single Layer Water and turned the ocean grey; the terrain and sea below are lit from
 			// above, so the lower hemisphere is a dark solid colour instead.
+			// The ocean is a mirror: Lumen reflection rays that miss the scene read the sky
+			// light's cubemap, so at the default 128 px the clouds reflected in calm water show
+			// as large blurred squares (Kanpeki, PR 28). 256 px costs little with the
+			// time-sliced real-time capture.
+			if (L->CubemapResolution < 256)
+			{
+				L->CubemapResolution = 256;
+				L->SetCaptureIsDirty();
+				L->MarkRenderStateDirty();
+			}
 			if (!L->bLowerHemisphereIsBlack)
 			{
 				L->bLowerHemisphereIsBlack = true;

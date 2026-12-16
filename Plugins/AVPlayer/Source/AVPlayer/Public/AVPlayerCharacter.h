@@ -76,6 +76,19 @@ public:
 	 */
 	bool GotoPointOfInterest(int32 Index);
 
+	/**
+	 * Debug travel: float on the nearest open water at least MinColumnDepthM deep (ocean or lake,
+	 * searched outwards up to 60 km), DropHeightM above its surface (a few metres = a splash).
+	 * Console: AV.Player.GotoWater [MinDepthM=8] [DropM=0.5].
+	 */
+	bool GotoWater(double MinColumnDepthM, double DropHeightM);
+
+	/** Debug travel: float on the water at UnitDirection (frame axes), DropHeightM above it. */
+	bool PlaceOnWater(const AV::DVec3& UnitDirection, double DropHeightM);
+
+	/** The camera is below the water surface (waves included). */
+	bool IsCameraUnderwater() const;
+
 	AAVPlayerCharacter(const FObjectInitializer& ObjectInitializer);
 
 	// --- AActor / APawn / ACharacter -----------------------------------------------------------
@@ -158,6 +171,14 @@ public:
 
 	UFUNCTION(BlueprintPure, Category = "AetherVoxel|Player")
 	float GetViewPitchDegrees() const { return static_cast<float>(FMath::RadiansToDegrees(PitchRad)); }
+
+	/** Scripted view (tests, cinematics): pitch above the horizon, degrees (clamped to tuning). */
+	UFUNCTION(BlueprintCallable, Category = "AetherVoxel|Player")
+	void SetViewPitchDegrees(float Degrees);
+
+	/** Scripted view: turn (yaw about local up) to face a world direction. */
+	UFUNCTION(BlueprintCallable, Category = "AetherVoxel|Player")
+	void FaceDirection(const FVector& EngineDirection);
 
 	/** View orientation before camera-rig effects: body frame + pitch (+ head yaw when seated). */
 	FQuat GetViewQuat() const;
