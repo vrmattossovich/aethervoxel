@@ -86,6 +86,15 @@ def link(src, src_out, dst, dst_in):
         warn("could not connect %s.%s -> %s.%s" % (src.get_name(), src_out, dst.get_name(), dst_in))
 
 
+def link_any(src, src_out, dst, dst_names):
+    """Connect to the first input name the node accepts (pin names differ between engine versions)."""
+    for n in dst_names:
+        if MEL.connect_material_expressions(src, src_out, dst, n):
+            return True
+    warn("could not connect %s.%s -> %s.%s" % (src.get_name(), src_out, dst.get_name(), "/".join(dst_names)))
+    return False
+
+
 def to_prop(src, src_out, prop):
     if not MEL.connect_material_property(src, src_out, prop):
         warn("could not connect %s.%s -> %s" % (src.get_name(), src_out, prop))
@@ -316,8 +325,18 @@ def build_disc():
     link(cen, "", c, "CentreRel")
     for n in names[2:]:
         link(ps[n], "", c, n)
-    to_prop(c, "", unreal.MaterialProperty.MP_EMISSIVE_COLOR)
-    to_prop(c, "Pdo", unreal.MaterialProperty.MP_PIXEL_DEPTH_OFFSET)
+    # UE 5.8 Python's MaterialProperty has no MP_PIXEL_DEPTH_OFFSET, so when it is missing route
+    # emissive, opacity mask and PDO through Make Material Attributes.
+    attrs = None
+    if hasattr(unreal.MaterialProperty, "MP_PIXEL_DEPTH_OFFSET"):
+        to_prop(c, "", unreal.MaterialProperty.MP_EMISSIVE_COLOR)
+        to_prop(c, "Pdo", unreal.MaterialProperty.MP_PIXEL_DEPTH_OFFSET)
+    else:
+        mat.set_editor_property("use_material_attributes", True)
+        attrs = node(mat, unreal.MaterialExpressionMakeMaterialAttributes, -100, 0)
+        link_any(c, "", attrs, ("EmissiveColor", "Emissive Color"))
+        link_any(c, "Pdo", attrs, ("PixelDepthOffset", "Pixel Depth Offset"))
+        to_prop(attrs, "", unreal.MaterialProperty.MP_MATERIAL_ATTRIBUTES)
     # Hand-off: temporal dither by Fade (near-to-far sweep driven by altitude), times the analytic silhouette.
     # In UE5 DitherTemporalAA is an engine material function, not an expression class.
     dither_fn = unreal.load_asset("/Engine/Functions/Engine_MaterialFunctions02/Utility/DitherTemporalAA")
@@ -327,7 +346,10 @@ def build_disc():
     mask = node(mat, unreal.MaterialExpressionMultiply, -300, 300)
     link(c, "Mask", mask, "A")
     link(dither, "", mask, "B")
-    to_prop(mask, "", unreal.MaterialProperty.MP_OPACITY_MASK)
+    if attrs is None:
+        to_prop(mask, "", unreal.MaterialProperty.MP_OPACITY_MASK)
+    else:
+        link_any(mask, "", attrs, ("OpacityMask", "Opacity Mask"))
     finish(mat)
 
 
