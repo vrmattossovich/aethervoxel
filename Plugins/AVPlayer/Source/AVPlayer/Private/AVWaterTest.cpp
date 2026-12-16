@@ -275,6 +275,12 @@ namespace AVWaterTestPrivate
 				{TEXT("no_lumen_reflections"), TEXT("r.Lumen.Reflections.Allow"), TEXT("0")},
 				{TEXT("no_vsm"), TEXT("r.Shadow.Virtual.Enable"), TEXT("0")},
 				{TEXT("no_slw_lumen"), TEXT("r.Water.SingleLayer.Reflection"), TEXT("0")},
+				// Round 11: past the shallows, at 1-2 degrees grazing, the sea shows only its dark
+				// in-scatter, as if its reflection were missing. Suspect: screen-space reflection
+				// traces leaving the surface "hit" the depth of the sand bed a metre below.
+				{TEXT("no_refl_screen_traces"), TEXT("r.Lumen.Reflections.ScreenTraces"), TEXT("0")},
+				{TEXT("thin_refl_screen_traces"), TEXT("r.Lumen.Reflections.HierarchicalScreenTraces.RelativeDepthThickness"), TEXT("0.001")},
+				{TEXT("no_ssr"), TEXT("r.SSR.Quality"), TEXT("0")},
 				{TEXT("no_atmosphere"), TEXT("AV.Atmosphere.Enable"), TEXT("0")},
 				{TEXT("no_per_pixel_transmittance"), TEXT("AV.Sky.PerPixelTransmittance"), TEXT("0")},
 				{TEXT("base_end"), nullptr, nullptr},
