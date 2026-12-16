@@ -167,7 +167,8 @@ struct AVUnderwaterFns
                     else if (d < f2) { f2 = d; }
                 }
             }
-            c += exp(-(f2 - f1) * 10.0);
+            // Thin, bright filaments (Kanpeki round 3: soft blobs read as a glow, not caustics).
+            c += exp(-(f2 - f1) * 16.0);
         }
         return c * 0.5;
     }
@@ -260,15 +261,15 @@ float3 T2 = cross(SunDirWater, T1);
 float Jit = F.Hash2(UV * 1931.0 + frac(Time) * 17.0).x;
 float Lr = min(L, 45.0);
 float3 Rays = 0;
-[loop] for (int i = 0; i < 10; ++i)
+[loop] for (int i = 0; i < 12; ++i)
 {
-    float s = (i + Jit) / 10.0 * Lr;
+    float s = (i + Jit) / 12.0 * Lr;
     float3 Q = C0 + V * s;
     float Dq = max(CamDepth - Vup * s, 0.0);
     float Cq = F.Caustic(float2(dot(Q, T1), dot(Q, T2)) * 0.7);
     Rays += exp(-Ext * s) * exp(-Kd * Dq) * (Cq * Cq) * exp(-Dq * 0.05);
 }
-Rays *= (Lr / 10.0) * Scattering * Hg * Esun * 0.8;
+Rays *= (Lr / 12.0) * Scattering * Hg * Esun * 0.8;
 
 float3 Seen;
 if (bSurf)
@@ -279,12 +280,15 @@ if (bSurf)
     float4 W = F.Wave(Ps);
     float3 G = W.yzw - dot(W.yzw, Up) * Up;
     float3 N = normalize(Up - G);
-    if (RippleStrength > 0.5)
+    // Fine normals alias into dark swirls from depth (Kanpeki round 3 at 16 m): ripples (25 cm
+    // cells) fade out by 12 m of slant range, and the wave tilt is limited to what the pixel resolves.
+    N = normalize(Up + (N - Up) * (1.0 / (1.0 + Tsurf * 0.04)));
+    if (RippleStrength > 0.5 && Tsurf < 12.0)
     {
         float3 Rr = V * (Tsurf * 100.0) - RippleCentreRel;
         float2 Ruv = float2(dot(Rr, RippleAxisX), dot(Rr, RippleAxisY)) * RippleInvSize + 0.5;
         float Edge = saturate(min(min(Ruv.x, 1.0 - Ruv.x), min(Ruv.y, 1.0 - Ruv.y)) * 12.0);
-        float4 Rp = Texture2DSampleLevel(RipTex, RipTexSampler, saturate(Ruv), 0) * Edge;
+        float4 Rp = Texture2DSampleLevel(RipTex, RipTexSampler, saturate(Ruv), 0) * Edge * saturate(1.0 - Tsurf / 12.0);
         float3 Gr = RippleAxisX * Rp.g + RippleAxisY * Rp.b;
         N = normalize(N - (Gr - dot(Gr, N) * N));
     }
@@ -302,8 +306,15 @@ if (bSurf)
         float Rpp = (CosI - 1.333 * CosT) / (CosI + 1.333 * CosT);
         float Fr = saturate(0.5 * (Rs * Rs + Rpp * Rpp));
         float3 Nd = N - Up;
-        float2 Off = float2(dot(Nd, CamRight), -dot(Nd, CamUp)) * 0.25;
+        float2 Off = clamp(float2(dot(Nd, CamRight), -dot(Nd, CamUp)) * 0.25, -0.04, 0.04);
         float3 Sky = SceneTextureLookup(ViewportUVToBufferUV(saturate(UV + Off)), 14, false).rgb;
+        // The whole sky hemisphere is squeezed into the window: the sun shows as a hard, bright
+        // disc along the refracted ray, and the horizon piles up into a bright rim at its edge.
+        float3 Tr = refract(V, -N, 1.333);
+        float SunCos = saturate(dot(normalize(Tr), SunDir));
+        float SunDisc = smoothstep(0.99985, 0.99997, SunCos) * 40.0 + pow(SunCos, 900.0) * 3.0;
+        float Rim = smoothstep(0.75, 0.98, Sin2T) * 0.6;
+        Sky = Sky * (1.0 + Rim) + Esun * SunDisc * 0.05;
         Seen = Sky * (1.0 - Fr) + Deep * Fr;
     }
 }
@@ -314,8 +325,10 @@ else
     float Dp = max(CamDepth - Vup * Dist, 0.0);
     float Cw = F.Caustic(float2(dot(Pw, T1), dot(Pw, T2)) * 0.7);
     float Lit = saturate(dot(normalize(SceneN), SunDir));
-    float Shallow = exp(-Dp * 0.07) * saturate(Dp * 3.0);
-    Seen = Scene * exp(-Kd * Dp) * (1.0 + 2.2 * Cw * Cw * Lit * Shallow);
+    float Shallow = exp(-Dp * 0.06) * saturate(Dp * 3.0);
+    // Caustics are sharp near the surface and blur with depth (the focus spreads).
+    float Cc = lerp(Cw * Cw * Cw, Cw, saturate(Dp / 25.0));
+    Seen = Scene * exp(-Kd * Dp) * (1.0 + 3.0 * Cc * Lit * Shallow);
 }
 float3 Result = Seen * Trans + Inscatter + Rays;
 return lerp(Above, Result, Under);

@@ -73,7 +73,22 @@ breach splashes, wakes from moving swimmers and vehicles), from falling spray dr
 anything calling `IAVWaterQuery::DisturbWater`. `PlanSplash` maps impact speed and size to droplet
 count, jet speed, crown radius and ripple depth; spray droplets fly ballistically and re-disturb
 the surface where they land. Every splash is published as `FAVWaterSplashEvent`. Each simulated drop is drawn as a clump of
-spray (`AV.Water.SprayVisualScale`, 7x its radius): millimetre drops alone are invisible.
+spray (`AV.Water.SprayVisualScale`, 4.5x its radius): millimetre drops alone are invisible.
+`M_AVSpray` is masked with a temporal dither: opacity thins toward each clump's silhouette and the
+normal is bent toward the eye, so a clump is lit evenly like a cloud of drops instead of shading
+like a pebble; the subsurface model lets backlit spray glow. The instances are a pool moved with
+one batched transform update per frame (spares parked at zero scale), and the spray keeps its own
+2 m column cache, adding at most 6 new surface queries a frame, so a splash cannot evict the
+player's and audio's cached columns.
+
+Far reflections: the voxel terrain has no Lumen surface-cache cards, so with
+`r.Lumen.HardwareRayTracing.LightingMode=0` reflection rays from distant water that hit terrain
+came back black. Within 1.5 km of the sea (or over a lake) the water subsystem switches to hit
+lighting for reflections (mode 1) and restores the project value elsewhere:
+`AV.Water.ReflectionHitLighting` (0 off, 1 near water, 2 always).
+
+The saucer's auto-parking pad search rejects any probe point at or under the water surface (the
+ground trace goes through the water, which has no collision, and found flat seabed).
 
 Coral and kelp have no meshes yet (sea life comes later), and their engine-shape stand-ins are off
 (`AV.Vegetation.SeaLifePlaceholders 0`): under water a 2 m sphere below the diver filled the view.
@@ -93,7 +108,10 @@ at 128 px reflected clouds showed as big blurred squares.
 * Caustics: animated voronoi pattern projected along the refracted sun direction; the same
   projection carves the light shafts.
 * Snell's window: looking up you see the sky inside 48.6 degrees, and total internal reflection
-  outside it.
+  outside it. The sun shows as a hard disc along the refracted ray and the horizon piles up into
+  a bright rim at the window's edge. Wave tilt is limited by slant range and ripples fade out by
+  12 m, so fine normals don't alias into dark swirls from depth. Caustic filaments are sharp in
+  the shallows and blur with depth.
 * A wet visor (running drops) for five seconds after surfacing.
 
 ## Audio

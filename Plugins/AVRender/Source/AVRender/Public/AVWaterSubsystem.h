@@ -104,6 +104,8 @@ private:
 	void UpdatePawns(float DeltaTime);
 	void UpdateSpray(float DeltaTime);
 	void UpdateUnderwater(float DeltaTime);
+	void UpdateReflectionLighting();
+	void RestoreReflectionLighting();
 	void UpdateMaterialParameters();
 	UProceduralMeshComponent* NewWaterComponent(const TCHAR* Name);
 	void UploadCap(UProceduralMeshComponent* Component, const struct FAVCapUpload& Mesh, UMaterialInterface* Material, bool bCollision);
@@ -131,6 +133,8 @@ private:
 	TMap<uint64, FLakeEntry> Lakes;
 
 	double SeaRadius = 0.0;
+	/** r.Lumen.HardwareRayTracing.LightingMode before this subsystem changed it; -1 = untouched. */
+	int32 SavedLumenLightingMode = -1;
 	bool bHasOcean = false;
 	AV::DVec3 OceanBuiltAt;
 	double OceanBuiltSpacing = 0.0;
@@ -167,6 +171,11 @@ private:
 	std::vector<AV::Water::DropletImpact> SprayImpacts;
 	UPROPERTY() TObjectPtr<UInstancedStaticMeshComponent> SprayMesh;
 	TArray<FTransform> SprayTransforms;
+	/** Surface columns under the spray, ~2 m cells; kept apart from Columns so a splash can't
+	 *  evict the player's and audio's cached columns (Kanpeki: beach splash 56 fps). */
+	TMap<int64, FAVSurfacePoint> SprayColumns;
+	int32 SprayInstanceCapacity = 0;
+	int32 SprayColumnQueries = 0;
 
 	// Pawns cutting the surface
 	TMap<TWeakObjectPtr<APawn>, FPawnWater> PawnWater;

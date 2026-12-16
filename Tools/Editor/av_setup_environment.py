@@ -684,18 +684,51 @@ def build_underwater():
     finish(mat)
 
 
+SPRAY_HLSL = r"""
+// Whitewater clump: a stretched sphere that must not read as a lit pebble (Kanpeki round 3:
+// opaque spheres shaded dark on their lower half looked like grey gravel). The normal is bent
+// toward the eye so the clump is lit almost evenly, like a cloud of tiny drops, and the opacity
+// thins toward the silhouette so clumps have soft, broken edges (dithered by the caller).
+float NdV = saturate(dot(normalize(N), normalize(V)));
+NormalWS = normalize(lerp(normalize(N), normalize(V), 0.75));
+float Speck = frac(sin(dot(floor(Pos / 3.0), float3(12.9898, 78.233, 37.719))) * 43758.5453);
+Opacity = saturate(pow(NdV, 0.6) * 1.25 - 0.18 * Speck);
+return float3(0.96, 0.98, 1.0);
+"""
+
+
 def build_spray():
     """M_AVSpray: splash droplets (instanced spheres stretched along their motion)."""
     mat = fresh_material("M_AVSpray")
     try_set(mat, "used_with_instanced_static_meshes", True)
-    # Whitewater: each instance is a clump of spray (see AV.Water.SprayVisualScale), so it reads
-    # as bright, fairly rough foam rather than one glassy drop.
-    base = node(mat, unreal.MaterialExpressionConstant3Vector, -500, -100, constant=unreal.LinearColor(0.9, 0.93, 0.95, 1.0))
-    rough = node(mat, unreal.MaterialExpressionConstant, -500, 0, r=0.35)
-    spec = node(mat, unreal.MaterialExpressionConstant, -500, 80, r=0.9)
-    to_prop(base, "", unreal.MaterialProperty.MP_BASE_COLOR)
+    try_set(mat, "tangent_space_normal", False)
+    # Masked + temporal dither: soft whitewater without sorting thousands of translucent quads.
+    try_set(mat, "blend_mode", unreal.BlendMode.BLEND_MASKED)
+    try_set(mat, "opacity_mask_clip_value", 0.5)
+    # Subsurface: sunlight shines through thin spray (bright, slightly blue-green when backlit).
+    sss = try_set(mat, "shading_model", unreal.MaterialShadingModel.MSM_SUBSURFACE)
+    n = node(mat, unreal.MaterialExpressionVertexNormalWS, -1100, -100)
+    v = node(mat, unreal.MaterialExpressionCameraVectorWS, -1100, 0)
+    wp = node(mat, unreal.MaterialExpressionWorldPosition, -1100, 100)
+    c = custom(mat, -700, 0, "AV spray clump", SPRAY_HLSL, ["N", "V", "Pos"], F3,
+               [("NormalWS", F3), ("Opacity", F1)])
+    link(n, "", c, "N")
+    link(v, "", c, "V")
+    link(wp, "", c, "Pos")
+    rough = node(mat, unreal.MaterialExpressionConstant, -500, 200, r=0.6)
+    to_prop(c, "", unreal.MaterialProperty.MP_BASE_COLOR)
+    to_prop(c, "NormalWS", unreal.MaterialProperty.MP_NORMAL)
     to_prop(rough, "", unreal.MaterialProperty.MP_ROUGHNESS)
-    to_prop(spec, "", unreal.MaterialProperty.MP_SPECULAR)
+    try:
+        dither = node(mat, unreal.MaterialExpressionDitherTemporalAA, -400, 300)
+        link(c, "Opacity", dither, "Alpha")
+        to_prop(dither, "", unreal.MaterialProperty.MP_OPACITY_MASK)
+    except Exception as e:  # no dither node: hard edges, still white
+        warn("spray dither unavailable (%s)" % e)
+        to_prop(c, "Opacity", unreal.MaterialProperty.MP_OPACITY_MASK)
+    if sss:
+        sc = node(mat, unreal.MaterialExpressionConstant3Vector, -500, 400, constant=unreal.LinearColor(0.75, 0.92, 0.95, 1.0))
+        to_prop(sc, "", unreal.MaterialProperty.MP_SUBSURFACE_COLOR)
     finish(mat)
 
 

@@ -38,8 +38,13 @@ static TAutoConsoleVariable<bool> CVarWaterEnable(TEXT("AV.Water.Enable"), true,
 static TAutoConsoleVariable<bool> CVarWaterLakes(TEXT("AV.Water.Lakes"), true, TEXT("Draw lakes."));
 static TAutoConsoleVariable<float> CVarLakeRadius(TEXT("AV.Water.LakeSearchKm"), 12.0f, TEXT("Lake search radius on the ground (km); grows with altitude."));
 static TAutoConsoleVariable<bool> CVarRipples(TEXT("AV.Water.Ripples"), true, TEXT("Interactive ripples, wakes and foam around the camera."));
-static TAutoConsoleVariable<float> CVarSprayVisualScale(TEXT("AV.Water.SprayVisualScale"), 7.0f,
+static TAutoConsoleVariable<float> CVarSprayVisualScale(TEXT("AV.Water.SprayVisualScale"), 4.5f,
 	TEXT("Each simulated spray drop is drawn this many times its radius (a clump of spray, visible at a distance)."));
+static TAutoConsoleVariable<int32> CVarReflectionHitLighting(TEXT("AV.Water.ReflectionHitLighting"), 1,
+	TEXT("Lumen hit lighting for reflections near water. 0 = leave r.Lumen.HardwareRayTracing.LightingMode alone, ")
+	TEXT("1 = switch to hit lighting for reflections (mode 1) while the camera is within 1.5 km of the sea or a lake, ")
+	TEXT("2 = always. The voxel terrain has no Lumen surface cache cards, so with surface-cache lighting the ")
+	TEXT("far-water reflection rays that hit terrain come back black (Kanpeki round 3: black far field at the beach)."));
 static TAutoConsoleVariable<bool> CVarSpray(TEXT("AV.Water.Spray"), true, TEXT("Splash droplets."));
 static TAutoConsoleVariable<bool> CVarUnderwater(TEXT("AV.Water.Underwater"), true, TEXT("Underwater post-process (absorption, caustics, light shafts, Snell's window)."));
 static TAutoConsoleVariable<float> CVarForceChop(TEXT("AV.Water.ForceChop"), -1.0f, TEXT("Override the sea state (wave amplitude scale, 1 = moderate sea); -1 = follow the wind."));
@@ -183,6 +188,7 @@ void UAVWaterSubsystem::OnWorldBeginPlay(UWorld& InWorld)
 
 void UAVWaterSubsystem::Deinitialize()
 {
+	RestoreReflectionLighting();
 	if (bLakeQueryInFlight)
 	{
 		LakeQuery.Wait();
@@ -272,6 +278,7 @@ void UAVWaterSubsystem::ResetBody()
 	bHasOcean = false;
 	bRippleAnchored = false;
 	Spray.Clear();
+	SprayColumns.Reset();
 	PawnWater.Reset();
 	for (FColumn& C : Columns)
 	{
@@ -396,6 +403,7 @@ void UAVWaterSubsystem::Tick(float DeltaTime)
 	UpdateSpray(DeltaTime);
 	UpdateMaterialParameters();
 	UpdateUnderwater(DeltaTime);
+	UpdateReflectionLighting();
 }
 
 // --- Query -----------------------------------------------------------------------------------
@@ -862,6 +870,8 @@ void UAVWaterSubsystem::UpdateSpray(float DeltaTime)
 		{
 			SprayMesh->ClearInstances();
 		}
+		SprayInstanceCapacity = 0;
+		SprayColumns.Reset();
 		return;
 	}
 	// Gravity at the spray: the planet's, toward its centre (droplets live for seconds near one spot).
@@ -876,11 +886,44 @@ void UAVWaterSubsystem::UpdateSpray(float DeltaTime)
 	SprayImpacts.clear();
 	const double Mean = Surface ? Surface->GetMeanRadius() : 0.0;
 	const double Time = WorldTime();
+	// Spray columns: a splash covers a few dozen 2 m cells. New cells are queried at most
+	// SprayColumnBudget a frame; a droplet over a cell not yet known uses the nearest known one
+	// (its neighbour a frame ago), so a burst never stalls the game thread.
+	constexpr int32 SprayColumnBudget = 6;
+	int32 NewColumns = 0;
+	const FAVSurfacePoint* LastColumn = nullptr;
+	if (SprayColumns.Num() == 0)
+	{
+		SprayColumns.Reserve(512);
+	}
+	auto SprayColumn = [&](const AV::DVec3& Dir) -> const FAVSurfacePoint&
+	{
+		const double Q = 250000.0;
+		const int64 Kx = int64(FMath::FloorToDouble(Dir.X * Q));
+		const int64 Ky = int64(FMath::FloorToDouble(Dir.Y * Q));
+		const int64 Kz = int64(FMath::FloorToDouble(Dir.Z * Q));
+		const int64 Key = (Kx * 73856093LL) ^ (Ky * 19349663LL) ^ (Kz * 83492791LL);
+		if (const FAVSurfacePoint* Found = SprayColumns.Find(Key))
+		{
+			LastColumn = Found;
+			return *Found;
+		}
+		if ((NewColumns < SprayColumnBudget || !LastColumn) && SprayColumns.Num() < 512)
+		{
+			++NewColumns;
+			++SprayColumnQueries;
+			// Reserved above, so adding never moves the stored points under LastColumn.
+			FAVSurfacePoint& Added = SprayColumns.Add(Key, Surface->QuerySurface(FVector3d(Dir.X, Dir.Y, Dir.Z), 0));
+			LastColumn = &Added;
+			return Added;
+		}
+		return *LastColumn;
+	};
 	Spray.Step(DeltaTime, G, [&](const AV::DVec3& P)
 	{
 		const double R = P.Length();
 		const AV::DVec3 Dir = P / FMath::Max(R, 1.0);
-		const FAVSurfacePoint& C = Column(Dir);
+		const FAVSurfacePoint& C = SprayColumn(Dir);
 		const double SurfaceR = Mean + (C.bUnderwater ? C.WaterSurfaceHeight : C.Height);
 		const double Wave = C.bUnderwater ? AV::Water::SampleWaves(Dir * SurfaceR, Time, ChopFor(C.WaterKind)).Height : 0.0;
 		return R - (SurfaceR + Wave);
@@ -941,8 +984,84 @@ void UAVWaterSubsystem::UpdateSpray(float DeltaTime)
 		const FVector Scale(Diameter * Fade / MeshDiameterUU, Diameter * Fade / MeshDiameterUU, Streak * Fade / MeshDiameterUU);
 		SprayTransforms.Add(FTransform(Rot, Pos, Scale));
 	}
-	SprayMesh->ClearInstances();
-	SprayMesh->AddInstances(SprayTransforms, false, true, false);
+	// Keep a pool of instances and move them in one batch: clearing and re-adding every frame
+	// rebuilt the component's render state and instance buffers (Kanpeki round 3: Draw 17.8 ms
+	// during a splash). Spare instances are parked at zero scale until the spray dies out.
+	const int32 Live = SprayTransforms.Num();
+	if (Live > SprayInstanceCapacity || SprayMesh->GetInstanceCount() != SprayInstanceCapacity)
+	{
+		const int32 NewCapacity = FMath::Max(64, int32(FMath::RoundUpToPowerOfTwo(uint32(Live))));
+		SprayMesh->ClearInstances();
+		TArray<FTransform> Pool = SprayTransforms;
+		Pool.SetNum(NewCapacity);
+		for (int32 I = Live; I < NewCapacity; ++I)
+		{
+			Pool[I] = FTransform(FQuat::Identity, SprayTransforms.Num() ? SprayTransforms[0].GetLocation() : FVector::ZeroVector, FVector::ZeroVector);
+		}
+		SprayMesh->AddInstances(Pool, false, true, false);
+		SprayInstanceCapacity = NewCapacity;
+		return;
+	}
+	const FVector Park = SprayTransforms.Num() ? SprayTransforms[0].GetLocation() : FVector::ZeroVector;
+	SprayTransforms.SetNum(SprayInstanceCapacity);
+	for (int32 I = Live; I < SprayInstanceCapacity; ++I)
+	{
+		SprayTransforms[I] = FTransform(FQuat::Identity, Park, FVector::ZeroVector);
+	}
+	SprayMesh->BatchUpdateInstancesTransforms(0, SprayTransforms, true, true, true);
+}
+
+// --- Reflections -------------------------------------------------------------------------------
+
+void UAVWaterSubsystem::UpdateReflectionLighting()
+{
+	IConsoleVariable* Mode = IConsoleManager::Get().FindConsoleVariable(TEXT("r.Lumen.HardwareRayTracing.LightingMode"));
+	const int32 Want = CVarReflectionHitLighting.GetValueOnGameThread();
+	if (!Mode || Want <= 0)
+	{
+		RestoreReflectionLighting();
+		return;
+	}
+	bool bNear = Want >= 2;
+	if (!bNear && Surface)
+	{
+		const UWorld* World = GetWorld();
+		const UAVFrameSubsystem* Frames = UAVFrameSubsystem::Get(this);
+		const APlayerController* PC = World ? World->GetFirstPlayerController() : nullptr;
+		if (Frames && PC && PC->PlayerCameraManager)
+		{
+			const double R = Frames->EngineToFrameLocal(PC->PlayerCameraManager->GetCameraLocation()).Length();
+			bNear = (bHasOcean && FMath::Abs(R - SeaRadius) < 1500.0) || CameraDepth > -1500.0; // sea, or a lake under the camera
+		}
+	}
+	if (bNear)
+	{
+		if (SavedLumenLightingMode < 0)
+		{
+			SavedLumenLightingMode = Mode->GetInt();
+		}
+		if (Mode->GetInt() < 1)
+		{
+			Mode->Set(1, ECVF_SetByCode);
+		}
+	}
+	else
+	{
+		RestoreReflectionLighting();
+	}
+}
+
+void UAVWaterSubsystem::RestoreReflectionLighting()
+{
+	if (SavedLumenLightingMode < 0)
+	{
+		return;
+	}
+	if (IConsoleVariable* Mode = IConsoleManager::Get().FindConsoleVariable(TEXT("r.Lumen.HardwareRayTracing.LightingMode")))
+	{
+		Mode->Set(SavedLumenLightingMode, ECVF_SetByCode);
+	}
+	SavedLumenLightingMode = -1;
 }
 
 // --- Materials and the underwater view ---------------------------------------------------------
@@ -1098,8 +1217,8 @@ void UAVWaterSubsystem::CollectOverlay(TArray<FString>& Lines) const
 		bHasOcean ? TEXT("yes") : TEXT("no"), Lakes.Num(), LakesQueryRadius / 1000.0, LastOceanBuildMs, OceanChop, WindAtCamera));
 	if (CameraDepth > -50.0)
 	{
-		Lines.Add(FString::Printf(TEXT("water     camera %+.2f m  ripples %.2f ms  spray %d  splashes %d  pawns %d%s"),
-			CameraDepth, LastRippleMs, int32(Spray.Num()), SplashCount, PawnWater.Num(), WetVisor > 0.0f ? TEXT("  wet visor") : TEXT("")));
+		Lines.Add(FString::Printf(TEXT("water     camera %+.2f m  ripples %.2f ms  spray %d (cols %d, %d queried)  splashes %d  pawns %d%s"),
+			CameraDepth, LastRippleMs, int32(Spray.Num()), SprayColumns.Num(), SprayColumnQueries, SplashCount, PawnWater.Num(), WetVisor > 0.0f ? TEXT("  wet visor") : TEXT("")));
 	}
 }
 
