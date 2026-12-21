@@ -15,6 +15,8 @@ writes these every frame; the cloud, star, precipitation and terrain materials r
     StarParams       visibility, brightness, airmass (density / Earth), cloud cover at camera
     Weather          ground wetness, snow cover, precipitation, dust (camera)
     Wind             surface wind at the camera, engine axes m/s (xyz), gustiness (w): foliage sway
+    GasLook          gas giants: cloud-deck tint from the body's cloud-top map (x amount, y 1/zone albedo, z saturation)
+    Trail*       snow/sand/grass trails (UAVSurfaceTrailSubsystem); listed in av_trails.py
   Scalars
     Lightning        lightning glow luminance (flash x fraction of the sun)
     RainGlow         luminance of rain curtains under the deck (diffuse daylight they scatter)
@@ -23,7 +25,15 @@ Parameters are added if missing and never deleted, so their GUIDs (which materia
 survive re-runs.
 """
 
+import os
+import sys
+
 import unreal
+
+_HERE = os.path.dirname(os.path.abspath(__file__))
+if _HERE not in sys.path:
+    sys.path.insert(0, _HERE)
+import av_trails  # noqa: E402  (trail parameters live with the trail system)
 
 MAT_DIR = "/Game/AVRender/Materials"
 MPC_NAME = "MPC_AVSky"
@@ -41,7 +51,9 @@ VECTORS = {
     "StarParams": (0.0, 1.0, 1.0, 0.0),
     "Weather": (0.0, 0.0, 0.0, 0.0),
     "Wind": (0.0, 0.0, 0.0, 0.0),
+    "GasLook": (0.0, 1.0, 0.45, 0.0),
 }
+VECTORS.update(av_trails.MPC_VECTORS)
 SCALARS = {
     "Lightning": 0.0,
     "RainGlow": 0.0,

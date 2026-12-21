@@ -225,6 +225,7 @@ void UAVAudioSubsystem::CreateSources(UWorld& InWorld)
 	WeatherBed = Make(static_cast<UAVWeatherBedComponent*>(nullptr), TEXT("AV_WeatherBed"));
 	Chime = Make(static_cast<UAVChimeComponent*>(nullptr), TEXT("AV_Chime"));
 	Engine = Make(static_cast<UAVEngineSoundComponent*>(nullptr), TEXT("AV_Engine"));
+	Wormhole = Make(static_cast<UAVWormholeSoundComponent*>(nullptr), TEXT("AV_Wormhole"));
 	for (int32 I = 0; I < 3; ++I)
 	{
 		ThunderPool.Add(Make(static_cast<UAVThunderComponent*>(nullptr), *FString::Printf(TEXT("AV_Thunder%d"), I)));
@@ -257,7 +258,7 @@ void UAVAudioSubsystem::StopSources()
 	{
 		return;
 	}
-	for (UAVProceduralSoundComponent* C : TArray<UAVProceduralSoundComponent*>{Radio, WeatherBed, Chime, Engine})
+	for (UAVProceduralSoundComponent* C : TArray<UAVProceduralSoundComponent*>{Radio, WeatherBed, Chime, Engine, Wormhole})
 	{
 		if (C)
 		{
@@ -309,6 +310,7 @@ void UAVAudioSubsystem::Tick(float DeltaTime)
 	UpdateRadio();
 	UpdateWeather(DeltaTime);
 	UpdateEngine(DeltaTime);
+	UpdateWormhole(DeltaTime);
 	UpdateThunder();
 	UpdateSuitCues();
 	UpdateWorldRadios();
@@ -548,6 +550,42 @@ void UAVAudioSubsystem::UpdateEngine(float DeltaTime)
 		P.LowpassHz = static_cast<float>(FMath::Min(AirAbsorptionCutoffHz(Dist, OutsideAir), static_cast<double>(Mix.ExternalLowpassHz)));
 	}
 	Engine->SetParams(P);
+}
+
+void UAVAudioSubsystem::UpdateWormhole(float DeltaTime)
+{
+	if (!Wormhole)
+	{
+		return;
+	}
+	const UAVServiceRegistry* Registry = UAVServiceRegistry::Get(GetWorld());
+	const IAVCockpitBus* Bus = Registry ? Registry->Get<IAVCockpitBus>() : nullptr;
+	WormholeSoundParams P;
+	if (Bus)
+	{
+		const FAVCockpitState& S = Bus->GetCockpitState();
+		P.Glow = S.WormholeGlow01;
+		P.Swirl = S.WormholeSwirl;
+		P.Shake = S.WormholeShake01;
+		P.Tunnel = S.WormholeTunnel01;
+		P.Flash = S.WormholeFlash01;
+	}
+	P.bInterior = ListenerSpace == EAVAcousticSpace::Cockpit;
+	P.Gain = P.bInterior ? 1.0f : 0.8f;
+	const bool bSilent = WormholeSilent(P);
+	WormholeSilentSeconds = bSilent ? WormholeSilentSeconds + DeltaTime : 0.0f;
+	if (!bSilent && !Wormhole->IsPlaying())
+	{
+		Wormhole->Start();
+	}
+	if (Wormhole->IsPlaying())
+	{
+		Wormhole->SetParams(P);
+		if (WormholeSilentSeconds > 10.0f) // the boom's tail is 78 dB down after 9 s
+		{
+			Wormhole->Stop();
+		}
+	}
 }
 
 void UAVAudioSubsystem::OnLightning(const FAVLightningEvent& Event)

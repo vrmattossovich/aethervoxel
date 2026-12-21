@@ -124,12 +124,6 @@ namespace AVSaucerLocal
 		return K < 10.0 ? FString::Printf(TEXT("%.1f km/h"), K) : FString::Printf(TEXT("%s km/h"), *FText::AsNumber(FMath::RoundToInt64(K)).ToString());
 	}
 
-	float SaucerSmooth(float X)
-	{
-		const float T = FMath::Clamp(X, 0.0f, 1.0f);
-		return T * T * (3.0f - 2.0f * T);
-	}
-
 	UMaterialInterface* SaucerLoadOr(const TSoftObjectPtr<UMaterialInterface>& Soft, UMaterialInterface* Fallback)
 	{
 		UMaterialInterface* M = Soft.IsNull() ? nullptr : Soft.LoadSynchronous();
@@ -153,6 +147,15 @@ AAVSaucer::AAVSaucer(const FObjectInitializer& ObjectInitializer)
 	HullMaterial = TSoftObjectPtr<UMaterialInterface>(FSoftObjectPath(TEXT("/Game/AVFlight/Saucer/M_AVSaucerHull.M_AVSaucerHull")));
 	GlassMaterial = TSoftObjectPtr<UMaterialInterface>(FSoftObjectPath(TEXT("/Game/AVFlight/Saucer/M_AVSaucerGlass.M_AVSaucerGlass")));
 	GlowMaterial = TSoftObjectPtr<UMaterialInterface>(FSoftObjectPath(TEXT("/Game/AVFlight/Saucer/M_AVSaucerGlow.M_AVSaucerGlow")));
+	WormholeRingMaterial = TSoftObjectPtr<UMaterialInterface>(FSoftObjectPath(TEXT("/Game/AVFlight/Saucer/M_AVWormholeRing.M_AVWormholeRing")));
+	WormholeThroatMaterial = TSoftObjectPtr<UMaterialInterface>(FSoftObjectPath(TEXT("/Game/AVFlight/Saucer/M_AVWormholeThroat.M_AVWormholeThroat")));
+	WormholeTunnelMaterial = TSoftObjectPtr<UMaterialInterface>(FSoftObjectPath(TEXT("/Game/AVFlight/Saucer/M_AVWormholeTunnel.M_AVWormholeTunnel")));
+	WormholePostMaterial = TSoftObjectPtr<UMaterialInterface>(FSoftObjectPath(TEXT("/Game/AVFlight/Saucer/M_AVWormholePost.M_AVWormholePost")));
+	// What shows through the throat: each world's own light (sky, regolith, dunes, cloud bands).
+	WormholeDestinationColors.Add(TEXT("HomePlanet"), FLinearColor(0.35f, 0.62f, 1.0f));
+	WormholeDestinationColors.Add(TEXT("Moon"), FLinearColor(0.72f, 0.74f, 0.8f));
+	WormholeDestinationColors.Add(TEXT("DuneWorld"), FLinearColor(1.0f, 0.62f, 0.3f));
+	WormholeDestinationColors.Add(TEXT("CloudGiant"), FLinearColor(0.95f, 0.78f, 0.52f));
 
 	static ConstructorHelpers::FObjectFinder<UStaticMesh> CubeF(TEXT("/Engine/BasicShapes/Cube.Cube"));
 
@@ -308,6 +311,10 @@ AAVSaucer::AAVSaucer(const FObjectInitializer& ObjectInitializer)
 	};
 	WormholeMouth = MakeFx(TEXT("WormholeMouth"));
 	WormholeThroat = MakeFx(TEXT("WormholeThroat"));
+	WormholeTunnel = MakeFx(TEXT("WormholeTunnel"));
+	WormholeTunnel->SetRelativeLocation(FVector(0.0f, 0.0f, 0.4f * SaucerUUPerMetre));
+	WormholeTunnel->SetTranslucentSortPriority(-10); // behind the dome glass and the mouth
+	WormholeTunnel->bNeverDistanceCull = true;
 	WormholeLight = CreateDefaultSubobject<UPointLightComponent>(TEXT("WormholeLight"));
 	WormholeLight->SetupAttachment(HullMesh);
 	WormholeLight->SetIntensityUnits(ELightUnits::Candelas);
@@ -401,6 +408,9 @@ void AAVSaucer::BuildGeometry()
 	SaucerUploadSection(WormholeMouth, 0, HM::Torus("Mouth", 8, Mouth, 0.06 * Mouth, 192, 24, bRightHanded));
 	WormholeThroat->ClearAllMeshSections();
 	SaucerUploadSection(WormholeThroat, 0, HM::Lens("Throat", 9, 0.96 * Mouth, 0.25, 192, bRightHanded));
+	WormholeTunnel->ClearAllMeshSections();
+	SaucerUploadSection(WormholeTunnel, 0, HM::Tunnel("Tunnel", 10, FMath::Max(12.0, static_cast<double>(WormholeTunnelRadius)),
+		FMath::Max(100.0, static_cast<double>(WormholeTunnelHalfLength)), 96, 48, bRightHanded));
 }
 
 void AAVSaucer::RebuildHull()
@@ -465,8 +475,27 @@ void AAVSaucer::ApplyMaterials()
 	Paint(Interior, 0, FLinearColor(0.12f, 0.07f, 0.04f));
 	Paint(Interior, 1, FLinearColor(0.12f, 0.07f, 0.04f));
 	Paint(Interior, 2, FLinearColor(0.035f, 0.037f, 0.04f));
-	MouthMID = WormholeMouth->CreateDynamicMaterialInstance(0, GlowBase ? GlowBase : Basic);
-	ThroatMID = WormholeThroat->CreateDynamicMaterialInstance(0, GlowBase ? GlowBase : Basic);
+	// Wormhole: the authored materials when av_setup_saucer.py has built them, else the glow ring.
+	UMaterialInterface* RingBase = SaucerLoadOr(WormholeRingMaterial, nullptr);
+	UMaterialInterface* ThroatBase = SaucerLoadOr(WormholeThroatMaterial, nullptr);
+	UMaterialInterface* TunnelBase = SaucerLoadOr(WormholeTunnelMaterial, nullptr);
+	UMaterialInterface* PostBase = SaucerLoadOr(WormholePostMaterial, nullptr);
+	bWormholeMaterials = RingBase && ThroatBase;
+	if (!bWormholeMaterials)
+	{
+		UE_LOG(LogAVFlight, Log, TEXT("%s: wormhole materials missing (run Tools/Editor/av_setup_saucer.py); using the glow fallback."), *GetName());
+	}
+	MouthMID = WormholeMouth->CreateDynamicMaterialInstance(0, bWormholeMaterials ? RingBase : (GlowBase ? GlowBase : Basic));
+	ThroatMID = WormholeThroat->CreateDynamicMaterialInstance(0, bWormholeMaterials ? ThroatBase : (GlowBase ? GlowBase : Basic));
+	TunnelMID = TunnelBase ? WormholeTunnel->CreateDynamicMaterialInstance(0, TunnelBase) : nullptr;
+	if (PostBase && !PostMID)
+	{
+		PostMID = UMaterialInstanceDynamic::Create(PostBase, this);
+		for (UCameraComponent* Cam : {PilotCamera.Get(), ChaseCamera.Get()})
+		{
+			Cam->PostProcessSettings.AddBlendable(PostMID.Get(), 0.0f); // weight follows the effect; 0 = off
+		}
+	}
 	if (Basic)
 	{
 		for (UAVCockpitControlComponent* C : CockpitControls)
@@ -753,7 +782,23 @@ void AAVSaucer::OnCruise(const FInputActionValue& V)
 
 void AAVSaucer::OnNavTarget(const FInputActionValue& V)
 {
-	if (IAVOrbitalNavigation* Nav = GetNavigation()) { Nav->CycleNavTarget(); }
+	IAVOrbitalNavigation* Nav = GetNavigation();
+	if (!Nav)
+	{
+		Flash(TEXT("NAV: NO NAVIGATION"));
+		return;
+	}
+	// Skip the body the saucer is already at: a wormhole to it would only hop 0.6 radii up.
+	// The cycle is HomePlanet, Moon, DuneWorld, CloudGiant, none: bounded, so this always ends.
+	const UAVFrameSubsystem* Frames = UAVFrameSubsystem::Get(this);
+	const FName Here = Frames ? Frames->GetActiveFrameId() : NAME_None;
+	FName Target = Nav->CycleNavTarget();
+	for (int32 Guard = 0; Guard < 16 && !Target.IsNone() && Target == Here; ++Guard)
+	{
+		Target = Nav->CycleNavTarget();
+	}
+	Flash(Target.IsNone() ? FString(TEXT("NAV TARGET NONE (N cycles)"))
+		: FString::Printf(TEXT("NAV TARGET %s - B OPENS A WORMHOLE"), *Target.ToString().ToUpper()), 3.0f);
 }
 
 void AAVSaucer::OnAutopilot(const FInputActionValue& V)
@@ -1232,10 +1277,14 @@ void AAVSaucer::Flash(const FString& Message, float Seconds)
 
 void AAVSaucer::OnJump(const FInputActionValue& V)
 {
-	if (IsJumping())
+	if (JumpPhase == EAVSaucerJumpPhase::Charging)
 	{
 		CancelWormholeJump();
 		return;
+	}
+	if (IsJumping())
+	{
+		return; // already through the mouth: nothing to cancel
 	}
 	StartWormholeJump(NAME_None);
 }
@@ -1269,26 +1318,58 @@ bool AAVSaucer::StartWormholeJump(FName BodyId, FString* OutWhy)
 	JumpTarget = Target;
 	JumpPhase = EAVSaucerJumpPhase::Charging;
 	JumpTimer = 0.0f;
+	bJumpTeleported = false;
+	CollapseTimer = -1.0f;
+	const FLinearColor* Dest = WormholeDestinationColors.Find(Target);
+	JumpDestColor = Dest ? *Dest : WormholeColor;
 	Flash(FString::Printf(TEXT("WORMHOLE TO %s - CHARGING (B cancels)"), *Target.ToString().ToUpper()), JumpChargeSeconds);
 	return true;
 }
 
 void AAVSaucer::CancelWormholeJump()
 {
-	if (JumpPhase == EAVSaucerJumpPhase::Charging)
+	if (JumpPhase != EAVSaucerJumpPhase::Charging)
 	{
-		Flash(TEXT("WORMHOLE CANCELLED"), 2.0f);
+		return; // past the mouth there is no turning back
 	}
-	JumpPhase = EAVSaucerJumpPhase::Idle;
-	JumpTimer = 0.0f;
-	ShowWormhole(0.0f, 0.0f, true);
+	Flash(TEXT("WORMHOLE CANCELLED"), 2.0f);
+	BeginWormholeCollapse();
 }
 
-void AAVSaucer::ShowWormhole(float Open01, float Glow01, bool bAhead)
+void AAVSaucer::BeginWormholeCollapse()
 {
-	const bool bShow = Open01 > 0.005f;
-	const float Along = (bAhead ? 1.0f : -1.0f) * WormholeDistance * SaucerUUPerMetre;
-	const FVector Scale(FMath::Max(Open01, 0.001f));
+	JumpPhase = EAVSaucerJumpPhase::Idle;
+	JumpTimer = 0.0f;
+	CollapseFrom = WormholeFrame;
+	CollapseTimer = 0.0f;
+}
+
+AV::Saucer::WormholeFx::Timing AAVSaucer::MakeWormholeTiming() const
+{
+	AV::Saucer::WormholeFx::Timing Tm;
+	Tm.Charge = FMath::Max(0.5, static_cast<double>(JumpChargeSeconds));
+	Tm.Transit = FMath::Max(0.6, static_cast<double>(WormholeTransitSeconds));
+	Tm.Exit = FMath::Max(0.6, static_cast<double>(WormholeExitSeconds));
+	Tm.Distance = FMath::Max(10.0, static_cast<double>(WormholeDistance));
+	return Tm;
+}
+
+void AAVSaucer::ApplyWormholeFx(const AV::Saucer::WormholeFx::Frame& F, float DeltaSeconds)
+{
+	using namespace AV::Saucer::WormholeFx;
+	WormholeFrame = F;
+	WormholeClock += DeltaSeconds;
+	WormholeSwirlPhase = FMath::Fmod(WormholeSwirlPhase + F.SwirlRate * DeltaSeconds, 1000.0);
+	WormholeTravel = FMath::Fmod(WormholeTravel + F.TunnelSpeed * DeltaSeconds, 1.0e6);
+
+	const bool bMouth = F.MouthOpen > 0.005;
+	const bool bTunnel = F.Tunnel > 0.002;
+	const bool bAny = bMouth || bTunnel || F.Flash > 0.001 || F.Light > 0.001 || FMath::Abs(F.FovAdd) > 0.01 || F.Shake > 0.001
+		|| F.Fringe > 0.001 || F.Vignette > 0.001;
+
+	// Mouth and throat, along the nose.
+	const float Along = static_cast<float>(F.MouthAlong) * SaucerUUPerMetre;
+	const FVector Scale(FMath::Max(static_cast<float>(F.MouthOpen), 0.001f));
 	for (UProceduralMeshComponent* M : {WormholeMouth.Get(), WormholeThroat.Get()})
 	{
 		if (!M)
@@ -1297,93 +1378,219 @@ void AAVSaucer::ShowWormhole(float Open01, float Glow01, bool bAhead)
 		}
 		M->SetRelativeLocation(FVector(Along, 0.0f, 0.4f * SaucerUUPerMetre));
 		M->SetRelativeScale3D(Scale);
-		if (M->IsVisible() != bShow)
+		if (M->IsVisible() != bMouth)
 		{
-			M->SetVisibility(bShow);
+			M->SetVisibility(bMouth);
 		}
 	}
-	WormholeLight->SetRelativeLocation(FVector(Along * 0.8f, 0.0f, 0.4f * SaucerUUPerMetre));
-	WormholeLight->SetVisibility(bShow);
-	WormholeLight->SetIntensity(4000.0f * Glow01 * Glow01);
-	const FLinearColor Rim = FMath::Lerp(FLinearColor(0.05f, 0.1f, 0.25f), FLinearColor(0.55f, 0.85f, 1.0f), Glow01);
-	const FLinearColor Deep = FMath::Lerp(FLinearColor(0.0f, 0.0f, 0.0f), FLinearColor(0.12f, 0.03f, 0.3f), Glow01);
-	if (MouthMID)
+	const float Glow = static_cast<float>(F.Glow);
+	const float Radius = FMath::Max(2.0f, WormholeRadius);
+	if (bWormholeMaterials)
 	{
-		MouthMID->SetVectorParameterValue(TEXT("Color"), Rim);
-		MouthMID->SetScalarParameterValue(TEXT("Glow"), 0.5f + 1.5f * Glow01);
+		if (MouthMID)
+		{
+			MouthMID->SetScalarParameterValue(TEXT("Radius"), Radius);
+			MouthMID->SetScalarParameterValue(TEXT("SwirlPhase"), static_cast<float>(WormholeSwirlPhase));
+			MouthMID->SetScalarParameterValue(TEXT("Glow"), Glow);
+			MouthMID->SetVectorParameterValue(TEXT("Color"), WormholeColor);
+		}
+		if (ThroatMID)
+		{
+			ThroatMID->SetScalarParameterValue(TEXT("Radius"), Radius);
+			ThroatMID->SetScalarParameterValue(TEXT("SwirlPhase"), static_cast<float>(WormholeSwirlPhase));
+			ThroatMID->SetScalarParameterValue(TEXT("Glow"), Glow);
+			ThroatMID->SetScalarParameterValue(TEXT("Lensing"), static_cast<float>(F.Lensing));
+			ThroatMID->SetScalarParameterValue(TEXT("Depth"), static_cast<float>(F.ThroatDepth));
+			ThroatMID->SetVectorParameterValue(TEXT("Color"), WormholeColor);
+			ThroatMID->SetVectorParameterValue(TEXT("DestColor"), JumpDestColor);
+		}
 	}
-	if (ThroatMID)
+	else
 	{
-		ThroatMID->SetVectorParameterValue(TEXT("Color"), Deep);
-		ThroatMID->SetScalarParameterValue(TEXT("Glow"), 0.3f * Glow01);
+		// Glow-ring fallback (no authored materials): the old two-tone look.
+		const FLinearColor Rim = FMath::Lerp(FLinearColor(0.05f, 0.1f, 0.25f), FLinearColor(0.55f, 0.85f, 1.0f), Glow);
+		const FLinearColor Deep = FMath::Lerp(FLinearColor(0.0f, 0.0f, 0.0f), JumpDestColor * 0.3f, static_cast<float>(F.ThroatDepth));
+		if (MouthMID)
+		{
+			MouthMID->SetVectorParameterValue(TEXT("Color"), Rim);
+			MouthMID->SetScalarParameterValue(TEXT("Glow"), 0.5f + 1.5f * Glow);
+		}
+		if (ThroatMID)
+		{
+			ThroatMID->SetVectorParameterValue(TEXT("Color"), Deep);
+			ThroatMID->SetScalarParameterValue(TEXT("Glow"), 0.3f * Glow);
+		}
 	}
+
+	// Tunnel round the saucer.
+	if (WormholeTunnel)
+	{
+		const bool bShowTunnel = bTunnel && TunnelMID != nullptr;
+		if (WormholeTunnel->IsVisible() != bShowTunnel)
+		{
+			WormholeTunnel->SetVisibility(bShowTunnel);
+		}
+		if (TunnelMID && bShowTunnel)
+		{
+			TunnelMID->SetScalarParameterValue(TEXT("Half"), FMath::Max(100.0f, WormholeTunnelHalfLength));
+			TunnelMID->SetScalarParameterValue(TEXT("Travel"), static_cast<float>(WormholeTravel));
+			TunnelMID->SetScalarParameterValue(TEXT("SwirlPhase"), static_cast<float>(WormholeSwirlPhase));
+			TunnelMID->SetScalarParameterValue(TEXT("Tunnel"), static_cast<float>(F.Tunnel));
+			TunnelMID->SetVectorParameterValue(TEXT("Color"), WormholeColor);
+			TunnelMID->SetVectorParameterValue(TEXT("DestColor"), JumpDestColor);
+		}
+	}
+
+	// Light: from the mouth while it shows, then the tunnel's streaks washing over the cockpit.
+	const float L = static_cast<float>(F.Light);
+	const float TunnelPulse = static_cast<float>(F.Tunnel) * (0.75f + 0.25f * FMath::Sin(static_cast<float>(WormholeTravel) * 0.035f));
+	const bool bLight = L > 0.001f || TunnelPulse > 0.001f;
+	WormholeLight->SetVisibility(bLight);
+	if (bLight)
+	{
+		const float MouthW = L * L * 4000.0f, TunnelW = TunnelPulse * 900.0f;
+		const float W = FMath::Max(1e-3f, MouthW + TunnelW);
+		const FVector MouthPos(Along * 0.8f, 0.0f, 0.4f * SaucerUUPerMetre);
+		const FVector TunnelPos(4.0f * SaucerUUPerMetre, 0.0f, 3.0f * SaucerUUPerMetre);
+		WormholeLight->SetRelativeLocation((MouthPos * MouthW + TunnelPos * TunnelW) / W);
+		WormholeLight->SetIntensity(MouthW + TunnelW);
+		WormholeLight->SetLightColor(FMath::Lerp(WormholeColor, JumpDestColor, static_cast<float>(F.ThroatDepth) * 0.5f));
+	}
+
+	// Cameras: field of view, shake (applied to the head and the chase arm in UpdateVisuals).
+	const float BaseFov = 90.0f, ChaseFov = 80.0f;
+	PilotCamera->SetFieldOfView(BaseFov + static_cast<float>(F.FovAdd));
+	ChaseCamera->SetFieldOfView(ChaseFov + static_cast<float>(F.FovAdd));
+	const ShakeAngles Sh = Shake(WormholeClock, F.Shake, FMath::Max(0.0f, WormholeShakeDegrees));
+	WormholeShake = FRotator(static_cast<float>(Sh.Pitch), static_cast<float>(Sh.Yaw), static_cast<float>(Sh.Roll));
+	// The chase camera's lag would swoop across the teleport: off from the lunge until the exit settles.
+	const bool bLag = !(JumpPhase == EAVSaucerJumpPhase::Transit || (JumpPhase == EAVSaucerJumpPhase::Arrival && JumpTimer < 0.4f));
+	ChaseArm->bEnableCameraLag = bLag;
+	ChaseArm->bEnableCameraRotationLag = bLag;
+
+	// Post-process: radial blur, fringing, tinted vignette, white-out.
+	if (PostMID)
+	{
+		const float Blur = FMath::Clamp(static_cast<float>(FMath::Max(0.0, F.FovAdd) / 34.0 + 0.4 * F.Tunnel), 0.0f, 1.2f);
+		PostMID->SetScalarParameterValue(TEXT("Flash"), static_cast<float>(F.Flash));
+		PostMID->SetScalarParameterValue(TEXT("Blur"), Blur);
+		PostMID->SetScalarParameterValue(TEXT("Fringe"), static_cast<float>(F.Fringe));
+		PostMID->SetScalarParameterValue(TEXT("Vignette"), static_cast<float>(F.Vignette));
+		PostMID->SetVectorParameterValue(TEXT("Tint"), FMath::Lerp(WormholeColor, JumpDestColor, static_cast<float>(F.ThroatDepth)));
+		const float Weight = bAny ? 1.0f : 0.0f;
+		for (UCameraComponent* Cam : {PilotCamera.Get(), ChaseCamera.Get()})
+		{
+			Cam->PostProcessSettings.AddBlendable(PostMID.Get(), Weight); // updates the weight of the existing entry
+		}
+	}
+	bWormholeFxShown = bAny;
+}
+
+bool AAVSaucer::PerformWormholeTeleport()
+{
+	IAVOrbitalNavigation* Nav = GetNavigation();
+	FString Message;
+	if (!Nav || !Nav->JumpTo(JumpTarget, Message))
+	{
+		Flash(FString::Printf(TEXT("WORMHOLE COLLAPSED: %s"), Message.IsEmpty() ? TEXT("no navigation") : *Message), 5.0f);
+		return false;
+	}
+	// Out the other side: pay the field energy and hold this point, facing the planet.
+	AV::Saucer::SaucerState& Mut = SaucerMovement->GetMutableState();
+	Mut.Hull.ShieldEnergy = FMath::Max(0.0, Mut.Hull.ShieldEnergy - JumpEnergy);
+	Mut.LiftSpool = 0.0;      // the old lift and thrust pointed somewhere else: the field starts clean
+	Mut.LateralSpool = {};
+	SetAssist(AV::Saucer::SaucerAssist::Vector);
+	SaucerMovement->GetControls().TargetSpeed = 0.0;
+	AV::Saucer::ResetHolds(Mut);
+	LastJumpTarget = JumpTarget;
+	SecondsSinceJump = 0.0f;
+	HeadYaw = 0.0f;
+	HeadPitch = 0.0f;
+	Flash(FString::Printf(TEXT("ARRIVED AT %s - HOLDING"), *JumpTarget.ToString().ToUpper()), 5.0f);
+	return true;
 }
 
 void AAVSaucer::UpdateWormhole(float DeltaSeconds)
 {
+	using namespace AV::Saucer::WormholeFx;
 	SecondsSinceJump += DeltaSeconds;
 	FlashSeconds = FMath::Max(0.0f, FlashSeconds - DeltaSeconds);
-	const float BaseFov = 90.0f, ChaseFov = 80.0f;
+	const Timing Tm = MakeWormholeTiming();
+
 	if (JumpPhase == EAVSaucerJumpPhase::Idle)
 	{
+		if (CollapseTimer >= 0.0f)
+		{
+			CollapseTimer += DeltaSeconds;
+			const bool bDone = CollapseTimer >= Tm.Collapse;
+			ApplyWormholeFx(bDone ? Frame() : EvaluateCollapse(CollapseTimer, CollapseFrom, Tm), DeltaSeconds);
+			if (bDone)
+			{
+				CollapseTimer = -1.0f;
+			}
+		}
+		else if (bWormholeFxShown)
+		{
+			ApplyWormholeFx(Frame(), DeltaSeconds); // make sure everything is put away
+		}
 		return;
 	}
+
 	JumpTimer += DeltaSeconds;
-	if (JumpPhase == EAVSaucerJumpPhase::Charging)
+	switch (JumpPhase)
+	{
+	case EAVSaucerJumpPhase::Charging:
 	{
 		const AV::Saucer::SaucerState& St = SaucerMovement->GetState();
-		if (!Occupant.IsValid() || IsWrecked() || !SaucerMovement->GetControls().bDriveOn)
+		if (!Occupant.IsValid() || IsWrecked() || !SaucerMovement->GetControls().bDriveOn || St.Phase == AV::Saucer::SaucerPhase::Destroyed)
 		{
-			CancelWormholeJump();
+			Flash(TEXT("WORMHOLE COLLAPSED"), 3.0f);
+			BeginWormholeCollapse();
 			return;
 		}
-		const float T = FMath::Clamp(JumpTimer / FMath::Max(0.5f, JumpChargeSeconds), 0.0f, 1.0f);
-		ShowWormhole(SaucerSmooth(T * 1.25f), T, true);
-		const float Pull = T * T * T;
-		PilotCamera->SetFieldOfView(BaseFov + 28.0f * Pull);
-		ChaseCamera->SetFieldOfView(ChaseFov + 28.0f * Pull);
-		DriveGlow01 = FMath::Max(DriveGlow01, T);
-		if (T < 1.0f || St.Phase == AV::Saucer::SaucerPhase::Destroyed)
+		ApplyWormholeFx(EvaluateCharge(JumpTimer, Tm), DeltaSeconds);
+		DriveGlow01 = FMath::Max(DriveGlow01, FMath::Clamp(JumpTimer / static_cast<float>(Tm.Charge), 0.0f, 1.0f));
+		if (JumpTimer >= Tm.Charge)
 		{
-			return;
+			JumpPhase = EAVSaucerJumpPhase::Transit;
+			JumpTimer = 0.0f;
+			bJumpTeleported = false;
 		}
-		IAVOrbitalNavigation* Nav = GetNavigation();
-		FString Message;
-		if (!Nav || !Nav->JumpTo(JumpTarget, Message))
-		{
-			Flash(FString::Printf(TEXT("WORMHOLE COLLAPSED: %s"), Message.IsEmpty() ? TEXT("no navigation") : *Message), 5.0f);
-			JumpPhase = EAVSaucerJumpPhase::Idle;
-			ShowWormhole(0.0f, 0.0f, true);
-			PilotCamera->SetFieldOfView(BaseFov);
-			ChaseCamera->SetFieldOfView(ChaseFov);
-			return;
-		}
-		// Out the other side: pay the field energy and hold this point, facing the planet.
-		AV::Saucer::SaucerState& Mut = SaucerMovement->GetMutableState();
-		Mut.Hull.ShieldEnergy = FMath::Max(0.0, Mut.Hull.ShieldEnergy - JumpEnergy);
-		Mut.LiftSpool = 0.0;      // the old lift and thrust pointed somewhere else: the field starts clean
-		Mut.LateralSpool = {};
-		SetAssist(AV::Saucer::SaucerAssist::Vector);
-		SaucerMovement->GetControls().TargetSpeed = 0.0;
-		AV::Saucer::ResetHolds(Mut);
-		LastJumpTarget = JumpTarget;
-		SecondsSinceJump = 0.0f;
-		JumpPhase = EAVSaucerJumpPhase::Arrival;
-		JumpTimer = 0.0f;
-		HeadYaw = 0.0f;
-		HeadPitch = 0.0f;
-		Flash(FString::Printf(TEXT("ARRIVED AT %s - HOLDING"), *JumpTarget.ToString().ToUpper()), 5.0f);
 		return;
 	}
-	// Arrival: the mouth closes behind the saucer, the view settles.
-	const float T = FMath::Clamp(JumpTimer / 1.6f, 0.0f, 1.0f);
-	ShowWormhole(1.0f - SaucerSmooth(T), 1.0f - T, false);
-	PilotCamera->SetFieldOfView(FMath::Lerp(BaseFov + 28.0f, BaseFov, SaucerSmooth(T)));
-	ChaseCamera->SetFieldOfView(FMath::Lerp(ChaseFov + 28.0f, ChaseFov, SaucerSmooth(T)));
-	if (T >= 1.0f)
+	case EAVSaucerJumpPhase::Transit:
 	{
-		JumpPhase = EAVSaucerJumpPhase::Idle;
-		ShowWormhole(0.0f, 0.0f, true);
+		if (!bJumpTeleported && JumpTimer >= TeleportSeconds(Tm))
+		{
+			bJumpTeleported = true;
+			if (!PerformWormholeTeleport())
+			{
+				BeginWormholeCollapse(); // collapses from the white-out back to where we were
+				return;
+			}
+		}
+		ApplyWormholeFx(EvaluateTransit(JumpTimer, Tm), DeltaSeconds);
+		DriveGlow01 = 1.0f;
+		if (JumpTimer >= Tm.Transit)
+		{
+			JumpPhase = EAVSaucerJumpPhase::Arrival;
+			JumpTimer = 0.0f;
+		}
+		return;
+	}
+	case EAVSaucerJumpPhase::Arrival:
+	default:
+	{
+		const bool bDone = JumpTimer >= Tm.Exit;
+		ApplyWormholeFx(bDone ? Frame() : EvaluateExit(JumpTimer, Tm), DeltaSeconds);
+		if (bDone)
+		{
+			JumpPhase = EAVSaucerJumpPhase::Idle;
+			JumpTimer = 0.0f;
+		}
+		return;
+	}
 	}
 }
 
@@ -1464,6 +1671,12 @@ void AAVSaucer::UpdateCockpitState()
 	CockpitState.LoadFactorG = static_cast<float>(St.Air.LoadFactor);
 	CockpitState.Throttle01 = static_cast<float>(FMath::Abs(St.LiftSpool));
 	CockpitState.Fuel01 = S.Shield.Capacity > 0.0 ? static_cast<float>(St.Hull.ShieldEnergy / S.Shield.Capacity) : 0.0f; // shield charge
+	// The wormhole channels the picture shows, for AVAudio's jump sound (all 0 when no jump).
+	CockpitState.WormholeGlow01 = static_cast<float>(WormholeFrame.Glow);
+	CockpitState.WormholeSwirl = static_cast<float>(WormholeFrame.SwirlRate);
+	CockpitState.WormholeShake01 = static_cast<float>(WormholeFrame.Shake);
+	CockpitState.WormholeTunnel01 = static_cast<float>(WormholeFrame.Tunnel);
+	CockpitState.WormholeFlash01 = static_cast<float>(WormholeFrame.Flash);
 	CockpitState.bGearDown = St.LegExtension > 0.99;
 	CockpitState.bStallWarning = false;
 	CockpitState.CabinSeal01 = static_cast<float>(FMath::Clamp(St.Hull.CabinPressure / FMath::Max(1.0, S.Hull.CabinPressure), 0.0, 1.0));
@@ -1522,6 +1735,31 @@ bool AAVSaucer::SampleGasLayer(FAVSaucerLayerReadout& Out) const
 
 // --- Per frame -----------------------------------------------------------------------------------
 
+void AAVSaucer::SetScriptedInput(float InForward, float InStrafe, float InYaw, float InCollective, float Seconds)
+{
+	ScriptedForward = FMath::Clamp(InForward, -1.0f, 1.0f);
+	ScriptedStrafe = FMath::Clamp(InStrafe, -1.0f, 1.0f);
+	ScriptedYaw = FMath::Clamp(InYaw, -1.0f, 1.0f);
+	ScriptedCollective = FMath::Clamp(InCollective, -1.0f, 1.0f);
+	ScriptedSeconds = FMath::Max(0.0f, Seconds);
+	ScriptedHoverM = 0.0;
+}
+
+void AAVSaucer::SetScriptedHover(double HeightM, float Seconds)
+{
+	SetScriptedInput(0.0f, 0.0f, 0.0f, 0.0f, Seconds);
+	ScriptedHoverM = FMath::Max(0.5, HeightM);
+	if (SaucerMovement->GetControls().Assist != AV::Saucer::SaucerAssist::Station)
+	{
+		SetAssist(AV::Saucer::SaucerAssist::Station);
+	}
+}
+
+double AAVSaucer::GetGroundDistance() const
+{
+	return SaucerMovement ? SaucerMovement->GetGroundDistance() : 1.0e9;
+}
+
 void AAVSaucer::Tick(float DeltaSeconds)
 {
 	Super::Tick(DeltaSeconds);
@@ -1533,6 +1771,26 @@ void AAVSaucer::Tick(float DeltaSeconds)
 	}
 
 	AV::Saucer::SaucerControls& C = SaucerMovement->GetControls();
+	if (ScriptedSeconds > 0.0f)
+	{
+		ScriptedSeconds -= DeltaSeconds;
+		const bool bEnded = ScriptedSeconds <= 0.0f || !Occupant.IsValid();
+		ForwardInput = bEnded ? 0.0f : ScriptedForward;
+		StrafeInput = bEnded ? 0.0f : ScriptedStrafe;
+		YawInput = bEnded ? 0.0f : ScriptedYaw;
+		CollectiveInput = bEnded ? 0.0f : ScriptedCollective;
+		if (!bEnded && ScriptedHoverM > 0.0)
+		{
+			// Station: collective is a climb-rate demand, so a proportional loop on height settles.
+			const double Agl = GetGroundDistance();
+			CollectiveInput = Agl < 1.0e8 ? float(FMath::Clamp((ScriptedHoverM - Agl) * 0.35, -1.0, 1.0)) : -0.3f;
+		}
+		if (bEnded)
+		{
+			ScriptedSeconds = 0.0f;
+			ScriptedHoverM = 0.0;
+		}
+	}
 	if (Occupant.IsValid())
 	{
 		C.Pitch = -ForwardInput; // stick forward = move forward (Vector: nose down)
@@ -1592,8 +1850,9 @@ void AAVSaucer::UpdateVisuals(float DeltaSeconds)
 	const AV::Saucer::SaucerSpec& S = SaucerMovement->GetPureSpec();
 	const AV::Saucer::HullState& Hull = St.Hull;
 
-	Head->SetRelativeRotation(FRotator(HeadPitch, HeadYaw, 0.0f));
-	ChaseArm->SetRelativeRotation(FRotator(-12.0f + HeadPitch * 0.5f, HeadYaw, 0.0f));
+	// Wormhole shake rides on top of the pilot's look (zero when no jump is under way).
+	Head->SetRelativeRotation(FRotator(HeadPitch + WormholeShake.Pitch, HeadYaw + WormholeShake.Yaw, WormholeShake.Roll));
+	ChaseArm->SetRelativeRotation(FRotator(-12.0f + HeadPitch * 0.5f + 0.6f * WormholeShake.Pitch, HeadYaw + 0.6f * WormholeShake.Yaw, 0.6f * WormholeShake.Roll));
 
 	// Legs: follow strut compression; retracting draws them up into the hull.
 	int32 Leg = 0;
@@ -1791,7 +2050,8 @@ void AAVSaucer::CollectOverlay(TArray<FString>& Lines) const
 			C.TargetSpeed, *SaucerKmh(C.TargetSpeed), St.CommandedSpeed, St.SpeedCap, UTF8_TO_TCHAR(AV::Saucer::SpeedLimitName(St.SpeedCapReason)),
 			C.bEnvelope ? TEXT("") : TEXT(" (protection off)"), St.FieldAccel.Length(), St.bPositionHold ? TEXT("  HOLD") : TEXT(""),
 			JumpPhase == EAVSaucerJumpPhase::Charging ? *FString::Printf(TEXT("charging %.1f s -> %s"), JumpTimer, *JumpTarget.ToString())
-				: (JumpPhase == EAVSaucerJumpPhase::Arrival ? TEXT("arriving") : TEXT("ready"))));
+				: (JumpPhase == EAVSaucerJumpPhase::Transit ? (bJumpTeleported ? TEXT("in the tunnel (through)") : TEXT("in the tunnel"))
+				: (JumpPhase == EAVSaucerJumpPhase::Arrival ? TEXT("arriving") : TEXT("ready")))));
 	}
 	if (Occupant.IsValid())
 	{

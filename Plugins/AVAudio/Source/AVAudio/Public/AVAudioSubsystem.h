@@ -43,6 +43,7 @@ class UAVEngineSoundComponent;
 class UAVRadioComponent;
 class UAVThunderComponent;
 class UAVWeatherBedComponent;
+class UAVWormholeSoundComponent;
 class UEnhancedInputComponent;
 class UInputAction;
 class UInputMappingContext;
@@ -107,6 +108,7 @@ private:
 	void UpdateRadio();
 	void UpdateWeather(float DeltaTime);
 	void UpdateEngine(float DeltaTime);
+	void UpdateWormhole(float DeltaTime);
 	void UpdateThunder();
 	void UpdateSuitCues();
 	void UpdateWorldRadios();
@@ -129,6 +131,9 @@ private:
 	UPROPERTY() TObjectPtr<UAVWeatherBedComponent> WeatherBed;
 	UPROPERTY() TObjectPtr<UAVChimeComponent> Chime;
 	UPROPERTY() TObjectPtr<UAVEngineSoundComponent> Engine;
+	/** Runs only around a wormhole jump; stops once its reverb tail has rung out. */
+	UPROPERTY() TObjectPtr<UAVWormholeSoundComponent> Wormhole;
+	float WormholeSilentSeconds = 0.0f;
 	UPROPERTY() TArray<TObjectPtr<UAVThunderComponent>> ThunderPool;
 	TArray<double> ThunderBusyUntil;
 

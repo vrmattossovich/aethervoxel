@@ -19,6 +19,7 @@
 #include "Components/SynthComponent.h"
 #include "Pure/AVAmbience.h"
 #include "Pure/AVRadioSynth.h"
+#include "Pure/AVWormholeSound.h"
 
 #include <atomic>
 
@@ -182,6 +183,23 @@ public:
 
 protected:
 	virtual TSharedPtr<AV::Audio::IGenerator, ESPMode::ThreadSafe> CreateGenerator(int32 SampleRate) override;
+};
+
+/** The saucer's wormhole jump: charge hum, tunnel roar, boom (stereo, 2D: it fills the cabin). */
+UCLASS(ClassGroup = AetherVoxel)
+class AVAUDIO_API UAVWormholeSoundComponent : public UAVProceduralSoundComponent
+{
+	GENERATED_BODY()
+
+public:
+	UAVWormholeSoundComponent(const FObjectInitializer& ObjectInitializer);
+	void SetParams(const AV::Audio::WormholeSoundParams& P);
+
+protected:
+	virtual TSharedPtr<AV::Audio::IGenerator, ESPMode::ThreadSafe> CreateGenerator(int32 SampleRate) override;
+
+private:
+	AV::Audio::WormholeSoundParams Params;
 };
 
 /** Suit warning chime (stereo, 2D). */

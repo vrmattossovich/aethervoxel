@@ -115,6 +115,14 @@ public:
 	UFUNCTION(BlueprintPure, Category = "AetherVoxel|Flight")
 	bool IsOccupied() const { return Occupant.IsValid(); }
 
+	/**
+	 * Scripted pilot input for tests and demos with nobody at the keyboard (AV.Flight.Input):
+	 * throttle 0..1 set directly, rudder/nosewheel -1..1 and brake 0..1 held, for Seconds; then
+	 * throttle idle and brakes on. Needs a pilot aboard (AV.Flight.Board); releases the parking brake.
+	 */
+	void SetScriptedInput(float InThrottle, float InYaw, float InBrake, float Seconds);
+	bool IsScriptedInputActive() const { return ScriptedSeconds > 0.0f; }
+
 	UFUNCTION(BlueprintPure, Category = "AetherVoxel|Flight")
 	bool IsCrashed() const;
 
@@ -274,6 +282,8 @@ private:
 	// Pilot input (held values; the throttle integrates ThrottleInput).
 	float PitchInput = 0.0f, RollInput = 0.0f, YawInput = 0.0f, ThrottleInput = 0.0f, BrakeInput = 0.0f;
 	float Throttle = 0.0f;
+	// Scripted input (SetScriptedInput): overrides the pilot's while ScriptedSeconds > 0.
+	float ScriptedThrottle = 0.0f, ScriptedYaw = 0.0f, ScriptedBrake = 0.0f, ScriptedSeconds = 0.0f;
 
 	// View.
 	float HeadYaw = 0.0f, HeadPitch = -6.0f;

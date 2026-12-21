@@ -1,0 +1,120 @@
+# Climate eras and natural disasters (other worlds)
+
+Every world other than the home planet has its own climate and its own disasters, from calm to
+extreme: quakes, eruptions (lava or cryovolcanic), meteor showers, ice storms, haboobs, solar
+particle storms and gas-giant superstorms. Two new worlds show the range: **Cinder**, a volcanic
+world, and **Rime**, a frozen moon. The home planet keeps its existing weather and has no
+disasters yet (an empty profile).
+
+## Architecture
+
+```
+AVPlanetGen archetype (data)                  AVCore Pure/AVHazards.h (pure C++17, CI-tested)
+  HazardProfileDef: climate class,      ──►     BodyProfile = cycle + hazard defs + vents
+  cycle, hazard defs, vent layer                ClimateAt(T)        era severity, offsets, scales
+  Volcano landmark layer (real cones)           CollectEvents(T0,T1) deterministic event list
+        │ MakeHazardProfile()                   Evaluate(dir, T)    what a point feels now
+        ▼                                       Contribute()        per-event weather overlay
+IAVPlanetDescription::HazardProfile             ImpactsNear()       meteorite impacts near a point
+        │
+        ▼
+AVRender UAVHazardSubsystem (IAVHazardQuery) ── events ──► UAVWeatherSubsystem (WorldParams.Hazards,
+   worker collect every 2 s, 10 Hz camera eval               era offsets, storm/dust scales, gas wind)
+   camera shake, meteor streaks, impact flashes,   ──► event bus FAVHazardEvent ──► AVAudio (rumble,
+   lava glow, AV.Hazards.* commands                                               blasts, booms)
+                                                  ──► IAVHazardQuery ──► AVUI alerts, AVAudio radio static
+```
+
+Nothing is saved or replicated: every event is a pure function of (body seed, hazard def, place,
+time). Two clients, or a save reloaded a week later, see the same eruption at the same minute.
+
+## The model
+
+**Recurrence.** Time is cut into windows of length `W = max(600 s, 2 (DurationMax + WarningLead))`.
+Each (def, cell or vent, window, slot) hashes to a Poisson draw with mean
+`W / MeanInterval x RateScale`, so the long-run rate is exact and no event can straddle more
+than two windows. Placement is by kind:
+
+* Regional (quake, haboob, ice storm, superstorm): one cube-sphere cell grid per body (at most
+  48 x 48 per face), filtered by the def's latitude band. Storms drift along a great circle at
+  `MoveSpeed`.
+* Vent (eruption): the archetype's Volcano landmark layer, enumerated once per body with
+  `PlanetGenerator::EnumerateLandmarks`. Every eruption comes out of a real cone in the terrain.
+* Global (meteor shower, solar storm): one stream per body.
+
+**Climate era.** Severity follows a two-tone cycle,
+`S(T) = Baseline + Amplitude x (0.7 sin(2 pi T / P + phi1) + 0.3 sin(2 pi T / (0.37 P) + phi2))`, phases hashed per body, clamped to
+0..1 and named Calm, Unsettled, Severe or Extreme. Hazard rates scale by `RateScale = 4^(2S - 1)`
+(x0.25 when calm, x4 when extreme). The weather's storminess and dust storms scale by
+`(0.6 + S) / (0.6 + Baseline)`, which is exactly 1 at the baseline and on bodies without a cycle,
+so the home planet's weather does not change. Temperature and moisture shift by the cycle's
+swing times the normalised signal.
+
+**Physics.**
+
+* Quakes: magnitude `M = 3 + 5 s`. Peak ground acceleration follows Joyner and Boore (1981),
+  `log10 PGA = -1.02 + 0.249 M - log10 R - 0.00255 R`, with `R = sqrt(d^2 + 7.3^2)` km. The felt
+  radius is where PGA falls to 0.002 g. Shaking is felt on a log scale (`FeltShake`), like Mercalli.
+  Airless, dry bodies ring for longer (`Ringing`: the Moon's quakes last 10 minutes or more).
+* Eruptions: a column of radius 1.5 + 6 s km, an umbrella cloud of radius 6 + 20 s km and a downwind
+  ash ellipse whose front advances at 15 m/s. Plume height follows Mastin et al. (2009). Cryovolcanic
+  eruptions snow ice instead of dropping ash and have no lava glow.
+* Meteor showers: visible rate needs air (ablation at 80 to 110 km). Impacts are sampled on a
+  10 km lattice in 4 s slots, with energies from 1 t to 1 kt TNT, mostly small.
+* Solar storms: dose rate falls as `exp(-column / 1000 kg/m^2)` with the air column above the
+  point. They add radio static and aurora on the night side.
+
+## Worlds
+
+| World | Climate | Disasters (mean interval) | Era cycle |
+|---|---|---|---|
+| Moon | Barren | moonquakes 6 h (ringing x8), meteor shower 18 h, solar storm 30 h | none |
+| DuneWorld | Arid | haboob 8 h (25-70 km walls, 14 m/s, lat 5-50), quake 30 h, meteors 60 h, solar 80 h | 0.45 +/- 0.35 over 120 h, +/-8 C |
+| CloudGiant | Tempestuous | superstorm 6 h (150-600 km, 30 m/s), meteors 40 h, solar 50 h | none |
+| **Cinder** (new) | Volcanic | eruption 120 h per vent, quake 4 h, meteors 90 h, solar 40 h | 0.6 +/- 0.35 over 60 h, +/-15 C |
+| **Rime** (new) | Glacial | ice storm 6 h, cryo eruption 150 h, tidal quake 5 h, meteors 40 h, solar 70 h | none |
+| Home | (none yet) | none | none |
+
+Cinder: 420 km, 0.69 g, a thin hot CO2/SO2 sky (30 kPa, 330 K). Biomes are lava fields, ash desert,
+pumice slopes, fumarole fields and scoria highlands, with volcano cones 1.2 to 3.5 km high, calderas,
+cinder cones and basalt columns. It orbits the sun at 0.64 AU.
+Rime: 260 km moon of the gas giant, tidally locked, 0.13 g, N2/CH4 at 9 kPa and 95 K. Biomes are snow
+plains, blue ice, penitente ridges and frost-dusted regolith, with cryovolcanoes, craters and ice spires.
+
+All of this is data in the archetype (`HazardProfileDef`), never code, so a new world is a new
+profile.
+
+## Unreal side
+
+* `UAVHazardSubsystem` (AVRender): collects events on a worker every 2 s (lookahead 3 min, longer
+  under time warp, up to 6 h), evaluates the camera at 10 Hz and publishes warning, onset, clear and
+  impulse events. It owns the camera shake (`UAVHazardCameraModifier`, faded out between 30 and
+  300 m above the ground), meteor streaks (additive `M_AVMeteor`), impact flashes and up to four lava
+  glow lights within 400 km.
+* `UAVWeatherSubsystem`: copies the live events into `WorldParams.Hazards` every frame and rebuilds
+  the cloud atlas early when the event list or era changes. Ash goes into the dust channel and
+  tints the blowing particles grey; eruptions raise cover and convection; ice storms snow at any
+  temperature and add icing; superstorms scale the gas giant's jets.
+* AVAudio: quake onset plays a low ground-borne rumble (heard through the floor even on airless
+  bodies), eruption blasts and meteor impacts play as pressure waves (delayed by distance, silent in
+  vacuum), and solar storms add radio static.
+* AVUI: the alert strip shows the lead disaster (`HABOOB IN 2 MIN`, then `HABOOB`; a warning at
+  severity 0.6 or more) and `RADIATION` (caution 1 mSv/h, warning 20 mSv/h, x0.1 in a sealed cabin).
+
+## Console
+
+| Command | What it does |
+|---|---|
+| `AV.Hazards.Trigger <quake\|eruption\|cryo\|meteors\|blizzard\|haboob\|solar\|superstorm> [sev] [km] [s]` | start one near the camera (warning first) |
+| `AV.Hazards.List` | log the live events, distance, phase and timing |
+| `AV.Hazards.Era <0..1>` | force the climate era (-1 follows the cycle) |
+| `AV.Hazards.Enable`, `Shake`, `Meteors`, `LavaGlow`, `RefreshSeconds` | switches |
+| `AV.Debug.Overlay` | `hazards` lines (era, events, PGA, ash, radiation, lead event) and a `weather hazards` line |
+
+## Known limits
+
+* Ash and blowing dust share the precipitation cylinders; there is no Niagara ash fall or lava
+  fountain mesh yet. Lava glow is point light only.
+* Quakes shake the camera but do not move terrain or props; no landslides.
+* The home planet has no profile yet: its disasters need a decision on how often play should be
+  interrupted there.

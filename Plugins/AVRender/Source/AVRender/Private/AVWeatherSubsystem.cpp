@@ -671,13 +671,20 @@ void UAVWeatherSubsystem::UpdateLocal(double UniversalTime, double GameDt, float
 
 	// Smooth the visuals over a couple of seconds so cell edges never pop.
 	const float K = 1.0f - FMath::Exp(-RealDt / 1.5f);
-	const float Precip = Local.bUnderCover ? 0.0f : float(Cell.Precipitation);
+	// Nothing falls above the cloud tops (orbit, high flight): fade it out a few km over them.
+	const double CloudTop = bGasGiant ? GasParams.CloudTop : Params.CloudTop;
+	const float Aloft = float(W::PrecipitationAltitudeFade(Cam.Length() - Params.Radius, CloudTop));
+	const float Precip = Local.bUnderCover ? 0.0f : float(Cell.Precipitation) * Aloft;
 	const bool bSnow = Cell.bSnow;
 	Local.Rain += ((bSnow ? 0.0f : Precip) - Local.Rain) * K;
 	Local.Snow += ((bSnow ? Precip : 0.0f) - Local.Snow) * K;
-	Local.Dust += ((Local.bUnderCover ? 0.0f : float(Cell.Dust)) - Local.Dust) * K;
+	Local.Dust += ((Local.bUnderCover ? 0.0f : float(Cell.Dust) * Aloft) - Local.Dust) * K;
 	Local.Ash += (float(Cell.Ash) - Local.Ash) * K;
-	Local.Icing += ((Local.bUnderCover ? 0.0f : float(Cell.Icing)) - Local.Icing) * K;
+	Local.Icing += ((Local.bUnderCover ? 0.0f : float(Cell.Icing) * Aloft) - Local.Icing) * K;
+	if (Aloft <= 0.0f)
+	{
+		Local.Rain = Local.Snow = Local.Dust = Local.Icing = 0.0f; // leaving the deck at orbital speed: no lingering fade
+	}
 
 	// Ground state integrates in game time (time warp dries the ground faster too). It belongs to
 	// the ground where it was integrated: after a jump of more than 3 km (teleport, fast flight) it

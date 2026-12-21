@@ -110,6 +110,25 @@ for physical reasons.
   * Outside it gets Doppler, distance and air absorption.
 * **Suit.** An O2 or temperature warning plays an A5→E5 chime (864 → 648 Hz).
 
+## Wormhole jump (Pure/AVWormholeSound.h)
+
+The saucer publishes the wormhole animation's channels on the cockpit bus
+(`FAVCockpitState::WormholeGlow01 / WormholeSwirl / WormholeShake01 / WormholeTunnel01 /
+WormholeFlash01`, from AVFlight `Pure/AVWormholeFx.h`). `UAVWormholeSoundComponent` turns them into
+sound, so the sound always matches the picture:
+
+* **Charge:** a hum on the 432 Hz grid (partials 1, 2, 3 and 5 of A1 = 54 Hz) that rises an octave
+  as the field builds. It pulses at the ring's arm-passing rate, and a breathy noise riser sweeps
+  from 200 Hz to 4 kHz. A sub rumble follows the camera shake.
+* **Tunnel:** a pink/brown noise rush through a breathing band, with whooshes panned left and right.
+* **Jump:** as the white-out rises, the whole bed is sucked away. On the flash's rising edge comes
+  one boom: a sub drop from 90 Hz to 28 Hz, a noise burst, and a large reverb that rings on into the
+  exit.
+
+Inside the cabin it is low-passed. The component runs only around a jump and stops 10 s after
+silence. Tests: `WormholeSound` in `AVAudioTestCases.h`. Previews:
+`aethervoxel/wormhole-previews/` in the project files.
+
 ## Testing
 
 * CI (`audio` job): 136 checks covering:

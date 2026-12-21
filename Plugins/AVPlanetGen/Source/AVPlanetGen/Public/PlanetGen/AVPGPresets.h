@@ -133,6 +133,19 @@ namespace AV::PlanetGen::Presets
 			return C;
 		}
 
+		/** A ruin layer: blueprints, lattice cell, probability, stone and cover materials (see RuinLayer). */
+		inline RuinLayer Ruins(const char* Name, std::vector<std::string> Blueprints, double Cell, double Prob, uint8_t Stone, uint8_t Cover)
+		{
+			RuinLayer L;
+			L.Name = Name;
+			L.Blueprints = std::move(Blueprints);
+			L.CellSize = Cell;
+			L.Probability = Prob;
+			L.StoneMaterial = Stone;
+			L.CoverMaterial = Cover;
+			return L;
+		}
+
 		inline ResourceDef Resource(const char* Name, const char* Host, double MinDepth, double MaxDepth, double Abundance)
 		{
 			ResourceDef R;
@@ -316,6 +329,41 @@ namespace AV::PlanetGen::Presets
 			Landmark("Mesas", LandmarkKind::Mesa, 24000.0, 0.3, 600.0, 2000.0, 80.0, 220.0),
 			Landmark("Sea stacks and spires", LandmarkKind::Spire, 6000.0, 0.25, 25.0, 60.0, 80.0, 260.0)};
 
+		// Ruins of a vanished civilisation, reclaimed by moss and forest (Horizon-style overgrowth).
+		{
+			RuinLayer Old = Ruins("Overgrown ruins", {"ArchGate", "Colonnade", "Hall", "Watchtower", "Aqueduct"}, 2400.0, 0.6, Mat::Masonry, Mat::Moss);
+			Old.DecayMin = 0.25;
+			Old.DecayMax = 0.7; // Kanpeki: at 0.85 many sites read as a low wall under the canopy
+			Old.MaxAltitude = 2600.0;
+			Old.GladeClear = 9.0; // a clearing in the forest, so the stones read from afar
+			Old.GladeThin = 14.0;
+			Old.CoverAmount = 0.75;
+			Old.ErosionAmount = 0.15;
+			Old.Biomes = {"Temperate Forest", "Rainforest", "Temperate Grassland", "Mediterranean Scrub", "Savanna", "Boreal Forest", "Wetland", "Desert"};
+			RuinLayer Stones = Ruins("Standing stones", {"StoneCircle"}, 4200.0, 0.45, Mat::Granite, Mat::Moss);
+			Stones.DecayMin = 0.1;
+			Stones.DecayMax = 0.6;
+			Stones.ScaleMin = 0.8;
+			Stones.ScaleMax = 1.25;
+			Stones.CoverAmount = 0.5;
+			Stones.ErosionAmount = 0.18;
+			Stones.GladeClear = 7.0;
+			Stones.GladeThin = 10.0;
+			Stones.Biomes = {"Temperate Grassland", "Tundra", "Alpine", "Boreal Forest", "Temperate Forest", "Mediterranean Scrub", "Wetland"};
+			RuinLayer Mono = Ruins("Monoliths", {"Monolith"}, 14000.0, 0.45, Mat::DarkMonolith, Mat::Moss);
+			Mono.DecayMin = 0.0;
+			Mono.DecayMax = 0.25;
+			Mono.ScaleMin = 0.9;
+			Mono.ScaleMax = 1.5;
+			Mono.MaxSlope = 0.4;
+			Mono.CoverAmount = 0.35;
+			Mono.ErosionAmount = 0.05;
+			Mono.GladeClear = 12.0;
+			Mono.GladeThin = 16.0;
+			Mono.Biomes = {"Desert", "Savanna", "Tundra", "Alpine", "Temperate Grassland", "Mediterranean Scrub", "Temperate Forest", "Rainforest", "Boreal Forest"};
+			A.Ruins = {Old, Stones, Mono};
+		}
+
 		A.Lakes.bEnabled = true;
 		A.Lakes.CellSize = 6000.0;
 		A.Lakes.Probability = 0.55;
@@ -343,7 +391,7 @@ namespace AV::PlanetGen::Presets
 			Resource("Medicinal flora", "Rainforest", 0.0, 0.0, 0.7),
 			Resource("Fresh water", "", 0.0, 30.0, 0.8)};
 		W.Hazards = {"Thunderstorms", "Cold exposure (poles, peaks)", "Heat exposure (deserts)"};
-		W.Activities = {"Hiking", "Caving", "Canyon and coastline flying", "Mesa landings", "Sailing"};
+		W.Activities = {"Hiking", "Caving", "Canyon and coastline flying", "Mesa landings", "Sailing", "Ruin exploration"};
 		W.MeanWindSpeed = 6.0;
 		W.Turbulence = 0.25;
 		W.RadioReception = 1.0;
@@ -427,6 +475,23 @@ namespace AV::PlanetGen::Presets
 			Landmark("Small craters", LandmarkKind::Crater, 1600.0, 0.6, 50.0, 240.0, 0.0, 0.0, 0.22, 0.25),
 			Landmark("Micro craters", LandmarkKind::Crater, 200.0, 0.5, 4.0, 30.0, 0.0, 0.0, 0.25, 0.2)};
 
+		// Lifeless: no ruins of a people, only rare enigmatic black shards half-buried in dust.
+		{
+			RuinLayer Shards = Ruins("Enigmatic shards", {"ShardRing", "Monolith"}, 22000.0, 0.5, Mat::DarkMonolith, Mat::Regolith);
+			Shards.MinAltitude = -1.0e9;
+			Shards.MaxSlope = 0.35;
+			Shards.DecayMin = 0.0;
+			Shards.DecayMax = 0.3;
+			Shards.BurialMin = 0.02;
+			Shards.BurialMax = 0.12;
+			Shards.ErosionAmount = 0.03;
+			Shards.CoverHeight = 0.6;
+			Shards.CoverAmount = 0.7;
+			Shards.bCoverFollowsMoisture = false;
+			Shards.BlendRadius = 0.5;
+			A.Ruins = {Shards};
+		}
+
 		A.Atmosphere.SeaLevelDensity = 0.0;
 		A.Atmosphere.SeaLevelPressure = 0.0;
 		A.Atmosphere.SeaLevelTemperatureK = 250.0;
@@ -441,7 +506,7 @@ namespace AV::PlanetGen::Presets
 			Resource("Water ice", "Polar cold trap", 0.0, 20.0, 0.7),
 			Resource("Titanium (ilmenite)", "Maria", 0.0, 10.0, 0.5)};
 		W.Hazards = {"Vacuum", "Radiation", "Thermal extremes", "Micrometeorites", "Moonquakes", "Solar particle storms"};
-		W.Activities = {"Low-g bounding", "Lava tube exploration", "Crater rim survey", "Earthrise viewing"};
+		W.Activities = {"Low-g bounding", "Lava tube exploration", "Crater rim survey", "Earthrise viewing", "Shard ring survey"};
 		W.MeanWindSpeed = 0.0;
 		W.Turbulence = 0.0;
 		W.RadioReception = 0.7;
@@ -570,6 +635,33 @@ namespace AV::PlanetGen::Presets
 			Landmark("Mesas", LandmarkKind::Mesa, 12000.0, 0.45, 300.0, 1100.0, 60.0, 260.0),
 			Landmark("Hoodoos", LandmarkKind::Spire, 2000.0, 0.35, 8.0, 30.0, 25.0, 90.0)};
 
+		// Sand-drowned temples and wind-scoured arches of a desert empire.
+		{
+			RuinLayer Temples = Ruins("Buried temples", {"StepTemple", "Colonnade", "Monolith"}, 6000.0, 0.5, Mat::SandstoneBlock, Mat::RedSand);
+			Temples.MinAltitude = -1.0e9;
+			Temples.BurialMin = 0.06;
+			Temples.BurialMax = 0.3;
+			Temples.DecayMin = 0.2;
+			Temples.DecayMax = 0.7;
+			Temples.ErosionAmount = 0.2;
+			Temples.CoverHeight = 2.5;
+			Temples.CoverAmount = 0.85;
+			Temples.bCoverFollowsMoisture = false;
+			Temples.BlendRadius = 1.4;
+			RuinLayer Arches = Ruins("Desert arches", {"ArchGate", "Aqueduct", "Watchtower", "Hall"}, 3000.0, 0.45, Mat::SandstoneBlock, Mat::RedSand);
+			Arches.MinAltitude = -1.0e9;
+			Arches.BurialMin = 0.03;
+			Arches.BurialMax = 0.25;
+			Arches.DecayMin = 0.3;
+			Arches.DecayMax = 0.85;
+			Arches.ErosionAmount = 0.22;
+			Arches.CoverHeight = 1.8;
+			Arches.CoverAmount = 0.8;
+			Arches.bCoverFollowsMoisture = false;
+			Arches.BlendRadius = 1.2;
+			A.Ruins = {Temples, Arches};
+		}
+
 		A.Atmosphere.SeaLevelDensity = 0.9;
 		A.Atmosphere.ScaleHeight = 9500.0;
 		A.Atmosphere.SeaLevelPressure = 76000.0;
@@ -594,7 +686,7 @@ namespace AV::PlanetGen::Presets
 			Resource("Iron oxide", "Badlands", 0.0, 40.0, 0.6),
 			Resource("Water", "Oasis", 0.0, 30.0, 0.3)};
 		W.Hazards = {"Sandstorms", "Haboobs", "Extreme heat", "Dehydration", "Flash floods (badlands)", "Earthquakes"};
-		W.Activities = {"Dune skimming", "Canyon racing", "Hoodoo climbing", "Oasis hunting"};
+		W.Activities = {"Dune skimming", "Canyon racing", "Hoodoo climbing", "Oasis hunting", "Temple hunting"};
 		W.MeanWindSpeed = 11.0;
 		W.Turbulence = 0.45;
 		W.RadioReception = 0.8;
