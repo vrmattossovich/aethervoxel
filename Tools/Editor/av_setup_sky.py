@@ -12,6 +12,7 @@ It creates or rebuilds, under /Game/AVRender:
   Materials/M_AVClouds          volumetric cloud material on a sphere (weather atlas by direction)
   Materials/M_AVStars           additive star field, fixed in the System frame
   Materials/M_AVPrecipitation   rain streaks, snow flakes and blowing dust (camera cylinders)
+  Materials/M_AVMeteor          additive meteor streaks (AVRender hazard subsystem, meteor showers)
   Textures/T_AVCloudShape       128^3 Perlin-Worley, padded tile atlas (Tools/Editor/Sky)
   Textures/T_AVCloudDetail      32^3 Worley octaves, padded tile atlas
   Textures/T_AVWeatherDefault   flat 50% cover until the runtime weather atlas is bound
@@ -509,6 +510,35 @@ def build_precipitation():
     finish(mat)
 
 
+METEOR_HLSL = r"""
+// UV.x runs tail (0) to head (1), UV.y across the ribbon. Vertex colour: rgb = hue, a = brightness.
+float U = saturate(UV.x);
+float V = abs(UV.y * 2.0 - 1.0);
+// Bright head, ionised train fading to the tail, soft edges across.
+float Head = exp(-pow((1.0 - U) * 9.0, 2.0)) * 3.0;
+float Train = pow(U, 2.2);
+float Across = pow(saturate(1.0 - V), 2.5);
+return Col.rgb * Col.a * (Head + Train) * Across * Brightness;
+"""
+
+
+def build_meteor():
+    mat = fresh_material("M_AVMeteor")
+    mat.set_editor_property("blend_mode", unreal.BlendMode.BLEND_ADDITIVE)
+    mat.set_editor_property("shading_model", unreal.MaterialShadingModel.MSM_UNLIT)
+    mat.set_editor_property("two_sided", True)
+    try_set(mat, "use_translucency_vertex_fog", True)
+    uv = node(mat, unreal.MaterialExpressionTextureCoordinate, -900, -100, coordinate_index=0)
+    col = node(mat, unreal.MaterialExpressionVertexColor, -900, 20)
+    bright = node(mat, unreal.MaterialExpressionScalarParameter, -900, 200, parameter_name="Brightness", default_value=40.0)
+    c = custom(mat, -450, 0, "AV meteor streak", METEOR_HLSL, ["UV", "Col", "Brightness"], F3)
+    link(uv, "", c, "UV")
+    link(col, "", c, "Col")
+    link(bright, "", c, "Brightness")
+    to_prop(c, "", unreal.MaterialProperty.MP_EMISSIVE_COLOR)
+    finish(mat)
+
+
 def main(argv):
     if not EAL.does_directory_exist(MAT_DIR):
         EAL.make_directory(MAT_DIR)
@@ -522,6 +552,7 @@ def main(argv):
         warn("cloud textures missing: M_AVClouds not built")
     build_stars(mpc)
     build_precipitation()
+    build_meteor()
     log("sky assets ready. Re-run Tools/Editor/av_setup_environment.py so the terrain gets wetness and snow cover.")
 
 

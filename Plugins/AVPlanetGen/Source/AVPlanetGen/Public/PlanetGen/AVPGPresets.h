@@ -12,6 +12,13 @@
 //                  mesas and hoodoos, dust storms
 //   CloudGiant     2,400 km gas giant: no surface, a crushing core, floating sky islands with their
 //                  own meadows, crystal reefs and spore forests
+//   VolcanicWorld  420 km lifeless volcanic world (body "Cinder"): basalt lava fields, ash deserts,
+//                  pumice slopes, fumarole fields, hundreds of erupting volcanoes, toxic thin air
+//   FrozenMoon     260 km lifeless ice moon of the gas giant (body "Rime"): ice plains, blue-ice
+//                  fields, penitente ridges, cryovolcanoes, blizzards in thin nitrogen air
+//
+// Every world also carries a HazardProfile (climate eras and natural disasters, AVCore
+// Pure/AVHazards.h). TemperateHome keeps an empty one: the home planet stays calm.
 
 #pragma once
 
@@ -28,6 +35,8 @@ namespace AV::PlanetGen::Presets
 		AirlessMoon,
 		DuneWorld,
 		CloudGiant,
+		VolcanicWorld,
+		FrozenMoon,
 		Count
 	};
 
@@ -92,6 +101,36 @@ namespace AV::PlanetGen::Presets
 			L.DepthRatio = DepthRatio;
 			L.RimRatio = RimRatio;
 			return L;
+		}
+
+		inline Hazard::HazardDef Hz(Hazard::Kind Kind, double MeanIntervalHours, double DurMin, double DurMax, double RMin, double RMax,
+			double SevMin, double SevMax, double WarningLead, double MoveSpeed = 0.0, double LatMinDeg = 0.0, double LatMaxDeg = 90.0)
+		{
+			Hazard::HazardDef H;
+			H.Type = Kind;
+			H.MeanIntervalHours = MeanIntervalHours;
+			H.DurationMin = DurMin;
+			H.DurationMax = DurMax;
+			H.RadiusMin = RMin;
+			H.RadiusMax = RMax;
+			H.SeverityMin = SevMin;
+			H.SeverityMax = SevMax;
+			H.WarningLead = WarningLead;
+			H.MoveSpeed = MoveSpeed;
+			H.LatitudeMinDeg = LatMinDeg;
+			H.LatitudeMaxDeg = LatMaxDeg;
+			return H;
+		}
+
+		inline Hazard::ClimateCycle Cycle(double Baseline, double Amplitude, double PeriodHours, double TempSwingC, double MoistureSwing = 0.0)
+		{
+			Hazard::ClimateCycle C;
+			C.BaselineSeverity = Baseline;
+			C.SeverityAmplitude = Amplitude;
+			C.PeriodHours = PeriodHours;
+			C.TemperatureSwingC = TempSwingC;
+			C.MoistureSwing = MoistureSwing;
+			return C;
 		}
 
 		inline ResourceDef Resource(const char* Name, const char* Host, double MinDepth, double MaxDepth, double Abundance)
@@ -401,12 +440,25 @@ namespace AV::PlanetGen::Presets
 			Resource("Helium-3", "Maria", 0.0, 3.0, 0.4),
 			Resource("Water ice", "Polar cold trap", 0.0, 20.0, 0.7),
 			Resource("Titanium (ilmenite)", "Maria", 0.0, 10.0, 0.5)};
-		W.Hazards = {"Vacuum", "Radiation", "Thermal extremes", "Micrometeorites"};
+		W.Hazards = {"Vacuum", "Radiation", "Thermal extremes", "Micrometeorites", "Moonquakes", "Solar particle storms"};
 		W.Activities = {"Low-g bounding", "Lava tube exploration", "Crater rim survey", "Earthrise viewing"};
 		W.MeanWindSpeed = 0.0;
 		W.Turbulence = 0.0;
 		W.RadioReception = 0.7;
 		W.RadioInterference = 0.1;
+
+		// Barren: no weather at all, but the sky still falls. Moonquakes ring for minutes in dry,
+		// undamped rock; unburnt meteors hit everywhere during showers; nothing stops a solar storm.
+		HazardProfileDef& Hp = A.HazardProfile;
+		Hp.ClimateClass = "Barren";
+		Hp.Cycle = Cycle(0.2, 0.15, 240.0, 0.0);
+		using HK = Hazard::Kind;
+		Hazard::HazardDef Moonquake = Hz(HK::Quake, 6.0, 0.0, 0.0, 15000.0, 40000.0, 0.15, 0.6, 30.0);
+		Moonquake.Ringing = 8.0;
+		Hp.Hazards = {
+			Moonquake,
+			Hz(HK::MeteorShower, 18.0, 1800.0, 5400.0, 0.0, 0.0, 0.3, 1.0, 600.0),
+			Hz(HK::SolarStorm, 30.0, 1800.0, 7200.0, 0.0, 0.0, 0.3, 1.0, 900.0)};
 		return A;
 	}
 
@@ -541,12 +593,24 @@ namespace AV::PlanetGen::Presets
 			Resource("Lithium salts", "Salt flats", 0.0, 5.0, 0.7),
 			Resource("Iron oxide", "Badlands", 0.0, 40.0, 0.6),
 			Resource("Water", "Oasis", 0.0, 30.0, 0.3)};
-		W.Hazards = {"Sandstorms", "Extreme heat", "Dehydration", "Flash floods (badlands)"};
+		W.Hazards = {"Sandstorms", "Haboobs", "Extreme heat", "Dehydration", "Flash floods (badlands)", "Earthquakes"};
 		W.Activities = {"Dune skimming", "Canyon racing", "Hoodoo climbing", "Oasis hunting"};
 		W.MeanWindSpeed = 11.0;
 		W.Turbulence = 0.45;
 		W.RadioReception = 0.8;
 		W.RadioInterference = 0.25;
+
+		// Arid: hot and cool eras swing the dust; haboob walls roll in from the subtropics on the
+		// westerlies; the old crust still quakes.
+		HazardProfileDef& Hp = A.HazardProfile;
+		Hp.ClimateClass = "Arid";
+		Hp.Cycle = Cycle(0.45, 0.35, 120.0, 8.0, -0.05);
+		using HK = Hazard::Kind;
+		Hp.Hazards = {
+			Hz(HK::Haboob, 8.0, 1800.0, 5400.0, 25000.0, 70000.0, 0.4, 1.0, 300.0, 14.0, 5.0, 50.0),
+			Hz(HK::Quake, 30.0, 0.0, 0.0, 20000.0, 60000.0, 0.2, 0.75, 20.0),
+			Hz(HK::MeteorShower, 60.0, 1800.0, 5400.0, 0.0, 0.0, 0.3, 0.9, 600.0),
+			Hz(HK::SolarStorm, 80.0, 1800.0, 7200.0, 0.0, 0.0, 0.2, 0.7, 900.0)};
 		return A;
 	}
 
@@ -623,6 +687,294 @@ namespace AV::PlanetGen::Presets
 		W.Turbulence = 0.7;
 		W.RadioReception = 0.5;
 		W.RadioInterference = 0.6;
+
+		// Tempestuous: superstorms hundreds of km across drift on the jets; showers and solar
+		// storms light the deck and the poles.
+		HazardProfileDef& Hp = A.HazardProfile;
+		Hp.ClimateClass = "Tempestuous";
+		Hp.Cycle = Cycle(0.55, 0.3, 72.0, 0.0);
+		using HK = Hazard::Kind;
+		Hp.Hazards = {
+			Hz(HK::Superstorm, 6.0, 7200.0, 21600.0, 150000.0, 600000.0, 0.4, 1.0, 900.0, 30.0, 0.0, 70.0),
+			Hz(HK::MeteorShower, 40.0, 1800.0, 5400.0, 0.0, 0.0, 0.3, 1.0, 600.0),
+			Hz(HK::SolarStorm, 50.0, 1800.0, 7200.0, 0.0, 0.0, 0.3, 1.0, 900.0)};
+		return A;
+	}
+
+	inline PlanetArchetype VolcanicWorld()
+	{
+		using namespace Detail;
+		using VK = VegetationKind;
+		PlanetArchetype A;
+		A.Name = "VolcanicWorld";
+		A.Description = "Lifeless volcanic world: black basalt lava fields, grey ash deserts, pumice slopes and steaming fumarole fields under a sulphurous sky, ringed by hundreds of active volcanoes.";
+		A.Kind = WorldKind::Rocky;
+		A.DefaultRadius = 420000.0;
+		A.SurfaceGravity = 6.8;
+
+		TerrainShape& T = A.Terrain;
+		T.Warp = Layer(NoiseKind::Fbm, 80000.0, 2, 0.5, 11);
+		T.WarpAmplitude = 18000.0;
+		T.Continents = Layer(NoiseKind::Fbm, 140000.0, 5, 0.5, 21);
+		T.SeaLevelBias = 0.2;
+		T.LandHeight = 800.0;
+		T.OceanDepth = 900.0;
+		T.bHasOcean = false;
+		T.Mountains = Layer(NoiseKind::Ridged, 26000.0, 6, 0.5, 31);
+		T.MountainHeight = 1600.0;
+		T.MountainMaskStart = 0.2;
+		T.MountainMaskEnd = 0.6;
+		T.Hills = Layer(NoiseKind::Ridged, 4000.0, 6, 0.5, 41, 0.2);
+		T.HillHeight = 110.0;
+		T.Detail = Layer(NoiseKind::Ridged, 180.0, 7, 0.5, 51);
+		T.DetailHeight = 5.0;
+
+		ClimateModel& C = A.Climate;
+		C.EquatorTempC = 58.0;
+		C.PoleTempC = -8.0;
+		C.LatitudeCurve = 0.6;
+		C.LapseRatePerKm = 5.0;
+		C.TemperatureNoiseC = 9.0; // geothermal hot spots
+		C.MoistureBase = 0.22;
+		C.MoistureNoiseAmount = 0.7;
+		C.ContinentalDrying = 0.05;
+
+		BiomeDef Lava = Biome("Lava fields", {40, 38, 40}, 40.0, 30.0, 0.22, 0.3, Mat::Basalt, Mat::Basalt, Mat::Basalt);
+		Lava.MaxAltitude = 500.0;
+		Lava.Relief = Layer(NoiseKind::Ridged, 90.0, 4, 0.5, 201);
+		Lava.ReliefHeight = 4.0; // ropy pahoehoe and blocky a'a
+		Lava.CliffSlope = 0.9;
+		Lava.TopsoilDepth = 0.5;
+		Lava.SoilDepth = 3.0;
+		Lava.Vegetation = {
+			Veg("Lava Boulder", VK::Rock, 0.4, 1.4, 0.4, 2.5, -1.0e9, 1.0e9, true),
+			Veg("Lava Spatter Cone", VK::Rock, 0.02, 0.6, 1.5, 4.0, -1.0e9, 1.0e9, true)};
+
+		BiomeDef Ash = Biome("Ash desert", {96, 94, 96}, 35.0, 30.0, 0.12, 0.15, Mat::Ash, Mat::Ash, Mat::Basalt);
+		Ash.Relief = Layer(NoiseKind::Billow, 300.0, 3, 0.45, 202);
+		Ash.ReliefHeight = 12.0; // ash dunes
+		Ash.TopsoilDepth = 4.0;
+		Ash.SoilDepth = 10.0;
+		Ash.Vegetation = {Veg("Volcanic Bomb", VK::Rock, 0.08, 1.0, 0.3, 1.6, -1.0e9, 1.0e9, true)};
+
+		BiomeDef Pumice = Biome("Pumice slopes", {180, 174, 164}, 15.0, 20.0, 0.25, 0.5, Mat::Pumice, Mat::Ash, Mat::Basalt);
+		Pumice.MinAltitude = 900.0;
+		Pumice.CliffSlope = 0.8;
+		Pumice.Vegetation = {Veg("Pumice Block", VK::Rock, 0.15, 1.2, 0.4, 2.0, -1.0e9, 1.0e9, true)};
+
+		BiomeDef Fumarole = Biome("Fumarole fields", {170, 150, 90}, 45.0, 15.0, 0.55, 0.15, Mat::Clay, Mat::Ash, Mat::Basalt);
+		Fumarole.MaxAltitude = 1200.0;
+		Fumarole.Relief = Layer(NoiseKind::Fbm, 50.0, 3, 0.5, 203);
+		Fumarole.ReliefHeight = 2.0;
+		Fumarole.Vegetation = {
+			Veg("Sulphur Crystal", VK::Crystal, 0.6, 1.0, 0.3, 1.2, -1.0e9, 1.0e9, true),
+			Veg("Fumarole Chimney", VK::Rock, 0.1, 0.8, 0.6, 2.0)};
+
+		BiomeDef Scoria = Biome("Scoria highlands", {92, 52, 44}, -2.0, 12.0, 0.3, 0.5, Mat::Gravel, Mat::Basalt, Mat::Granite);
+		Scoria.MinAltitude = 1800.0;
+		Scoria.CliffSlope = 0.75;
+
+		A.Biomes = {Lava, Ash, Pumice, Fumarole, Scoria};
+		A.BiomeBlendWidth = 0.3;
+		A.BiomeAltitudeSoftness = 70.0;
+
+		// Stacked lava flows with ash partings.
+		A.Strata.Layers = {{Mat::Basalt, 25.0}, {Mat::Ash, 4.0}, {Mat::Basalt, 40.0}, {Mat::Pumice, 6.0}, {Mat::Basalt, 60.0}};
+		A.Strata.BedrockMaterial = Mat::Basalt;
+		A.Strata.WarpAmplitude = 20.0;
+
+		// Lava tubes.
+		A.Caves.bEnabled = true;
+		A.Caves.Tunnels = Layer(NoiseKind::Fbm, 400.0, 2, 0.4, 101);
+		A.Caves.Radius = 0.06;
+		A.Caves.MinDepth = -2.0;
+		A.Caves.MaxDepth = 200.0;
+		A.Caves.RegionMask = Layer(NoiseKind::Fbm, 9000.0, 2, 0.5, 111);
+		A.Caves.RegionThreshold = 0.15;
+
+		// Layer 0 is the vent layer: every one of these cones can erupt (HazardProfile vents).
+		A.Landmarks = {
+			Landmark("Volcanoes", LandmarkKind::Volcano, 40000.0, 0.35, 4000.0, 9000.0, 1200.0, 3500.0),
+			Landmark("Calderas", LandmarkKind::Crater, 64000.0, 0.2, 3000.0, 7000.0, 0.0, 0.0, 0.12, 0.35),
+			Landmark("Cinder cones", LandmarkKind::Volcano, 6000.0, 0.3, 300.0, 1300.0, 60.0, 250.0),
+			Landmark("Basalt columns", LandmarkKind::Spire, 2500.0, 0.25, 6.0, 20.0, 20.0, 70.0)};
+
+		A.Atmosphere.SeaLevelDensity = 0.35;
+		A.Atmosphere.ScaleHeight = 11000.0;
+		A.Atmosphere.SeaLevelPressure = 30000.0;
+		A.Atmosphere.SeaLevelTemperatureK = 330.0;
+		A.Atmosphere.bBreathable = false;
+		A.Atmosphere.Composition = "CO2/SO2/N2, volcanic ash";
+		A.Atmosphere.CloudCoverage = 0.3;
+		A.Atmosphere.SkyTint = {214, 160, 104}; // sulphur-aerosol amber
+		A.Atmosphere.CloudBase = 2500.0;
+		A.Atmosphere.CloudThickness = 6000.0;
+		A.Atmosphere.CloudTint = {150, 146, 144}; // ash-grey decks
+		A.Atmosphere.Precipitation = 0.15;    // acid rain, rarely
+		A.Atmosphere.Storminess = 0.25;
+		A.Atmosphere.DustStorms = 0.3;        // wind-blown ash
+		A.Atmosphere.DustColor = {92, 88, 86};
+		A.Atmosphere.WindSpeed = 16.0;
+
+		WorldPossibilities& W = A.World;
+		W.Resources = {
+			Resource("Sulphur", "Fumarole fields", 0.0, 5.0, 0.9),
+			Resource("Obsidian", "Lava fields", 0.0, 10.0, 0.7),
+			Resource("Rare-earth basalt", "Scoria highlands", 5.0, 60.0, 0.5),
+			Resource("Geothermal heat", "", 0.0, 200.0, 1.0)};
+		W.Hazards = {"Eruptions", "Ash fall", "Earthquakes", "Toxic atmosphere", "Extreme heat", "Volcanic lightning"};
+		W.Activities = {"Eruption chasing", "Lava tube caving", "Caldera diving", "Ash surfing"};
+		W.MeanWindSpeed = 8.0;
+		W.Turbulence = 0.5;
+		W.RadioReception = 0.7;
+		W.RadioInterference = 0.35;
+
+		// Volcanic: hothouse and volcanic-winter eras; eruptions from every big cone, swarms of
+		// quakes, wind-blown ash, the odd shower burning through the thin air.
+		HazardProfileDef& Hp = A.HazardProfile;
+		Hp.ClimateClass = "Volcanic";
+		Hp.Cycle = Cycle(0.6, 0.35, 60.0, 15.0);
+		Hp.VentLandmarkLayer = 0;
+		using HK = Hazard::Kind;
+		Hp.Hazards = {
+			Hz(HK::Eruption, 120.0, 1200.0, 5400.0, 20000.0, 90000.0, 0.3, 1.0, 240.0),
+			Hz(HK::Quake, 4.0, 0.0, 0.0, 20000.0, 60000.0, 0.2, 0.8, 15.0),
+			Hz(HK::MeteorShower, 90.0, 1800.0, 5400.0, 0.0, 0.0, 0.3, 0.9, 600.0),
+			Hz(HK::SolarStorm, 40.0, 1800.0, 7200.0, 0.0, 0.0, 0.3, 1.0, 900.0)};
+		return A;
+	}
+
+	inline PlanetArchetype FrozenMoon()
+	{
+		using namespace Detail;
+		using VK = VegetationKind;
+		PlanetArchetype A;
+		A.Name = "FrozenMoon";
+		A.Description = "Lifeless ice moon of the gas giant: white nitrogen-snow plains, glassy blue-ice fields, penitente ridges and cryovolcanoes venting into thin, frigid air.";
+		A.Kind = WorldKind::Rocky;
+		A.DefaultRadius = 260000.0;
+		A.SurfaceGravity = 1.3;
+
+		TerrainShape& T = A.Terrain;
+		T.Warp = Layer(NoiseKind::Fbm, 60000.0, 2, 0.5, 11);
+		T.WarpAmplitude = 12000.0;
+		T.Continents = Layer(NoiseKind::Fbm, 90000.0, 4, 0.5, 21);
+		T.SeaLevelBias = 0.15;
+		T.LandHeight = 500.0;
+		T.OceanDepth = 600.0;
+		T.bHasOcean = false; // the ocean is under the ice shell
+		T.Mountains = Layer(NoiseKind::Ridged, 20000.0, 6, 0.5, 31);
+		T.MountainHeight = 1400.0;
+		T.MountainMaskStart = 0.25;
+		T.MountainMaskEnd = 0.65;
+		T.Hills = Layer(NoiseKind::Billow, 3500.0, 5, 0.5, 41, 0.2);
+		T.HillHeight = 70.0;
+		T.Detail = Layer(NoiseKind::Fbm, 140.0, 7, 0.5, 51);
+		T.DetailHeight = 3.0;
+
+		ClimateModel& C = A.Climate;
+		C.EquatorTempC = -170.0;
+		C.PoleTempC = -205.0;
+		C.LatitudeCurve = 0.5;
+		C.LapseRatePerKm = 1.0;
+		C.TemperatureNoiseC = 3.0;
+		C.MoistureBase = 0.45;
+		C.MoistureNoiseAmount = 0.6;
+		C.ContinentalDrying = 0.0;
+
+		BiomeDef Plains = Biome("Snow plains", {236, 240, 246}, -185.0, 20.0, 0.5, 0.35, Mat::Snow, Mat::Ice, Mat::Ice);
+		Plains.Relief = Layer(NoiseKind::Billow, 200.0, 3, 0.45, 201);
+		Plains.ReliefHeight = 3.0; // sastrugi
+		Plains.TopsoilDepth = 3.0;
+		Plains.SoilDepth = 30.0;
+		Plains.Vegetation = {Veg("Ice Boulder", VK::Rock, 0.05, 1.4, 0.3, 2.0, -1.0e9, 1.0e9, true)};
+
+		BiomeDef BlueIce = Biome("Blue ice fields", {150, 196, 230}, -180.0, 20.0, 0.15, 0.2, Mat::Ice, Mat::Ice, Mat::Ice);
+		BlueIce.MaxAltitude = 300.0;
+		BlueIce.Relief = Layer(NoiseKind::Ridged, 120.0, 3, 0.5, 202);
+		BlueIce.ReliefHeight = 1.5; // pressure ridges
+		BlueIce.Vegetation = {Veg("Ice Shard", VK::Crystal, 0.1, 1.0, 0.4, 1.8, -1.0e9, 1.0e9, true)};
+
+		BiomeDef Penitentes = Biome("Penitente ridges", {214, 222, 232}, -175.0, 12.0, 0.75, 0.2, Mat::Snow, Mat::Ice, Mat::Ice);
+		Penitentes.MinAltitude = 200.0;
+		Penitentes.Relief = Layer(NoiseKind::Ridged, 30.0, 3, 0.5, 203);
+		Penitentes.ReliefHeight = 3.5;
+		Penitentes.Vegetation = {Veg("Penitente Spike", VK::Crystal, 4.0, 1.2, 0.6, 2.4, -1.0e9, 1.0e9, false)};
+
+		BiomeDef Regolith = Biome("Frost-dusted regolith", {120, 122, 128}, -190.0, 20.0, 0.3, 0.25, Mat::Permafrost, Mat::Rock, Mat::Rock);
+		Regolith.MinAltitude = 900.0;
+		Regolith.CliffSlope = 0.8;
+
+		A.Biomes = {Plains, BlueIce, Penitentes, Regolith};
+		A.BiomeBlendWidth = 0.35;
+		A.BiomeAltitudeSoftness = 60.0;
+
+		A.Strata.Layers = {{Mat::Snow, 6.0}, {Mat::Ice, 40.0}, {Mat::Permafrost, 10.0}, {Mat::Ice, 80.0}};
+		A.Strata.BedrockMaterial = Mat::Ice;
+		A.Strata.WarpAmplitude = 12.0;
+
+		// Melt-water tunnels in the shell.
+		A.Caves.bEnabled = true;
+		A.Caves.Tunnels = Layer(NoiseKind::Fbm, 300.0, 3, 0.45, 101);
+		A.Caves.Radius = 0.055;
+		A.Caves.MinDepth = 8.0;
+		A.Caves.MaxDepth = 300.0;
+		A.Caves.RegionMask = Layer(NoiseKind::Fbm, 10000.0, 2, 0.5, 111);
+		A.Caves.RegionThreshold = 0.25;
+
+		// Layer 0 is the vent layer (cryovolcanoes).
+		A.Landmarks = {
+			Landmark("Cryovolcanoes", LandmarkKind::Volcano, 30000.0, 0.3, 2500.0, 6000.0, 400.0, 1500.0),
+			Landmark("Impact craters", LandmarkKind::Crater, 40000.0, 0.3, 2000.0, 6000.0, 0.0, 0.0, 0.14, 0.25),
+			Landmark("Small craters", LandmarkKind::Crater, 4000.0, 0.4, 100.0, 600.0, 0.0, 0.0, 0.2, 0.25),
+			Landmark("Ice spires", LandmarkKind::Spire, 3000.0, 0.2, 10.0, 30.0, 30.0, 120.0)};
+
+		A.Atmosphere.SeaLevelDensity = 0.3;
+		A.Atmosphere.ScaleHeight = 18000.0;
+		A.Atmosphere.SeaLevelPressure = 9000.0;
+		A.Atmosphere.SeaLevelTemperatureK = 95.0;
+		A.Atmosphere.bBreathable = false;
+		A.Atmosphere.Composition = "N2/CH4";
+		A.Atmosphere.CloudCoverage = 0.35;
+		A.Atmosphere.SkyTint = {150, 196, 210}; // pale teal methane haze
+		A.Atmosphere.CloudBase = 800.0;
+		A.Atmosphere.CloudThickness = 4000.0;
+		A.Atmosphere.CloudTint = {236, 242, 250};
+		A.Atmosphere.Precipitation = 0.6;     // nitrogen-methane snow
+		A.Atmosphere.Storminess = 0.05;
+		A.Atmosphere.DustStorms = 0.0;
+		A.Atmosphere.WindSpeed = 18.0;
+
+		WorldPossibilities& W = A.World;
+		W.Resources = {
+			Resource("Water ice", "", 0.0, 100.0, 1.0),
+			Resource("Methane clathrate", "Snow plains", 5.0, 40.0, 0.6),
+			Resource("Ammonia", "Blue ice fields", 0.0, 20.0, 0.5),
+			Resource("Subsurface ocean access", "", 200.0, 300.0, 0.2)};
+		W.Hazards = {"Extreme cold", "Blizzards", "Cryovolcanic plumes", "Tidal quakes", "Crevasses", "Whiteout"};
+		W.Activities = {"Ice skating flights", "Geyser chasing", "Penitente maze runs", "Giant-rise viewing"};
+		W.MeanWindSpeed = 9.0;
+		W.Turbulence = 0.35;
+		W.RadioReception = 0.6;
+		W.RadioInterference = 0.45; // the giant's magnetosphere
+
+		// Glacial: blizzards and cryovolcanic plumes, tidal quakes from the giant, solar storms
+		// weakened by the distance from the star.
+		HazardProfileDef& Hp = A.HazardProfile;
+		Hp.ClimateClass = "Glacial";
+		Hp.Cycle = Cycle(0.4, 0.3, 90.0, 6.0);
+		Hp.VentLandmarkLayer = 0;
+		using HK = Hazard::Kind;
+		Hazard::HazardDef Cryo = Hz(HK::Eruption, 150.0, 900.0, 3600.0, 10000.0, 40000.0, 0.3, 1.0, 180.0);
+		Cryo.bCryo = true;
+		Hazard::HazardDef Tidal = Hz(HK::Quake, 5.0, 0.0, 0.0, 15000.0, 40000.0, 0.15, 0.65, 20.0);
+		Tidal.Ringing = 3.0;
+		Hp.Hazards = {
+			Hz(HK::IceStorm, 6.0, 1800.0, 7200.0, 20000.0, 60000.0, 0.35, 1.0, 300.0, 12.0),
+			Cryo,
+			Tidal,
+			Hz(HK::MeteorShower, 40.0, 1800.0, 5400.0, 0.0, 0.0, 0.3, 1.0, 600.0),
+			Hz(HK::SolarStorm, 70.0, 1800.0, 7200.0, 0.0, 0.0, 0.1, 0.5, 900.0)};
 		return A;
 	}
 
@@ -634,6 +986,8 @@ namespace AV::PlanetGen::Presets
 		case Id::AirlessMoon: return AirlessMoon();
 		case Id::DuneWorld: return DuneWorld();
 		case Id::CloudGiant: return CloudGiant();
+		case Id::VolcanicWorld: return VolcanicWorld();
+		case Id::FrozenMoon: return FrozenMoon();
 		case Id::Count: break;
 		}
 		return TemperateHome();
@@ -645,4 +999,7 @@ namespace AV::PlanetGen::Presets
 	// WS6 star system (AVOrbital): the two outer worlds.
 	constexpr uint64_t DuneWorldSeed = 0xD07E5u;
 	constexpr uint64_t CloudGiantSeed = 0xC10D6u;
+	// Wave 5 worlds: the volcanic inner world and the gas giant's ice moon.
+	constexpr uint64_t CinderSeed = 0xC1DE4u;
+	constexpr uint64_t RimeSeed = 0x41AE5u;
 } // namespace AV::PlanetGen::Presets

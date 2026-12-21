@@ -1,0 +1,1010 @@
+// Copyright AetherVoxel. All rights reserved.
+
+#include "AVHazardSubsystem.h"
+#include "AVRenderSettings.h"
+
+#include "AVCoreConversions.h"
+#include "AVCoreModule.h"
+#include "Contracts/AVPlanetDescription.h"
+#include "Contracts/AVPlanetSurface.h"
+#include "Debug/AVDebugSubsystem.h"
+#include "Debug/AVStats.h"
+#include "Events/AVCoreEvents.h"
+#include "Frames/AVFrameSubsystem.h"
+#include "Services/AVServiceRegistry.h"
+#include "Time/AVUniversalClockSubsystem.h"
+
+#include "Camera/CameraTypes.h"
+#include "Camera/PlayerCameraManager.h"
+#include "Components/PointLightComponent.h"
+#include "Engine/World.h"
+#include "GameFramework/Actor.h"
+#include "GameFramework/PlayerController.h"
+#include "HAL/IConsoleManager.h"
+#include "HAL/PlatformTime.h"
+#include "Materials/MaterialInstanceDynamic.h"
+#include "Materials/MaterialInterface.h"
+#include "Misc/Crc.h"
+#include "ProceduralMeshComponent.h"
+
+#include <algorithm>
+
+DECLARE_CYCLE_STAT(TEXT("Hazards update"), STAT_AV_HazardsUpdate, STATGROUP_AetherVoxel);
+
+namespace Hz = AV::Hazard;
+
+static TAutoConsoleVariable<bool> CVarHazardsEnable(TEXT("AV.Hazards.Enable"), true,
+	TEXT("Climate eras and natural disasters (quakes, eruptions, meteor showers, ice storms, haboobs, solar storms, superstorms)."));
+static TAutoConsoleVariable<float> CVarHazardsShake(TEXT("AV.Hazards.Shake"), 1.0f,
+	TEXT("Scale of the quake camera shake (0 = off, for comfort)."));
+static TAutoConsoleVariable<float> CVarHazardsEra(TEXT("AV.Hazards.Era"), -1.0f,
+	TEXT("Debug: force the climate era severity 0 (calm) .. 1 (extreme); -1 = follow the body's cycle. Rates, temperature and weather follow."));
+static TAutoConsoleVariable<bool> CVarHazardsMeteors(TEXT("AV.Hazards.Meteors"), true, TEXT("Draw meteor streaks and impact flashes."));
+static TAutoConsoleVariable<bool> CVarHazardsLava(TEXT("AV.Hazards.LavaGlow"), true, TEXT("Lava glow lights at erupting vents."));
+static TAutoConsoleVariable<float> CVarHazardsRefresh(TEXT("AV.Hazards.RefreshSeconds"), 2.0f,
+	TEXT("Real seconds between event collections (a worker job)."));
+
+namespace
+{
+	constexpr int32 MaxStreaks = 48;
+	constexpr int32 MaxLavaLights = 4;
+	constexpr double LavaLightRangeM = 400000.0;
+	constexpr double ImpactRangeM = 40000.0;
+
+	FVector ToF(const AV::DVec3& V) { return FVector(V.X, V.Y, V.Z); }
+
+	EAVHazardKind ToKind(Hz::Kind K) { return static_cast<EAVHazardKind>(K); }
+
+	bool ParseKind(const FString& S, Hz::Kind& Out)
+	{
+		const FString L = S.ToLower();
+		struct FEntry { const TCHAR* Name; Hz::Kind Kind; };
+		static const FEntry Table[] = {
+			{TEXT("quake"), Hz::Kind::Quake}, {TEXT("eruption"), Hz::Kind::Eruption}, {TEXT("cryo"), Hz::Kind::Eruption},
+			{TEXT("meteors"), Hz::Kind::MeteorShower}, {TEXT("meteorshower"), Hz::Kind::MeteorShower},
+			{TEXT("icestorm"), Hz::Kind::IceStorm}, {TEXT("blizzard"), Hz::Kind::IceStorm},
+			{TEXT("haboob"), Hz::Kind::Haboob}, {TEXT("solarstorm"), Hz::Kind::SolarStorm}, {TEXT("solar"), Hz::Kind::SolarStorm},
+			{TEXT("superstorm"), Hz::Kind::Superstorm}};
+		for (const FEntry& E : Table)
+		{
+			if (L == E.Name)
+			{
+				Out = E.Kind;
+				return true;
+			}
+		}
+		return false;
+	}
+
+	UAVHazardSubsystem* HazardsOf(UWorld* World) { return World ? World->GetSubsystem<UAVHazardSubsystem>() : nullptr; }
+
+	FAutoConsoleCommandWithWorldAndArgs CmdTrigger(TEXT("AV.Hazards.Trigger"),
+		TEXT("AV.Hazards.Trigger <quake|eruption|cryo|meteors|blizzard|haboob|solar|superstorm> [severity 0..1 = 0.8] [distance km = 10] [duration s]: start a disaster near the camera now (warning first)."),
+		FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& Args, UWorld* World)
+		{
+			UAVHazardSubsystem* S = HazardsOf(World);
+			Hz::Kind Kind;
+			if (!S || Args.Num() < 1 || !ParseKind(Args[0], Kind))
+			{
+				UE_LOG(LogAetherVoxel, Warning, TEXT("AV.Hazards.Trigger: usage AV.Hazards.Trigger <kind> [severity] [km] [seconds]"));
+				return;
+			}
+			const double Sev = Args.Num() > 1 ? FCString::Atod(*Args[1]) : 0.8;
+			const double Km = Args.Num() > 2 ? FCString::Atod(*Args[2]) : 10.0;
+			const double Dur = Args.Num() > 3 ? FCString::Atod(*Args[3]) : 0.0;
+			if (!S->TriggerNearCamera(Kind, Sev, Km, Dur))
+			{
+				UE_LOG(LogAetherVoxel, Warning, TEXT("AV.Hazards.Trigger: no body or camera yet."));
+			}
+			else if (Args[0].ToLower() == TEXT("cryo"))
+			{
+				UE_LOG(LogAetherVoxel, Log, TEXT("AV.Hazards.Trigger: cryovolcanic plume (ice, no lava)."));
+			}
+		}));
+
+	FAutoConsoleCommandWithWorldAndArgs CmdList(TEXT("AV.Hazards.List"), TEXT("Log the live disaster events on the active body (distance, phase, time)."),
+		FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>&, UWorld* World)
+		{
+			UAVHazardSubsystem* S = HazardsOf(World);
+			const UAVFrameSubsystem* Frames = UAVFrameSubsystem::Get(World);
+			const UAVUniversalClockSubsystem* Clock = UAVUniversalClockSubsystem::Get(World);
+			const APlayerController* PC = World ? World->GetFirstPlayerController() : nullptr;
+			if (!S || !Frames || !Clock || !S->GetProfile() || !PC || !PC->PlayerCameraManager)
+			{
+				UE_LOG(LogAetherVoxel, Log, TEXT("AV.Hazards.List: no hazards here."));
+				return;
+			}
+			const double T = Clock->GetUniversalTime();
+			const AV::DVec3 Cam = Frames->EngineToFrameLocal(PC->PlayerCameraManager->GetCameraLocation()).Normalized();
+			const Hz::BodyProfile& B = *S->GetProfile();
+			const Hz::ClimateState Cl = S->GetClimate(T);
+			UE_LOG(LogAetherVoxel, Log, TEXT("AV.Hazards.List: %s, era %.2f (%hs), %d events, %d vents"), *Frames->GetActiveFrameId().ToString(),
+				Cl.Severity, Hz::RegimeName(Cl.Severity), int32(S->GetEvents().size()), int32(B.Vents.size()));
+			for (const Hz::Event& E : S->GetEvents())
+			{
+				const bool bGlobal = Hz::PlacementOf(E.Type) == Hz::Placement::Global;
+				const double Km = bGlobal ? 0.0 : Hz::Angle(Cam, E.CenterAt(T, B.Radius)) * B.Radius / 1000.0;
+				const TCHAR* Phase = E.Active(T) ? TEXT("ACTIVE") : (E.Warning(T) ? TEXT("warning") : TEXT("later"));
+				UE_LOG(LogAetherVoxel, Log, TEXT("  %-14hs %-7s sev %.2f  %7.1f km  r %6.1f km  %s %6.0f s"), Hz::KindName(E.Type), Phase,
+					E.Severity, Km, E.Radius / 1000.0, E.Active(T) ? TEXT("ends in") : TEXT("starts in"), E.Active(T) ? E.End() - T : E.Start - T);
+			}
+		}));
+}
+
+// --- Camera modifier ---------------------------------------------------------------------------
+
+void UAVHazardCameraModifier::Kick(float Strength01)
+{
+	KickAmount = FMath::Clamp(FMath::Max(KickAmount, Strength01), 0.0f, 1.0f);
+}
+
+bool UAVHazardCameraModifier::ModifyCamera(float DeltaTime, FMinimalViewInfo& InOutPOV)
+{
+	KickAmount = FMath::Max(0.0f, KickAmount - DeltaTime / 1.5f);
+	const float Scale = FMath::Max(0.0f, CVarHazardsShake.GetValueOnGameThread());
+	// Perceived shaking grows roughly with log PGA (Modified Mercalli is ~log-linear in PGA).
+	const float Felt = float(AV::Hazard::FeltShake(double(PgaG)));
+	const float Amount = FMath::Max(Felt, KickAmount * KickAmount) * Scale;
+	if (Amount <= 1e-4f)
+	{
+		return false;
+	}
+	Phase += double(DeltaTime) * double(FMath::Clamp(Hz, 0.5f, 12.0f)) * 2.0 * UE_DOUBLE_PI;
+	auto Wobble = [this](int32 I, double Mul) { return float(FMath::Sin(Phase * Mul + PhaseOffsets[I]) * 0.65 + FMath::Sin(Phase * Mul * 2.31 + PhaseOffsets[(I + 3) % 6]) * 0.35); };
+	// Up to 14 cm of camera travel and 1.6 degrees of rotation at violent shaking.
+	const FVector Offset(Wobble(0, 1.0) * 14.0f, Wobble(1, 1.13) * 14.0f, Wobble(2, 0.87) * 7.0f);
+	InOutPOV.Location += InOutPOV.Rotation.RotateVector(Offset * Amount);
+	InOutPOV.Rotation += FRotator(Wobble(3, 1.21) * 1.6f, Wobble(4, 0.93) * 1.2f, Wobble(5, 1.07) * 1.6f) * Amount;
+	return false;
+}
+
+// --- Subsystem lifecycle -----------------------------------------------------------------------
+
+bool UAVHazardSubsystem::DoesSupportWorldType(const EWorldType::Type WorldType) const
+{
+	return WorldType == EWorldType::Game || WorldType == EWorldType::PIE;
+}
+
+TStatId UAVHazardSubsystem::GetStatId() const
+{
+	RETURN_QUICK_DECLARE_CYCLE_STAT(UAVHazardSubsystem, STATGROUP_Tickables);
+}
+
+void UAVHazardSubsystem::Initialize(FSubsystemCollectionBase& Collection)
+{
+	Super::Initialize(Collection);
+	Collection.InitializeDependency<UAVFrameSubsystem>();
+	Collection.InitializeDependency<UAVServiceRegistry>();
+	Collection.InitializeDependency<UAVEventBus>();
+	Collection.InitializeDependency<UAVDebugSubsystem>();
+	Collection.InitializeDependency<UAVUniversalClockSubsystem>();
+}
+
+void UAVHazardSubsystem::OnWorldBeginPlay(UWorld& InWorld)
+{
+	Super::OnWorldBeginPlay(InWorld);
+	if (UAVEventBus* Bus = UAVEventBus::Get(this))
+	{
+		HandoffHandle = Bus->Subscribe<FAVFrameHandoffEvent>([this](const FAVFrameHandoffEvent&) { bBodyDirty = true; });
+		ServiceHandle = Bus->Subscribe<FAVServiceChangedEvent>([this](const FAVServiceChangedEvent& E)
+		{
+			if (E.Interface == UAVPlanetDescription::StaticClass() || E.Interface == UAVPlanetSurface::StaticClass())
+			{
+				bBodyDirty = true;
+			}
+		});
+	}
+	if (UAVDebugSubsystem* Debug = InWorld.GetSubsystem<UAVDebugSubsystem>())
+	{
+		OverlayHandle = Debug->OnCollectOverlayLines.AddUObject(this, &UAVHazardSubsystem::CollectOverlay);
+	}
+	if (UAVServiceRegistry* Registry = UAVServiceRegistry::Get(this))
+	{
+		Registry->Register<IAVHazardQuery>(this, NAME_None, 0);
+	}
+}
+
+void UAVHazardSubsystem::Deinitialize()
+{
+	if (bCollectInFlight)
+	{
+		CollectJob.Wait();
+		bCollectInFlight = false;
+	}
+	if (UAVServiceRegistry* Registry = UAVServiceRegistry::Get(this))
+	{
+		Registry->Unregister<IAVHazardQuery>(this, NAME_None);
+	}
+	if (UAVEventBus* Bus = UAVEventBus::Get(this))
+	{
+		Bus->Unsubscribe(HandoffHandle);
+		Bus->Unsubscribe(ServiceHandle);
+	}
+	if (UAVDebugSubsystem* Debug = GetWorld() ? GetWorld()->GetSubsystem<UAVDebugSubsystem>() : nullptr)
+	{
+		Debug->OnCollectOverlayLines.Remove(OverlayHandle);
+	}
+	Super::Deinitialize();
+}
+
+bool UAVHazardSubsystem::CameraFrameLocal(AV::DVec3& Out, FVector* OutEngine) const
+{
+	const UAVFrameSubsystem* Frames = UAVFrameSubsystem::Get(this);
+	const UWorld* World = GetWorld();
+	const APlayerController* PC = World ? World->GetFirstPlayerController() : nullptr;
+	if (!Frames || !PC || !PC->PlayerCameraManager)
+	{
+		return false;
+	}
+	const FVector Cam = PC->PlayerCameraManager->GetCameraLocation();
+	Out = Frames->EngineToFrameLocal(Cam);
+	if (OutEngine)
+	{
+		*OutEngine = Cam;
+	}
+	return true;
+}
+
+// --- Body and events ---------------------------------------------------------------------------
+
+void UAVHazardSubsystem::ResetBody()
+{
+	bBodyDirty = false;
+	if (bCollectInFlight)
+	{
+		CollectJob.Wait();
+		bCollectInFlight = false;
+	}
+	const UAVFrameSubsystem* Frames = UAVFrameSubsystem::Get(this);
+	const UAVServiceRegistry* Registry = UAVServiceRegistry::Get(this);
+	ActiveBody = Frames ? Frames->GetActiveFrameId() : NAME_None;
+	SurfaceObject = Registry ? Registry->GetRaw(UAVPlanetSurface::StaticClass(), ActiveBody) : nullptr;
+	Profile.Reset();
+	ClimateClass.Reset();
+	Collected.clear();
+	Forced.clear();
+	Events.clear();
+	Announced.Reset();
+	CollectedFrom = CollectedTo = -1.0e30;
+	NextCollectRealSeconds = 0.0;
+	CameraSample = FAVHazardSample();
+	CameraState = Hz::PointState();
+	LastUniversalTime = -1.0;
+	Streaks.Reset();
+
+	const IAVPlanetDescription* Desc = Registry ? Registry->Get<IAVPlanetDescription>(ActiveBody) : nullptr;
+	if (Desc && Desc->GetPlanetDescription().HazardProfile.IsValid())
+	{
+		Profile = Desc->GetPlanetDescription().HazardProfile;
+		ClimateClass = Desc->GetPlanetDescription().ClimateClass;
+	}
+	else if (const IAVPlanetSurface* S = Cast<IAVPlanetSurface>(SurfaceObject.Get()))
+	{
+		// A calm body (or one without AVPlanetGen): an empty profile so debug triggers still work.
+		TSharedPtr<Hz::BodyProfile, ESPMode::ThreadSafe> Calm = MakeShared<Hz::BodyProfile, ESPMode::ThreadSafe>();
+		Calm->Seed = AV::Mix64(uint64(FCrc::StrCrc32(*ActiveBody.ToString())) ^ 0x4A2A2Dull);
+		Calm->Radius = S->GetMeanRadius();
+		FAVAtmosphereInfo Air;
+		Calm->bHasAtmosphere = S->GetAtmosphere(Air) && Air.SeaLevelDensity > 0.0;
+		Calm->AirColumnMass = Calm->bHasAtmosphere ? 10300.0 * Air.SeaLevelDensity / 1.225 : 0.0;
+		Profile = Calm;
+	}
+	if (Profile.IsValid() && !Profile->Empty())
+	{
+		UE_LOG(LogAetherVoxel, Log, TEXT("AVRender: hazards for %s: %s climate, %d hazard kinds, %d vents."), *ActiveBody.ToString(),
+			*ClimateClass, int32(Profile->Hazards.size()), int32(Profile->Vents.size()));
+	}
+}
+
+Hz::ClimateState UAVHazardSubsystem::GetClimate(double T) const
+{
+	if (!Profile.IsValid())
+	{
+		return Hz::ClimateState();
+	}
+	Hz::ClimateState S = Hz::ClimateAt(*Profile, T);
+	const float Force = CVarHazardsEra.GetValueOnGameThread();
+	if (Force >= 0.0f && !Profile->Empty())
+	{
+		// Same mapping as the cycle, at the forced severity.
+		const double Sev = FMath::Clamp(double(Force), 0.0, 1.0);
+		const double Amp = Profile->Cycle.SeverityAmplitude;
+		const double Sig = Amp > 1e-6 ? FMath::Clamp((Sev - Profile->Cycle.BaselineSeverity) / Amp, -1.0, 1.0) : 0.0;
+		S.Severity = Sev;
+		S.TemperatureOffsetC = Profile->Cycle.TemperatureSwingC * Sig;
+		S.MoistureOffset = Profile->Cycle.MoistureSwing * Sig;
+		S.RateScale = Hz::RateScaleFor(Sev);
+		S.StormScale = S.DustScale = (0.6 + Sev) / (0.6 + Hz::Saturate(Profile->Cycle.BaselineSeverity));
+	}
+	return S;
+}
+
+void UAVHazardSubsystem::StartCollect(double T, double Span)
+{
+	if (!Profile.IsValid() || Profile->Hazards.empty())
+	{
+		return;
+	}
+	bCollectInFlight = true;
+	TSharedPtr<const Hz::BodyProfile, ESPMode::ThreadSafe> P = Profile;
+	const float ForceEra = CVarHazardsEra.GetValueOnGameThread();
+	const Hz::ClimateState Forced01 = GetClimate(T);
+	const bool bForcedEra = ForceEra >= 0.0f;
+	CollectedFrom = T;
+	CollectedTo = T + Span;
+	const double Start = FPlatformTime::Seconds();
+	CollectJob = UE::Tasks::Launch(UE_SOURCE_LOCATION, [P, T, Span, Forced01, bForcedEra, Start, this]()
+	{
+		TSharedPtr<std::vector<Hz::Event>, ESPMode::ThreadSafe> Out = MakeShared<std::vector<Hz::Event>, ESPMode::ThreadSafe>();
+		for (int32 I = 0; I < int32(P->Hazards.size()); ++I)
+		{
+			Hz::CollectDef(*P, I, bForcedEra ? &Forced01 : nullptr, T, T + Span, *Out);
+		}
+		LastCollectMs = (FPlatformTime::Seconds() - Start) * 1000.0;
+		return Out;
+	}, UE::Tasks::ETaskPriority::BackgroundNormal);
+}
+
+bool UAVHazardSubsystem::TriggerNearCamera(Hz::Kind Kind, double Severity, double DistanceKm, double DurationS)
+{
+	AV::DVec3 Cam;
+	const UAVUniversalClockSubsystem* Clock = UAVUniversalClockSubsystem::Get(this);
+	if (!Profile.IsValid() || !Clock || !CameraFrameLocal(Cam, nullptr) || Cam.LengthSquared() < 1.0)
+	{
+		return false;
+	}
+	const double T = Clock->GetUniversalTime();
+	const double R = Profile->Radius;
+	const AV::DVec3 Dir = Cam.Normalized();
+	AV::DVec3 East, North;
+	Hz::LocalAxes(Dir, East, North);
+	Hz::Event E;
+	E.Type = Kind;
+	E.Id = AV::Mix64(0xF0F0F0ull ^ ++ForcedCounter);
+	E.Severity = FMath::Clamp(Severity, 0.0, 1.0);
+	E.WarningLead = 8.0;
+	E.Start = T + E.WarningLead;
+	const double Theta = FMath::Max(0.0, DistanceKm) * 1000.0 / R;
+	E.Center = Hz::RotateAbout(Dir, North, Theta).Normalized(); // DistanceKm due east
+	if (Kind == Hz::Kind::Eruption)
+	{
+		// The nearest real vent within reach beats a made-up one (lava comes out of a cone).
+		double Best = (FMath::Max(DistanceKm, 10.0) * 1000.0 + 50000.0) / R;
+		for (int32 I = 0; I < int32(Profile->Vents.size()); ++I)
+		{
+			const double A = Hz::Angle(Dir, Profile->Vents[size_t(I)].Dir);
+			if (A < Best)
+			{
+				Best = A;
+				E.Center = Profile->Vents[size_t(I)].Dir;
+				E.VentIndex = I;
+			}
+		}
+		E.bCryo = !Profile->bHasAtmosphere || ClimateClass == TEXT("Glacial");
+	}
+	// Storms come toward the camera; ash blows toward it too, so it can be seen and felt.
+	const AV::DVec3 Toward = (Dir - E.Center * AV::Dot(Dir, E.Center));
+	E.Heading = Toward.LengthSquared() > 1e-18 ? Toward.Normalized() : East;
+	switch (Kind)
+	{
+	case Hz::Kind::Quake:
+		E.Radius = Hz::FeltRadiusM(Hz::QuakeMagnitude(E.Severity));
+		E.Duration = DurationS > 0.0 ? DurationS : 10.0 * FMath::Pow(2.0, Hz::QuakeMagnitude(E.Severity) - 5.0);
+		E.WarningLead = 3.0;
+		E.Start = T + 3.0;
+		break;
+	case Hz::Kind::Eruption: E.Radius = 30000.0 + 60000.0 * E.Severity; E.Duration = DurationS > 0.0 ? DurationS : 1800.0; break;
+	case Hz::Kind::IceStorm: E.Radius = 40000.0; E.MoveSpeed = 0.0; E.Duration = DurationS > 0.0 ? DurationS : 1800.0; break;
+	case Hz::Kind::Haboob: E.Radius = 40000.0; E.MoveSpeed = 15.0; E.Duration = DurationS > 0.0 ? DurationS : 1800.0; break;
+	case Hz::Kind::Superstorm: E.Radius = 300000.0; E.MoveSpeed = 0.0; E.Duration = DurationS > 0.0 ? DurationS : 3600.0; break;
+	default: E.Radius = 4.0 * R; E.Center = AV::DVec3{0, 0, 1}; E.Duration = DurationS > 0.0 ? DurationS : 1800.0; break;
+	}
+	Forced.push_back(E);
+	UE_LOG(LogAetherVoxel, Log, TEXT("AV.Hazards.Trigger: %hs, severity %.2f, %.1f km away, %.0f s, onset in %.0f s."), Hz::KindName(Kind),
+		E.Severity, Hz::Angle(Dir, E.Center) * R / 1000.0, E.Duration, E.Start - T);
+	return true;
+}
+
+double UAVHazardSubsystem::WindScaleAt(const AV::DVec3& Dir, double T) const
+{
+	if (!Profile.IsValid())
+	{
+		return 1.0;
+	}
+	double S = 1.0;
+	for (const Hz::Event& E : Events)
+	{
+		if (E.Active(T) && (E.Type == Hz::Kind::Superstorm || E.Type == Hz::Kind::IceStorm || E.Type == Hz::Kind::Haboob))
+		{
+			S = FMath::Max(S, Hz::Contribute(Profile->Radius, E, Dir, T).WindScale);
+		}
+	}
+	return S;
+}
+
+// --- Query -------------------------------------------------------------------------------------
+
+FAVHazardSample UAVHazardSubsystem::MakeSample(const Hz::PointState& P, const AV::DVec3& Dir, double T) const
+{
+	FAVHazardSample S;
+	S.BodyId = ActiveBody;
+	S.EraSeverity = float(P.Climate.Severity);
+	S.EraName = Profile.IsValid() && !Profile->Empty() ? FString(ANSI_TO_TCHAR(Hz::RegimeName(P.Climate.Severity))) : FString(TEXT("Calm"));
+	S.ClimateClass = ClimateClass;
+	S.TemperatureOffsetC = float(P.Climate.TemperatureOffsetC);
+	S.QuakePgaG = float(P.PgaG);
+	S.QuakeHz = float(P.QuakeHz);
+	S.Ash = float(P.Ash);
+	S.Plume = float(P.Plume);
+	S.Icing = float(P.Icing);
+	S.WindScale = float(P.WindScale);
+	S.MeteorsPerMinute = float(P.MeteorsPerMinute);
+	S.ImpactsPerHour = float(P.ImpactsPerHourPer100Km2);
+	S.RadiationMsvPerHour = float(P.RadiationMsvPerHour);
+	S.RadioInterference = float(P.RadioInterference);
+	S.Aurora = float(P.Aurora);
+	for (int32 K = 0; K < Hz::KindCount; ++K)
+	{
+		S.Intensity[K] = float(P.Intensity[K]);
+	}
+	if (P.Lead >= 0 && P.Lead < int32(Events.size()) && Profile.IsValid())
+	{
+		const Hz::Event& E = Events[size_t(P.Lead)];
+		S.LeadKind = ToKind(E.Type);
+		S.bLeadIsWarning = E.Warning(T);
+		S.LeadSeconds = float(S.bLeadIsWarning ? E.Start - T : E.End() - T);
+		S.LeadSeverity = float(E.Severity);
+		S.LeadDistanceM = Hz::PlacementOf(E.Type) == Hz::Placement::Global ? 0.0f : float(Hz::Angle(Dir, E.CenterAt(T, Profile->Radius)) * Profile->Radius);
+	}
+	return S;
+}
+
+FAVHazardSample UAVHazardSubsystem::QueryHazards(const FVector& EnginePosition) const
+{
+	const UAVFrameSubsystem* Frames = UAVFrameSubsystem::Get(this);
+	const UAVUniversalClockSubsystem* Clock = UAVUniversalClockSubsystem::Get(this);
+	if (!Profile.IsValid() || !Frames || !Clock || !CVarHazardsEnable.GetValueOnGameThread())
+	{
+		FAVHazardSample S;
+		S.BodyId = ActiveBody;
+		S.EraName = TEXT("Calm");
+		return S;
+	}
+	const AV::DVec3 P = Frames->EngineToFrameLocal(EnginePosition);
+	const double T = Clock->GetUniversalTime();
+	const AV::DVec3 Dir = P.LengthSquared() > 1.0 ? P.Normalized() : AV::DVec3{0, 0, 1};
+	const Hz::PointState St = Hz::Evaluate(*Profile, Events, Dir, T, P.Length() - Profile->Radius);
+	return MakeSample(St, Dir, T);
+}
+
+FVector UAVHazardSubsystem::EventEnginePosition(const Hz::Event& E, double T) const
+{
+	const UAVFrameSubsystem* Frames = UAVFrameSubsystem::Get(this);
+	if (!Frames || !Profile.IsValid())
+	{
+		return FVector::ZeroVector;
+	}
+	const AV::DVec3 C = E.CenterAt(T, Profile->Radius);
+	return Frames->FrameLocalToEngine(C * GroundRadiusAt(C));
+}
+
+double UAVHazardSubsystem::GroundRadiusAt(const AV::DVec3& Dir) const
+{
+	const IAVPlanetSurface* S = Cast<IAVPlanetSurface>(SurfaceObject.Get());
+	const double R = Profile.IsValid() ? Profile->Radius : 0.0;
+	if (!S || !S->HasSolidSurface())
+	{
+		return R;
+	}
+	return S->GetMeanRadius() + S->QuerySurface(FVector3d(Dir.X, Dir.Y, Dir.Z), 4).Height;
+}
+
+// --- Tick --------------------------------------------------------------------------------------
+
+void UAVHazardSubsystem::Tick(float DeltaTime)
+{
+	Super::Tick(DeltaTime);
+	AV_SCOPE_CYCLE(STAT_AV_HazardsUpdate, AetherVoxel_HazardsUpdate);
+	const UAVFrameSubsystem* Frames = UAVFrameSubsystem::Get(this);
+	const UAVUniversalClockSubsystem* Clock = UAVUniversalClockSubsystem::Get(this);
+	if (!Frames || !Clock || !CVarHazardsEnable.GetValueOnGameThread())
+	{
+		Events.clear();
+		if (ShakeModifier)
+		{
+			ShakeModifier->PgaG = 0.0f;
+		}
+		if (VisualActor)
+		{
+			VisualActor->SetActorHiddenInGame(true);
+		}
+		return;
+	}
+	if (bBodyDirty || Frames->GetActiveFrameId() != ActiveBody)
+	{
+		ResetBody();
+	}
+	const double T = Clock->GetUniversalTime();
+	const double Now = FPlatformTime::Seconds();
+
+	if (bCollectInFlight && CollectJob.IsCompleted())
+	{
+		bCollectInFlight = false;
+		TSharedPtr<std::vector<Hz::Event>, ESPMode::ThreadSafe> R = CollectJob.GetResult();
+		if (R.IsValid())
+		{
+			Collected = MoveTemp(*R);
+		}
+	}
+	// Re-collect on a timer, sooner when the clock jumped or warp outran the lookahead.
+	const double Warp = FMath::Max(1.0, Clock->GetWarp());
+	const double Refresh = FMath::Max(0.25, double(CVarHazardsRefresh.GetValueOnGameThread()));
+	const double Span = FMath::Clamp(180.0 + 3.0 * Warp * Refresh, 180.0, 6.0 * 3600.0);
+	if (!bCollectInFlight && (Now >= NextCollectRealSeconds || T < CollectedFrom - 1.0 || T > CollectedTo - 0.5 * Span))
+	{
+		StartCollect(T, Span);
+		NextCollectRealSeconds = Now + Refresh;
+	}
+
+	// Forced events end on their own; merge with the collected ones.
+	Forced.erase(std::remove_if(Forced.begin(), Forced.end(), [T](const Hz::Event& E) { return E.End() < T; }), Forced.end());
+	Events = Collected;
+	Events.insert(Events.end(), Forced.begin(), Forced.end());
+	Events.erase(std::remove_if(Events.begin(), Events.end(), [T](const Hz::Event& E) { return E.End() < T; }), Events.end());
+
+	const double GameDt = LastUniversalTime < 0.0 ? 0.0 : FMath::Clamp(T - LastUniversalTime, 0.0, 3600.0);
+	UpdateCamera(T, GameDt, DeltaTime);
+	LastUniversalTime = T;
+}
+
+void UAVHazardSubsystem::UpdateCamera(double T, double GameDt, float RealDt)
+{
+	AV::DVec3 Cam;
+	FVector CamEngine;
+	if (!Profile.IsValid() || !CameraFrameLocal(Cam, &CamEngine) || Cam.LengthSquared() < 1.0)
+	{
+		return;
+	}
+	const AV::DVec3 Dir = Cam.Normalized();
+	const double Now = FPlatformTime::Seconds();
+	if (Now >= NextLocalRealSeconds)
+	{
+		NextLocalRealSeconds = Now + 0.1;
+		CameraState = Hz::Evaluate(*Profile, Events, Dir, T, Cam.Length() - Profile->Radius);
+		CameraSample = MakeSample(CameraState, Dir, T);
+		PublishTransitions(T, Dir, Cam, CamEngine);
+	}
+	if (GameDt > 0.0 && GameDt < 600.0)
+	{
+		UpdateImpacts(T - GameDt, T, CameraState, Dir, Cam);
+	}
+	UpdateShake(CameraState, Cam, RealDt);
+	UpdateMeteors(CameraState, Cam, CamEngine, RealDt);
+	UpdateLavaGlow(T, Cam);
+}
+
+void UAVHazardSubsystem::PublishTransitions(double T, const AV::DVec3& CamDir, const AV::DVec3& CamLocal, const FVector& CamEngine)
+{
+	UAVEventBus* Bus = UAVEventBus::Get(this);
+	if (!Bus || !Profile.IsValid())
+	{
+		return;
+	}
+	const double R = Profile->Radius;
+	TSet<uint64> Live;
+	for (const Hz::Event& E : Events)
+	{
+		const bool bGlobal = Hz::PlacementOf(E.Type) == Hz::Placement::Global;
+		const AV::DVec3 C = E.CenterAt(FMath::Max(T, E.Start), R);
+		const double DistM = bGlobal ? 0.0 : Hz::Angle(CamDir, C) * R;
+		// Eruptions are seen and heard from far away; everything else matters inside its footprint.
+		const double Reach = bGlobal ? 1.0e30 : (E.Type == Hz::Kind::Eruption ? FMath::Max(E.Radius * 1.3, LavaLightRangeM) : E.Radius * 1.2);
+		const bool bInReach = DistM <= Reach;
+		uint8& State = Announced.FindOrAdd(E.Id);
+		Live.Add(E.Id);
+		auto Send = [&](EAVHazardPhase Phase, float Seconds, float Energy)
+		{
+			FAVHazardEvent Ev;
+			Ev.BodyId = ActiveBody;
+			Ev.Kind = ToKind(E.Type);
+			Ev.Phase = Phase;
+			Ev.EventId = E.Id;
+			Ev.Severity = float(E.Severity);
+			Ev.EnginePosition = bGlobal ? CamEngine : EventEnginePosition(E, T);
+			Ev.DistanceM = bGlobal ? 0.0f : float(FVector::Dist(Ev.EnginePosition, CamEngine) / AV::MetresToUU);
+			Ev.Energy = Energy;
+			Ev.Seconds = Seconds;
+			Ev.UniversalTime = T;
+			Bus->Publish(Ev);
+			++EventsPublished;
+		};
+		if (!bInReach)
+		{
+			if (State != 0)
+			{
+				Send(EAVHazardPhase::Clear, 0.0f, 0.0f);
+				State = 0;
+			}
+			continue;
+		}
+		if (E.Warning(T) && State == 0)
+		{
+			State = 1;
+			Send(EAVHazardPhase::Warning, float(E.Start - T), 0.0f);
+		}
+		else if (E.Active(T) && State < 2)
+		{
+			State = 2;
+			float Energy = float(E.Severity);
+			if (E.Type == Hz::Kind::Quake)
+			{
+				// Quakes: how hard the ground shakes here (felt shaking at the peak PGA, faded out
+				// above the ground), so audio's rumble matches the camera shake.
+				Energy = float(Hz::FeltShake(Hz::PeakGroundAccelerationG(Hz::QuakeMagnitude(E.Severity), DistM)) * OnGround01);
+			}
+			Send(EAVHazardPhase::Onset, float(E.End() - T), Energy);
+			if (E.Type == Hz::Kind::Eruption && !E.bCryo)
+			{
+				Send(EAVHazardPhase::Impulse, 0.0f, float(0.4 + 0.6 * E.Severity)); // the opening blast
+			}
+		}
+	}
+	// Ended or dropped events: clear them once.
+	for (auto It = Announced.CreateIterator(); It; ++It)
+	{
+		if (!Live.Contains(It.Key()))
+		{
+			if (It.Value() != 0)
+			{
+				FAVHazardEvent Ev;
+				Ev.BodyId = ActiveBody;
+				Ev.Phase = EAVHazardPhase::Clear;
+				Ev.EventId = It.Key();
+				Ev.UniversalTime = T;
+				Bus->Publish(Ev);
+			}
+			It.RemoveCurrent();
+		}
+	}
+	(void)CamLocal;
+}
+
+void UAVHazardSubsystem::UpdateImpacts(double T0, double T1, const Hz::PointState& P, const AV::DVec3& CamDir, const AV::DVec3& CamLocal)
+{
+	if (P.ImpactsPerHourPer100Km2 <= 0.0 || !Profile.IsValid())
+	{
+		return;
+	}
+	std::vector<Hz::Impact> Hits;
+	Hz::ImpactsNear(*Profile, CamDir, ImpactRangeM, T0, T1, P.ImpactsPerHourPer100Km2, Hits);
+	const UAVFrameSubsystem* Frames = UAVFrameSubsystem::Get(this);
+	UAVEventBus* Bus = UAVEventBus::Get(this);
+	for (const Hz::Impact& I : Hits)
+	{
+		++ImpactsSeen;
+		const AV::DVec3 At = I.Dir * GroundRadiusAt(I.Dir);
+		const double DistM = (At - CamLocal).Length();
+		const float Energy = float(FMath::Clamp((FMath::LogX(10.0, I.EnergyKt) + 3.0) / 3.0, 0.0, 1.0));
+		if (Bus && Frames)
+		{
+			FAVHazardEvent Ev;
+			Ev.BodyId = ActiveBody;
+			Ev.Kind = EAVHazardKind::MeteorShower;
+			Ev.Phase = EAVHazardPhase::Impulse;
+			Ev.EventId = I.Id;
+			Ev.Severity = Energy;
+			Ev.EnginePosition = Frames->FrameLocalToEngine(At);
+			Ev.DistanceM = float(DistM);
+			Ev.Energy = Energy;
+			Ev.UniversalTime = I.Time;
+			Bus->Publish(Ev);
+		}
+		// Flash (an unburnt impact on an airless body is a brief white-hot spark; through air a fireball).
+		if (CVarHazardsMeteors.GetValueOnGameThread() && DistM < ImpactRangeM)
+		{
+			EnsureVisualActor();
+			if (FlashLight && Frames)
+			{
+				FlashLight->SetWorldLocation(Frames->FrameLocalToEngine(At + I.Dir * 30.0));
+				FlashPeak = float(2.0e6 + 6.0e8 * double(Energy) * double(Energy)); // candela
+				FlashLeft = 0.25f + 0.5f * Energy;
+			}
+		}
+		if (ShakeModifier && DistM < 8000.0)
+		{
+			ShakeModifier->Kick(Energy * float(1.0 - DistM / 8000.0));
+		}
+	}
+}
+
+void UAVHazardSubsystem::UpdateShake(const Hz::PointState& P, const AV::DVec3& CamLocal, float RealDt)
+{
+	UWorld* World = GetWorld();
+	APlayerController* PC = World ? World->GetFirstPlayerController() : nullptr;
+	if (!PC || !PC->PlayerCameraManager)
+	{
+		return;
+	}
+	if (!ShakeModifier || ShakeModifier->CameraOwner != PC->PlayerCameraManager)
+	{
+		ShakeModifier = Cast<UAVHazardCameraModifier>(PC->PlayerCameraManager->AddNewCameraModifier(UAVHazardCameraModifier::StaticClass()));
+	}
+	if (!ShakeModifier)
+	{
+		return;
+	}
+	// Only the ground shakes: fade out between 30 m and 300 m above it.
+	const double Now = FPlatformTime::Seconds();
+	const AV::DVec3 Dir = CamLocal.Normalized();
+	// Kept fresh whenever the body has quakes (not only while shaking): a quake's onset uses it to
+	// say how hard the ground shakes here before the first shaking frame.
+	const bool bQuakeBody = P.PgaG > 0.0 || std::any_of(Profile->Hazards.begin(), Profile->Hazards.end(),
+		[](const Hz::HazardDef& D) { return D.Type == Hz::Kind::Quake; });
+	if (bQuakeBody && (Now >= NextGroundCheckSeconds || AV::Dot(Dir, GroundCheckDir) < 0.99999))
+	{
+		NextGroundCheckSeconds = Now + 0.25;
+		GroundCheckDir = Dir;
+		const IAVPlanetSurface* S = Cast<IAVPlanetSurface>(SurfaceObject.Get());
+		CachedGroundRadius = (S && S->HasSolidSurface()) ? S->GetMeanRadius() + S->QuerySurface(FVector3d(Dir.X, Dir.Y, Dir.Z), 0).Height : 0.0;
+	}
+	const double Above = CachedGroundRadius > 0.0 ? CamLocal.Length() - CachedGroundRadius : 1.0e9;
+	const double OnGround = 1.0 - FMath::SmoothStep(30.0, 300.0, Above);
+	OnGround01 = float(OnGround);
+	ShakeModifier->PgaG = float(P.PgaG * OnGround);
+	ShakeModifier->Hz = float(FMath::Max(0.6, P.QuakeHz));
+	(void)RealDt;
+}
+
+void UAVHazardSubsystem::EnsureVisualActor()
+{
+	if (VisualActor)
+	{
+		return;
+	}
+	UWorld* World = GetWorld();
+	if (!World)
+	{
+		return;
+	}
+	FActorSpawnParameters SP;
+	SP.Name = TEXT("AV_HazardVisuals");
+	SP.ObjectFlags |= RF_Transient;
+	VisualActor = World->SpawnActor<AActor>(AActor::StaticClass(), FTransform::Identity, SP);
+	if (!VisualActor)
+	{
+		return;
+	}
+	MeteorMesh = NewObject<UProceduralMeshComponent>(VisualActor, TEXT("Meteors"));
+	VisualActor->SetRootComponent(MeteorMesh);
+	MeteorMesh->SetMobility(EComponentMobility::Movable);
+	MeteorMesh->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+	MeteorMesh->SetCastShadow(false);
+	MeteorMesh->bVisibleInRayTracing = false;
+	MeteorMesh->bAffectDistanceFieldLighting = false;
+	MeteorMesh->RegisterComponent();
+	const UAVRenderSettings* Settings = GetDefault<UAVRenderSettings>();
+	if (UMaterialInterface* M = Settings->MeteorMaterial.LoadSynchronous())
+	{
+		MeteorMID = UMaterialInstanceDynamic::Create(M, this);
+	}
+	else
+	{
+		UE_LOG(LogAetherVoxel, Warning, TEXT("AVRender: no meteor material (%s). Run Tools/Editor/av_setup_sky.py."), *Settings->MeteorMaterial.ToString());
+	}
+	auto MakeLight = [this](const TCHAR* Name, const FLinearColor& Colour)
+	{
+		UPointLightComponent* L = NewObject<UPointLightComponent>(VisualActor, Name);
+		L->SetMobility(EComponentMobility::Movable);
+		L->SetupAttachment(MeteorMesh);
+		L->SetUsingAbsoluteLocation(true);
+		L->SetIntensityUnits(ELightUnits::Candelas);
+		L->SetIntensity(0.0f);
+		L->SetLightColor(Colour);
+		L->SetCastShadows(false);
+		L->SetAttenuationRadius(3.0e6f); // 30 km
+		L->SetSourceRadius(20000.0f);    // a broad glowing area, not a point
+		L->SetVisibility(false);
+		L->RegisterComponent();
+		return L;
+	};
+	for (int32 I = 0; I < MaxLavaLights; ++I)
+	{
+		LavaLights.Add(MakeLight(*FString::Printf(TEXT("LavaGlow%d"), I), FLinearColor(1.0f, 0.32f, 0.07f)));
+	}
+	FlashLight = MakeLight(TEXT("ImpactFlash"), FLinearColor(1.0f, 0.93f, 0.85f));
+}
+
+void UAVHazardSubsystem::UpdateMeteors(const Hz::PointState& P, const AV::DVec3& CamLocal, const FVector& CamEngine, float RealDt)
+{
+	const bool bOn = CVarHazardsMeteors.GetValueOnGameThread();
+	// Impact flash decay.
+	if (FlashLight)
+	{
+		FlashLeft = FMath::Max(0.0f, FlashLeft - RealDt);
+		const float K = FlashLeft > 0.0f ? FMath::Square(FlashLeft / 0.75f) : 0.0f;
+		FlashLight->SetIntensity(FlashPeak * FMath::Min(1.0f, K));
+		FlashLight->SetVisibility(bOn && FlashLeft > 0.0f);
+	}
+	const double Rate = bOn ? P.MeteorsPerMinute / 60.0 : 0.0;
+	if (Rate <= 0.0 && Streaks.Num() == 0)
+	{
+		if (MeteorMesh && MeteorMesh->GetNumSections() > 0)
+		{
+			MeteorMesh->ClearAllMeshSections();
+		}
+		return;
+	}
+	EnsureVisualActor();
+	if (!MeteorMesh || !MeteorMID)
+	{
+		return;
+	}
+	VisualActor->SetActorHiddenInGame(false);
+	const AV::DVec3 Up = CamLocal.Normalized();
+	AV::DVec3 East, North;
+	Hz::LocalAxes(Up, East, North);
+	// Radiant: a fixed sky point per shower (deterministic from the lead shower event).
+	uint64 ShowerId = 0;
+	for (const Hz::Event& E : Events)
+	{
+		if (E.Type == Hz::Kind::MeteorShower && E.Active(LastUniversalTime))
+		{
+			ShowerId = E.Id;
+			break;
+		}
+	}
+	const double RA = AV::HashToUnit(AV::Mix64(ShowerId ^ 0x7AD1)) * AV::TwoPi;
+	const double Dec = 0.2 + 0.6 * AV::HashToUnit(AV::Mix64(ShowerId ^ 0x7AD2));
+	const AV::DVec3 Radiant = (East * (FMath::Cos(RA) * FMath::Cos(Dec)) + North * (FMath::Sin(RA) * FMath::Cos(Dec)) + Up * FMath::Sin(Dec)).Normalized();
+	// Poisson births; each meteor burns at 80-110 km altitude, 30-250 km away, moving away from the radiant.
+	int32 Births = 0;
+	double Expect = Rate * RealDt;
+	while (Streaks.Num() < MaxStreaks && Expect > 0.0 && Births < 4)
+	{
+		if (VisualRng.FRand() >= float(FMath::Min(1.0, Expect)))
+		{
+			break;
+		}
+		Expect -= 1.0;
+		++Births;
+		const double Az = VisualRng.FRandRange(0.0f, float(AV::TwoPi));
+		const double Range = VisualRng.FRandRange(30000.0f, 250000.0f);
+		const double Alt = VisualRng.FRandRange(80000.0f, 110000.0f);
+		const AV::DVec3 Horiz = East * FMath::Cos(Az) + North * FMath::Sin(Az);
+		const AV::DVec3 Pos = CamLocal + Horiz * Range + Up * Alt;
+		// Away from the radiant, mostly downward through the air.
+		const AV::DVec3 Out = (Pos - CamLocal).Normalized();
+		const AV::DVec3 Dir = ((Out - Radiant * AV::Dot(Out, Radiant)).Normalized() * 0.6 - Up * 0.4).Normalized();
+		const double Speed = VisualRng.FRandRange(30000.0f, 65000.0f); // m/s
+		FStreak S;
+		S.Start = CamEngine + ToF(Pos - CamLocal) * AV::MetresToUU;
+		S.Velocity = ToF(Dir * Speed) * AV::MetresToUU;
+		S.Life = VisualRng.FRandRange(0.25f, 1.2f);
+		S.Brightness = FMath::Pow(VisualRng.FRand(), 3.0f) * 3.0f + 0.3f; // mostly faint, a few fireballs
+		S.LengthUU = float(Speed * 0.12 * AV::MetresToUU); // the glowing train trails ~0.12 s
+		Streaks.Add(S);
+	}
+	TArray<FVector> V, N;
+	TArray<int32> Tri;
+	TArray<FVector2D> UV;
+	TArray<FLinearColor> Col;
+	const FVector Origin = CamEngine;
+	VisualActor->SetActorLocation(Origin);
+	for (int32 I = Streaks.Num() - 1; I >= 0; --I)
+	{
+		FStreak& S = Streaks[I];
+		S.Age += RealDt;
+		if (S.Age >= S.Life)
+		{
+			Streaks.RemoveAtSwap(I);
+			continue;
+		}
+		const FVector Head = S.Start + S.Velocity * S.Age;
+		const FVector Tail = Head - S.Velocity.GetSafeNormal() * FMath::Min(S.LengthUU, float(S.Velocity.Size() * S.Age));
+		const FVector Mid = 0.5 * (Head + Tail);
+		const FVector ToCam = (Origin - Mid).GetSafeNormal();
+		const FVector Side = FVector::CrossProduct(Head - Tail, ToCam).GetSafeNormal();
+		// ~1.5 px wide whatever the distance (1.45 mrad per px at 1080p, 90 deg).
+		const float Width = float(FVector::Dist(Mid, Origin)) * 0.0022f;
+		const float Life01 = S.Age / S.Life;
+		const float Fade = FMath::Sin(Life01 * UE_PI) * S.Brightness;
+		const int32 B = V.Num();
+		V.Append({Tail - Side * Width - Origin, Tail + Side * Width - Origin, Head + Side * Width - Origin, Head - Side * Width - Origin});
+		UV.Append({FVector2D(0, 0), FVector2D(0, 1), FVector2D(1, 1), FVector2D(1, 0)});
+		const FLinearColor Hue = FLinearColor(0.75f, 0.9f, 1.0f, Fade); // magnesium-green to white
+		Col.Append({Hue, Hue, Hue, Hue});
+		N.Append({ToCam, ToCam, ToCam, ToCam});
+		Tri.Append({B, B + 1, B + 2, B, B + 2, B + 3});
+	}
+	if (V.Num() == 0)
+	{
+		MeteorMesh->ClearAllMeshSections();
+		return;
+	}
+	MeteorMesh->CreateMeshSection_LinearColor(0, V, Tri, N, UV, Col, TArray<FProcMeshTangent>(), false);
+	MeteorMesh->SetMaterial(0, MeteorMID);
+}
+
+void UAVHazardSubsystem::UpdateLavaGlow(double T, const AV::DVec3& CamLocal)
+{
+	if (!Profile.IsValid())
+	{
+		return;
+	}
+	const bool bOn = CVarHazardsLava.GetValueOnGameThread();
+	// The nearest active (non-cryo) eruptions within range get the lights.
+	struct FPick { int32 Index; double Dist; };
+	TArray<FPick, TInlineAllocator<16>> Picks;
+	const AV::DVec3 Dir = CamLocal.Normalized();
+	for (int32 I = 0; bOn && I < int32(Events.size()); ++I)
+	{
+		const Hz::Event& E = Events[size_t(I)];
+		if (E.Type != Hz::Kind::Eruption || E.bCryo || !E.Active(T))
+		{
+			continue;
+		}
+		const double D = Hz::Angle(Dir, E.Center) * Profile->Radius;
+		if (D < LavaLightRangeM)
+		{
+			Picks.Add({I, D});
+		}
+	}
+	if (Picks.Num() == 0 && LavaLights.Num() == 0)
+	{
+		return;
+	}
+	Picks.Sort([](const FPick& A, const FPick& B) { return A.Dist < B.Dist; });
+	EnsureVisualActor();
+	const UAVFrameSubsystem* Frames = UAVFrameSubsystem::Get(this);
+	for (int32 L = 0; L < LavaLights.Num(); ++L)
+	{
+		UPointLightComponent* Light = LavaLights[L];
+		if (!Light)
+		{
+			continue;
+		}
+		if (L >= Picks.Num() || !Frames)
+		{
+			Light->SetVisibility(false);
+			continue;
+		}
+		const Hz::Event& E = Events[size_t(Picks[L].Index)];
+		const double Cone = E.VentIndex >= 0 && E.VentIndex < int32(Profile->Vents.size()) ? Profile->Vents[size_t(E.VentIndex)].ConeHeight : 0.0;
+		// The vent floor is a crater 30% below the rim: the glow sits just above the rim.
+		const double R = GroundRadiusAt(E.Center) + 0.1 * Cone + 250.0;
+		Light->SetWorldLocation(Frames->FrameLocalToEngine(E.Center * R));
+		// Flicker: lava fountains pulse on 1-5 s scales.
+		const double Fl = 0.8 + 0.12 * FMath::Sin(T * 1.7 + double(E.Id % 97)) + 0.08 * FMath::Sin(T * 4.3 + double(E.Id % 31));
+		const double Cd = 6.0e7 * E.Severity * E.Envelope(T) * Fl; // at 10 km: ~0.6 lux, a full moon's worth of red light
+		Light->SetIntensity(float(Cd));
+		Light->SetVisibility(Cd > 1.0);
+	}
+}
+
+void UAVHazardSubsystem::CollectOverlay(TArray<FString>& Lines) const
+{
+	if (!Profile.IsValid())
+	{
+		Lines.Add(TEXT("hazards   none (no body)"));
+		return;
+	}
+	const FAVHazardSample& S = CameraSample;
+	int32 Active = 0, Warn = 0;
+	for (const Hz::Event& E : Events)
+	{
+		Active += E.Active(LastUniversalTime) ? 1 : 0;
+		Warn += E.Warning(LastUniversalTime) ? 1 : 0;
+	}
+	Lines.Add(FString::Printf(TEXT("hazards   %s climate, era %.2f %s (%+.1f C)  events %d active %d warning %d  vents %d  collect %.1f ms"),
+		ClimateClass.IsEmpty() ? TEXT("calm") : *ClimateClass, S.EraSeverity, *S.EraName, S.TemperatureOffsetC, int32(Events.size()), Active, Warn,
+		int32(Profile->Vents.size()), LastCollectMs));
+	Lines.Add(FString::Printf(TEXT("hazards   here: PGA %.3f g @ %.1f Hz  ash %.2f plume %.2f icing %.2f wind x%.2f  meteors %.0f/min impacts %.2f/h  rad %.2f mSv/h  static %.2f aurora %.2f"),
+		S.QuakePgaG, S.QuakeHz, S.Ash, S.Plume, S.Icing, S.WindScale, S.MeteorsPerMinute, S.ImpactsPerHour, S.RadiationMsvPerHour,
+		S.RadioInterference, S.Aurora));
+	if (S.LeadKind != EAVHazardKind::None)
+	{
+		Lines.Add(FString::Printf(TEXT("hazards   lead: %s %s sev %.2f, %.1f km, %s %.0f s  (published %d, impacts %d)"), AV::Hazard::KindLabel(S.LeadKind),
+			S.bLeadIsWarning ? TEXT("WARNING") : TEXT("ACTIVE"), S.LeadSeverity, S.LeadDistanceM / 1000.0f, S.bLeadIsWarning ? TEXT("in") : TEXT("ends in"),
+			S.LeadSeconds, EventsPublished, ImpactsSeen));
+	}
+}

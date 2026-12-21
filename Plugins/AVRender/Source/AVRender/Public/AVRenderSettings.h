@@ -56,7 +56,11 @@ public:
 	UPROPERTY(Config, EditAnywhere, Category = "Weather")
 	TSoftObjectPtr<UMaterialInterface> PrecipitationMaterial = TSoftObjectPtr<UMaterialInterface>(FSoftObjectPath(TEXT("/Game/AVRender/Materials/M_AVPrecipitation.M_AVPrecipitation")));
 
+	/** Meteor streaks during showers (additive, unlit; vertex colour = hue and brightness). */
+	UPROPERTY(Config, EditAnywhere, Category = "Hazards")
+	TSoftObjectPtr<UMaterialInterface> MeteorMaterial = TSoftObjectPtr<UMaterialInterface>(FSoftObjectPath(TEXT("/Game/AVRender/Materials/M_AVMeteor.M_AVMeteor")));
+
 	/** Bodies that can light the night (moonlight, or planetshine seen from a moon). The brightest one wins. */
 	UPROPERTY(Config, EditAnywhere, Category = "Sky")
-	TArray<FName> NightLightBodies = {TEXT("Moon"), TEXT("HomePlanet")};
+	TArray<FName> NightLightBodies = {TEXT("Moon"), TEXT("HomePlanet"), TEXT("CloudGiant")};
 };

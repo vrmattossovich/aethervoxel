@@ -233,6 +233,29 @@ namespace AV::Audio
 		return P;
 	}
 
+	/**
+	 * Ground-borne rumble of a quake at the listener. Felt01 is the shaking felt here (0..1, from
+	 * AV::Hazard::FeltShake, already faded out above the ground). The sound comes up through the
+	 * floor or boots by contact, so it is not delayed by air and is heard on airless bodies too:
+	 * the caller lets it past the outside-air gain. Low and long: the spectrum of strong-motion
+	 * shaking audible to people sits under ~100 Hz.
+	 */
+	inline ThunderPlan PlanQuakeRumble(double Felt01, double DurationSeconds)
+	{
+		ThunderPlan P;
+		const double F = std::clamp(Felt01, 0.0, 1.0);
+		if (F < 0.02)
+		{
+			return P; // not felt: nothing to hear
+		}
+		P.DelaySeconds = 0.0;
+		P.DurationSeconds = static_cast<float>(std::clamp(DurationSeconds, 3.0, 14.0));
+		P.Gain = static_cast<float>(0.25 + 0.65 * F);
+		P.LowpassHz = static_cast<float>(90.0 + 160.0 * F); // stronger shaking rattles things: brighter
+		P.Crack = 0.0f;
+		return P;
+	}
+
 	// --- Engine spool -----------------------------------------------------------------------------
 
 	/**

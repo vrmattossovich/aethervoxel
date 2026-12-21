@@ -11,6 +11,7 @@
 
 #include "Contracts/AVCockpitBus.h"
 #include "Contracts/AVCockpitDisplays.h"
+#include "Contracts/AVHazardQuery.h"
 #include "Contracts/AVOrbitalTravel.h"
 #include "Contracts/AVPlanetSurface.h"
 #include "Contracts/AVRadioControl.h"
@@ -445,6 +446,30 @@ void UAVUISubsystem::UpdateModel(float DeltaTime)
 		In.bHelmetSealed = M.Suit.bHelmetSealed;
 		In.bTemperatureWarning = M.Suit.bTemperatureWarning;
 		In.TemperatureC = M.Suit.TemperatureC;
+	}
+	// Disasters at the camera: lead event (countdown while approaching) and radiation.
+	if (const IAVHazardQuery* Hazards = Registry ? Registry->Get<IAVHazardQuery>() : nullptr)
+	{
+		const APlayerController* PC = GetWorld() ? GetWorld()->GetFirstPlayerController() : nullptr;
+		if (PC && PC->PlayerCameraManager)
+		{
+			HazardTimer -= DeltaTime;
+			if (HazardTimer <= 0.0f)
+			{
+				HazardTimer = 0.25f; // a full point evaluation: 4 Hz is plenty for a countdown
+				M.Hazard = Hazards->QueryHazards(PC->PlayerCameraManager->GetCameraLocation());
+			}
+			const FAVHazardSample& H = M.Hazard;
+			if (H.LeadKind != EAVHazardKind::None)
+			{
+				In.HazardName = TCHAR_TO_UTF8(AV::Hazard::KindLabel(H.LeadKind));
+				In.bHazardApproaching = H.bLeadIsWarning;
+				In.HazardSeconds = H.LeadSeconds;
+				In.HazardSeverity = H.LeadSeverity;
+			}
+			In.RadiationMsvPerHour = H.RadiationMsvPerHour;
+			In.bShielded = M.bPiloting && M.Cockpit.CabinSeal01 > 0.99;
+		}
 	}
 	M.Alerts = AV::UI::EvaluateAlerts(In);
 	M.bMasterWarning = AV::UI::AnyAtLeast(M.Alerts, AV::UI::AlertLevel::Warning);

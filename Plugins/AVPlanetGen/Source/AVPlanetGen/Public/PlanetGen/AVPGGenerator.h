@@ -717,8 +717,27 @@ namespace AV::PlanetGen
 			const double Cell = L.CellSize;
 			const double Infl = L.InfluenceRadius();
 			const double CX = FastFloor(Q.X / Cell), CY = FastFloor(Q.Y / Cell), CZ = FastFloor(Q.Z / Cell);
-			const uint64_t H = CornerHash(SubSeed(Seed, 0x1A4D3A2Cull + LayerIndex),
-				static_cast<int64_t>(CX), static_cast<int64_t>(CY), static_cast<int64_t>(CZ));
+			LandmarkHit Hit;
+			if (!LandmarkInCell(LayerIndex, static_cast<int64_t>(CX), static_cast<int64_t>(CY), static_cast<int64_t>(CZ), Hit))
+			{
+				return false;
+			}
+			if ((Q - Hit.Center).LengthSquared() > Infl * Infl)
+			{
+				return false;
+			}
+			Out = Hit;
+			return true;
+		}
+
+		/** The landmark of layer LayerIndex in lattice cell (IX, IY, IZ), if the cell holds one. */
+		bool LandmarkInCell(size_t LayerIndex, int64_t IX, int64_t IY, int64_t IZ, LandmarkHit& Out) const
+		{
+			const LandmarkLayer& L = Arch.Landmarks[LayerIndex];
+			const double Cell = L.CellSize;
+			const double Infl = L.InfluenceRadius();
+			const double CX = static_cast<double>(IX), CY = static_cast<double>(IY), CZ = static_cast<double>(IZ);
+			const uint64_t H = CornerHash(SubSeed(Seed, 0x1A4D3A2Cull + LayerIndex), IX, IY, IZ);
 			if (HashToUnit(H) >= L.Probability)
 			{
 				return false;
@@ -737,15 +756,46 @@ namespace AV::PlanetGen
 			{
 				return false;
 			}
-			if ((Q - Cs).LengthSquared() > Infl * Infl)
-			{
-				return false;
-			}
 			Out.Center = Cs;
 			Out.Radius = Lerp(L.RadiusMin, L.RadiusMax, HashToUnit(Mix64(H ^ 0x44)));
 			Out.Height = Lerp(L.HeightMin, L.HeightMax, HashToUnit(Mix64(H ^ 0x55)));
 			Out.Hash = H;
 			return true;
+		}
+
+		/**
+		 * Every landmark of one layer on the whole body (e.g. the volcano layer, whose sites are the
+		 * eruption vents of AVCore's hazard model). Visits every lattice cell the reference sphere
+		 * passes through: ~ (2R / CellSize)^3 hashes, so call it once per body. Order is deterministic.
+		 */
+		void EnumerateLandmarks(size_t LayerIndex, std::vector<LandmarkHit>& Out) const
+		{
+			if (LayerIndex >= Arch.Landmarks.size())
+			{
+				return;
+			}
+			const double Cell = Arch.Landmarks[LayerIndex].CellSize;
+			const int64_t N = static_cast<int64_t>(std::ceil(Radius / Cell)) + 1;
+			const double HalfDiag = 0.8660254037844386 * Cell;
+			for (int64_t Z = -N; Z < N; ++Z)
+			{
+				for (int64_t Y = -N; Y < N; ++Y)
+				{
+					for (int64_t X = -N; X < N; ++X)
+					{
+						const DVec3 Mid{(static_cast<double>(X) + 0.5) * Cell, (static_cast<double>(Y) + 0.5) * Cell, (static_cast<double>(Z) + 0.5) * Cell};
+						if (std::fabs(Mid.Length() - Radius) > HalfDiag)
+						{
+							continue;
+						}
+						LandmarkHit Hit;
+						if (LandmarkInCell(LayerIndex, X, Y, Z, Hit))
+						{
+							Out.push_back(Hit);
+						}
+					}
+				}
+			}
 		}
 
 		// --- Lakes --------------------------------------------------------------------------
@@ -1432,6 +1482,9 @@ namespace AV::PlanetGen
 				case LandmarkKind::Spire:
 					Hi += L.HeightMax + L.RadiusMax;
 					break;
+				case LandmarkKind::Volcano:
+					Hi += L.HeightMax;
+					break;
 				}
 			}
 			if (Arch.Lakes.bEnabled)
@@ -1558,6 +1611,32 @@ namespace AV::PlanetGen
 			}
 			case LandmarkKind::Spire:
 				break;
+			case LandmarkKind::Volcano:
+			{
+				// Concave cone (steep near the summit, long gentle apron) with a summit crater. The
+				// crater floor sits 30% of the height down, so the rim reads from far away.
+				constexpr double Tc = 0.14;   // crater radius / base radius
+				constexpr double Shape = 1.7; // apron concavity
+				const double H = Hit.Height;
+				if (Tn >= 1.0)
+				{
+					break;
+				}
+				if (Tn >= Tc)
+				{
+					const double U = (1.0 - Tn) / (1.0 - Tc);
+					OutH = H * std::pow(U, Shape);
+					OutDhDt = -H * Shape * std::pow(U, Shape - 1.0) / (1.0 - Tc);
+				}
+				else
+				{
+					const double Dc = 0.3 * H;
+					const double V = Tn / Tc;
+					OutH = H - Dc * (1.0 - V * V);
+					OutDhDt = 2.0 * Dc * V / Tc;
+				}
+				break;
+			}
 			}
 		}
 

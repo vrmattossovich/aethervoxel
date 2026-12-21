@@ -20,6 +20,10 @@
 //   * Cover = archetype coverage scaled by moisture, plus an ITCZ band, minus subtropical
 //     highs, plus synoptic noise; storms are convective cells where it is warm and moist.
 //   * Rain where cover is thick; snow when the ground is below +1 C; dust where it is dry.
+//   * Climate eras and disasters (AVCore Pure/AVHazards.h): the era shifts temperature and
+//     moisture and scales storms and dust (set on WorldParams by the hazard subsystem); live
+//     events overlay ash, dust walls, blizzards, eruption columns and superstorms on top of the
+//     natural field, so the clouds, camera effects and wind all see the same disaster.
 //
 // Atlas layout (shared with the cloud material's HLSL, keep the two in step):
 //   face f in 0..5 = +X, -X, +Y, -Y, +Z, -Z at column f % 3, row f / 3; each face is FaceSize
@@ -31,6 +35,7 @@
 #pragma once
 
 #include "Pure/AVHash.h"
+#include "Pure/AVHazards.h"
 #include "Pure/AVMath.h"
 
 #include <cmath>
@@ -181,6 +186,12 @@ namespace AV::Render::Weather
 		double ScaleHeight = 8500.0;   // m, wind decays above the tropopause
 		bool bHasAtmosphere = true;
 
+		/** Climate era (AV::Hazard::ClimateAt): added to every texel's climate. */
+		double TemperatureOffsetC = 0.0;
+		double MoistureOffset = 0.0;
+		/** Live disaster events on this body (warning or active around the atlas time). */
+		std::vector<Hazard::Event> Hazards;
+
 		/**
 		 * Debug override (AV.Weather.Force*): a disc of forced weather around Dir, so the atlas (the
 		 * clouds and rain shafts), the camera effects and the wind all agree. Values < 0 are off.
@@ -213,6 +224,8 @@ namespace AV::Render::Weather
 		double WindEast = 0.0;
 		double WindNorth = 0.0;
 		bool bSnow = false;
+		double Ash = 0.0;   // part of Dust that is volcanic ash (0..1, camera effects tint it grey)
+		double Icing = 0.0; // freezing glaze rate 0..1 (ice storms)
 	};
 
 	/** Zonal wind at latitude (radians), m/s, positive toward the east (with the spin). */
@@ -378,10 +391,60 @@ namespace AV::Render::Weather
 		}
 	}
 
-	/** The weather in one place at one time (the natural field plus any debug force zone). */
+	/** Fold live disaster events into a cell (max-combine; winds scale). */
+	inline void ApplyHazards(const WorldParams& P, const DVec3& Dir, double T, Cell& Out)
+	{
+		if (!P.bHasAtmosphere || P.Hazards.empty())
+		{
+			return;
+		}
+		double WindScale = 1.0;
+		for (const Hazard::Event& E : P.Hazards)
+		{
+			if (Hazard::PlacementOf(E.Type) == Hazard::Placement::Global || E.Type == Hazard::Kind::Quake || !E.Active(T))
+			{
+				continue;
+			}
+			// Cheap reject before the full footprint: well outside the largest reach.
+			const double Reach = E.Radius * 1.3 + 30000.0 + E.MoveSpeed * (T - E.Start);
+			if (Dot(Dir, E.Center) < std::cos(std::fmin(Pi, Reach / P.Radius)))
+			{
+				continue;
+			}
+			const Hazard::Contribution C = Hazard::Contribute(P.Radius, E, Dir, T);
+			if (C.Intensity <= 0.0 && C.Cover <= 0.0)
+			{
+				continue;
+			}
+			Out.Ash = std::fmax(Out.Ash, C.Ash);
+			Out.Dust = std::fmax(Out.Dust, std::fmax(C.Dust, C.Ash));
+			if (C.Snow > 0.0)
+			{
+				Out.Precipitation = std::fmax(Out.Precipitation, C.Snow);
+				Out.bSnow = Out.bSnow || C.Snow > 0.05;
+			}
+			Out.Icing = std::fmax(Out.Icing, C.Icing);
+			Out.Storm = std::fmax(Out.Storm, C.Storm);
+			Out.Convection = std::fmax(Out.Convection, std::fmax(std::fmax(C.Storm, C.Plume), C.Convection));
+			Out.Coverage = std::fmax(Out.Coverage, C.Cover);
+			if (C.Storm > 0.3)
+			{
+				Out.Precipitation = std::fmax(Out.Precipitation, 0.7 * C.Storm * Saturate(P.Precipitation * 2.0));
+			}
+			WindScale = std::fmax(WindScale, C.WindScale);
+		}
+		Out.WindEast *= WindScale;
+		Out.WindNorth *= WindScale;
+	}
+
+	/** The weather in one place at one time (natural field, climate era, disasters, debug force zone). */
 	inline Cell Evaluate(const WorldParams& P, const DVec3& Dir, const Climate& C, double T)
 	{
-		Cell Out = EvaluateNatural(P, Dir, C, T);
+		Climate Era = C;
+		Era.TemperatureC += P.TemperatureOffsetC;
+		Era.Moisture = Saturate(Era.Moisture + P.MoistureOffset);
+		Cell Out = EvaluateNatural(P, Dir, Era, T);
+		ApplyHazards(P, Dir, T, Out);
 		ApplyForce(P, Dir, Out);
 		return Out;
 	}

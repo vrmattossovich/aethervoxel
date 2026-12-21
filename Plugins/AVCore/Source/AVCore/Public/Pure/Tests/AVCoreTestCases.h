@@ -470,6 +470,12 @@ namespace AV::Tests
 		R.True("GasGiant: wind is deterministic", A.X == B.X && A.Y == B.Y && A.Z == B.Z);
 	}
 
+} // namespace AV::Tests
+
+#include "AVHazardTestCases.h"
+
+namespace AV::Tests
+{
 	inline void RunAll(Reporter& R)
 	{
 		UniverseAccumulation(R);
@@ -487,5 +493,6 @@ namespace AV::Tests
 		SolarTime(R);
 		GasGiantDeepAtmosphere(R);
 		GasGiantWinds(R);
+		RunHazardTests(R);
 	}
 } // namespace AV::Tests

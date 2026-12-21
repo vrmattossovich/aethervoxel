@@ -13,6 +13,7 @@
 #include "Engine/DataAsset.h"
 #include "PlanetGen/AVPGArchetype.h"
 #include "Contracts/AVPlanetSurface.h" // EAVVegetationKind (shared with AVRender)
+#include "Contracts/AVHazardQuery.h"   // EAVHazardKind
 #include "AVPlanetArchetype.generated.h"
 
 class UStaticMesh;
@@ -24,6 +25,8 @@ enum class EAVPlanetPreset : uint8
 	AirlessMoon,
 	DuneWorld,
 	CloudGiant,
+	VolcanicWorld,
+	FrozenMoon,
 };
 
 UENUM(BlueprintType)
@@ -47,6 +50,7 @@ enum class EAVLandmarkKind : uint8
 	Crater,
 	Mesa,
 	Spire,
+	Volcano,
 };
 
 USTRUCT(BlueprintType)
@@ -322,6 +326,49 @@ struct AVPLANETGEN_API FAVWorldPossibilities
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Radio", meta = (ClampMin = "0", ClampMax = "1")) double RadioInterference = 0.0;
 };
 
+/** One kind of natural disaster (mirrors AV::Hazard::HazardDef). */
+USTRUCT(BlueprintType)
+struct AVPLANETGEN_API FAVHazardDef
+{
+	GENERATED_BODY()
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Hazard") EAVHazardKind Kind = EAVHazardKind::Quake;
+	/** Mean game hours between events felt at one place (per vent for eruptions, per body for showers and solar storms), at era severity 0.5. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Hazard", meta = (ClampMin = "0.01")) double MeanIntervalHours = 24.0;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Hazard", meta = (Units = "s")) double DurationMin = 120.0;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Hazard", meta = (Units = "s")) double DurationMax = 600.0;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Hazard", meta = (Units = "m")) double RadiusMin = 20000.0;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Hazard", meta = (Units = "m")) double RadiusMax = 60000.0;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Hazard", meta = (ClampMin = "0", ClampMax = "1")) double SeverityMin = 0.2;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Hazard", meta = (ClampMin = "0", ClampMax = "1")) double SeverityMax = 1.0;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Hazard", meta = (Units = "deg")) double LatitudeMinDeg = 0.0;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Hazard", meta = (Units = "deg")) double LatitudeMaxDeg = 90.0;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Hazard", meta = (Units = "MetersPerSecond")) double MoveSpeed = 0.0;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Hazard", meta = (Units = "s")) double WarningLead = 120.0;
+	/** Eruptions: cryovolcanic (ice and snow instead of ash and lava). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Hazard") bool bCryo = false;
+	/** Quakes: duration multiplier for undamped bodies (the Moon rings for minutes). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Hazard", meta = (ClampMin = "0.1")) double Ringing = 1.0;
+};
+
+/** Climate eras and natural disasters (mirrors AV::PlanetGen::HazardProfileDef). */
+USTRUCT(BlueprintType)
+struct AVPLANETGEN_API FAVHazardProfile
+{
+	GENERATED_BODY()
+
+	/** "Barren", "Arid", "Volcanic", ...; empty = a calm world with no hazards. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Climate") FString ClimateClass;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Climate", meta = (ClampMin = "0", ClampMax = "1")) double BaselineSeverity = 0.25;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Climate", meta = (ClampMin = "0", ClampMax = "0.5")) double SeverityAmplitude = 0.0;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Climate", meta = (ClampMin = "1")) double PeriodHours = 96.0;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Climate") double TemperatureSwingC = 0.0;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Climate") double MoistureSwing = 0.0;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Disasters") TArray<FAVHazardDef> Hazards;
+	/** Index into Landmarks of the Volcano layer whose cones are the eruption vents; -1 = none. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Disasters") int32 VentLandmarkLayer = -1;
+};
+
 UCLASS(BlueprintType)
 class AVPLANETGEN_API UAVPlanetArchetype : public UPrimaryDataAsset
 {
@@ -346,6 +393,7 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Gas World", meta = (EditCondition = "Kind == EAVWorldKind::GasGiant")) FAVGasWorldDef Gas;
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Atmosphere") FAVAtmosphereDef Atmosphere;
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Possibilities") FAVWorldPossibilities World;
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Climate and Disasters") FAVHazardProfile HazardProfile;
 
 	/** Convert to the engine-independent form the generator runs on. */
 	void ToPure(AV::PlanetGen::PlanetArchetype& Out) const;

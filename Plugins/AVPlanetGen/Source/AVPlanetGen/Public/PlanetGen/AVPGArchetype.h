@@ -16,6 +16,7 @@
 #pragma once
 
 #include "AVPGNoise.h"
+#include "Pure/AVHazards.h"
 
 #include <cstdint>
 #include <string>
@@ -216,6 +217,7 @@ namespace AV::PlanetGen
 		Crater, // bowl + raised rim (height stamp)
 		Mesa,   // flat-topped plateau with steep sides (height stamp)
 		Spire,  // free-standing rock pillar (3D SDF, can overhang)
+		Volcano, // cone with a summit crater (height stamp); its sites are the body's eruption vents
 	};
 
 	/**
@@ -243,6 +245,7 @@ namespace AV::PlanetGen
 			case LandmarkKind::Crater: return RadiusMax * 1.6;
 			case LandmarkKind::Mesa: return RadiusMax * 1.15;
 			case LandmarkKind::Spire: return RadiusMax * 1.6 + HeightMax * 0.2;
+			case LandmarkKind::Volcano: return RadiusMax * 1.05;
 			}
 			return RadiusMax;
 		}
@@ -354,6 +357,20 @@ namespace AV::PlanetGen
 		double RadioInterference = 0.0; // 0..1 static
 	};
 
+	/**
+	 * Climate eras and natural disasters (AVCore Pure/AVHazards.h). Data, like everything else in
+	 * an archetype: the hazard model never looks at biome or world names.
+	 */
+	struct HazardProfileDef
+	{
+		/** Display class for UI and logs, e.g. "Barren", "Arid", "Volcanic"; empty = calm, no hazards. */
+		std::string ClimateClass;
+		Hazard::ClimateCycle Cycle;
+		std::vector<Hazard::HazardDef> Hazards;
+		/** Landmark layer whose sites are the eruption vents (a Volcano layer), -1 = none. */
+		int32_t VentLandmarkLayer = -1;
+	};
+
 	struct PlanetArchetype
 	{
 		std::string Name;
@@ -376,6 +393,7 @@ namespace AV::PlanetGen
 		GasWorldDef Gas;
 		AtmosphereDef Atmosphere;
 		WorldPossibilities World;
+		HazardProfileDef HazardProfile;
 
 		/** Human-readable problems that would break determinism bounds or the density contract. */
 		std::vector<std::string> Validate() const
@@ -416,6 +434,22 @@ namespace AV::PlanetGen
 				if (Infl * 2.0 > Gas.IslandCellSize * 0.5)
 				{
 					Errors.push_back("Gas world: islands too large for IslandCellSize");
+				}
+			}
+			const int32_t VentLayer = HazardProfile.VentLandmarkLayer;
+			if (VentLayer >= 0 && (VentLayer >= static_cast<int32_t>(Landmarks.size()) || Landmarks[static_cast<size_t>(VentLayer)].Kind != LandmarkKind::Volcano))
+			{
+				Errors.push_back("HazardProfile: VentLandmarkLayer must name a Volcano landmark layer");
+			}
+			for (const Hazard::HazardDef& H : HazardProfile.Hazards)
+			{
+				if (H.Type == Hazard::Kind::Eruption && VentLayer < 0)
+				{
+					Errors.push_back("HazardProfile: eruptions need a VentLandmarkLayer");
+				}
+				if (H.MeanIntervalHours <= 0.0 || H.DurationMin > H.DurationMax || H.RadiusMin > H.RadiusMax || H.SeverityMin > H.SeverityMax)
+				{
+					Errors.push_back(std::string("HazardProfile: invalid ranges for ") + Hazard::KindName(H.Type));
 				}
 			}
 			for (const BiomeDef& B : Biomes)
