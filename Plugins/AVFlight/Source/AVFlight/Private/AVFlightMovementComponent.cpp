@@ -1,6 +1,7 @@
 // Copyright AetherVoxel. All rights reserved.
 
 #include "AVFlightMovementComponent.h"
+#include "AVSurfaceContactEmitter.h"
 #include "AVAircraftSpec.h"
 #include "AVFlightModule.h"
 #include "AVFlightStats.h"
@@ -395,8 +396,36 @@ void UAVFlightMovementComponent::OnFixedStep(double UniversalTime, double StepSe
 		RestSeconds = 0.0f;
 	}
 
+	EmitSurfaceTrails(*Frames);
 	Velocity = AV::ToUU(Sim.Velocity);
 	OnStepped.Broadcast(StepSeconds);
+}
+
+void UAVFlightMovementComponent::EmitSurfaceTrails(const UAVFrameSubsystem& Frames)
+{
+	IAVSurfaceTrails* Trails = AV::FlightTrails::Get(this);
+	if (!Trails || Sim.Phase == AV::Flight::FlightPhase::Crashed)
+	{
+		return;
+	}
+	const uint64 Key = uint64(GetOwner() ? GetOwner()->GetUniqueID() : GetUniqueID());
+	if (Sim.WheelsOnGround > 0 || Sim.bHullContact)
+	{
+		AV::FlightTrails::EmitContacts(*Trails, Frames, Spec.Contacts, Sim.Contacts, Spec.NumContacts, Sim.Position, Sim.Orientation, Sim.Velocity, Key);
+	}
+	// Propeller slipstream along the ground behind the aircraft (grass streams back, dust).
+	const double Height = GroundDistance;
+	const double Density = Environment.AirDensity;
+	if (Height < 12.0 && Sim.Air.Thrust > 200.0 && Density > 0.05)
+	{
+		constexpr double PropRadius = 0.95; // m
+		const double Vi = FMath::Sqrt(Sim.Air.Thrust / (2.0 * Density * PI * PropRadius * PropRadius));
+		const AV::DVec3 Up = Sim.Position.Normalized();
+		const AV::DVec3 Fwd = Sim.Orientation.Rotate(AV::DVec3{1.0, 0.0, 0.0});
+		const AV::DVec3 Ground = Sim.Position - Up * FMath::Max(0.0, Height) + Fwd * 1.5;
+		const float Speed = float(1.2 * Vi * FMath::Clamp(1.0 - Height / 12.0, 0.0, 1.0));
+		Trails->SetWashSource((Key << 6) | 63u, Frames.FrameLocalToEngine(Ground), AV::ToFVector(-Fwd), float(PropRadius), Speed);
+	}
 }
 
 void UAVFlightMovementComponent::PlaceActor(float Alpha)

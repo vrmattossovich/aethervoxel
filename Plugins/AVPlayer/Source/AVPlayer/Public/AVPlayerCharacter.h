@@ -76,6 +76,19 @@ public:
 	 */
 	bool GotoPointOfInterest(int32 Index);
 
+	/**
+	 * Debug travel: stand on the nearest flat, dry ground whose surface terrain material is
+	 * MaterialName ("Snow", "Sand", "Grass", ...; AV::DefaultMaterialTable names), on BodyId (None =
+	 * the current body). Searches outward in rings up to the whole body. For testing footprints.
+	 */
+	bool GotoGround(const FString& MaterialName, FName BodyId = NAME_None);
+
+	/** Debug travel on the current body: stand on the ground above frame-local direction Dir, at rest. */
+	bool GotoDirection(const AV::DVec3& Dir);
+
+	/** True from spawn or a teleport until terrain collision is under the capsule. */
+	bool IsAwaitingGround() const { return bAwaitingGround; }
+
 	AAVPlayerCharacter(const FObjectInitializer& ObjectInitializer);
 
 	// --- AActor / APawn / ACharacter -----------------------------------------------------------
@@ -226,6 +239,9 @@ private:
 	void UpdateMoveState();
 	void SetMoveState(EAVPlayerMoveState NewState);
 	void UpdateJump(float DeltaSeconds);
+	/** Footprints in snow/sand, trampled grass, grass parting around the body (IAVSurfaceTrails). */
+	void UpdateSurfaceTrails(float DeltaSeconds);
+	void EmitFootprint(bool bLeft, float LoadScale);
 	void UpdateSeatBlend(float DeltaSeconds);
 	void RegisterServices();
 	void UnregisterServices();
@@ -277,6 +293,8 @@ private:
 	AV::Player::JumpAssist JumpAssist;
 	/** Set for the frame JumpAssist fires, so CanJumpInternal accepts coyote jumps. */
 	bool bJumpGranted = false;
+	float StrideDistance = 0.0f;   // m walked since the last footprint
+	bool bNextFootLeft = false;
 	TWeakObjectPtr<UAVLadderComponent> ActiveLadder;
 
 	// Seat
