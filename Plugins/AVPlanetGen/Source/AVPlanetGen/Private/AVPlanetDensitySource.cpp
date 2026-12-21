@@ -237,6 +237,11 @@ bool UAVPlanetDensitySource::GetAtmosphere(FAVAtmosphereInfo& Out) const
 	Out.DustStorms = A.DustStorms;
 	Out.DustColor = FLinearColor::FromSRGBColor(FColor(A.DustColor.R, A.DustColor.G, A.DustColor.B));
 	Out.WindSpeed = A.WindSpeed;
+	Out.BandColors.Reset();
+	for (const AV::PlanetGen::Rgb8& Band : Generator->Archetype().Gas.BandColors)
+	{
+		Out.BandColors.Add(FLinearColor::FromSRGBColor(FColor(Band.R, Band.G, Band.B)));
+	}
 	return true;
 }
 
@@ -306,6 +311,31 @@ void UAVPlanetDensitySource::ScatterVegetation(const FVector3d (&Corners)[4], in
 		U.Scale = float(I.Scale);
 		U.Yaw01 = float(I.Yaw01);
 		U.Type = I.Type;
+	}
+}
+
+void UAVPlanetDensitySource::GetPointsOfInterest(const FVector3d& FrameLocalPosition, double SearchRadius, bool bIncludeNatural, TArray<FAVPointOfInterest>& Out) const
+{
+	if (!HasSolidSurface())
+	{
+		return;
+	}
+	std::vector<AV::PlanetGen::PointOfInterest> Pure;
+	AV::PlanetGen::PointsOfInterestNear(*Generator, {FrameLocalPosition.X, FrameLocalPosition.Y, FrameLocalPosition.Z}, SearchRadius, bIncludeNatural, Pure);
+	Out.Reserve(Out.Num() + int32(Pure.size()));
+	for (const AV::PlanetGen::PointOfInterest& P : Pure)
+	{
+		FAVPointOfInterest& U = Out.AddDefaulted_GetRef();
+		U.Id = P.Id;
+		U.BodyId = BodyId;
+		U.DisplayName = UTF8_TO_TCHAR(P.Name.c_str());
+		U.Kind = static_cast<EAVPointOfInterestKind>(P.Kind);
+		U.Layer = FName(UTF8_TO_TCHAR(P.Layer.c_str()));
+		U.Location = FVector3d(P.Location.X, P.Location.Y, P.Location.Z);
+		U.Up = FVector3d(P.Up.X, P.Up.Y, P.Up.Z);
+		U.Radius = P.Radius;
+		U.Height = P.Height;
+		U.bNatural = P.bNatural;
 	}
 }
 

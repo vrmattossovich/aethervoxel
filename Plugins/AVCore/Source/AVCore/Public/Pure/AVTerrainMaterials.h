@@ -49,6 +49,12 @@ namespace AV
 		constexpr uint8_t Permafrost = 23;
 		constexpr uint8_t SkyLoam = 24;
 		constexpr uint8_t Pumice = 25;
+		// Worked stone for ruins and constructed landmarks (AVPlanetGen ruin layers).
+		constexpr uint8_t Masonry = 26;      // weathered limestone blocks
+		constexpr uint8_t DarkMonolith = 27; // polished black stone (monoliths, shard rings)
+		constexpr uint8_t SandstoneBlock = 28; // dressed sandstone (desert temples)
+		/** Open water seen from far away: lakes smaller than the voxel size (AVPlanetGen, coarse LODs). */
+		constexpr uint8_t Water = 29;
 	} // namespace Mat
 
 	inline constexpr TerrainMaterialInfo DefaultMaterialTable[] = {
@@ -78,6 +84,10 @@ namespace AV
 		{Mat::Permafrost, "Permafrost", 132, 140, 146},
 		{Mat::SkyLoam, "SkyLoam", 96, 160, 110},
 		{Mat::Pumice, "Pumice", 186, 180, 170},
+		{Mat::Masonry, "Masonry", 168, 160, 146},
+		{Mat::DarkMonolith, "DarkMonolith", 34, 33, 38},
+		{Mat::SandstoneBlock, "SandstoneBlock", 204, 160, 112},
+		{Mat::Water, "Water", 24, 48, 66},
 	};
 
 	constexpr int32_t DefaultMaterialCount = static_cast<int32_t>(sizeof(DefaultMaterialTable) / sizeof(DefaultMaterialTable[0]));

@@ -408,6 +408,17 @@ namespace AV::Render::Weather
 		return 3.0 / Ext; // Koschmieder: V = 3.0 / extinction
 	}
 
+	/**
+	 * How much of the precipitation and dust at the camera to draw at an altitude (m above the
+	 * datum): all of it up to the cloud tops, none FadeDepth above them. Snow and rain fall out of
+	 * the decks; above them there is nothing to fall (the saucer at 1,440 km over CloudGiant drew its
+	 * ammonia snow as dark dots across the planet).
+	 */
+	inline double PrecipitationAltitudeFade(double Altitude, double CloudTop, double FadeDepth = 3000.0)
+	{
+		return 1.0 - SmoothStep(CloudTop, CloudTop + (FadeDepth > 1.0 ? FadeDepth : 1.0), Altitude);
+	}
+
 	/** Wrap a growing offset (wind drift for the cloud material) into a period of the noise tiles. */
 	inline double WrapPeriodic(double X, double Period)
 	{

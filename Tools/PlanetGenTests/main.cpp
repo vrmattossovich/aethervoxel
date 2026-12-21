@@ -110,6 +110,53 @@ namespace
 		}
 	}
 
+	/** What a ruin costs AVVoxel: 35^3 LOD 0 and LOD 2 column chunks centred on ruin sites vs beside them. */
+	void BenchRuins()
+	{
+		using namespace AV;
+		using namespace AV::PlanetGen;
+		for (const Presets::Id Id : {Presets::Id::TemperateHome, Presets::Id::DuneWorld})
+		{
+			const PlanetGenerator G = PlanetGen::Tests::MakePlanet(Id, Presets::HomePlanetSeed);
+			const std::vector<RuinSite> Sites = PlanetGen::Tests::FindSomeRuins(G, 300, 6000.0, 12);
+			for (const int32_t Lod : {0, 2})
+			{
+				const double Vs = PlanetGenerator::VoxelSize(Lod);
+				std::vector<VoxelSample> Out(35 * 35 * 35);
+				double OnSum = 0.0, OffSum = 0.0, OnMax = 0.0;
+				int Count = 0;
+				for (const RuinSite& S : Sites)
+				{
+					for (int Pass = 0; Pass < 2; ++Pass)
+					{
+						// Pass 0 on the site, pass 1 one chunk-width to the side (no ruin): same terrain kind.
+						const DVec3 C = (S.Up * G.GetRadius() + S.East * (Pass == 0 ? 0.0 : 400.0)).Normalized();
+						const DVec3 T1 = S.East, T2 = S.North;
+						std::vector<DVec3> Dirs;
+						for (int Y = 0; Y < 35; ++Y)
+							for (int X = 0; X < 35; ++X)
+								Dirs.push_back((C * G.GetRadius() + T1 * ((X - 17) * Vs) + T2 * ((Y - 17) * Vs)).Normalized());
+						const double Ground = G.InterpolatedSurface(C, Lod).Height;
+						double Radii[35];
+						for (int Z = 0; Z < 35; ++Z) Radii[Z] = G.GetRadius() + Ground + (Z - 8) * Vs;
+						G.SampleColumns(Dirs.data(), 35 * 35, Radii, 35, Lod, Out.data()); // warm the memos like a stacked chunk
+						const auto T0 = std::chrono::steady_clock::now();
+						G.SampleColumns(Dirs.data(), 35 * 35, Radii, 35, Lod, Out.data());
+						const double Ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - T0).count();
+						(Pass == 0 ? OnSum : OffSum) += Ms;
+						OnMax = Pass == 0 && Ms > OnMax ? Ms : OnMax;
+					}
+					++Count;
+				}
+				if (Count > 0)
+				{
+					std::printf("%-14s LOD %d  35^3 SampleColumns over %2d ruin sites  mean %5.2f ms (max %5.2f)   beside them %5.2f ms\n",
+						G.Archetype().Name.c_str(), Lod, Count, OnSum / Count, OnMax, OffSum / Count);
+				}
+			}
+		}
+	}
+
 	void Bench()
 	{
 		using namespace AV;
@@ -135,6 +182,7 @@ namespace
 			}
 		}
 		BenchColumns();
+		BenchRuins();
 	}
 } // namespace
 

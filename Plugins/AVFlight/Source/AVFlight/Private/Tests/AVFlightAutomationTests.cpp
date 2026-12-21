@@ -13,6 +13,7 @@
 #include "Pure/Tests/AVSaucerHullMeshTestCases.h"
 #include "Pure/Tests/AVRocketTestCases.h"
 #include "Pure/Tests/AVRocketMeshTestCases.h"
+#include "Pure/Tests/AVWormholeFxTestCases.h"
 #include "AVAircraftSpec.h"
 #include "AVCoreConversions.h"
 
@@ -58,6 +59,7 @@ bool FAVFlightSaucerTest::RunTest(const FString& Parameters)
 	AV::Tests::SaucerMesh::RunAll(Reporter);
 	AV::Tests::Rocket::RunAll(Reporter);
 	AV::Tests::RocketMesh::RunAll(Reporter);
+	AV::Tests::WormholeFx::RunAll(Reporter);
 	return true;
 }
 

@@ -32,6 +32,17 @@ never includes AVPlanetGen or AVVoxel. It reads the surface contract and the chu
   noise. It adds a world-space detail normal. Optionally, it samples triplanar BaseColor, Normal
   and ORM from Texture2DArrays for the three heaviest layers (27 samples, whiteout normal blend).
   The layer table is `Tools/Editor/av_terrain_layers.json`.
+* **Far field** (kilometres away, flight and orbit): the 1024 m texture space averages to one flat
+  colour per layer, vegetation is no longer drawn and a vertex per 0.5-2 km turns layer edges into
+  triangles. From 1.5 km to 13.5 km of pixel depth each layer fades to its `far_color_srgb` (canopy
+  green over forest floor, olive over scrub dirt), planet-scale value noise on planet-relative
+  metres (`MPC_AVSky.PlanetCentre`; 1.7, 6.1 and 23 km) varies brightness and dryness, and layer
+  edges blend wider and meander with that noise.
+* **Ponds from far away**: a lake narrower than two voxels at the LOD being generated is not carved
+  (node-sized pits drew black holes from orbit, some deep enough for the ocean cap to show through).
+  AVPlanetGen keeps that ground flat 1 m under the lake level and blends material 29 Water (Ice when
+  frozen) in by the lake's share of the cell (`SurfaceInfo::LakeCover`). Golden hashes are unchanged
+  (they pin LOD 0 and 3, where no preset lake is sub-voxel).
 
 ### Water (AVRender `UAVWaterSubsystem`)
 

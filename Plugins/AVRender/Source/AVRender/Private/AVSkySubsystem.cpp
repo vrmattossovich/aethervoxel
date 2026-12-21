@@ -1,6 +1,8 @@
 // Copyright AetherVoxel. All rights reserved.
 
 #include "AVSkySubsystem.h"
+#include "Render/AVGasGiantLookSubsystem.h"
+#include "Engine/Texture2D.h"
 #include "AVRenderSettings.h"
 #include "AVWeatherSubsystem.h"
 
@@ -37,6 +39,13 @@
 
 DECLARE_CYCLE_STAT(TEXT("Sky update"), STAT_AV_SkyUpdate, STATGROUP_AetherVoxel);
 
+static TAutoConsoleVariable<float> CVarGasDeckSaturation(
+	TEXT("AV.Sky.GasDeckSaturation"), 0.45f,
+	TEXT("Saturation of the gas-giant map colours fed to the cloud deck (multiple scattering amplifies chroma; 0.45 matches the orbital impostor)."));
+static TAutoConsoleVariable<float> CVarGasDeckTint(
+	TEXT("AV.Sky.GasDeckTint"), 1.0f,
+	TEXT("How much a gas giant's cloud deck takes its colours from the body's cloud-top map (0..1); keeps the hand-off from orbit seamless."));
+
 static TAutoConsoleVariable<bool> CVarSkyEnable(TEXT("AV.Sky.Enable"), true,
 	TEXT("Drive the sun, night light, stars, clouds and exposure from the frames (day/night on the universal clock)."));
 static TAutoConsoleVariable<bool> CVarCloudsEnable(TEXT("AV.Clouds.Enable"), true, TEXT("Volumetric clouds on the active body."));
@@ -46,6 +55,12 @@ static TAutoConsoleVariable<float> CVarCloudExtinction(TEXT("AV.Clouds.Extinctio
 	TEXT("Cloud extinction per metre at full density (thicker, darker clouds when higher)."));
 static TAutoConsoleVariable<float> CVarCloudCover(TEXT("AV.Clouds.CoverOffset"), 0.0f,
 	TEXT("Added to the weather atlas cloud cover in the material (-1..1, debugging and tuning)."));
+static TAutoConsoleVariable<float> CVarCloudAirShadowsAboveKm(TEXT("AV.Clouds.AirShadowsAboveKm"), 15.0f,
+	TEXT("Above the cloud tops by this much (km), clouds stop shadowing the atmosphere. From orbit those shadows\n")
+	TEXT("drew dark streaks and jagged fins through the air over the whole disc. Negative = always on."));
+static TAutoConsoleVariable<float> CVarCloudShadowMaxKm(TEXT("AV.Clouds.ShadowExtentMaxKm"), 1500.0f,
+	TEXT("Largest cloud shadow map extent (km). It grows with altitude to cover the ground out to the horizon;\n")
+	TEXT("at the engine's fixed 150 km the shadowed ground ended in a straight-edged square seen from orbit."));
 static TAutoConsoleVariable<bool> CVarRainShafts(TEXT("AV.Clouds.RainShafts"), true,
 	TEXT("Grey rain shafts below raining clouds (the traced layer extends to sea level on worlds that rain)."));
 static TAutoConsoleVariable<bool> CVarStars(TEXT("AV.Sky.Stars"), true, TEXT("Star field at night (and always on airless bodies)."));
@@ -240,6 +255,7 @@ void UAVSkySubsystem::BindScene()
 			{
 				Sun = L;
 				SunBaseIntensity = L->Intensity;
+				AppliedCloudShadowExtentKm = -1.0f; // a new light: apply the reach again
 				break;
 			}
 		}
@@ -251,11 +267,12 @@ void UAVSkySubsystem::BindScene()
 			L->SetMobility(EComponentMobility::Movable);
 		}
 		const bool bPerPixel = CVarPerPixelTransmittance.GetValueOnGameThread();
-		if (!L->bCastCloudShadows || !L->bCastShadowsOnClouds || !L->bCastShadowsOnAtmosphere || L->bPerPixelAtmosphereTransmittance != bPerPixel)
+		if (!L->bCastCloudShadows || !L->bCastShadowsOnClouds || L->bCastShadowsOnAtmosphere != bAtmosphereCloudShadows
+			|| L->bPerPixelAtmosphereTransmittance != bPerPixel)
 		{
 			L->bCastCloudShadows = true;
 			L->bCastShadowsOnClouds = true;
-			L->bCastShadowsOnAtmosphere = true;
+			L->bCastShadowsOnAtmosphere = bAtmosphereCloudShadows;
 			L->bPerPixelAtmosphereTransmittance = bPerPixel;
 			L->MarkRenderStateDirty();
 		}
@@ -668,6 +685,7 @@ void UAVSkySubsystem::UpdateClouds(const FVector& CamEngine, double AltitudeM, d
 		AppliedStartMaxKm = StartMax;
 		C->SetTracingStartMaxDistance(StartMax);
 	}
+	UpdateCloudShadowReach(AltitudeM, LayerTopM, BottomRadiusM);
 	if (UTexture2D* Tex = Weather->GetWeatherTexture())
 	{
 		if (BoundWeatherTexture != Tex)
@@ -676,7 +694,65 @@ void UAVSkySubsystem::UpdateClouds(const FVector& CamEngine, double AltitudeM, d
 			BoundWeatherTexture = Tex;
 		}
 	}
+	// Gas giant: tint the deck from the shared cloud-top map (same belts and storms as from orbit).
+	GasLookAmount = 0.0f;
+	if (UAVGasGiantLookSubsystem* Looks = UAVGasGiantLookSubsystem::Get(this))
+	{
+		const FName Body = UAVFrameSubsystem::Get(this)->GetActiveFrameId();
+		const AV::GasGiant::Look* Look = Looks->GetLook(Body);
+		UTexture2D* Map = Look ? Looks->GetMap(Body) : nullptr;
+		if (Map)
+		{
+			if (BoundGasMap != Map)
+			{
+				CloudMID->SetTextureParameterValue(TEXT("GasMap"), Map);
+				BoundGasMap = Map;
+			}
+			double ZoneMax = 0.05;
+			for (const AV::GasGiant::Rgb& Z : Look->Zone)
+			{
+				ZoneMax = FMath::Max(ZoneMax, Z.Max());
+			}
+			GasLookAmount = CVarGasDeckTint.GetValueOnGameThread();
+			GasZoneInv = float(1.0 / ZoneMax);
+		}
+	}
 	(void)CamEngine;
+}
+
+void UAVSkySubsystem::UpdateCloudShadowReach(double AltitudeM, double LayerTopM, double BottomRadiusM)
+{
+	UDirectionalLightComponent* L = Sun.Get();
+	if (!L)
+	{
+		return;
+	}
+	// The cloud shadow map is a square of CloudShadowExtent around the camera, seen along the
+	// sun. On the ground it suits flight under or near the clouds. From orbit the visible disc
+	// reaches the horizon (1,200 km at 150 km on a 500 km planet), so the map grows to cover it:
+	// past its edge the ground lost its cloud shadows along a straight line. Its texels grow with
+	// it (2,048 px over 1,500 km: ~0.7 km), still finer than a cloud from up there.
+	const double Horizon = FMath::Sqrt(FMath::Max(0.0, AltitudeM) * (FMath::Max(0.0, AltitudeM) + 2.0 * BottomRadiusM)) / 1000.0;
+	const float ExtentKm = float(FMath::Clamp(Horizon + 50.0, 150.0, FMath::Max(150.0, double(CVarCloudShadowMaxKm.GetValueOnGameThread()))));
+	// Seen from far above, shadows on the atmosphere become streaks and fins through the whole
+	// disc (light shafts are a view from under the clouds). Off well above the tops.
+	const float AirAboveKm = CVarCloudAirShadowsAboveKm.GetValueOnGameThread();
+	const bool bAir = AirAboveKm < 0.0f || AltitudeM < LayerTopM + double(AirAboveKm) * 1000.0;
+	// Changing either re-creates the light's render state (and its cached shadow pages): only in
+	// 20% extent steps, so a climb to orbit does it a dozen times, not every frame.
+	const bool bExtentStep = AppliedCloudShadowExtentKm < 0.0f || ExtentKm > AppliedCloudShadowExtentKm * 1.2f || ExtentKm < AppliedCloudShadowExtentKm / 1.2f;
+	if (!bExtentStep && bAir == bAtmosphereCloudShadows)
+	{
+		return;
+	}
+	if (bExtentStep)
+	{
+		AppliedCloudShadowExtentKm = ExtentKm;
+		L->CloudShadowExtent = ExtentKm;
+	}
+	bAtmosphereCloudShadows = bAir;
+	L->bCastShadowsOnAtmosphere = bAir;
+	L->MarkRenderStateDirty();
 }
 
 void UAVSkySubsystem::UpdateStars(const FVector& CamEngine, double Daylight)
@@ -775,6 +851,7 @@ void UAVSkySubsystem::UpdateParameters(const FVector& CamEngine, double BottomRa
 	const float Gust = L ? float(FMath::Clamp(0.15 + L->Cell.Storm * 0.7 + L->Cell.Dust * 0.5, 0.0, 1.0)) : 0.0f;
 	I->SetVectorParameterValue(TEXT("Wind"), FLinearColor(float(SurfaceWind.X), float(SurfaceWind.Y), float(SurfaceWind.Z), Gust));
 	I->SetVectorParameterValue(TEXT("CloudTint"), Info.CloudTint);
+	I->SetVectorParameterValue(TEXT("GasLook"), FLinearColor(GasLookAmount, GasZoneInv, CVarGasDeckSaturation.GetValueOnGameThread(), 0.0f));
 	// Columns of the frame-local -> System rotation, so stars stay fixed while the planet turns.
 	const AV::DVec3 CX = State.DirectionToParent({1, 0, 0}), CY = State.DirectionToParent({0, 1, 0}), CZ = State.DirectionToParent({0, 0, 1});
 	I->SetVectorParameterValue(TEXT("FrameToSystemX"), FLinearColor(float(CX.X), float(CX.Y), float(CX.Z), 0.0f));
@@ -889,4 +966,8 @@ void UAVSkySubsystem::CollectOverlay(TArray<FString>& Lines) const
 	Lines.Add(FString::Printf(TEXT("sky       %02d:%02d local  sun %+.1f deg (light %.2f)  night light %s %.0f%% at %+.0f deg  clouds q%d %.1f-%.1f km%s"),
 		HH, MM, SunElevationDeg, SunLightFactor, NightBody.IsNone() ? TEXT("none") : *NightBody.ToString(), NightPhase * 100.0f, NightElevationDeg, int32(CloudQuality),
 		CloudBottomKm, CloudBottomKm + CloudHeightKm, BenchPhase >= 0 ? TEXT("  [benchmark running]") : TEXT("")));
+	if (CloudQuality > 0.0f)
+	{
+		Lines.Add(FString::Printf(TEXT("          cloud shadows %.0f km  on air %s"), AppliedCloudShadowExtentKm, bAtmosphereCloudShadows ? TEXT("yes") : TEXT("no")));
+	}
 }

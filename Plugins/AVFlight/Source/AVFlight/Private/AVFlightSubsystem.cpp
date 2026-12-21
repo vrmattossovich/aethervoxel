@@ -102,6 +102,35 @@ static FAutoConsoleCommandWithWorld GAVFlightBoardCmd(
 		UE_LOG(LogAVFlight, Log, TEXT("AV.Flight.Board: %s %s."), *Aircraft->GetName(), Aircraft->IsOccupied() ? TEXT("boarded") : TEXT("refused"));
 	}));
 
+static FAutoConsoleCommandWithWorldAndArgs GAVFlightInputCmd(
+	TEXT("AV.Flight.Input"),
+	TEXT("AV.Flight.Input <Throttle 0..1> <Rudder -1..1> <Brake 0..1> <Seconds>: scripted taxi/pilot input for the boarded aircraft (no keyboard needed)."),
+	FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& Args, UWorld* World)
+	{
+		UAVFlightSubsystem* Flight = UAVFlightSubsystem::Get(World);
+		AAVAircraft* Aircraft = Flight ? Flight->FindNearestAircraft() : nullptr;
+		if (!Aircraft || !Aircraft->IsOccupied() || Args.Num() < 4)
+		{
+			UE_LOG(LogAVFlight, Warning, TEXT("AV.Flight.Input <Throttle> <Rudder> <Brake> <Seconds>: needs a boarded aircraft (AV.Flight.Spawn, AV.Flight.Board)."));
+			return;
+		}
+		Aircraft->SetScriptedInput(FCString::Atof(*Args[0]), FCString::Atof(*Args[1]), FCString::Atof(*Args[2]), FCString::Atof(*Args[3]));
+		UE_LOG(LogAVFlight, Log, TEXT("AV.Flight.Input: throttle %s rudder %s brake %s for %s s."), *Args[0], *Args[1], *Args[2], *Args[3]);
+	}));
+
+static FAutoConsoleCommandWithWorld GAVFlightExitCmd(
+	TEXT("AV.Flight.Exit"),
+	TEXT("Leave the boarded aircraft (as the exit key)."),
+	FConsoleCommandWithWorldDelegate::CreateLambda([](UWorld* World)
+	{
+		UAVFlightSubsystem* Flight = UAVFlightSubsystem::Get(World);
+		AAVAircraft* Aircraft = Flight ? Flight->FindNearestAircraft() : nullptr;
+		if (!Aircraft || !Aircraft->IsOccupied() || !Aircraft->ExitAircraft(false))
+		{
+			UE_LOG(LogAVFlight, Warning, TEXT("AV.Flight.Exit: no boarded aircraft, or it cannot be left now (moving?)."));
+		}
+	}));
+
 UAVFlightSubsystem* UAVFlightSubsystem::Get(const UObject* WorldContext)
 {
 	const UWorld* World = GEngine ? GEngine->GetWorldFromContextObject(WorldContext, EGetWorldErrorMode::ReturnNull) : nullptr;

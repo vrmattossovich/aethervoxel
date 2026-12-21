@@ -114,6 +114,8 @@ private:
 	void SampleEnvironment(AV::Flight::Environment& Out);
 	void UpdateGroundProbe(const UAVFrameSubsystem& Frames);
 	void PlaceActor(float Alpha);
+	/** Tyre tracks, belly gouges and prop wash for snow, sand and grass (IAVSurfaceTrails). */
+	void EmitSurfaceTrails(const UAVFrameSubsystem& Frames);
 
 	AV::Flight::AircraftSpec Spec;
 	AV::Flight::Controls Controls;

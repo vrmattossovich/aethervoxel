@@ -16,6 +16,9 @@
 #include "Frames/AVFrameSubsystem.h"
 #include "Contracts/AVDensitySource.h"
 #include "Contracts/AVPlanetSurface.h"
+#include "Contracts/AVPointsOfInterest.h"
+#include "Contracts/AVSurfaceTrails.h"
+#include "Pure/AVTerrainMaterials.h"
 #include "HAL/IConsoleManager.h"
 #include "Services/AVServiceRegistry.h"
 
@@ -344,6 +347,7 @@ void AAVPlayerCharacter::Tick(float DeltaSeconds)
 		ApplyMovementInput();
 		UpdateMoveState();
 		UpdateJump(DeltaSeconds);
+		UpdateSurfaceTrails(DeltaSeconds);
 	}
 
 	const float Exertion = GravityMovement->IsSprinting() ? T.SprintO2Multiplier : 1.0f;
@@ -373,6 +377,7 @@ void AAVPlayerCharacter::UpdateBodyFrame(float DeltaSeconds)
 			Basis.Transport(AV::ToDVec(-G.GetSafeNormal()));
 		}
 		Basis.AddYaw(DeltaYaw);
+		UpdateFaceTarget(DeltaSeconds, !Look.IsNearlyZero());
 		GravityMovement->SetDesiredBodyRotation(AV::ToFQuat(Basis.Orientation));
 	}
 
@@ -382,6 +387,40 @@ void AAVPlayerCharacter::UpdateBodyFrame(float DeltaSeconds)
 	{
 		Controller->SetControlRotation(GetViewQuat().Rotator());
 	}
+}
+
+void AAVPlayerCharacter::UpdateFaceTarget(float DeltaSeconds, bool bLooked)
+{
+	if (FaceTargetBody.IsNone())
+	{
+		return;
+	}
+	UAVFrameSubsystem* Frames = UAVFrameSubsystem::Get(this);
+	// Any look input hands the view back; so does leaving the body or a full settle.
+	if (bLooked || !Frames || Frames->GetActiveFrameId() != FaceTargetBody)
+	{
+		FaceTargetBody = NAME_None;
+		return;
+	}
+	if (!bAwaitingGround)
+	{
+		FaceTargetSettle += DeltaSeconds;
+		if (FaceTargetSettle > 0.75f)
+		{
+			FaceTargetBody = NAME_None;
+			return;
+		}
+	}
+	// Yaw about the gravity-aligned up so the site is dead ahead; AddYaw(a) maps Forward to
+	// Forward cos a + Right sin a, so the angle is atan2 of the target's right/forward parts.
+	const AV::DVec3 To = AV::ToDVec(Frames->FrameLocalToEngine(FaceTargetLocal) - GetActorLocation());
+	const double F = AV::Dot(To, Basis.Forward());
+	const double R = AV::Dot(To, Basis.Right());
+	if (F * F + R * R > 1e-6)
+	{
+		Basis.AddYaw(FMath::Atan2(R, F));
+	}
+	PitchRad = 0.0;
 }
 
 FQuat AAVPlayerCharacter::GetViewQuat() const
@@ -512,6 +551,79 @@ void AAVPlayerCharacter::Landed(const FHitResult& Hit)
 	const FVector Up = AV::ToFVector(Basis.Up());
 	const float ImpactSpeed = static_cast<float>(FMath::Max(0.0, -(GetVelocity() | Up)));
 	CameraRig->AddLandingImpulse(ImpactSpeed);
+	// Both boots land together and press deeper the harder the landing.
+	const float LoadScale = 1.5f + FMath::Min(ImpactSpeed / 400.0f, 2.0f);
+	EmitFootprint(true, LoadScale);
+	EmitFootprint(false, LoadScale);
+	StrideDistance = 0.0f;
+}
+
+// --- Surface trails ----------------------------------------------------------------------------
+
+void AAVPlayerCharacter::UpdateSurfaceTrails(float DeltaSeconds)
+{
+	const UAVServiceRegistry* Registry = UAVServiceRegistry::Get(this);
+	IAVSurfaceTrails* Trails = Registry ? Registry->Get<IAVSurfaceTrails>() : nullptr;
+	if (!Trails || !GravityMovement)
+	{
+		return;
+	}
+	const FVector Up = AV::ToFVector(Basis.Up());
+	const float HalfHeight = GetCapsuleComponent() ? GetCapsuleComponent()->GetScaledCapsuleHalfHeight() : 90.0f;
+	// Grass parts around the legs whenever we stand or walk in it.
+	if (MoveState == EAVPlayerMoveState::Grounded)
+	{
+		Trails->SetPusher(uint64(GetUniqueID()) << 8, GetActorLocation() - Up * (HalfHeight - 30.0f), 0.45f);
+	}
+	else
+	{
+		StrideDistance = 0.0f;
+		return;
+	}
+	// One print per step: stride grows with speed (0.7 m walking, ~1.6 m sprinting).
+	const FVector V = GetVelocity() - Up * (GetVelocity() | Up);
+	const float Speed = static_cast<float>(V.Size()) * 0.01f;
+	if (Speed < 0.2f)
+	{
+		return;
+	}
+	StrideDistance += Speed * DeltaSeconds;
+	const float Stride = FMath::Clamp(0.55f + Speed * 0.17f, 0.6f, 1.7f);
+	if (StrideDistance >= Stride)
+	{
+		StrideDistance -= Stride;
+		EmitFootprint(bNextFootLeft, 1.0f + FMath::Clamp((Speed - 1.5f) * 0.12f, 0.0f, 0.6f));
+		bNextFootLeft = !bNextFootLeft;
+	}
+}
+
+void AAVPlayerCharacter::EmitFootprint(bool bLeft, float LoadScale)
+{
+	const UAVServiceRegistry* Registry = UAVServiceRegistry::Get(this);
+	IAVSurfaceTrails* Trails = Registry ? Registry->Get<IAVSurfaceTrails>() : nullptr;
+	if (!Trails || !GravityMovement || bSeated)
+	{
+		return;
+	}
+	const FVector Up = AV::ToFVector(Basis.Up());
+	FVector Forward = GetVelocity() - Up * (GetVelocity() | Up);
+	if (Forward.SizeSquared() < 100.0)
+	{
+		Forward = AV::ToFVector(Basis.Forward());
+	}
+	Forward.Normalize();
+	const FVector Right = FVector::CrossProduct(Up, Forward).GetSafeNormal();
+	const float HalfHeight = GetCapsuleComponent() ? GetCapsuleComponent()->GetScaledCapsuleHalfHeight() : 90.0f;
+	FAVSurfaceContact C;
+	C.Kind = EAVSurfaceContactKind::Foot;
+	// Feet 12 cm either side of the centre line; the ground is just under the capsule bottom.
+	C.Position = GetActorLocation() - Up * HalfHeight + Right * (bLeft ? -12.0f : 12.0f);
+	C.Forward = Forward;
+	C.bLeft = bLeft;
+	C.WidthM = 0.105f;
+	// Suited explorer ~95 kg; one boot carries it at each step.
+	C.LoadN = 95.0f * GravityMovement->GetGravityMagnitudeMs2() * LoadScale;
+	Trails->AddContact(C);
 }
 
 // --- Ladder ----------------------------------------------------------------------------------
@@ -941,6 +1053,235 @@ bool AAVPlayerCharacter::GotoBody(FName BodyId)
 	UE_LOG(LogAVPlayer, Log, TEXT("AV.Player.GotoBody: on %s at r = %.1f m."), *BodyId.ToString(), TargetR);
 	return true;
 }
+
+bool AAVPlayerCharacter::GotoPointOfInterest(int32 Index)
+{
+	UAVFrameSubsystem* Frames = UAVFrameSubsystem::Get(this);
+	const UAVServiceRegistry* Registry = UAVServiceRegistry::Get(this);
+	if (!Frames || !Registry)
+	{
+		return false;
+	}
+	const FName BodyId = Frames->GetActiveFrameId();
+	const IAVPointsOfInterest* Pois = Cast<IAVPointsOfInterest>(Registry->GetRaw(UAVPointsOfInterest::StaticClass(), BodyId));
+	const IAVDensitySource* Density = Cast<IAVDensitySource>(Registry->GetRaw(UAVDensitySource::StaticClass(), BodyId));
+	if (!Pois || !Density)
+	{
+		UE_LOG(LogAVPlayer, Warning, TEXT("AV.Player.GotoPOI: %s has no points of interest."), *BodyId.ToString());
+		return false;
+	}
+	const AV::DVec3 Here = Frames->EngineToFrameLocal(GetActorLocation());
+	TArray<FAVPointOfInterest> List;
+	Pois->GetPointsOfInterest(FVector3d(Here.X, Here.Y, Here.Z), 40000.0, false, List);
+	if (!List.IsValidIndex(Index))
+	{
+		UE_LOG(LogAVPlayer, Warning, TEXT("AV.Player.GotoPOI: only %d points of interest within 40 km (asked for [%d])."), List.Num(), Index);
+		return false;
+	}
+	const FAVPointOfInterest& Poi = List[Index];
+	// South of the site (towards the -Z pole), clear of its footprint, looking back north at it.
+	const FVector3d Up = Poi.Up.GetSafeNormal();
+	FVector3d East = FVector3d::CrossProduct(FVector3d::UnitZ(), Up);
+	East = East.SizeSquared() > 1e-12 ? East.GetSafeNormal() : FVector3d::UnitX();
+	const FVector3d North = FVector3d::CrossProduct(Up, East);
+	const FVector3d Stand = Poi.Location - North * (Poi.Radius + 12.0);
+	const AV::DVec3 Dir = AV::DVec3{Stand.X, Stand.Y, Stand.Z}.Normalized();
+	double Air = 0.0;
+	if (!FindOuterSurface(*Density, Dir, Air))
+	{
+		Air = Stand.Size();
+	}
+	const double TargetR = Air + GetCapsuleComponent()->GetScaledCapsuleHalfHeight() * 0.01 + 0.5;
+	if (!Frames->TeleportFocus(BodyId, Dir * TargetR))
+	{
+		UE_LOG(LogAVPlayer, Warning, TEXT("AV.Player.GotoPOI: this player is not the frame focus."));
+		return false;
+	}
+	bSpawnRelocated = true;
+	// Face the site: aim at a point a third of the way up it, re-aimed until we settle.
+	FaceTargetBody = BodyId;
+	const FVector3d Aim = Poi.Location + Up * (Poi.Height * 0.33);
+	FaceTargetLocal = AV::DVec3{Aim.X, Aim.Y, Aim.Z};
+	FaceTargetSettle = 0.0f;
+	UE_LOG(LogAVPlayer, Log, TEXT("AV.Player.GotoPOI: at %s (%s), %.0f m south of its centre, facing it (north)."),
+		*Poi.DisplayName, *Poi.Layer.ToString(), Poi.Radius + 12.0);
+	return true;
+}
+
+static FAutoConsoleCommandWithWorldAndArgs GAVPlayerGotoPoiCmd(
+	TEXT("AV.Player.GotoPOI"),
+	TEXT("AV.Player.GotoPOI [Index=0] — debug travel: stand beside the Index-th nearest ruin or landmark (see AV.POI.List), at rest."),
+	FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& Args, UWorld* World)
+	{
+		if (!World)
+		{
+			return;
+		}
+		APlayerController* PC = World->GetFirstPlayerController();
+		if (AAVPlayerCharacter* Player = PC ? Cast<AAVPlayerCharacter>(PC->GetPawn()) : nullptr)
+		{
+			Player->GotoPointOfInterest(Args.Num() > 0 ? FCString::Atoi(*Args[0]) : 0);
+		}
+	}));
+
+bool AAVPlayerCharacter::GotoGround(const FString& MaterialName, FName BodyId)
+{
+	UAVFrameSubsystem* Frames = UAVFrameSubsystem::Get(this);
+	const UAVServiceRegistry* Registry = UAVServiceRegistry::Get(this);
+	if (!Frames || !Registry)
+	{
+		return false;
+	}
+	if (BodyId.IsNone())
+	{
+		BodyId = Frames->GetActiveFrameId();
+	}
+	// Case-insensitive name; a family is accepted: "Sand" also finds RedSand (DuneWorld's ergs are
+	// RedSand on top), "Regolith" also DarkRegolith.
+	uint8 Wanted = 0;
+	for (int32 I = 0; I < AV::DefaultMaterialCount; ++I)
+	{
+		if (FCString::Stricmp(*MaterialName, ANSI_TO_TCHAR(AV::DefaultMaterialTable[I].Name)) == 0)
+		{
+			Wanted = AV::DefaultMaterialTable[I].Id;
+		}
+	}
+	uint8 Alias = Wanted;
+	if (Wanted == AV::Mat::Sand) { Alias = AV::Mat::RedSand; }
+	else if (Wanted == AV::Mat::RedSand) { Alias = AV::Mat::Sand; }
+	else if (Wanted == AV::Mat::Regolith) { Alias = AV::Mat::DarkRegolith; }
+	else if (Wanted == AV::Mat::DarkRegolith) { Alias = AV::Mat::Regolith; }
+	const IAVDensitySource* Density = Cast<IAVDensitySource>(Registry->GetRaw(UAVDensitySource::StaticClass(), BodyId));
+	const IAVPlanetSurface* Surface = Cast<IAVPlanetSurface>(Registry->GetRaw(UAVPlanetSurface::StaticClass(), BodyId));
+	if (Wanted == 0 || !Density || !Surface || !Surface->HasSolidSurface())
+	{
+		UE_LOG(LogAVPlayer, Warning, TEXT("AV.Player.GotoGround: unknown material '%s' or %s has no solid ground (names: Snow, Sand, RedSand, Grass, Regolith, Ash, Mud, ...)."),
+			*MaterialName, *BodyId.ToString());
+		return false;
+	}
+	// Start from here on the current body, else the body's recommended start.
+	AV::DVec3 Start{0.0, 0.0, 1.0};
+	if (BodyId == Frames->GetActiveFrameId())
+	{
+		Start = Frames->EngineToFrameLocal(GetActorLocation()).Normalized();
+	}
+	else if (FVector3d Rec; Surface->FindSpawnDirection(Rec))
+	{
+		Start = AV::DVec3{Rec.X, Rec.Y, Rec.Z}.Normalized();
+	}
+	const double MeanR = Surface->GetMeanRadius();
+	auto Probe = [&](const AV::DVec3& Dir) -> bool
+	{
+		const FAVSurfacePoint P = Surface->QuerySurface(FVector3d(Dir.X, Dir.Y, Dir.Z), 0);
+		if (P.bUnderwater || P.SlopeDegrees > 18.0)
+		{
+			return false;
+		}
+		// The analytic height and the SDF surface can differ by dune and rock detail: try just
+		// under the analytic surface and a metre deeper.
+		for (const double Below : {0.25, 1.0})
+		{
+			const AV::DVec3 Q = Dir * (MeanR + P.Height - Below);
+			const uint8 M = Density->Sample(Q.X, Q.Y, Q.Z, 0).Material;
+			if (M == Wanted || M == Alias)
+			{
+				return true;
+			}
+		}
+		return false;
+	};
+	// Rings of growing angular radius around Start (100 m first, then x1.5 to the antipode).
+	AV::DVec3 E1 = AV::Cross(std::fabs(Start.Z) < 0.9 ? AV::DVec3{0, 0, 1} : AV::DVec3{1, 0, 0}, Start).Normalized();
+	const AV::DVec3 E2 = AV::Cross(Start, E1);
+	AV::DVec3 Found;
+	bool bFound = Probe(Start);
+	if (bFound)
+	{
+		Found = Start;
+	}
+	int32 Probes = 1;
+	for (double Arc = 100.0; !bFound && Arc / MeanR < PI; Arc *= 1.5)
+	{
+		const double Theta = Arc / MeanR;
+		const int32 N = FMath::Clamp(int32(2.0 * PI * FMath::Sin(Theta) * MeanR / FMath::Max(Arc * 0.2, 50.0)), 12, 1440);
+		for (int32 I = 0; I < N && !bFound; ++I)
+		{
+			const double A = 2.0 * PI * (I + 0.5 * (int32(Arc) & 1)) / N;
+			const AV::DVec3 Dir = (Start * FMath::Cos(Theta) + (E1 * FMath::Cos(A) + E2 * FMath::Sin(A)) * FMath::Sin(Theta)).Normalized();
+			++Probes;
+			if (Probe(Dir))
+			{
+				bFound = true;
+				Found = Dir;
+			}
+		}
+	}
+	if (!bFound)
+	{
+		UE_LOG(LogAVPlayer, Warning, TEXT("AV.Player.GotoGround: no flat, dry %s on %s (%d probes)."), *MaterialName, *BodyId.ToString(), Probes);
+		return false;
+	}
+	double Air = 0.0;
+	if (!FindOuterSurface(*Density, Found, Air))
+	{
+		Air = MeanR + Surface->QuerySurface(FVector3d(Found.X, Found.Y, Found.Z), 0).Height;
+	}
+	const double TargetR = Air + GetCapsuleComponent()->GetScaledCapsuleHalfHeight() * 0.01 + 0.5;
+	if (!Frames->TeleportFocus(BodyId, Found * TargetR))
+	{
+		UE_LOG(LogAVPlayer, Warning, TEXT("AV.Player.GotoGround: this player is not the frame focus."));
+		return false;
+	}
+	bSpawnRelocated = true;
+	const double Km = FMath::Acos(FMath::Clamp(AV::Dot(Start, Found), -1.0, 1.0)) * MeanR * 0.001;
+	UE_LOG(LogAVPlayer, Log, TEXT("AV.Player.GotoGround: on %s %s, %.1f km from the start (%d probes)."), *MaterialName, *BodyId.ToString(), Km, Probes);
+	return true;
+}
+
+bool AAVPlayerCharacter::GotoDirection(const AV::DVec3& Dir)
+{
+	UAVFrameSubsystem* Frames = UAVFrameSubsystem::Get(this);
+	const UAVServiceRegistry* Registry = UAVServiceRegistry::Get(this);
+	if (!Frames || !Registry)
+	{
+		return false;
+	}
+	const FName BodyId = Frames->GetActiveFrameId();
+	const IAVDensitySource* Density = Cast<IAVDensitySource>(Registry->GetRaw(UAVDensitySource::StaticClass(), BodyId));
+	const IAVPlanetSurface* Surface = Cast<IAVPlanetSurface>(Registry->GetRaw(UAVPlanetSurface::StaticClass(), BodyId));
+	if (!Density || !Surface)
+	{
+		return false;
+	}
+	const AV::DVec3 Up = Dir.Normalized();
+	double Air = 0.0;
+	if (!FindOuterSurface(*Density, Up, Air))
+	{
+		Air = Surface->GetMeanRadius() + Surface->QuerySurface(FVector3d(Up.X, Up.Y, Up.Z), 0).Height;
+	}
+	if (!Frames->TeleportFocus(BodyId, Up * (Air + GetCapsuleComponent()->GetScaledCapsuleHalfHeight() * 0.01 + 0.5)))
+	{
+		return false;
+	}
+	bSpawnRelocated = true;
+	return true;
+}
+
+static FAutoConsoleCommandWithWorldAndArgs GAVPlayerGotoGroundCmd(
+	TEXT("AV.Player.GotoGround"),
+	TEXT("AV.Player.GotoGround <Material> [BodyId] — debug travel: nearest flat, dry ground of that terrain material (Snow, Sand, RedSand, Grass, Regolith, Ash, Mud, ...)."),
+	FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& Args, UWorld* World)
+	{
+		if (!World || Args.Num() == 0)
+		{
+			return;
+		}
+		APlayerController* PC = World->GetFirstPlayerController();
+		if (AAVPlayerCharacter* Player = PC ? Cast<AAVPlayerCharacter>(PC->GetPawn()) : nullptr)
+		{
+			Player->GotoGround(Args[0], Args.Num() > 1 ? FName(*Args[1]) : NAME_None);
+		}
+	}));
 
 static FAutoConsoleCommandWithWorldAndArgs GAVPlayerGotoBodyCmd(
 	TEXT("AV.Player.GotoBody"),

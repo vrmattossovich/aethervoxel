@@ -110,6 +110,42 @@ static FAutoConsoleCommandWithWorld GAVSaucerHoldCmd(TEXT("AV.Saucer.Hold"), TEX
 		}
 	}));
 
+static FAutoConsoleCommandWithWorldAndArgs GAVSaucerInputCmd(TEXT("AV.Saucer.Input"),
+	TEXT("AV.Saucer.Input <Forward> <Strafe> <Yaw> <Collective> <Seconds>: scripted stick input (-1..1 each) for the boarded saucer; Station: collective = climb."),
+	FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& Args, UWorld* World)
+	{
+		AAVSaucer* Saucer = PilotedSaucerFor(World, TEXT("AV.Saucer.Input"));
+		if (!Saucer || Args.Num() < 5)
+		{
+			return;
+		}
+		Saucer->SetScriptedInput(FCString::Atof(*Args[0]), FCString::Atof(*Args[1]), FCString::Atof(*Args[2]), FCString::Atof(*Args[3]), FCString::Atof(*Args[4]));
+	}));
+
+static FAutoConsoleCommandWithWorldAndArgs GAVSaucerHoverCmd(TEXT("AV.Saucer.Hover"),
+	TEXT("AV.Saucer.Hover <HeightM> <Seconds>: climb or sink to that height above the ground and hold it (Station), scripted."),
+	FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& Args, UWorld* World)
+	{
+		AAVSaucer* Saucer = PilotedSaucerFor(World, TEXT("AV.Saucer.Hover"));
+		if (!Saucer)
+		{
+			return;
+		}
+		Saucer->SetScriptedHover(Args.Num() > 0 ? FCString::Atod(*Args[0]) : 3.0, Args.Num() > 1 ? FCString::Atof(*Args[1]) : 20.0f);
+	}));
+
+static FAutoConsoleCommandWithWorld GAVSaucerExitCmd(TEXT("AV.Saucer.Exit"), TEXT("Leave the boarded saucer (onto the ground below, or into the air while hovering)."),
+	FConsoleCommandWithWorldDelegate::CreateLambda([](UWorld* World)
+	{
+		if (AAVSaucer* Saucer = PilotedSaucerFor(World, TEXT("AV.Saucer.Exit")))
+		{
+			if (!Saucer->ExitSaucer(false))
+			{
+				Saucer->ExitSaucer(true);
+			}
+		}
+	}));
+
 static FAutoConsoleCommandWithWorldAndArgs GAVSaucerJumpCmd(TEXT("AV.Saucer.Jump"),
 	TEXT("AV.Saucer.Jump [body]: open a wormhole and come out in front of body (default: the nav target)."),
 	FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& Args, UWorld* World)
