@@ -222,6 +222,13 @@ private:
 	AV::DVec3 LastFocusPosition;
 	bool bHasLastFocus = false;
 	double FocusSpeed = 0.0;         // m/s, first focus
+	// Per-step timing for the commit log (FPlatformTime seconds / ms).
+	double SelectionStartTime = 0.0;
+	double StepAdoptTime = 0.0;
+	double StepMeshedTime = -1.0;
+	double StepCommitTime = 0.0;
+	double StepSelectMs = 0.0;
+	double StepSelectWorkerMs = 0.0;
 
 	// Voxel meshes
 	TMap<uint64, FCachedMesh> MeshCache;

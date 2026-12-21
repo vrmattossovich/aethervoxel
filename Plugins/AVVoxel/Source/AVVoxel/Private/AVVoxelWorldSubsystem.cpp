@@ -78,6 +78,8 @@ static TAutoConsoleVariable<float> CVarShoreMinOffset(TEXT("AV.Voxel.ShoreMinOff
 static TAutoConsoleVariable<float> CVarShorePriority(TEXT("AV.Voxel.ShorePriority"), 2.0f,
 	TEXT("Selection order: nodes on the sea-level band refine (and spend the budget) as if their error were this many times larger. Order only: the ")
 	TEXT("settled leaf set is unchanged. 1 = off."));
+static TAutoConsoleVariable<bool> CVarLogCommits(TEXT("AV.Voxel.LogCommits"), true,
+	TEXT("Log one line per commit until the terrain settles after an arrival, teleport or restream: where each step's time goes."));
 static TAutoConsoleVariable<int32> CVarMaxJobs(TEXT("AV.Voxel.MaxJobs"), 0, TEXT("Mesh jobs in flight; 0 = 2 x worker threads."));
 static TAutoConsoleVariable<float> CVarSelectInterval(TEXT("AV.Voxel.SelectInterval"), 0.1f, TEXT("Seconds between LOD selections."));
 static TAutoConsoleVariable<float> CVarGameThreadBudget(TEXT("AV.Voxel.GameThreadBudgetMs"), 1.0f, TEXT("Time-sliced upload budget per frame (ms); selection, swap and bookkeeping add ~0.3-0.5 ms on top, so 1.0 keeps the total near the 1.5 ms target."));
@@ -1249,6 +1251,7 @@ void UAVVoxelWorldSubsystem::MaybeStartSelection(double Now)
 	TSharedPtr<FAVVoxelBodyContext> Ctx = Context;
 	bSelectionInFlight = true;
 	SelectionCommitStamp = CommitsDone;
+	SelectionStartTime = Now;
 	SelectionFuture = Async(EAsyncExecution::ThreadPool, [Ctx, Previous, Available = MoveTemp(Available), F = Foci, Settings]() mutable -> TSharedPtr<FAVVoxelSelectionResult>
 	{
 		SCOPE_CYCLE_COUNTER(STAT_AV_VoxelSelect);
@@ -1299,6 +1302,10 @@ void UAVVoxelWorldSubsystem::AdoptSelection()
 	TargetTree = MoveTemp(R->Tree);
 	bVoxelScheduleDirty = bVoxelCommitDirty = bVoxelFullScan = true;
 	bTargetShown = false;
+	StepAdoptTime = FPlatformTime::Seconds();
+	StepSelectMs = (StepAdoptTime - SelectionStartTime) * 1000.0;
+	StepSelectWorkerMs = R->Ms;
+	StepMeshedTime = -1.0;
 	bAdoptedLimited = R->Stats.bBudgetLimited;
 	LastSelectionNewNodes = R->Stats.NewNodes;
 	// Settling burst: a selection that ran out of budget on top of a complete display means
@@ -1408,6 +1415,10 @@ void UAVVoxelWorldSubsystem::ScheduleJobs()
 		PendingLeaves.SetNum(Out, EAllowShrinking::No);
 	}
 	PendingMeshes = PendingLeaves.Num();
+	if (PendingMeshes == 0 && StepMeshedTime < 0.0)
+	{
+		StepMeshedTime = FPlatformTime::Seconds();
+	}
 	if (PendingMeshes != PendingBefore)
 	{
 		bVoxelCommitDirty = true;
@@ -1489,6 +1500,7 @@ void UAVVoxelWorldSubsystem::MaybeBeginVoxelCommit()
 		return;
 	}
 	CommittingTree = TargetTree;
+	StepCommitTime = FPlatformTime::Seconds();
 	VoxelLayer->BeginCommit(MoveTemp(Items));
 }
 
@@ -1638,6 +1650,17 @@ void UAVVoxelWorldSubsystem::TickLayers(double Deadline)
 		bSelectSoon = true;
 		bVoxelCommitDirty = true; // the target may have moved on while this commit ran
 		++CommitsDone;
+		if (!bSettleLogged && CVarLogCommits.GetValueOnGameThread())
+		{
+			// Where a settling step's time goes (Kanpeki: 28 commits took 73.6 s at spawn).
+			const double SwapTime = FPlatformTime::Seconds();
+			const double Meshed = StepMeshedTime >= 0.0 ? StepMeshedTime : StepCommitTime;
+			UE_LOG(LogAetherVoxel, Log,
+				TEXT("AVVoxel: commit %d: %d chunks (+%d -%d), budget %d, asked %d%s | select %.0f ms (worker %.0f) | meshing %.0f ms (%d jobs max) | layer %.0f ms (%d merged / %d kept clusters, %d collision timeouts)"),
+				CommitsDone, VoxelLayer->NumChunks(), Diff.Added.Num(), Diff.Removed.Num(), CurrentNewChunkBudget(), LastSelectionNewNodes,
+				bAdoptedLimited ? TEXT(" limited") : TEXT(""), StepSelectMs, StepSelectWorkerMs, (Meshed - StepAdoptTime) * 1000.0, MaxJobs(),
+				(SwapTime - StepCommitTime) * 1000.0, VoxelLayer->LastMergedClusters(), VoxelLayer->LastKeptClusters(), VoxelLayer->CollisionTimeouts());
+		}
 		PublishChunkEvent(Diff.Added, Diff.Removed, false);
 		if (Mode == ETerrainMode::Shell)
 		{

@@ -11,6 +11,7 @@
 #include "PhysicsEngine/BodySetup.h"
 #include "PrimitiveSceneProxy.h"
 #include "PrimitiveViewRelevance.h"
+#include "Misc/ScopeLock.h"
 #include "SceneInterface.h"
 
 #if AV_VOXEL_WITH_PROXY
@@ -28,6 +29,34 @@
 #endif
 
 #if AV_VOXEL_WITH_PROXY
+
+class FAVTerrainSceneProxy;
+
+#if RHI_RAYTRACING && AV_VOXEL_PROXY_RAYTRACING && !UE_VERSION_OLDER_THAN(5, 5, 0)
+/**
+ * Evicted terrain BLASes, made resident again on the render thread.
+ *
+ * In UE 5.8 GetDynamicRayTracingInstances runs on parallel render workers, where the immediate
+ * command list must not be touched (Kanpeki, PR 29: assert IsInRenderingThread in
+ * RHICommandList.h from FAVTerrainSceneProxy::BuildRayTracingInstance). The worker only records
+ * the proxy here and enqueues one render command per batch of requests. A proxy is deleted on
+ * the render thread and takes itself out of the set first, under the same lock, so the command
+ * never touches a deleted proxy, whatever order it runs in relative to the scene's removals.
+ */
+namespace AVTerrainResidency
+{
+	FCriticalSection Lock;
+	TSet<FAVTerrainSceneProxy*> Requests;
+	bool bCommandQueued = false; // guarded by Lock
+
+	void Request(FAVTerrainSceneProxy* Proxy);
+	void Forget(FAVTerrainSceneProxy* Proxy)
+	{
+		FScopeLock L(&Lock);
+		Requests.Remove(Proxy);
+	}
+}
+#endif
 
 /**
  * Scene proxy for one terrain batch. Dynamic relevance by default (the path
@@ -71,6 +100,9 @@ public:
 
 	virtual ~FAVTerrainSceneProxy() override
 	{
+#if RHI_RAYTRACING && AV_VOXEL_PROXY_RAYTRACING && !UE_VERSION_OLDER_THAN(5, 5, 0)
+		AVTerrainResidency::Forget(this);
+#endif
 		VertexBuffers.PositionVertexBuffer.ReleaseResource();
 		VertexBuffers.StaticMeshVertexBuffer.ReleaseResource();
 		VertexBuffers.ColorVertexBuffer.ReleaseResource();
@@ -263,11 +295,12 @@ private:
 #if !UE_VERSION_OLDER_THAN(5, 5, 0)
 		// The ray tracing geometry manager evicts BLASes of primitives it thinks are unused (memory
 		// budget). A dynamic instance must never point at an evicted one: the renderer skips it
-		// with an ensure ("geometry 'AVTerrainBatch' is evicted", Kanpeki playtest). Make it
-		// resident again and leave it out of this frame; the rebuilt BLAS is used from the next.
+		// with an ensure ("geometry 'AVTerrainBatch' is evicted", Kanpeki playtest). Ask for it
+		// to be made resident on the render thread (this runs on a parallel render worker in
+		// 5.8) and leave it out until it is back.
 		if (RayTracingGeometry.IsEvicted())
 		{
-			const_cast<FRayTracingGeometry&>(RayTracingGeometry).MakeResident(FRHICommandListImmediate::Get());
+			AVTerrainResidency::Request(const_cast<FAVTerrainSceneProxy*>(this));
 			return false;
 		}
 #endif
@@ -283,6 +316,20 @@ private:
 	}
 #endif
 
+public:
+#if RHI_RAYTRACING && AV_VOXEL_PROXY_RAYTRACING && !UE_VERSION_OLDER_THAN(5, 5, 0)
+	/** Render thread only (AVTerrainResidency's command). */
+	void MakeRayTracingResident(FRHICommandListImmediate& RHICmdList)
+	{
+		check(IsInRenderingThread());
+		if (bRayTracingReady && RayTracingGeometry.IsEvicted())
+		{
+			RayTracingGeometry.MakeResident(RHICmdList);
+		}
+	}
+#endif
+
+private:
 	UMaterialInterface* Material = nullptr;
 	FStaticMeshVertexBuffers VertexBuffers;
 	FDynamicMeshIndexBuffer32 IndexBuffer;
@@ -297,6 +344,32 @@ private:
 	bool bRayTracingReady = false;
 #endif
 };
+
+#if RHI_RAYTRACING && AV_VOXEL_PROXY_RAYTRACING && !UE_VERSION_OLDER_THAN(5, 5, 0)
+void AVTerrainResidency::Request(FAVTerrainSceneProxy* Proxy)
+{
+	{
+		FScopeLock L(&Lock);
+		Requests.Add(Proxy);
+		if (bCommandQueued)
+		{
+			return;
+		}
+		bCommandQueued = true;
+	}
+	ENQUEUE_RENDER_COMMAND(AVTerrainMakeResident)(
+		[](FRHICommandListImmediate& RHICmdList)
+		{
+			FScopeLock L(&Lock);
+			for (FAVTerrainSceneProxy* P : Requests)
+			{
+				P->MakeRayTracingResident(RHICmdList);
+			}
+			Requests.Reset();
+			bCommandQueued = false;
+		});
+}
+#endif
 
 #endif // AV_VOXEL_WITH_PROXY
 
