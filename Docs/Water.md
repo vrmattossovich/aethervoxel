@@ -335,3 +335,53 @@ Round 5 (1433187): the walk flecks and the sprint wake were accepted. Round 6:
   (F0 0.02, water's real value; it was 0.5, F0 0.04, which doubled the glint), and no reflection
   in the debug view. The elimination frame checks `specular_old` (0.5) and `specular_off`.
 - The waist-deep walk (~1 m/s) leaves almost no foam, as expected, and no longer fails the check.
+
+## Rings and the waterline glows (PR 34 follow-up)
+
+**Waterline glows.** A row of red-orange glows sat along the frame's bottom edge whenever the eye
+was at or just under the waterline (the `look_down` and `surfaced` shots, rounds 1-6), smeared
+upward in streaks. The underwater view (`M_AVUnderwater`) samples the scene a second time for two
+refracted looks: the visor drops after surfacing and the Snell's window warp from below. Both
+offset the UV and `saturate()` it, and the lookup is point-sampled, so a UV pushed past the bottom
+edge landed exactly on 1.0 and read the texel just outside the view. At a render scale under
+100 % (Kanpeki runs at 83 %) that texel is outside the view rectangle and holds whatever the buffer
+had there. The drops slide downward, so they pushed many samples past the edge: hence a row, with
+streaks. Every refracted lookup now goes through `SceneAt`, which keeps the UV half a pixel inside
+the view and guards the value (finite, below half-float range). `AV.Water.ViewEdgeClamp 0` brings
+the old lookup back for A/B. `check_water_hlsl.py` fails if a lookup bypasses it.
+
+**Rings.** Two things kept them invisible:
+
+- *The simulation.* The ripple field solved the plain wave equation: every wavelength at 1.4 m/s,
+  so a splash made one smooth ring and a wader at a walk (faster than 1.4 m/s) a single shock
+  front. Water is dispersive (deep-water gravity waves: w^2 = g k, long waves outrun short ones),
+  which is what makes a splash spread a *train* of rings and a wader leave a Kelvin wake of
+  chevrons. `AV.Water.RippleModel 1` (default) replaces the Laplacian with an iWave-style kernel
+  (Tessendorf 2004): weights over the cells within 0.75 m whose Fourier response is |k|, fitted by
+  least squares at Init, symmetric under the grid's reflections, with zero response at k = 0.
+  Wavelengths of 0.5-1.5 m run within 6 % of real gravity waves; longer ones run a little slow (the
+  kernel is truncated). The field also goes idle: a cell under 0.2 microns at both time levels is
+  zeroed (both levels, or a velocity would be left behind and pump energy back in), and each step
+  only touches the box around moving cells. A body splash is exactly flat again after ~45 s. Cost
+  in CI's container: ~0.1 ms idle, up to ~0.6 ms a step with rings over the whole 48 m field (the old
+  model ~0.2 ms); `AV.Water.RippleModel 0` is the old model.
+- *The look.* Rings of slope 0.03-0.1 (all a 25 cm grid can hold from a body-sized push) tilt the
+  normal by 2-6 degrees, which barely moves the sky's reflection, and the bed showed nothing. In
+  clear shallows rings are seen mostly on the bed: a crest is a weak lens that gathers the sun onto
+  the sand under it. The water material now estimates this per pixel from the ripple texture's
+  curvature (thin lens, high sun: I = 1 / (1 + d (1 - 1/n) lap h), d the bed depth under the eye)
+  and multiplies the scene behind the water by it (Single Layer Water's Color Scale Behind Water),
+  scaled by the direct sun's share of the light and faded by 30 m. `AV.Water.RippleCaustics` is the
+  gain: 1 is the estimate on the simulated field, the default 2 stands in for the curvature of
+  ripples shorter than a cell, 0 is off. An offline top-down preview of the bed under a splash, a
+  walk and a stop (old against new, gains 1 and 2) is in the project files, `water/rings_preview_topdown.png`.
+
+The trace line `AVWater trace [..] rings:` logs the model, the field's largest curvature, the bed
+depth, the gain, the caustic contrast it gives under the eye (~0.1 starts to show) and the ripple
+step's cost.
+
+Kanpeki test (`AV.Player.WaterTest 12 1`, WaterTestLook on): the `look_down` and `surfaced` frames
+are held and shot again with the old edge lookup (`*_edge_old`: the glows should come back), the
+old lookup without visor drops (`*_edge_old_no_visor`) and the fix again. The wade steps are a walk,
+a sprint, a walk with the old ripples (`walk_model_0`) and a waist-deep walk, and each held stopped
+frame is shot with the caustics off, at gain 1 and at gain 4.

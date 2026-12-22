@@ -688,6 +688,11 @@ def build_water():
                      default_value=unreal.LinearColor(0.0, 0.0, 0.0, 0.0))
     foamalb = node(mat, unreal.MaterialExpressionScalarParameter, -1600, 2700, parameter_name="FoamAlbedo", default_value=0.6)
     wspec = node(mat, unreal.MaterialExpressionScalarParameter, -1600, 2800, parameter_name="WaterSpecular", default_value=0.25)
+    # Ripple caustics on the bed (AV.Water.RippleCaustics): gain, texel size, bed depth at the eye, direct sun share.
+    ripcaus = node(mat, unreal.MaterialExpressionScalarParameter, -1600, 2900, parameter_name="RippleCaustics", default_value=0.0)
+    riptexel = node(mat, unreal.MaterialExpressionScalarParameter, -1600, 3000, parameter_name="RippleTexel", default_value=1.0 / 192.0)
+    beddepth = node(mat, unreal.MaterialExpressionScalarParameter, -1600, 3100, parameter_name="BedDepth", default_value=1.0)
+    caussun = node(mat, unreal.MaterialExpressionScalarParameter, -1600, 3200, parameter_name="CausticSun", default_value=0.0)
     foamlight_rgb = node(mat, unreal.MaterialExpressionComponentMask, -1400, 2500, r=True, g=True, b=True, a=False)
     link_any(foamlight, "", foamlight_rgb, ["", "Input"])
     # Eye-adaptation inverse: makes the foam debug view unlit and independent of exposure.
@@ -698,15 +703,17 @@ def build_water():
         expinv = node(mat, unreal.MaterialExpressionConstant, -1600, 2600, r=1.0)
     c = custom(mat, -900, 200, "AV water waves, ripples and foam (world-space normal)", av_water_hlsl.water_shade_hlsl(),
                ["LocalCm", "Org", "N", "T", "Depth", "Chop", "Rough", "WP", "RipC", "RipAX", "RipAY", "RipInv", "RipOn", "RipTex", "Vcam", "MinReflectUp",
-                "RipNrm", "RipFoamS", "FoamOpS", "DebugFlat", "ScatBase", "FoamCrisp", "FoamMode", "DebugFoam", "MinRough", "FoamLight", "ExpInv", "FoamAlbedo", "WaterSpec"], F3,
-               [("BaseOut", F3), ("RoughOut", F1), ("OpacityOut", F1), ("EmissiveOut", F3), ("ScatterOut", F3), ("SpecOut", F1)])
+                "RipNrm", "RipFoamS", "FoamOpS", "DebugFlat", "ScatBase", "FoamCrisp", "FoamMode", "DebugFoam", "MinRough", "FoamLight", "ExpInv", "FoamAlbedo", "WaterSpec",
+                "RipCaus", "RipTexel", "BedDepth", "CausticSun"], F3,
+               [("BaseOut", F3), ("RoughOut", F1), ("OpacityOut", F1), ("EmissiveOut", F3), ("ScatterOut", F3), ("SpecOut", F1), ("CausticOut", F1)])
     for n, src in (("LocalCm", local), ("Org", org), ("N", nrm), ("T", t), ("Depth", depth), ("Chop", chop),
                    ("Rough", rough), ("WP", wp), ("RipC", ripc), ("RipAX", ripx), ("RipAY", ripy),
                    ("RipInv", ripinv), ("RipOn", ripon), ("RipTex", riptex), ("Vcam", camv), ("MinReflectUp", minup),
                    ("RipNrm", ripnrm), ("RipFoamS", ripfoam), ("FoamOpS", foamop), ("DebugFlat", dbgflat), ("ScatBase", scat),
                    ("FoamCrisp", crisp), ("FoamMode", foammode), ("DebugFoam", dbgfoam), ("MinRough", minrough),
                    ("FoamLight", foamlight_rgb), ("ExpInv", expinv),
-                   ("FoamAlbedo", foamalb), ("WaterSpec", wspec)):
+                   ("FoamAlbedo", foamalb), ("WaterSpec", wspec),
+                   ("RipCaus", ripcaus), ("RipTexel", riptexel), ("BedDepth", beddepth), ("CausticSun", caussun)):
         link(src, "", c, n)
     to_prop(c, "", unreal.MaterialProperty.MP_NORMAL)
     to_prop(c, "BaseOut", unreal.MaterialProperty.MP_BASE_COLOR)
@@ -724,6 +731,11 @@ def build_water():
     link_any(c, "ScatterOut", out, ["Scattering Coefficients", "ScatteringCoefficients"])
     link_any(absn, "", out, ["Absorption Coefficients", "AbsorptionCoefficients"])
     link_any(phase, "", out, ["Phase G", "PhaseG"])
+    # Ripple caustics brighten and darken the bed seen through the water (av_water_hlsl.py CausticOut).
+    try:
+        link_any(c, "CausticOut", out, ["Color Scale Behind Water", "ColorScaleBehindWater"])
+    except Exception as e:
+        warn("water: no Color Scale Behind Water input on the Single Layer Water output (%s); ripple caustics off" % e)
     finish(mat)
 
 

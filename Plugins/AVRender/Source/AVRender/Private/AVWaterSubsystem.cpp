@@ -60,6 +60,11 @@ static TAutoConsoleVariable<int32> CVarReflectionHitLighting(TEXT("AV.Water.Refl
 static TAutoConsoleVariable<bool> CVarRippleShading(TEXT("AV.Water.RippleShading"), true,
 	TEXT("Let the water material read the ripple texture at all (0: the simulation runs, the surface ignores it)."));
 static TAutoConsoleVariable<float> CVarRippleNormals(TEXT("AV.Water.RippleNormals"), 1.0f, TEXT("Scale of the ripple texture's slope on the water's normals (0 = off)."));
+static TAutoConsoleVariable<int32> CVarRippleModel(TEXT("AV.Water.RippleModel"), 1,
+	TEXT("Ripple propagation: 1 = dispersive gravity ripples (each wavelength at its own speed: a splash spreads a train of rings, a wader a Kelvin wake), 0 = the old single-speed wave equation. Changing it clears the field."));
+static TAutoConsoleVariable<float> CVarRippleCaustics(TEXT("AV.Water.RippleCaustics"), 2.0f,
+	TEXT("Gain of the ripple caustics on the bed seen through the water (crests gather the sun into bright bands, troughs spread it): how rings show in clear shallows. ")
+	TEXT("1 = the thin-lens estimate on the simulated field; the default 2 stands in for the curvature of ripples shorter than the 25 cm cells, which the field cannot hold. 0 = off."));
 static TAutoConsoleVariable<float> CVarRippleFoam(TEXT("AV.Water.RippleFoam"), 1.0f, TEXT("Scale of the ripple texture's foam on the water (0 = off)."));
 static TAutoConsoleVariable<float> CVarFoamOpacity(TEXT("AV.Water.FoamOpacity"), 0.0f,
 	TEXT("A/B only: scale of the old foam -> Single Layer Water opacity term (1 = as before PR 28's fix). Opacity shuts the water volume off, so wake foam made the beach sea unlit; foam now whitens through scattering."));
@@ -89,6 +94,8 @@ static TAutoConsoleVariable<float> CVarWetVisorDraw(TEXT("AV.Water.WetVisorDraw"
 	TEXT("Scale of the drops drawn running off the visor after surfacing (0 = none; elimination switch for the pale ovals)."));
 static TAutoConsoleVariable<float> CVarMeniscusAbove(TEXT("AV.Water.MeniscusAbove"), 1.0f,
 	TEXT("With the eye above the water, let the underwater view draw where the near view ray dips under a wave (the waterline across the lens; 0 = never)."));
+static TAutoConsoleVariable<float> CVarViewEdgeClamp(TEXT("AV.Water.ViewEdgeClamp"), 1.0f,
+	TEXT("Keep the underwater view's refracted scene lookups (visor drops, Snell's window) half a pixel inside the view. 0 = the old lookup, which read past the bottom edge (the red-orange glows along it)."));
 static TAutoConsoleVariable<bool> CVarSpray(TEXT("AV.Water.Spray"), true, TEXT("Splash droplets."));
 static TAutoConsoleVariable<bool> CVarUnderwater(TEXT("AV.Water.Underwater"), true, TEXT("Underwater post-process (absorption, caustics, light shafts, Snell's window)."));
 static TAutoConsoleVariable<float> CVarForceChop(TEXT("AV.Water.ForceChop"), -1.0f, TEXT("Override the sea state (wave amplitude scale, 1 = moderate sea); -1 = follow the wind."));
@@ -878,8 +885,11 @@ void UAVWaterSubsystem::UpdateRipples(float DeltaTime, const AV::DVec3& Cam)
 	}
 	// Anchor a tangent plane under the camera; re-anchor (clearing ripples) after 1.5 km.
 	const AV::DVec3 Nadir = Up * WaterR;
-	if (!bRippleAnchored || (Nadir - RippleAnchor).Length() > 1500.0 || FMath::Abs(RippleAnchor.Length() - WaterR) > 50.0)
+	RippleBedDepth = Col.bUnderwater ? FMath::Clamp(Col.WaterSurfaceHeight - Col.Height, 0.0, 30.0) : 1.0;
+	const int32 Model = FMath::Clamp(CVarRippleModel.GetValueOnGameThread(), 0, 1);
+	if (!bRippleAnchored || Ripples.Model != Model || (Nadir - RippleAnchor).Length() > 1500.0 || FMath::Abs(RippleAnchor.Length() - WaterR) > 50.0)
 	{
+		Ripples.Model = Model;
 		RippleAnchor = Nadir;
 		AV::Render::TangentBasis(Up, RippleAxisX, RippleAxisY);
 		Ripples.Init(RippleCells, RippleCellM);
@@ -1399,6 +1409,7 @@ void UAVWaterSubsystem::UpdateMaterialParameters()
 	// Light on froth (FoamMode 2): a white diffuse skin facing up, lit by the sun and the sky,
 	// as emissive radiance = irradiance / pi. Not shadowed: froth in a cliff's shadow glows a little.
 	FLinearColor FoamLight = FLinearColor::Black;
+	float CausticSun = 0.0f; // the direct sun's share of the light on the water (caustics need it)
 	if (const UWorld* World = GetWorld())
 	{
 		const APlayerController* PC = World->GetFirstPlayerController();
@@ -1411,6 +1422,8 @@ void UAVWaterSubsystem::UpdateMaterialParameters()
 			const float SunUp = FMath::Max(0.0f, float(FVector::DotProduct(-Sun->GetDirection(), Up)));
 			const FLinearColor SkyE = FLinearColor(0.55f, 0.75f, 1.0f) * (0.18f * FMath::Max(SunE.GetLuminance(), 1.0f) + 0.6f) * FMath::Max(Sky->GetDaylight(), 0.002f);
 			FoamLight = (SunE * SunUp + SkyE) * (1.0f / PI);
+			const float Direct = (SunE * SunUp).GetLuminance();
+			CausticSun = Direct / FMath::Max(Direct + SkyE.GetLuminance(), 1e-3f);
 			FoamLight.A = 0.0f;
 		}
 	}
@@ -1444,6 +1457,12 @@ void UAVWaterSubsystem::UpdateMaterialParameters()
 		M->SetVectorParameterValue(TEXT("RippleAxisX"), ToLinear(RippleAxisX));
 		M->SetVectorParameterValue(TEXT("RippleAxisY"), ToLinear(RippleAxisY));
 		M->SetScalarParameterValue(TEXT("RippleInvSize"), InvSize);
+		M->SetScalarParameterValue(TEXT("RippleTexel"), 1.0f / float(FMath::Max(Ripples.N, 1)));
+		M->SetScalarParameterValue(TEXT("RippleCaustics"), bRipples ? FMath::Clamp(CVarRippleCaustics.GetValueOnGameThread(), 0.0f, 10.0f) : 0.0f);
+		// Depth of the bed: the column under the eye stands in for the shallows around it (the rings
+		// fade by 30 m); clamped so a deep column does not turn the estimate into a focus.
+		M->SetScalarParameterValue(TEXT("BedDepth"), float(FMath::Clamp(RippleBedDepth, 0.05, 3.0)));
+		M->SetScalarParameterValue(TEXT("CausticSun"), CausticSun);
 		M->SetScalarParameterValue(TEXT("MinReflectUp"), FMath::Sin(FMath::DegreesToRadians(FMath::Clamp(CVarMinReflectDeg.GetValueOnGameThread(), 0.0f, 30.0f))));
 	};
 	Apply(OceanMID, OceanChop);
@@ -1556,6 +1575,7 @@ void UAVWaterSubsystem::UpdateUnderwater(float DeltaTime)
 	M->SetVectorParameterValue(TEXT("Scattering"), ToLinear(O.Scattering));
 	M->SetScalarParameterValue(TEXT("WetVisor"), WetVisor * FMath::Clamp(CVarWetVisorDraw.GetValueOnGameThread(), 0.0f, 1.0f));
 	M->SetScalarParameterValue(TEXT("MeniscusAbove"), FMath::Clamp(CVarMeniscusAbove.GetValueOnGameThread(), 0.0f, 1.0f));
+	M->SetScalarParameterValue(TEXT("ViewEdgeClamp"), CVarViewEdgeClamp.GetValueOnGameThread() > 0.5f ? 1.0f : 0.0f);
 	M->SetVectorParameterValue(TEXT("CamRight"), ToLinear(CamRight));
 	M->SetVectorParameterValue(TEXT("CamUp"), ToLinear(CamUp));
 	M->SetVectorParameterValue(TEXT("RippleCentreRel"), ToLinear(RipCentreRel));
@@ -1643,6 +1663,16 @@ void UAVWaterSubsystem::TraceState(const FString& Label) const
 		*Label, int32(Spray.Num()), SprayNear, SprayNearest, CVarSprayNearFade.GetValueOnGameThread(), CVarSprayDraw.GetValueOnGameThread() ? 1 : 0,
 		Ripples.MaxSlope(), Ripples.FoamCoverage(0.1f) * 100.0, Ripples.FoamCoverage(0.4f) * 100.0,
 		CVarFoamCrisp.GetValueOnGameThread(), CVarWakeFoamWidth.GetValueOnGameThread(), CVarWakePush.GetValueOnGameThread(), CVarRippleNormals.GetValueOnGameThread());
+	{
+		// Rings: the field's model and curvature, and the caustic contrast it gives on the bed
+		// under the eye (thin lens: 0.25 x depth x curvature x gain; ~0.1 starts to show).
+		const double Curv = Ripples.MaxCurvature();
+		const double Gain = CVarRippleCaustics.GetValueOnGameThread();
+		UE_LOG(LogAetherVoxel, Log,
+			TEXT("AVWater trace [%s] rings: model %d, curvature max %.2f /m, bed %.2f m, caustics gain %.2f -> contrast %.2f, ripple step %.3f ms (avg), view edge clamp %d"),
+			*Label, Ripples.Model, Curv, RippleBedDepth, Gain, 0.25 * FMath::Clamp(RippleBedDepth, 0.05, 3.0) * Curv * Gain, LastRippleMs,
+			CVarViewEdgeClamp.GetValueOnGameThread() > 0.5f ? 1 : 0);
+	}
 	const FAVWaterSample W = QueryWater(CamE);
 	UE_LOG(LogAetherVoxel, Log,
 		TEXT("AVWater trace [%s] cam depth %+.3f mean %+.3f wave %+.3f | underwater pp %s weight %.2f wet visor %.2f | chop ocean %.3f lake %.3f wind %.2f | sun %.1f sky %.2f daylight %.2f | ocean %s visible %d built %d off %.1f m spacing %.1f | lakes %d (%d visible, %d trims) | ripples %s max h %.3f foam %.2f | min reflect %.3f | hidden water %d lakes %d"),

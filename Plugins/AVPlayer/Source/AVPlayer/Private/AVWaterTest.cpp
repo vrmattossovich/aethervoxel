@@ -71,7 +71,9 @@ namespace AVWaterTestPrivate
 	static TAutoConsoleVariable<bool> CVarWaterTestLook(TEXT("AV.Player.WaterTestLook"), true,
 		TEXT("Wake-look pass (PR 34): one dive cycle, then the frame after climbing out is held (world slowed to 2 %) and shot with one ")
 		TEXT("suspect hidden each (visor drops, waterline, underwater view, spray, ripple shading, local lights, bloom, lens flare); then the ")
-		TEXT("player wades in and is shot mid-wake at a walk, a sprint and a sprint with 3x ring push. 0 = the five dark-sea cycles."));
+		TEXT("player wades in and is shot mid-wake at a walk, a sprint, a walk with the old single-speed ripples and a waist-deep walk ")
+		TEXT("(held stopped frames: ripple caustics off, gain 1 and gain 4; default 2). The look_down and surfaced frames are also held and ")
+		TEXT("shot with the old view-edge lookup (the bottom-edge glows). 0 = the five dark-sea cycles."));
 	static TAutoConsoleVariable<FString> CVarWaterTestSite(TEXT("AV.Player.WaterTestSite"), TEXT("15.4267 -179.5135"),
 		TEXT("\"<lat> <lon>\" degrees: AV.Player.WaterTest starts in the nearest water MinDepth deep (with a shore within 600 m) to this point. Empty: search the planet for the sunniest site, as before."));
 
@@ -564,12 +566,77 @@ namespace AVWaterTestPrivate
 
 		void RestorePush()
 		{
-			IConsoleVariable* V = IConsoleManager::Get().FindConsoleVariable(TEXT("AV.Water.WakePush"));
+			IConsoleVariable* V = SavedStepVar.IsEmpty() ? nullptr : IConsoleManager::Get().FindConsoleVariable(*SavedStepVar);
 			if (V && !SavedPush.IsEmpty())
 			{
 				V->Set(*SavedPush, ECVF_SetByConsole);
+				UE_LOG(LogAVPlayer, Log, TEXT("AVWaterTest: %s restored to %s."), *SavedStepVar, *SavedPush);
 			}
 			SavedPush.Reset();
+			SavedStepVar.Reset();
+		}
+
+		/** Glow check (PR 34 follow-up): cvars set for a held frame, all restored together. */
+		void SetGlowCVar(const TCHAR* Name, const TCHAR* Value)
+		{
+			if (IConsoleVariable* V = IConsoleManager::Get().FindConsoleVariable(Name))
+			{
+				if (!GlowSaved.Contains(Name))
+				{
+					GlowSaved.Add(Name, V->GetString());
+				}
+				V->Set(Value, ECVF_SetByConsole);
+				UE_LOG(LogAVPlayer, Log, TEXT("AVWaterTest: glow check %s = %s."), Name, Value);
+			}
+		}
+
+		void RestoreGlowCVars()
+		{
+			for (const TPair<FString, FString>& KV : GlowSaved)
+			{
+				if (IConsoleVariable* V = IConsoleManager::Get().FindConsoleVariable(*KV.Key))
+				{
+					V->Set(*KV.Value, ECVF_SetByConsole);
+				}
+			}
+			GlowSaved.Reset();
+			UE_LOG(LogAVPlayer, Log, TEXT("AVWaterTest: glow check cvars restored."));
+		}
+
+		/**
+		 * The red-orange glows along the frame's bottom edge (PR 34 rounds 1-6, look_down and surfaced):
+		 * the underwater view's refracted lookups (visor drops, Snell's window) read one texel past the
+		 * view's edge. Fixed by AV.Water.ViewEdgeClamp. From At, with the world held at 2 %: the old
+		 * lookup (glows should come back), the old lookup without visor drops (they go again if the
+		 * drops were the path), then the fixed one again. Returns true once done (At + 1.9 s).
+		 */
+		bool GlowCheck(const TCHAR* Base, double At, float Dt)
+		{
+			auto Cross = [&](double T) { return PhaseTime > T && PhaseTime - Dt <= T; };
+			if (Cross(At))
+			{
+				SetWorldSlow(true);
+				SetGlowCVar(TEXT("AV.Water.ViewEdgeClamp"), TEXT("0"));
+			}
+			if (Cross(At + 0.4))
+			{
+				bShotTaken = false;
+				Shot(*FString::Printf(TEXT("%s_edge_old"), Base));
+				SetGlowCVar(TEXT("AV.Water.WetVisorDraw"), TEXT("0"));
+			}
+			if (Cross(At + 0.9))
+			{
+				bShotTaken = false;
+				Shot(*FString::Printf(TEXT("%s_edge_old_no_visor"), Base));
+				RestoreGlowCVars();
+			}
+			if (Cross(At + 1.4))
+			{
+				bShotTaken = false;
+				Shot(*FString::Printf(TEXT("%s_edge_fixed_again"), Base));
+				SetWorldSlow(false);
+			}
+			return PhaseTime > At + 1.9;
 		}
 
 		/** Foam and ripples around the player now: logged with each wake shot; no foam = nothing to judge. */
@@ -987,7 +1054,8 @@ namespace AVWaterTestPrivate
 				break;
 			case EPhase::LookDown:
 				P->SetViewPitchDegrees(-35.0f);
-				if (PhaseTime > 2.0) { Shot(); Enter(EPhase::Swim); }
+				if (PhaseTime > 2.0) { Shot(); }
+				if (GlowCheck(TEXT("look_down"), 2.1, Dt)) { Enter(EPhase::Swim); }
 				break;
 			case EPhase::Swim:
 				P->SetViewPitchDegrees(0.0f);
@@ -1035,7 +1103,7 @@ namespace AVWaterTestPrivate
 				Input(FVector2D::ZeroVector, 0.0f, false);
 				P->SetViewPitchDegrees(0.0f);
 				if (PhaseTime > 0.6) { Shot(); }
-				if (PhaseTime > 3.0)
+				if (GlowCheck(TEXT("surfaced"), 0.7, Dt) && PhaseTime > 3.0)
 				{
 					FVector Dir;
 					double ShoreM = 0.0;
@@ -1339,9 +1407,12 @@ namespace AVWaterTestPrivate
 				// 3 s (shot at 2.5 s), stops, and once below 0.3 m/s (or 2.5 s) shoots looking back
 				// down the trail; that frame is then held and shot as the foam debug view and the two
 				// other foam modes.
-				static const TCHAR* Names[] = {TEXT("walk"), TEXT("sprint"), TEXT("sprint_old_push"), TEXT("walk_waist")};
+				// Rings (PR 34 follow-up): step 2 walks again with the old single-speed ripples
+				// (AV.Water.RippleModel 0) against step 0's dispersive ones; the held stopped frame is
+				// shot without the ripple caustics, at gain 1 (thin lens on the resolved field) and 4.
+				static const TCHAR* Names[] = {TEXT("walk"), TEXT("sprint"), TEXT("walk_model_0"), TEXT("walk_waist")};
 				static constexpr int32 NumWadeSteps = 4;
-				const bool bSprintStep = WadeStep == 1 || WadeStep == 2;
+				const bool bSprintStep = WadeStep == 1;
 				const double Lo = WadeStep == 3 ? 0.9 : 0.5;
 				const double Hi = WadeStep == 3 ? 1.1 : 0.7;
 				const double Side = (WadeStep % 2 == 0) ? 1.0 : -1.0;
@@ -1365,13 +1436,14 @@ namespace AVWaterTestPrivate
 						WadeStartPos = P->GetActorLocation();
 						if (WadeStep == 2)
 						{
-							// Round 2's rings, for comparison. Saved apart from DiagSaved: the held foam
-							// variants switch other cvars meanwhile.
-							if (IConsoleVariable* PushVar = IConsoleManager::Get().FindConsoleVariable(TEXT("AV.Water.WakePush")))
+							// The old ripples, for comparison (switching clears the field). Saved apart
+							// from DiagSaved: the held variants switch other cvars meanwhile.
+							if (IConsoleVariable* ModelVar = IConsoleManager::Get().FindConsoleVariable(TEXT("AV.Water.RippleModel")))
 							{
-								SavedPush = PushVar->GetString();
-								PushVar->Set(TEXT("1"), ECVF_SetByConsole);
-								UE_LOG(LogAVPlayer, Log, TEXT("AVWaterTest: AV.Water.WakePush = 1 (was %s)."), *SavedPush);
+								SavedStepVar = TEXT("AV.Water.RippleModel");
+								SavedPush = ModelVar->GetString();
+								ModelVar->Set(TEXT("0"), ECVF_SetByConsole);
+								UE_LOG(LogAVPlayer, Log, TEXT("AVWaterTest: AV.Water.RippleModel = 0 (was %s)."), *SavedPush);
 							}
 						}
 					}
@@ -1425,9 +1497,9 @@ namespace AVWaterTestPrivate
 				if (WadeStopShotAt >= 0.0)
 				{
 					// Held frame: 0.4 s after the shot slow the world, then three variants 0.5 s apart.
-					static const TCHAR* VarLabel[] = {TEXT("debug_foam"), TEXT("foam_mode_2_emissive"), TEXT("foam_mode_0_scatter")};
-					static const TCHAR* VarCVar[] = {TEXT("AV.Water.DebugFoam"), TEXT("AV.Water.FoamMode"), TEXT("AV.Water.FoamMode")};
-					static const TCHAR* VarValue[] = {TEXT("1"), TEXT("2"), TEXT("0")};
+					static const TCHAR* VarLabel[] = {TEXT("caustics_off"), TEXT("caustics_1"), TEXT("caustics_4")};
+					static const TCHAR* VarCVar[] = {TEXT("AV.Water.RippleCaustics"), TEXT("AV.Water.RippleCaustics"), TEXT("AV.Water.RippleCaustics")};
+					static const TCHAR* VarValue[] = {TEXT("0"), TEXT("1"), TEXT("4")};
 					const double S0 = WadeStopShotAt;
 					if (PhaseTime > S0 + 0.2 && PhaseTime - Dt <= S0 + 0.2)
 					{
@@ -1505,6 +1577,8 @@ namespace AVWaterTestPrivate
 		double WadeStopShotAt = -1.0;
 		FVector WadeStartPos = FVector::ZeroVector;
 		FString SavedPush;
+		FString SavedStepVar;
+		TMap<FString, FString> GlowSaved;
 		bool bImpactShot = false;
 		bool bImpactLateShot = false;
 		TArray<TWeakObjectPtr<ULocalLightComponent>> HiddenLights;

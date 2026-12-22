@@ -120,6 +120,7 @@ static const float CapL[4] = {1.7, 1.1, 0.71, 0.43};
 G -= dot(G, Nv) * Nv;
 float3 Nw = normalize(Nv - G);
 float Foam = 0;
+CausticOut = 1;
 if (RipOn > 0.5)
 {
     float3 R = WP - RipC;
@@ -130,6 +131,24 @@ if (RipOn > 0.5)
     Gr -= dot(Gr, Nw) * Nw;
     Nw = normalize(Nw - Gr);
     Foam = Rp.a * RipFoamS;
+    // Ripple caustics on the bed: a ripple crest is a weak lens that gathers the sun onto the
+    // sand under it, a trough spreads it, so rings show on a shallow bed as bright and dark bands
+    // (in clear shallows that is how you see them; their tilt alone barely moves the sky's
+    // reflection: Kanpeki, PR 34, no rings at push 1-1.6). Thin-lens estimate for a high sun:
+    // a bed d metres down gets I = 1 / (1 + d (1 - 1/n) lap h), lap h the surface curvature from
+    // the slope texture's differences. Applied to the scene behind the water (Color Scale Behind
+    // Water), scaled by the direct sun's share of the light (CausticSun), faded with distance and
+    // at the field's edge. RipCaus (AV.Water.RippleCaustics) is the gain, 0 = off.
+    if (RipCaus > 0.0)
+    {
+        float2 Dt = float2(RipTexel, 0);
+        float Lap = (Texture2DSampleLevel(RipTex, RipTexSampler, saturate(uv + Dt.xy), 0).g - Texture2DSampleLevel(RipTex, RipTexSampler, saturate(uv - Dt.xy), 0).g
+                   + Texture2DSampleLevel(RipTex, RipTexSampler, saturate(uv + Dt.yx), 0).b - Texture2DSampleLevel(RipTex, RipTexSampler, saturate(uv - Dt.yx), 0).b)
+                  / max(2.0 * RipTexel / max(RipInv * 100.0, 1e-6), 1e-3);
+        float Focus = 1.0 / max(0.35, 1.0 + BedDepth * 0.25 * Lap * RipCaus);
+        float Fade = Edge * saturate(1.0 - Dist / 30.0) * saturate(CausticSun);
+        CausticOut = lerp(1.0, clamp(Focus, 0.5, 2.2), Fade);
+    }
 }
 Foam = saturate(Foam + smoothstep(0.55, 0.95, H / max(Hmax, 1e-3)) * saturate(Chop - 0.9) * 0.7);
 // Foam is froth: white bubble patches with clear water between them, not a haze. Fed straight to
@@ -223,6 +242,10 @@ if (!all(isfinite(ScatterOut)))
 {
     ScatterOut = ScatBase;
 }
+if (!isfinite(CausticOut) || DebugFoam > 0.0 || DebugFlat > 0.0)
+{
+    CausticOut = 1;
+}
 EmissiveOut = saturate(Foam) * FoamAlbedo * FoamLight * (FoamMode > 1.5 ? 1.0 : 0.0);
 if (!all(isfinite(BaseOut)) || !all(isfinite(EmissiveOut)))
 {
@@ -289,6 +312,19 @@ struct AVUnderwaterFns
         q += dot(q, q.yzx + 33.33);
         return frac((q.xx + q.yz) * q.zy);
     }
+    // Scene colour at a viewport UV, kept half a pixel inside the view. The lookups are point
+    // sampled, so a UV of exactly 1 reads the texel just past the view's bottom (or right) edge:
+    // outside the view rectangle at a render scale under 100 %, where the buffer holds whatever
+    // was there before. The wet visor's drops and the Snell's window warp push UVs past the edge
+    // and saturate() put them right on it (Kanpeki, PR 34 rounds 1-6: a row of red-orange glows
+    // along the bottom edge in the look_down and surfaced shots, smeared upward by the drops).
+    // EdgeClamp (AV.Water.ViewEdgeClamp) 0 brings the old lookup back for A/B.
+    float3 SceneAt(float2 Uv, float2 InvSize, float EdgeClamp)
+    {
+        float2 Lo = EdgeClamp > 0.5 ? 0.5 * InvSize : 0.0;
+        float3 C = SceneTextureLookup(ViewportUVToBufferUV(clamp(Uv, Lo, 1.0 - Lo)), 14, false).rgb;
+        return all(isfinite(C)) ? min(C, 60000.0) : 0.0;
+    }
     // Caustic network: light focused by the wavy surface gathers where Voronoi cells meet.
     float Caustic(float2 p)
     {
@@ -321,6 +357,7 @@ AVUnderwaterFns F;
 F.Chop = Chop;
 F.T = Time;
 
+float2 ViewInv = View.ViewSizeAndInvSize.zw;
 float3 Up = normalize(WaterUp);
 float DistCm = length(Rel);
 float3 V = Rel / max(DistCm, 1e-3);
@@ -347,7 +384,7 @@ if (WetVisor > 0.001)
         Offs += D * M * 0.012;
         Mask = max(Mask, M);
     }
-    float3 Refr = SceneTextureLookup(ViewportUVToBufferUV(saturate(UV - Offs)), 14, false).rgb;
+    float3 Refr = F.SceneAt(UV - Offs, ViewInv, ViewEdgeClamp);
     Above = lerp(Scene, Refr, saturate(Mask * 1.6));
 }
 if (CamDepth < -3.0)
@@ -453,7 +490,7 @@ if (bSurf)
         float Fr = saturate(0.5 * (Rs * Rs + Rpp * Rpp));
         float3 Nd = N - Up;
         float2 Off = clamp(float2(dot(Nd, CamRight), -dot(Nd, CamUp)) * 0.25, -0.04, 0.04);
-        float3 Sky = SceneTextureLookup(ViewportUVToBufferUV(saturate(UV + Off)), 14, false).rgb;
+        float3 Sky = F.SceneAt(UV + Off, ViewInv, ViewEdgeClamp);
         // The whole sky hemisphere is squeezed into the window: the sun shows as a hard, bright
         // disc along the refracted ray, and the horizon piles up into a bright rim at its edge.
         float3 Tr = refract(V, -N, 1.333);
@@ -486,7 +523,7 @@ return lerp(Above, Result, Under);
 
 
 UNDERWATER_SCALARS = (("CamDepth", -10.0), ("Chop", 0.25), ("WetVisor", 0.0), ("RippleInvSize", 1.0 / 4800.0),
-                      ("RippleStrength", 0.0), ("MeniscusAbove", 1.0))
+                      ("RippleStrength", 0.0), ("MeniscusAbove", 1.0), ("ViewEdgeClamp", 1.0))
 UNDERWATER_VECTORS = (("WaterUp", (0.0, 0.0, 1.0)), ("TexOrigin", (0.0, 0.0, 0.0)), ("SunDir", (0.3, 0.2, 0.93)),
                       ("SunDirWater", (0.2, 0.1, -0.97)), ("SunE", (100000.0, 98000.0, 95000.0)),
                       ("SkyE", (12000.0, 16000.0, 22000.0)), ("Absorption", (0.35, 0.065, 0.035)),
