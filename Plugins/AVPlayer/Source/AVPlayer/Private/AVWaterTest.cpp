@@ -43,6 +43,14 @@
 #include "UnrealClient.h"
 #include "UObject/UObjectIterator.h"
 
+// PR 29 round 4: the far band past the beach stays dark for ~20 s in every build, however fast
+// the terrain settles (old streaming took 444 s to settle and was bright by 20 s too). With
+// this on, the terrain's LOD selection is frozen the moment the player is out of the water, so
+// the base / base_after_20s shots compare one fixed terrain: if the far band still brightens,
+// the cause is not terrain streaming.
+static TAutoConsoleVariable<bool> CVarWaterTestFreezeTerrain(TEXT("AV.Player.WaterTestFreezeTerrain"), false,
+	TEXT("AV.Player.WaterTest: freeze voxel LOD selection (AV.Voxel.Freeze 1) once out of the water at the beach, restored when the test ends."));
+
 namespace AVWaterTestPrivate
 {
 	AAVPlayerCharacter* FindPlayer(UWorld* World)
@@ -193,6 +201,7 @@ namespace AVWaterTestPrivate
 				SetWorldSlow(false);
 			}
 			Phase = EPhase::Done;
+			FreezeTerrain(false);
 			Release();
 		}
 
@@ -203,6 +212,27 @@ namespace AVWaterTestPrivate
 				TEXT("hold_deep"), TEXT("look_up"), TEXT("look_bed"), TEXT("ascend"), TEXT("surfaced"), TEXT("to_shore"), TEXT("splash"), TEXT("diag"), TEXT("cycle_out"), TEXT("cycle_dive"), TEXT("cycle_back"), TEXT("cycle_watch"), TEXT("splash_no_draw"), TEXT("splash_warm"),
 				TEXT("elim"), TEXT("wade_in"), TEXT("wade"), TEXT("done")};
 			return Names[static_cast<int32>(P)];
+		}
+
+		void FreezeTerrain(bool bFreeze)
+		{
+			IConsoleVariable* V = IConsoleManager::Get().FindConsoleVariable(TEXT("AV.Voxel.Freeze"));
+			if (!V)
+			{
+				return;
+			}
+			if (bFreeze && CVarWaterTestFreezeTerrain.GetValueOnGameThread() && !bTerrainFrozen)
+			{
+				bTerrainFrozen = true;
+				V->Set(TEXT("1"), ECVF_SetByConsole);
+				UE_LOG(LogAVPlayer, Log, TEXT("AVWaterTest: terrain LOD selection frozen at the beach (AV.Player.WaterTestFreezeTerrain)."));
+			}
+			else if (!bFreeze && bTerrainFrozen)
+			{
+				bTerrainFrozen = false;
+				V->Set(TEXT("0"), ECVF_SetByConsole);
+				UE_LOG(LogAVPlayer, Log, TEXT("AVWaterTest: terrain LOD selection unfrozen."));
+			}
 		}
 
 		void Release()
@@ -1029,6 +1059,7 @@ namespace AVWaterTestPrivate
 				if (P->GetMoveState() == EAVPlayerMoveState::Grounded && PhaseTime > 1.0)
 				{
 					Report(TEXT("out of the water"));
+					FreezeTerrain(true);
 					Input(FVector2D::ZeroVector, 0.0f, false);
 					P->FaceDirection(-ShoreDir);
 					Enter(EPhase::Splash);
@@ -1446,6 +1477,7 @@ namespace AVWaterTestPrivate
 			}
 			case EPhase::Done:
 				UE_LOG(LogAVPlayer, Log, TEXT("AVWaterTest: finished, deepest %.1f m, %d screenshots."), PeakDepth, ShotIndex);
+				FreezeTerrain(false);
 				Release();
 				Handle.Reset();
 				return false;
@@ -1461,6 +1493,7 @@ namespace AVWaterTestPrivate
 		double PeakDepth = 0.0;
 		bool bShots = true;
 		bool bShotTaken = false;
+		bool bTerrainFrozen = false;
 		int32 ShotIndex = 0;
 		int32 DiagIndex = 0;
 		int32 CycleIndex = 0;

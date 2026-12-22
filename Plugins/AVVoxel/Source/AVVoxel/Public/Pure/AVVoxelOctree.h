@@ -149,6 +149,13 @@ namespace AV::Voxel
 		int32_t MaxNewNodes = 384;
 		double ShellMin = 0.0; // metres from body centre
 		double ShellMax = 0.0;
+
+		// Shore priority: nodes whose radial range contains SeaRadius (the coastline band) are
+		// refined, and spend the budget, before other nodes with up to ShorePriority x their
+		// error. Only the order changes, never what splits: the converged leaf set is the same,
+		// it just gets there coast first. SeaRadius <= 0 or ShorePriority <= 1 turns it off.
+		double SeaRadius = 0.0;
+		double ShorePriority = 1.0;
 	};
 
 	struct SelectionStats
@@ -232,6 +239,33 @@ namespace AV::Voxel
 			return -1;
 		}
 
+		/**
+		 * FindLeafLod, trying Hint - 1, Hint and Hint + 1 first. Leaves never overlap, so the
+		 * answer is the same whatever order the LODs are tried in; next to a leaf of LOD Hint in
+		 * a (nearly) balanced set it is almost always one of the three, which cuts the hash
+		 * lookups of Balance and BuildRing from up to RootLod + 1 to about two (Kanpeki: the
+		 * selection worker took 500-900 ms per commit with ~30k leaves).
+		 */
+		int32_t FindLeafLodNear(const LatticePoint& P, int32_t Hint) const
+		{
+			const int32_t Lo = (std::max)(Hint - 1, 0), Hi = (std::min)(Hint + 1, int32_t(Lattice->RootLod));
+			for (int32_t L = Lo; L <= Hi; ++L)
+			{
+				if (Leaves.count(Lattice->ChunkAt(P.Face, P.A, P.B, P.C, L).Pack()))
+				{
+					return L;
+				}
+			}
+			for (int32_t L = 0; L <= Lattice->RootLod; ++L)
+			{
+				if ((L < Lo || L > Hi) && Leaves.count(Lattice->ChunkAt(P.Face, P.A, P.B, P.C, L).Pack()))
+				{
+					return L;
+				}
+			}
+			return -1;
+		}
+
 		/** Neighbour LODs around a leaf, folded across cube faces. */
 		LodRing BuildRing(const ChunkKey& K) const
 		{
@@ -255,7 +289,7 @@ namespace AV::Voxel
 							Out = RingAbsent;
 							continue;
 						}
-						const int32_t L = FindLeafLod(P);
+						const int32_t L = FindLeafLodNear(P, int32_t(K.Lod));
 						Out = L < 0 ? RingCulled : int8_t(L);
 					}
 				}
@@ -305,7 +339,7 @@ namespace AV::Voxel
 							{
 								continue;
 							}
-							const int32_t L = FindLeafLod(P);
+							const int32_t L = FindLeafLodNear(P, int32_t(K.Lod));
 							if (L > int32_t(K.Lod) + 1)
 							{
 								const ChunkKey Big = Lattice->ChunkAt(P.Face, P.A, P.B, P.C, L);
@@ -375,16 +409,33 @@ namespace AV::Voxel
 
 			struct Item
 			{
+				double Order; // queue key: Error, times ShorePriority on the coastline band
 				double Error;
 				uint64_t Packed;
-				bool operator<(const Item& O) const { return Error < O.Error || (Error == O.Error && Packed > O.Packed); }
+				bool operator<(const Item& O) const { return Order < O.Order || (Order == O.Order && Packed > O.Packed); }
+			};
+			const bool bShore = Settings.SeaRadius > 0.0 && Settings.ShorePriority > 1.0;
+			auto MakeItem = [&](const ChunkKey& K) -> Item
+			{
+				const double E = Error(K, Foci, Settings.ViewScale);
+				double O = E;
+				if (bShore)
+				{
+					double R0, R1;
+					Lattice->RadialRange(K, R0, R1);
+					if (R0 <= Settings.SeaRadius && Settings.SeaRadius <= R1)
+					{
+						O = E * Settings.ShorePriority;
+					}
+				}
+				return {O, E, K.Pack()};
 			};
 			std::priority_queue<Item> Queue;
 			std::vector<ChunkKey> RootKeys;
 			Roots(RootKeys);
 			for (const ChunkKey& K : RootKeys)
 			{
-				Queue.push({Error(K, Foci, Settings.ViewScale), K.Pack()});
+				Queue.push(MakeItem(K));
 			}
 
 			const double SplitAt = Settings.PixelError * (1.0 + Settings.Hysteresis);
@@ -449,7 +500,7 @@ namespace AV::Voxel
 				{
 					for (int32_t I = 0; I < NumChildren; ++I)
 					{
-						Queue.push({Error(Children[I], Foci, Settings.ViewScale), Children[I].Pack()});
+						Queue.push(MakeItem(Children[I]));
 					}
 				}
 				else if (!bSplit)

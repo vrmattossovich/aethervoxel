@@ -95,6 +95,24 @@ namespace AV::Voxel
 		uint64_t BakedSeq = 0;
 		std::vector<FieldValue>* OutBakedGrid = nullptr; // optional: receives a new bake (all Ops applied)
 		uint64_t* OutBakedSeq = nullptr;                 // ... and the highest Seq it contains
+
+		// Shore clamp (off when ShoreBandVoxels <= 0 or there is no ocean). A coarse vertex
+		// averages its cell's crossings, so over a gently sloping beach (a concave profile: flat
+		// bed, then rising land) it sits up to a voxel above the true ground. At 8-64 m voxels
+		// that lifts a dry sand strip over the shallows and hides the sea until finer chunks
+		// stream in. A vertex within ShoreBandVoxels of its cell's voxel size of SeaRadius is
+		// checked against the LOD 0 field at sea level straight below or above it:
+		//   above the sea, but the field at sea level is air  -> the real bed is under water:
+		//       moved to SeaRadius - max(distance, ShoreMinOffset);
+		//   below the sea, but the field at sea level is solid -> the real ground is dry:
+		//       moved to SeaRadius + max(-distance, ShoreMinOffset).
+		// Never more than the band. A pure function of the cell (its true coordinates, LOD and
+		// the field), so the chunks that share a seam cell still compute the same bits. Cells
+		// that an edit op can reach, and steep faces (|n . up| < ShoreMinUp), are left alone.
+		double SeaRadius = 0.0;       // metres from the body centre; <= 0 = no ocean
+		double ShoreBandVoxels = 0.0; // band half-width in voxels of the cell's LOD
+		double ShoreMinOffset = 0.3;  // metres: clamped ground clears the sea surface by at least this
+		double ShoreMinUp = 0.5;      // cos of the steepest slope the clamp touches (60 degrees)
 	};
 
 	class SurfaceNetsMesher
@@ -182,6 +200,12 @@ namespace AV::Voxel
 			Step = Key.Step();
 			VoxelSizeOwn = L->VoxelSize(Lod);
 			RawSamples = 0;
+			ShoreMoved = 0;
+			SeaRadius = Req.SeaRadius;
+			ShoreBandVoxels = Req.ShoreBandVoxels;
+			ShoreMinOffset = Req.ShoreMinOffset;
+			ShoreMinUp = Req.ShoreMinUp;
+			bShoreClamp = SeaRadius > 0.0 && ShoreBandVoxels > 0.0 && Density != nullptr;
 			// Generation counters instead of clearing ~0.7 MB of scratch per job.
 			if (++Gen == 0)
 			{
@@ -725,8 +749,14 @@ namespace AV::Voxel
 				}
 			}
 
+			DVec3 Pos = L->World(Face, PA, PB, PC);
+			if (bShoreClamp)
+			{
+				ShoreClamp(Pos, N, Lv, Face, BaseA, BaseB, BaseC, S);
+			}
+
 			const int32_t Index = int32_t(Out.Positions.size());
-			Out.Positions.push_back(L->World(Face, PA, PB, PC));
+			Out.Positions.push_back(Pos);
 			Out.Normals.push_back(float(N.X));
 			Out.Normals.push_back(float(N.Y));
 			Out.Normals.push_back(float(N.Z));
@@ -736,6 +766,70 @@ namespace AV::Voxel
 			return Index;
 		}
 
+		/** MeshRequest's shore clamp for one cell vertex (see there). Counts into ShoreMoved. */
+		void ShoreClamp(DVec3& Pos, const DVec3& N, int32_t Lv, int32_t Face, int64_t BaseA, int64_t BaseB, int64_t BaseC, int64_t S)
+		{
+			const double R = Pos.Length();
+			if (R <= 0.0)
+			{
+				return;
+			}
+			const double Band = ShoreBandVoxels * L->VoxelSize(Lv);
+			const double Off = R - SeaRadius;
+			if (Off == 0.0 || std::fabs(Off) > Band)
+			{
+				return;
+			}
+			const DVec3 Up = Pos / R;
+			if (AV::Dot(N, Up) < ShoreMinUp)
+			{
+				return; // cliffs and overhangs: a radial move would bend the face
+			}
+			if (bHasOps)
+			{
+				// Player edits rule here: skip any cell an op can reach. The ops that reach a
+				// corner are in every gathered list that reads that corner, so the chunks sharing
+				// this cell agree.
+				const double Unit = L->Unit;
+				for (int32_t T = 0; T < 8; ++T)
+				{
+					const DVec3 C = L->World(Face, double(BaseA + (T & 1) * S), double(BaseB + ((T >> 1) & 1) * S), double(BaseC + ((T >> 2) & 1) * S));
+					for (const EditOp& Op : *Ops)
+					{
+						if ((C - Op.Centre).Length() < Op.RegionRadius(Unit))
+						{
+							return;
+						}
+					}
+				}
+			}
+			// The LOD 0 field, sampled the way LOD 0 chunks sample it.
+			VoxelSample Sea;
+			Density->SampleColumns(&Up, 1, &SeaRadius, 1, 0, &Sea);
+			const double D = double(Sea.Distance);
+			double NewR = R;
+			if (Off > 0.0 && D > 0.0)
+			{
+				NewR = SeaRadius - (std::max)(D, ShoreMinOffset);
+			}
+			else if (Off < 0.0 && D < 0.0)
+			{
+				NewR = SeaRadius + (std::max)(-D, ShoreMinOffset);
+			}
+			else
+			{
+				return;
+			}
+			NewR = std::clamp(NewR, R - Band, R + Band);
+			Pos = Up * NewR;
+			++ShoreMoved;
+		}
+
+	public:
+		/** Vertices the shore clamp moved in the last Mesh() call (diagnostics). */
+		int32_t LastShoreMoved() const { return ShoreMoved; }
+
+	private:
 		// --- Polygons --------------------------------------------------------------------------
 
 		void EmitEdges(ChunkMesh& Out)
@@ -936,6 +1030,12 @@ namespace AV::Voxel
 		const std::vector<FieldValue>* Baked = nullptr;
 		size_t OwnOpsBegin = 0;
 		double VoxelSizeOwn = 1.0;
+		bool bShoreClamp = false;
+		double SeaRadius = 0.0;
+		double ShoreBandVoxels = 0.0;
+		double ShoreMinOffset = 0.3;
+		double ShoreMinUp = 0.5;
+		int32_t ShoreMoved = 0;
 		std::unordered_map<uint64_t, int32_t> ForeignCellVertex;
 		FaceFold FoldCache[9];
 		FaceFold FaceToK[6];

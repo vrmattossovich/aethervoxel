@@ -118,7 +118,8 @@ namespace AV::Voxel::Tests
 		return R;
 	}
 
-	inline void MeshAll(const CubeSphereLattice& L, const VoxelOctree& Tree, const DensityFunction& Density, const EditStore* Edits, std::vector<ChunkMesh>& Out)
+	inline void MeshAll(const CubeSphereLattice& L, const VoxelOctree& Tree, const DensityFunction& Density, const EditStore* Edits, std::vector<ChunkMesh>& Out,
+		double SeaRadius = 0.0, double ShoreBandVoxels = 0.0, int32_t* OutShoreMoved = nullptr)
 	{
 		SurfaceNetsMesher Mesher;
 		std::vector<uint64_t> Keys(Tree.LeafSet().begin(), Tree.LeafSet().end());
@@ -133,6 +134,8 @@ namespace AV::Voxel::Tests
 			Req.Key = ChunkKey::Unpack(Packed);
 			Req.Ring = Tree.BuildRing(Req.Key);
 			Req.Density = &Density;
+			Req.SeaRadius = SeaRadius;
+			Req.ShoreBandVoxels = ShoreBandVoxels;
 			if (Edits)
 			{
 				Edits->Gather(Req.Key, Ops);
@@ -140,6 +143,10 @@ namespace AV::Voxel::Tests
 			}
 			Out.emplace_back();
 			Mesher.Mesh(Req, Out.back());
+			if (OutShoreMoved)
+			{
+				*OutShoreMoved += Mesher.LastShoreMoved();
+			}
 		}
 	}
 
@@ -883,6 +890,207 @@ namespace AV::Voxel::Tests
 		R.True(ShellBuf, Ms < 6.0);
 	}
 
+
+	// --- Shore: coarse chunks keep the coastline where LOD 0 has it (Kanpeki PR 28 round 13) -----
+
+	/**
+	 * A small ocean planet with one beach: a flat bed 0.6 m under the sea, then land rising as
+	 * s^2 / 6 (s = metres inland), capped 8 m up; deep water (6 m) on the far side. Like the
+	 * planet generator, coarse LODs see a smoother field (here the height blurred over one
+	 * voxel), and the concave profile is where both that and Surface Nets' vertex averaging
+	 * lift a coarse vertex above the true ground.
+	 */
+	struct BeachDensity final : DensityFunction
+	{
+		double Sea = 60.0;
+		double Unit = 1.0;
+		double Height(double S) const // S: metres inland along +X
+		{
+			if (S < -20.0)
+			{
+				return -6.0;
+			}
+			if (S < 0.0)
+			{
+				return S < -10.0 ? -0.6 + (S + 10.0) * 0.54 : -0.6; // shelf, then down to the deep
+			}
+			return (std::min)(-0.6 + S * S / 6.0, 8.0);
+		}
+		VoxelSample Sample(const DVec3& P, int32_t Lod) const override
+		{
+			const double R = P.Length();
+			const double S = P.X / R * Sea;
+			const double W = Lod > 0 ? Unit * double(int64_t(1) << Lod) : 0.0;
+			const double H = Lod > 0 ? (Height(S - W) + 2.0 * Height(S) + Height(S + W)) * 0.25 : Height(S);
+			VoxelSample Out;
+			Out.Distance = float(R - (Sea + H));
+			Out.Material = 1;
+			return Out;
+		}
+	};
+
+	/** Vertices within Band of the sea on the wrong side of it compared with LOD 0's field. */
+	inline int32_t WrongSideOfSea(const std::vector<ChunkMesh>& Meshes, const DensityFunction& D, double Sea, double Band)
+	{
+		int32_t Wrong = 0;
+		for (const ChunkMesh& M : Meshes)
+		{
+			for (const DVec3& P : M.Positions)
+			{
+				const double R = P.Length();
+				if (std::fabs(R - Sea) > Band)
+				{
+					continue;
+				}
+				const double AtSea = double(D.Sample(P / R * Sea, 0).Distance);
+				if ((R > Sea && AtSea > 0.0) || (R < Sea && AtSea < 0.0))
+				{
+					++Wrong;
+				}
+			}
+		}
+		return Wrong;
+	}
+
+	inline void ShoreClamp(Reporter& R)
+	{
+		const CubeSphereLattice L(60.0, 1.0, 1);
+		BeachDensity D;
+		D.Sea = 60.0;
+		char Buf[220];
+
+		// Uniform LOD 2 (4 m voxels): the far field the beach was seen through.
+		VoxelOctree Tree(&L);
+		Tree.SetShell(D.Sea - 7.0, D.Sea + 9.0);
+		std::vector<ChunkKey> Leaves;
+		const int32_t Lod = 2;
+		const int64_t N = L.ChunksPerFace(Lod);
+		const int64_t Z0 = FloorDiv(int64_t(L.RadialCoord(40.0)), L.ChunkSize(Lod)), Z1 = FloorDiv(int64_t(L.RadialCoord(80.0)), L.ChunkSize(Lod));
+		for (int32_t F = 0; F < 6; ++F)
+			for (int64_t X = 0; X < N; ++X)
+				for (int64_t Y = 0; Y < N; ++Y)
+					for (int64_t Z = Z0; Z <= Z1; ++Z)
+					{
+						const ChunkKey K{uint8_t(F), uint8_t(Lod), int32_t(X), int32_t(Y), int32_t(Z)};
+						if (Tree.IntersectsShell(K))
+						{
+							Leaves.push_back(K);
+						}
+					}
+		Tree.SetLeaves(Leaves);
+		const double Band = L.VoxelSize(Lod);
+		std::vector<ChunkMesh> Plain, Clamped;
+		MeshAll(L, Tree, D, nullptr, Plain);
+		int32_t Moved = 0;
+		MeshAll(L, Tree, D, nullptr, Clamped, D.Sea, 1.0, &Moved);
+		const int32_t WrongPlain = WrongSideOfSea(Plain, D, D.Sea, Band);
+		const int32_t WrongClamped = WrongSideOfSea(Clamped, D, D.Sea, Band);
+		std::snprintf(Buf, sizeof(Buf), "Shore: unclamped LOD 2 beach has vertices on the wrong side of the sea (%d) - the test sees the bug", WrongPlain);
+		R.True(Buf, WrongPlain > 0);
+		std::snprintf(Buf, sizeof(Buf), "Shore: clamped LOD 2 beach has none (%d wrong, %d vertices moved)", WrongClamped, Moved);
+		R.True(Buf, WrongClamped == 0 && Moved >= WrongPlain);
+		ReportClosed(R, "Shore: clamped uniform LOD 2 planet", Weld(Clamped), true);
+
+		// Only vertices near the sea move, and never by more than the band.
+		double MaxMove = 0.0;
+		bool bSameCount = Plain.size() == Clamped.size();
+		for (size_t I = 0; bSameCount && I < Plain.size(); ++I)
+		{
+			bSameCount = Plain[I].Positions.size() == Clamped[I].Positions.size();
+			for (size_t V = 0; bSameCount && V < Plain[I].Positions.size(); ++V)
+			{
+				const double Move = (Plain[I].Positions[V] - Clamped[I].Positions[V]).Length();
+				if (Move > 0.0)
+				{
+					MaxMove = (std::max)(MaxMove, Move);
+					if (std::fabs(Plain[I].Positions[V].Length() - D.Sea) > Band)
+					{
+						bSameCount = false;
+					}
+				}
+			}
+		}
+		std::snprintf(Buf, sizeof(Buf), "Shore: same topology, only band vertices move, at most one voxel (max %.2f m)", MaxMove);
+		R.True(Buf, bSameCount && MaxMove <= Band * 1.0000001);
+
+		// Mixed LOD around the waterline with an edit in the clamp band: still watertight.
+		SelectionSettings S;
+		S.ShellMin = D.Sea - 7.0;
+		S.ShellMax = D.Sea + 9.0;
+		S.PixelError = 4.0;
+		S.ViewScale = 25.0;
+		S.MaxNewNodes = 1 << 30;
+		std::vector<StreamingFocus> Foci(1);
+		Foci[0].Position = DVec3{0.03, 0.3, 1.0}.Normalized() * (D.Sea + 1.5); // about 2 m inland
+		VoxelOctree Empty(&L), Mixed(&L);
+		Mixed.Select(Empty, Foci, S, [](const ChunkKey&) { return false; });
+		EditStore Edits(&L, 1);
+		EditOp Op; // a pit dug at the waterline, inside the clamp band
+		Op.Mode = EditMode::Subtract;
+		Op.Centre = DVec3{0.05, 0.32, 1.0}.Normalized() * (D.Sea + 0.3);
+		Op.Extent = {2.5, 0, 0};
+		Edits.Add(Op);
+		std::vector<ChunkMesh> MixedMeshes;
+		int32_t MixedMoved = 0;
+		MeshAll(L, Mixed, D, nullptr, MixedMeshes, D.Sea, 1.0, &MixedMoved);
+		ReportClosed(R, "Shore: clamped mixed LOD beach", Weld(MixedMeshes), true);
+		std::vector<ChunkMesh> EditedMeshes;
+		MeshAll(L, Mixed, D, &Edits, EditedMeshes, D.Sea, 1.0);
+		int32_t MinLod = 99, MaxLodSeen = -1;
+		for (uint64_t P : Mixed.LeafSet())
+		{
+			MinLod = (std::min)(MinLod, int32_t(ChunkKey::Unpack(P).Lod));
+			MaxLodSeen = (std::max)(MaxLodSeen, int32_t(ChunkKey::Unpack(P).Lod));
+		}
+		std::snprintf(Buf, sizeof(Buf), "Shore: mixed LOD %d..%d around the beach, %d vertices clamped", MinLod, MaxLodSeen, MixedMoved);
+		R.True(Buf, MinLod == 0 && MaxLodSeen >= 2 && MixedMoved > 0);
+		// (A pit's walls may face the centre, so no orientation check here, as for other edits.)
+		ReportClosed(R, "Shore: clamped mixed LOD beach with a pit at the waterline", Weld(EditedMeshes), false);
+	}
+
+	inline void ShorePriority(Reporter& R)
+	{
+		const CubeSphereLattice L(500000.0);
+		const double Sea = 500000.0 - 3.0;
+		SelectionSettings S;
+		S.ShellMin = 500000.0 - 300.0; // a rugged shell: most nodes are nowhere near the sea
+		S.ShellMax = 500000.0 + 300.0;
+		S.MaxNewNodes = 1 << 30;
+		StreamingFocus F;
+		F.Position = DVec3{0.3, 0.2, 1.0}.Normalized() * 500002.0;
+		auto Never = [](const ChunkKey&) { return false; };
+		auto OnSea = [&](const VoxelOctree& T)
+		{
+			int32_t N = 0;
+			for (uint64_t P : T.LeafSet())
+			{
+				double R0, R1;
+				L.RadialRange(ChunkKey::Unpack(P), R0, R1);
+				N += (R0 <= Sea && Sea <= R1) ? 1 : 0;
+			}
+			return N;
+		};
+		VoxelOctree Empty(&L), Off(&L), On(&L);
+		Off.Select(Empty, {F}, S, Never);
+		S.SeaRadius = Sea;
+		S.ShorePriority = 4.0;
+		On.Select(Empty, {F}, S, Never);
+		R.True("Shore priority: with an unlimited budget the settled leaf set is unchanged", Off.LeafSet() == On.LeafSet());
+
+		// A tight budget: the coastline band takes a larger share of the first commit.
+		S.MaxNewNodes = 800;
+		VoxelOctree TightOn(&L), TightOff(&L);
+		TightOn.Select(Empty, {F}, S, Never);
+		S.ShorePriority = 1.0;
+		TightOff.Select(Empty, {F}, S, Never);
+		char Buf[200];
+		const int32_t A = OnSea(TightOff), B = OnSea(TightOn);
+		std::snprintf(Buf, sizeof(Buf), "Shore priority: budget-limited selection refines more of the sea-level band (%d -> %d of %zu / %zu leaves)", A, B,
+			TightOff.NumLeaves(), TightOn.NumLeaves());
+		R.True(Buf, B > A);
+		R.True("Shore priority: the budget-limited set is still 2:1 balanced", TightOn.IsBalanced());
+	}
+
 	inline void RunAll(Reporter& R)
 	{
 		LatticeResolution(R);
@@ -900,5 +1108,7 @@ namespace AV::Voxel::Tests
 		FrustumPriority(R);
 		EditBaking(R);
 		HeightShell(R);
+		ShoreClamp(R);
+		ShorePriority(R);
 	}
 } // namespace AV::Voxel::Tests
