@@ -466,15 +466,18 @@ namespace AVWaterTestPrivate
 		static const TArray<FElimStep>& ElimSteps()
 		{
 			// Round 2 named them: the oval went only with ripple shading off (a splash's foam blob,
-			// thresholded solid), the glows only with bloom off (a few sun-glint pixels). Round 3
-			// checks the fixes against the old settings and shows the foam mask on the same frame.
+			// thresholded solid), the glows only with bloom off (a few sun-glint pixels). Round 5's
+			// bottom-centre glow sits where flat water mirrors the 74 degree sun: specular_old (0.5)
+			// should make it bigger, specular_off remove it.
 			static const TArray<FElimStep> List = {
 				{TEXT("ref"), nullptr, nullptr, false},
 				{TEXT("old_roughness"), TEXT("AV.Water.MinRoughness"), TEXT("0"), false},
 				{TEXT("bloom_off"), TEXT("r.BloomQuality"), TEXT("0"), false},
 				{TEXT("debug_foam"), TEXT("AV.Water.DebugFoam"), TEXT("1"), false},
+				{TEXT("specular_old"), TEXT("AV.Water.Specular"), TEXT("0.5"), false},
+				{TEXT("specular_off"), TEXT("AV.Water.Specular"), TEXT("0"), false},
 				{TEXT("foam_mode_0_scatter"), TEXT("AV.Water.FoamMode"), TEXT("0"), false},
-				{TEXT("foam_mode_1_opacity"), TEXT("AV.Water.FoamMode"), TEXT("1"), false},
+				{TEXT("foam_mode_2_emissive"), TEXT("AV.Water.FoamMode"), TEXT("2"), false},
 				{TEXT("ripple_shading_off"), TEXT("AV.Water.RippleShading"), TEXT("0"), false},
 				{TEXT("local_lights_off"), nullptr, nullptr, true},
 				{TEXT("ref_again"), nullptr, nullptr, false},
@@ -1374,7 +1377,7 @@ namespace AVWaterTestPrivate
 				{
 					bShotTaken = false;
 					LogState(*Moving);
-					WakeStats(*Moving, true);
+					WakeStats(*Moving, WadeStep != 3);
 					Report(*Moving);
 					Shot(*Moving);
 				}
@@ -1383,7 +1386,7 @@ namespace AVWaterTestPrivate
 					const FString Stopped = FString::Printf(TEXT("wade_%s_stopped"), Names[WadeStep]);
 					bShotTaken = false;
 					LogState(*Stopped);
-					WakeStats(*Stopped, true);
+					WakeStats(*Stopped, WadeStep != 3); // a slow waist-deep walk (~1 m/s) leaves almost none
 					Report(*Stopped);
 					Shot(*Stopped);
 					WadeStopShotAt = PhaseTime;
@@ -1391,9 +1394,9 @@ namespace AVWaterTestPrivate
 				if (WadeStopShotAt >= 0.0)
 				{
 					// Held frame: 0.4 s after the shot slow the world, then three variants 0.5 s apart.
-					static const TCHAR* VarLabel[] = {TEXT("debug_foam"), TEXT("foam_mode_1_opacity"), TEXT("foam_mode_0_scatter")};
+					static const TCHAR* VarLabel[] = {TEXT("debug_foam"), TEXT("foam_mode_2_emissive"), TEXT("foam_mode_0_scatter")};
 					static const TCHAR* VarCVar[] = {TEXT("AV.Water.DebugFoam"), TEXT("AV.Water.FoamMode"), TEXT("AV.Water.FoamMode")};
-					static const TCHAR* VarValue[] = {TEXT("1"), TEXT("1"), TEXT("0")};
+					static const TCHAR* VarValue[] = {TEXT("1"), TEXT("2"), TEXT("0")};
 					const double S0 = WadeStopShotAt;
 					if (PhaseTime > S0 + 0.2 && PhaseTime - Dt <= S0 + 0.2)
 					{

@@ -229,6 +229,10 @@ if (!all(isfinite(BaseOut)) || !all(isfinite(EmissiveOut)))
     BaseOut = 0;
     EmissiveOut = 0;
 }
+// Specular: water's F0 is 0.02 (UE Specular 0.25; it was 0.5, F0 0.04, which doubled the sun's
+// glint under the eye - Kanpeki PR 34 round 5's bottom-centre glow, the mirror image of the 74 degree
+// sun when looking 45 degrees down, which stayed even in the unlit debug view). AV.Water.Specular.
+SpecOut = WaterSpec;
 // Debug (AV.Water.DebugFoam): foam as unlit colour that ignores exposure (ExpInv, the eye
 // adaptation inverse) - red = the field's foam, green = the froth drawn, dark blue = water with
 // none - so the view can be trusted (round 3's lit debug blew out yellow everywhere).
@@ -236,6 +240,7 @@ if (DebugFoam > 0.0)
 {
     BaseOut = 0;
     OpacityOut = 1;
+    SpecOut = 0; // no reflections over the debug colours (round 5: the sun's glint showed through)
     EmissiveOut = float3(saturate(RawFoam), saturate(Foam), 0.12) * ExpInv * saturate(DebugFoam);
 }
 // Debug (AV.Water.DebugFlat): the surface as a flat glowing magenta, to see where the mesh is.

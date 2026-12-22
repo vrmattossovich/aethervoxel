@@ -317,3 +317,21 @@ Round 4 (4637325) froth read as foam, and the sprint wake and splash foam were a
 - Rings are not solved, and move to a follow-up: at push 1-1.6 they don't show, and a push of
   3 breaks the reflections. They probably need the bed refracted through the ripples, or cells
   finer than 0.25 m.
+
+Round 5 (1433187): the walk flecks and the sprint wake were accepted. Round 6:
+
+- **Default froth is now FoamMode 1.** The froth covers the water (opacity) as base colour lit by
+  the engine itself. Kanpeki measured 0 % clipped pixels in mode 1, with the holes kept, against up
+  to 17 % at 250+ in mode 2 near the eye. Mode 2's light is an estimate (sun irradiance plus an
+  assumed sky at 0.18 of the sun, with no atmospheric transmittance or shadowing), and it ran
+  brighter than the engine's own lighting of the sand beside it. Mode 1 is lit exactly like
+  everything else. The PR 28 dark sea came from opacity driven by smooth foam over metres; here
+  opacity comes from thresholded froth patches. Modes 1 and 2 put the same froth into opacity, and
+  rounds 3-5 (mode 2) kept the beach base bright (31.3, 23.6, 25.0).
+- **The bottom-centre glow is the sun's glint.** With a 16:9 frame and 90 degrees horizontal field
+  of view, the bottom edge is 29 degrees below a 45 degree look-down, at 74 degrees. That is the
+  sun's elevation, so flat water there mirrors the sun. The glow showed in the unlit debug view
+  because Single Layer Water still draws its reflection over emissive. Fixes: specular 0.25
+  (F0 0.02, water's real value; it was 0.5, F0 0.04, which doubled the glint), and no reflection
+  in the debug view. The elimination frame checks `specular_old` (0.5) and `specular_off`.
+- The waist-deep walk (~1 m/s) leaves almost no foam, as expected, and no longer fails the check.

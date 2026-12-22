@@ -72,8 +72,11 @@ static TAutoConsoleVariable<float> CVarWakeFoamWidth(TEXT("AV.Water.WakeFoamWidt
 	TEXT("Wake froth radius as a fraction of the push radius (1 = as wide as the rings' source; foam per metre of track is kept)."));
 static TAutoConsoleVariable<float> CVarWakePush(TEXT("AV.Water.WakePush"), 1.6f,
 	TEXT("Scale of the push a body cutting the surface gives the ripples (ring height). Kanpeki, PR 34 round 2: 1 left rings too faint to see (slope ~0.05), 3 broke the reflections up into dark blotches (slope ~0.15)."));
-static TAutoConsoleVariable<int32> CVarFoamMode(TEXT("AV.Water.FoamMode"), 2,
-	TEXT("How froth whitens the water: 0 = scattering only, 1 = plus the surface's base colour through opacity (froth only), 2 = plus emissive lit by the sun and sky (default; froth is white whatever the surface lighting)."));
+static TAutoConsoleVariable<int32> CVarFoamMode(TEXT("AV.Water.FoamMode"), 1,
+	TEXT("How froth whitens the water: 0 = scattering only (beige over sand), 1 = the froth covers the water (opacity) as base colour lit by the engine (default: ")
+	TEXT("no clipping, holes kept; Kanpeki PR 34 round 5), 2 = covered and drawn as emissive lit by an estimate of sun + sky (clipped near the eye: the estimate ran brighter than the engine's lighting)."));
+static TAutoConsoleVariable<float> CVarWaterSpecular(TEXT("AV.Water.Specular"), 0.25f,
+	TEXT("Water specular (UE Specular; 0.25 = F0 0.02, water's real reflectance at normal incidence). It was 0.5 (F0 0.04), which doubled the sun's glint under the eye."));
 static TAutoConsoleVariable<float> CVarFoamAlbedo(TEXT("AV.Water.FoamAlbedo"), 0.6f,
 	TEXT("Albedo of the froth in FoamMode 2 (lit by the sun and sky). Kanpeki, PR 34 round 4: 0.75 clipped to white near the eye."));
 static TAutoConsoleVariable<float> CVarDebugFoam(TEXT("AV.Water.DebugFoam"), 0.0f,
@@ -1435,6 +1438,7 @@ void UAVWaterSubsystem::UpdateMaterialParameters()
 		M->SetScalarParameterValue(TEXT("MinRoughness"), FMath::Clamp(CVarMinRoughness.GetValueOnGameThread(), 0.0f, 1.0f));
 		M->SetVectorParameterValue(TEXT("FoamLight"), FoamLight);
 		M->SetScalarParameterValue(TEXT("FoamAlbedo"), FMath::Clamp(CVarFoamAlbedo.GetValueOnGameThread(), 0.0f, 1.0f));
+		M->SetScalarParameterValue(TEXT("WaterSpecular"), FMath::Clamp(CVarWaterSpecular.GetValueOnGameThread(), 0.0f, 1.0f));
 		M->SetScalarParameterValue(TEXT("DebugFlat"), FMath::Max(0.0f, CVarDebugFlat.GetValueOnGameThread()));
 		M->SetVectorParameterValue(TEXT("RippleCentre"), ToLinear(CentreE));
 		M->SetVectorParameterValue(TEXT("RippleAxisX"), ToLinear(RippleAxisX));
