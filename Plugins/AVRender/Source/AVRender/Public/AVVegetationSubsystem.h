@@ -110,8 +110,8 @@ private:
 
 	/**
 	 * Neighbouring chunks of one LOD share one instanced component per mesh: N x N chunks, where N
-	 * is AV.Vegetation.ClusterChunks and doubles per LOD past AV.Vegetation.ClusterGrowLod (see
-	 * ClusterSide). The render thread pays per component (relevance, shadow and Lumen setup in
+	 * is AV.Vegetation.ClusterChunks (4) and, only if AV.Vegetation.ClusterGrowLod >= 0, doubles per
+	 * LOD past it (see ClusterSide; off by default, it hitched in flight). The render thread pays per component (relevance, shadow and Lumen setup in
 	 * InitViews), so a dense multi-mesh forest wants few, large components; GPU instance culling
 	 * (ISM) and Nanite cluster culling keep per-instance culling exact inside them.
 	 */

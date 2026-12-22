@@ -56,8 +56,9 @@ static TAutoConsoleVariable<int32> CVarVegRayTracing(TEXT("AV.Vegetation.RayTrac
 static TAutoConsoleVariable<int32> CVarVegClusterChunks(TEXT("AV.Vegetation.ClusterChunks"), 4,
 	TEXT("Chunks per side of one vegetation cluster (one instanced component per mesh per cluster). Larger = fewer components ")
 	TEXT("(the render thread's InitViews pays per component) but each streaming change rebuilds more instances."));
-static TAutoConsoleVariable<int32> CVarVegClusterGrowLod(TEXT("AV.Vegetation.ClusterGrowLod"), 2,
-	TEXT("Past this chunk LOD the cluster side doubles per LOD, up to 8x (distant chunks are thinned and change rarely). -1 = never."));
+static TAutoConsoleVariable<int32> CVarVegClusterGrowLod(TEXT("AV.Vegetation.ClusterGrowLod"), -1,
+	TEXT("Past this chunk LOD the cluster side doubles per LOD, up to 8x. -1 = never (default). On Kanpeki with a dense pack, 2 cut ")
+	TEXT("components 2404 -> 1766 but saved only ~0.5 ms and its bigger cluster rebuilds raised flight p95 22.8 -> 30.3 ms."));
 static TAutoConsoleVariable<int32> CVarVegInstancer(TEXT("AV.Vegetation.Instancer"), 2,
 	TEXT("Instanced component type: 0 HISM for every mesh (CPU cluster tree, the old behaviour), 1 ISM for every mesh, ")
 	TEXT("2 ISM for Nanite meshes and HISM for the rest (default). Nanite does its own per-cluster culling and LOD on the GPU, ")
