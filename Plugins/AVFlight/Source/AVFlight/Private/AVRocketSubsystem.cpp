@@ -296,7 +296,7 @@ bool UAVRocketSubsystem::TestPad(const FVector& Centre, const FVector& Up, doubl
 	const FVector Base = Centre + Up * ((MaxH + 3.5) * AV::MetresToUU);
 	FHitResult Hit;
 	if (GetWorld()->SweepSingleByObjectType(Hit, Base, Base + Up * (RocketPadClearHeight * AV::MetresToUU), FQuat::Identity, Objects,
-		FCollisionShape::MakeSphere(2.6f * AV::MetresToUU), Params))
+		FCollisionShape::MakeSphere(static_cast<float>(2.6 * AV::MetresToUU)), Params))
 	{
 		OutReason = 3;
 		return false;
