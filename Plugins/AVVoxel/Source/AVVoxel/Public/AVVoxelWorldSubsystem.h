@@ -279,6 +279,9 @@ private:
 	FAVEventHandle ServiceHandle;
 	bool bResetRequested = false;
 	bool bRestreamRequested = false;
+	/** AV.Voxel.ChurnSeconds stress test state. */
+	double ChurnLast = 0.0;
+	int32 ChurnDone = 0;
 
 	// Game-thread time per Tick section (smoothed ms), for the overlay.
 	enum ESection : uint8 { SecFrame, SecFoci, SecDrain, SecSelect, SecSchedule, SecCommit, SecLayers, SecEvict, SecCount };

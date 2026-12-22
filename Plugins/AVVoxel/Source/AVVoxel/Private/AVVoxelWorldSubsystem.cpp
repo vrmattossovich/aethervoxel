@@ -82,6 +82,10 @@ static TAutoConsoleVariable<float> CVarRetargetSeconds(TEXT("AV.Voxel.RetargetSe
 	TEXT("A target still meshing after this long may be replaced by a fresh selection (otherwise the next selection waits until the target is committing)."));
 static TAutoConsoleVariable<bool> CVarLogCommits(TEXT("AV.Voxel.LogCommits"), true,
 	TEXT("Log one line per commit until the terrain settles after an arrival, teleport or restream: where each step's time goes."));
+static TAutoConsoleVariable<float> CVarChurnSeconds(TEXT("AV.Voxel.ChurnSeconds"), 0.0f,
+	TEXT("Stress test: request a full restream every N seconds (0 = off), so whole terrain sets swap and thousands of ")
+	TEXT("proxies are dropped mid-stream. Runs AV.Voxel.ChurnCycles times; each start logs 'AVVoxel churn: cycle k/n'."));
+static TAutoConsoleVariable<int32> CVarChurnCycles(TEXT("AV.Voxel.ChurnCycles"), 40, TEXT("Restreams the AV.Voxel.ChurnSeconds stress test runs."));
 static TAutoConsoleVariable<int32> CVarMaxJobs(TEXT("AV.Voxel.MaxJobs"), 0, TEXT("Mesh jobs in flight; 0 = 2 x worker threads."));
 static TAutoConsoleVariable<float> CVarSelectInterval(TEXT("AV.Voxel.SelectInterval"), 0.1f, TEXT("Seconds between LOD selections."));
 static TAutoConsoleVariable<float> CVarGameThreadBudget(TEXT("AV.Voxel.GameThreadBudgetMs"), 1.0f, TEXT("Time-sliced upload budget per frame (ms); selection, swap and bookkeeping add ~0.3-0.5 ms on top, so 1.0 keeps the total near the 1.5 ms target."));
@@ -640,6 +644,18 @@ void UAVVoxelWorldSubsystem::Tick(float DeltaTime)
 	if (!Context.IsValid())
 	{
 		return;
+	}
+
+	if (const float Churn = CVarChurnSeconds.GetValueOnGameThread(); Churn > 0.0f && ChurnDone < CVarChurnCycles.GetValueOnGameThread())
+	{
+		if (ChurnLast <= 0.0 || Start - ChurnLast >= Churn)
+		{
+			ChurnLast = Start;
+			++ChurnDone;
+			UE_LOG(LogAetherVoxel, Log, TEXT("AVVoxel churn: cycle %d/%d (restream every %.1f s, %d layer swaps so far)."),
+				ChurnDone, CVarChurnCycles.GetValueOnGameThread(), Churn, CommitsDone);
+			Restream();
+		}
 	}
 
 	{
