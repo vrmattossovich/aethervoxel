@@ -1079,7 +1079,7 @@ bool AAVPlayerCharacter::GotoPointOfInterest(int32 Index)
 		return false;
 	}
 	const FAVPointOfInterest& Poi = List[Index];
-	// South of the site (towards the -Z pole), clear of its footprint, looking back north at it.
+	// North of the site (towards the -Z pole, AV::Geo), clear of its footprint, looking back south at it.
 	const FVector3d Up = Poi.Up.GetSafeNormal();
 	FVector3d East = FVector3d::CrossProduct(FVector3d::UnitZ(), Up);
 	East = East.SizeSquared() > 1e-12 ? East.GetSafeNormal() : FVector3d::UnitX();
@@ -1103,7 +1103,7 @@ bool AAVPlayerCharacter::GotoPointOfInterest(int32 Index)
 	const FVector3d Aim = Poi.Location + Up * (Poi.Height * 0.33);
 	FaceTargetLocal = AV::DVec3{Aim.X, Aim.Y, Aim.Z};
 	FaceTargetSettle = 0.0f;
-	UE_LOG(LogAVPlayer, Log, TEXT("AV.Player.GotoPOI: at %s (%s), %.0f m south of its centre, facing it (north)."),
+	UE_LOG(LogAVPlayer, Log, TEXT("AV.Player.GotoPOI: at %s (%s), %.0f m north of its centre, facing it (south)."),
 		*Poi.DisplayName, *Poi.Layer.ToString(), Poi.Radius + 12.0);
 	return true;
 }

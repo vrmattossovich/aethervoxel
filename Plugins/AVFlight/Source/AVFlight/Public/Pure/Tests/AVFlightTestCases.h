@@ -47,8 +47,7 @@ namespace AV::Tests::Flight
 			E.FrameSpin = Spin;
 			if (EastWind != 0.0)
 			{
-				const DVec3 Up = P.Normalized();
-				E.Wind = Cross(Up, DVec3{0.0, 0.0, 1.0} - Up * Up.Z).Normalized() * EastWind;
+				E.Wind = AV::Geo::BasisAt(P).East * EastWind;
 			}
 			return E;
 		}
@@ -62,7 +61,7 @@ namespace AV::Tests::Flight
 		St.Fuel = S.FuelCapacity;
 		const double H = RestingHeight(S, W.Model.SurfaceGravity);
 		St.Position = {W.Model.Radius + H + 0.01, 0.0, 0.0};
-		St.Orientation = LevelOrientation(St.Position, {0.0, 0.0, 1.0});
+		St.Orientation = LevelOrientation(St.Position, {0.0, 0.0, -1.0}); // north (AV::Geo: the -Z pole)
 		St.Phase = FlightPhase::Grounded;
 		return St;
 	}
@@ -71,7 +70,7 @@ namespace AV::Tests::Flight
 	{
 		State St = MakeOnGround(S, W);
 		St.Position = {W.Model.Radius + Agl, 0.0, 0.0};
-		St.Orientation = LevelOrientation(St.Position, {0.0, 0.0, 1.0});
+		St.Orientation = LevelOrientation(St.Position, {0.0, 0.0, -1.0}); // north (AV::Geo: the -Z pole)
 		St.Velocity = St.Orientation.Rotate({Speed, 0.0, 0.0});
 		St.GearExtension = 0.0;
 		St.EngineSpool = 0.6;
@@ -251,13 +250,20 @@ namespace AV::Tests::Flight
 		R.Near("Horizon: level orientation reads zero pitch and roll everywhere, poles included", Worst, 1e-12);
 
 		const DVec3 Eq{Rad, 0.0, 0.0};
-		R.Near("Horizon: facing the spin axis reads heading 0 (north)", ComputeHorizon(Eq, LevelOrientation(Eq, {0, 0, 1})).Heading, 1e-12);
-		const double East = ComputeHorizon(Eq, LevelOrientation(Eq, Cross(Eq.Normalized(), DVec3{0, 0, 1}))).Heading;
-		R.Near("Horizon: up x north reads heading 90 (east)", std::fabs(East - 0.5 * Pi), 1e-12);
+		// AV::Geo compass: north = the -Z pole, east = Cross(+Z, Up) = +longitude = the spin direction.
+		R.Near("Horizon: facing the -Z pole reads heading 0 (north)", ComputeHorizon(Eq, LevelOrientation(Eq, {0, 0, -1})).Heading, 1e-12);
+		const DVec3 EastDir = Cross(DVec3{0, 0, 1}, Eq.Normalized());
+		const double East = ComputeHorizon(Eq, LevelOrientation(Eq, EastDir)).Heading;
+		R.Near("Horizon: +longitude reads heading 90 (east)", std::fabs(East - 0.5 * Pi), 1e-12);
+		const double South = ComputeHorizon(Eq, LevelOrientation(Eq, {0, 0, 1})).Heading;
+		R.Near("Horizon: facing the +Z pole reads heading 180 (south)", std::fabs(South - Pi), 1e-12);
+		// Turning right (yaw from body +X towards body +Y, Unreal's right) must increase the heading.
+		const DQuat Yawed = LevelOrientation(Eq, {0, 0, -1}) * DQuat::FromAxisAngle({0, 0, 1}, 0.3);
+		R.Near("Horizon: a right turn of 0.3 rad from north reads heading +0.3", std::fabs(ComputeHorizon(Eq, Yawed).Heading - 0.3), 1e-9);
 
 		// Nose straight down (wormhole arrival), canopy top towards north: heading 0 and roll 0,
 		// and a hair of jitter either side must not flip the heading by 180 degrees.
-		const DQuat NorthLevel = LevelOrientation(Eq, {0, 0, 1});
+		const DQuat NorthLevel = LevelOrientation(Eq, {0, 0, -1});
 		double WorstDown = 0.0;
 		for (double Jit : {0.0, 1e-9, -1e-9, 1e-6, -1e-6})
 		{
@@ -268,7 +274,7 @@ namespace AV::Tests::Flight
 			R.Near("Horizon: nose straight down reads pitch -90 (deg)", std::fabs(H.Pitch * RadToDeg + 90.0), 0.01);
 		}
 		R.Near("Horizon: nose down, top north reads heading 0 and roll 0 despite jitter (rad)", WorstDown, 1e-5);
-		const DQuat Up45 = LevelOrientation(Eq, Cross(Eq.Normalized(), DVec3{0, 0, 1})) * DQuat::FromAxisAngle({0, 1, 0}, -0.5 * Pi);
+		const DQuat Up45 = LevelOrientation(Eq, EastDir) * DQuat::FromAxisAngle({0, 1, 0}, -0.5 * Pi);
 		R.Near("Horizon: nose straight up after facing east reads heading 90 (deg)", std::fabs(ComputeHorizon(Eq, Up45).Heading * RadToDeg - 90.0), 1e-6);
 	}
 
@@ -465,8 +471,7 @@ namespace AV::Tests::Flight
 			W.EastWind = Wind;
 			State St = MakeOnGround(S, W);
 			const DVec3 Start = St.Position;
-			const DVec3 Up0 = Start.Normalized();
-			const DVec3 East0 = Cross(Up0, DVec3{0.0, 0.0, 1.0} - Up0 * Up0.Z).Normalized();
+			const DVec3 East0 = AV::Geo::BasisAt(Start).East;
 			Controls C; C.Throttle = 1.0; C.FlapStage = 1; C.Assist = AssistMode::Assist;
 			double MaxLateral = 0.0, MaxHeadingErr = 0.0;
 			bool bLifted = false;

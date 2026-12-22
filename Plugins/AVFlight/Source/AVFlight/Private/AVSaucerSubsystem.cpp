@@ -438,7 +438,7 @@ bool UAVSaucerSubsystem::Dive(double DepthKm, FName BodyId, bool bShield)
 		UE_LOG(LogAVFlight, Warning, TEXT("AV.Saucer.Dive: unknown body %s."), *BodyId.ToString());
 		return false;
 	}
-	// 15 deg north, on the body's +X meridian: inside the equatorial jet's flank.
+	// 15 deg from the equator towards +Z (south in the AV::Geo compass), on the body's +X meridian: inside the equatorial jet's flank.
 	const double Lat = FMath::DegreesToRadians(15.0);
 	const AV::DVec3 Dir{FMath::Cos(Lat), 0.0, FMath::Sin(Lat)};
 	double Radius = 0.0;

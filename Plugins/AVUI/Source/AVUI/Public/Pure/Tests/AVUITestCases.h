@@ -105,11 +105,25 @@ namespace AV::Tests::UI
 
 	inline void Heading(Reporter& R)
 	{
-		const DVec3 Equator{500000.0, 0.0, 0.0}; // up = +X, north = +Z, east = Up x North = -Y (AVFlight convention)
-		R.Near("Heading north = 0", std::fabs(HeadingDeg(Equator, {0.0, 0.0, 1.0})), 1e-9);
-		R.Near("Heading east = 90", std::fabs(HeadingDeg(Equator, {0.0, -1.0, 0.0}) - 90.0), 1e-9);
-		R.Near("Heading west = 270", std::fabs(HeadingDeg(Equator, {0.0, 1.0, 0.0}) - 270.0), 1e-9);
-		R.Near("Heading ignores the vertical part", std::fabs(HeadingDeg(Equator, {5.0, -1.0, 1.0}) - 45.0), 1e-9);
+		// AV::Geo compass: up = +X, north = the -Z pole, east = +longitude = +Y here (the spin direction).
+		const DVec3 Equator{500000.0, 0.0, 0.0};
+		R.Near("Heading north (-Z) = 0", std::fabs(HeadingDeg(Equator, {0.0, 0.0, -1.0})), 1e-9);
+		R.Near("Heading east (+longitude, +Y) = 90", std::fabs(HeadingDeg(Equator, {0.0, 1.0, 0.0}) - 90.0), 1e-9);
+		R.Near("Heading south (+Z) = 180", std::fabs(HeadingDeg(Equator, {0.0, 0.0, 1.0}) - 180.0), 1e-9);
+		R.Near("Heading west = 270", std::fabs(HeadingDeg(Equator, {0.0, -1.0, 0.0}) - 270.0), 1e-9);
+		R.Near("Heading ignores the vertical part", std::fabs(HeadingDeg(Equator, {5.0, 1.0, -1.0}) - 45.0), 1e-9);
+		// Regression (Kanpeki water tests, 2026-12): east must be +longitude, not Up x (+Z) (west).
+		{
+			const double Lat = 0.6, Lon = 2.0, Rad = 500000.0;
+			const DVec3 P{Rad * std::cos(Lat) * std::cos(Lon), Rad * std::cos(Lat) * std::sin(Lon), -Rad * std::sin(Lat)};
+			const DVec3 Toward = DVec3{-std::sin(Lon), std::cos(Lon), 0.0}; // d(position)/d(longitude)
+			R.Near("Heading towards increasing longitude = 90 at 34 deg N", std::fabs(HeadingDeg(P, Toward) - 90.0), 1e-9);
+			const DVec3 Up = P.Normalized();
+			const DVec3 Fwd{0.0, 0.0, -1.0};
+			const DVec3 F = (Fwd - Up * Dot(Fwd, Up)).Normalized();
+			const DVec3 Right = Cross(Up, F); // Unreal: body Y = Z x X
+			R.Near("Heading: the right hand is 90 deg clockwise of the nose", std::fabs(Wrap360(HeadingDeg(P, Right) - HeadingDeg(P, F)) - 90.0), 1e-9);
+		}
 		const DVec3 Pole{0.0, 0.0, 500000.0};
 		const double H = HeadingDeg(Pole, {1.0, 0.0, 0.0});
 		R.True("Heading at the pole stays finite", std::isfinite(H));
