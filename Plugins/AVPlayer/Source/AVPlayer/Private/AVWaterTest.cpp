@@ -29,6 +29,8 @@
 #include "Camera/PlayerCameraManager.h"
 #include "Components/PrimitiveComponent.h"
 #include "Engine/Engine.h"
+#include "Engine/SkyLight.h"
+#include "EngineUtils.h"
 #include "Engine/World.h"
 #include "Frames/AVFrameSubsystem.h"
 #include "GameFramework/PlayerController.h"
@@ -51,6 +53,8 @@ namespace AVWaterTestPrivate
 	// The beach of every dark-sea run (PR 28/29 Kanpeki, overlay "rebase origin (-482394, -4096, 133120) m"
 	// on HomePlanet). Runs that searched for a site by the sun went elsewhere (once to a polar sea at
 	// sun +0.3 deg) and never showed the dark sea, so the test pins this one.
+	static TAutoConsoleVariable<bool> CVarWaterTestControl(TEXT("AV.Player.WaterTestControl"), false,
+		TEXT("AV.Player.WaterTest diagnostics: 1 = no toggles in the first 25 s after climbing out, one shot (and state line) a second instead, to see the natural switch-over."));
 	static TAutoConsoleVariable<FString> CVarWaterTestSite(TEXT("AV.Player.WaterTestSite"), TEXT("15.4267 -179.5135"),
 		TEXT("\"<lat> <lon>\" degrees: AV.Player.WaterTest starts in the nearest water MinDepth deep (with a shore within 600 m) to this point. Empty: search the planet for the sunniest site, as before."));
 
@@ -267,6 +271,38 @@ namespace AVWaterTestPrivate
 
 		struct FDiagStep { const TCHAR* Label; const TCHAR* CVar; const TCHAR* Value; bool bCameraCut = false; double ShotAt = 1.5; };
 		static const TArray<FDiagStep>& DiagSteps()
+		{
+			if (CVarWaterTestControl.GetValueOnGameThread())
+			{
+				// Control: the same view with nothing touched, a shot a second for 25 s, then the
+				// later block. Shows when the far sea lights up by itself.
+				static const TArray<FDiagStep> Control = []()
+				{
+					static const TCHAR* Labels[] = {TEXT("t01"), TEXT("t02"), TEXT("t03"), TEXT("t04"), TEXT("t05"), TEXT("t06"), TEXT("t07"), TEXT("t08"), TEXT("t09"), TEXT("t10"),
+						TEXT("t11"), TEXT("t12"), TEXT("t13"), TEXT("t14"), TEXT("t15"), TEXT("t16"), TEXT("t17"), TEXT("t18"), TEXT("t19"), TEXT("t20"),
+						TEXT("t21"), TEXT("t22"), TEXT("t23"), TEXT("t24"), TEXT("t25")};
+					TArray<FDiagStep> Out;
+					Out.Add({TEXT("base"), nullptr, nullptr, false, 0.5});
+					for (const TCHAR* L : Labels)
+					{
+						Out.Add({L, nullptr, nullptr, false, 0.6});
+					}
+					const TArray<FDiagStep>& Full = FullSteps();
+					for (const FDiagStep& S : Full)
+					{
+						if (FCString::Strncmp(S.Label, TEXT("w_"), 2) != 0 && FCString::Strcmp(S.Label, TEXT("base")) != 0)
+						{
+							Out.Add(S);
+						}
+					}
+					return Out;
+				}();
+				return Control;
+			}
+			return FullSteps();
+		}
+
+		static const TArray<FDiagStep>& FullSteps()
 		{
 			static const TArray<FDiagStep> Steps = {
 				{TEXT("base"), nullptr, nullptr, false, 0.5},
@@ -486,8 +522,24 @@ namespace AVWaterTestPrivate
 			const double SunEl = FMath::RadiansToDegrees(AV::Solar::Elevation(Pos, Sun));
 			const double Hours = AV::Solar::LocalSolarHours(Pos, Sun);
 			const AV::DVec3 ShoreL = (Frames->EngineToFrameLocal(CamE + ShoreDir * 100.0) - Frames->EngineToFrameLocal(CamE)).Normalized();
-			UE_LOG(LogAVPlayer, Log, TEXT("AVWaterTest: state [%s] site %.4f %.4f | view heading %.0f deg pitch %+.0f | sun %+.1f deg azimuth %.0f, local %.2f h | shore heading %.0f deg"),
-				Label, Lat, Lon, Compass(Fwd), Pitch, SunEl, Compass(Sun), Hours, Compass(ShoreL));
+			// Where the sky light's real-time capture is taken, against sea level (the atmosphere's
+			// bottom): a capture from below it sees the dark "ground" all round.
+			double SkyAlt = -9999.0, SkyDist = -1.0, CamAlt = -9999.0;
+			const UAVServiceRegistry* Registry = UAVServiceRegistry::Get(P);
+			const IAVPlanetSurface* Surface = Registry ? Cast<IAVPlanetSurface>(Registry->GetRaw(UAVPlanetSurface::StaticClass(), Frames->GetActiveFrameId())) : nullptr;
+			double SeaR = 0.0;
+			if (Surface && Surface->GetSeaLevelRadius(SeaR))
+			{
+				CamAlt = Frames->EngineToFrameLocal(CamE).Length() - SeaR;
+				for (TActorIterator<ASkyLight> It(P->GetWorld()); It; ++It)
+				{
+					SkyAlt = Frames->EngineToFrameLocal(It->GetActorLocation()).Length() - SeaR;
+					SkyDist = FVector::Dist(It->GetActorLocation(), CamE) * 0.01;
+					break;
+				}
+			}
+			UE_LOG(LogAVPlayer, Log, TEXT("AVWaterTest: state [%s] site %.4f %.4f | view heading %.0f deg pitch %+.0f (geographic: east = +longitude) | sun %+.1f deg azimuth %.0f, local %.2f h | shore heading %.0f deg | camera %+.2f m, sky light %+.2f m above sea level, %.1f m away"),
+				Label, Lat, Lon, Compass(Fwd), Pitch, SunEl, Compass(Sun), Hours, Compass(ShoreL), CamAlt, SkyAlt, SkyDist);
 		}
 
 		/** Nearest water MinDepth deep, with dry ground within 600 m, to AV.Player.WaterTestSite. */
@@ -893,6 +945,10 @@ namespace AVWaterTestPrivate
 				}
 				if (PhaseTime > Step.ShotAt)
 				{
+					if (!bShotTaken)
+					{
+						LogState(Step.Label);
+					}
 					Shot(Step.Label);
 				}
 				if (PhaseTime > Step.ShotAt + 0.4)

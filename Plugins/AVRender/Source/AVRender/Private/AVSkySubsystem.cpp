@@ -48,6 +48,8 @@ static TAutoConsoleVariable<float> CVarGasDeckTint(
 
 static TAutoConsoleVariable<bool> CVarSkyEnable(TEXT("AV.Sky.Enable"), true,
 	TEXT("Drive the sun, night light, stars, clouds and exposure from the frames (day/night on the universal clock)."));
+static TAutoConsoleVariable<float> CVarSkyLightMinAltitude(TEXT("AV.Sky.SkyLightMinAltitude"), 10.0f,
+	TEXT("Metres above sea level (the atmosphere's bottom) that the sky light's real-time capture is never taken below. Negative: follow the camera exactly (old behaviour)."));
 static TAutoConsoleVariable<bool> CVarCloudsEnable(TEXT("AV.Clouds.Enable"), true, TEXT("Volumetric clouds on the active body."));
 static TAutoConsoleVariable<int32> CVarCloudQuality(TEXT("AV.Clouds.Quality"), 2,
 	TEXT("0 off, 1 low (half samples, 50 km), 2 default (80 km), 3 high (double samples, 120 km)."));
@@ -458,7 +460,7 @@ void UAVSkySubsystem::Tick(float DeltaTime)
 	UpdateSunAndNight(Cam, Daylight);
 	UpdateClouds(Cam, Alt, BottomR);
 	UpdateStars(Cam, Daylight);
-	UpdateSkyLight(Cam);
+	UpdateSkyLight(Cam, BottomR);
 	UpdatePostProcess(Daylight);
 	LastDaylight = float(Daylight);
 	UpdateParameters(Cam, BottomR);
@@ -772,15 +774,33 @@ void UAVSkySubsystem::UpdateStars(const FVector& CamEngine, double Daylight)
 	(void)CamEngine;
 }
 
-void UAVSkySubsystem::UpdateSkyLight(const FVector& CamEngine)
+void UAVSkySubsystem::UpdateSkyLight(const FVector& CamEngine, double BottomR)
 {
-	// The real-time capture is taken at the sky light actor: keep it with the camera.
-	if (AActor* A = SkyLightActor.Get())
+	// The real-time capture is taken at the sky light actor: keep it with the camera, but never
+	// below the atmosphere's bottom (sea level). It used to follow the camera down a dive and
+	// stay a few centimetres under the surface after a swim (it only moves every 10 m), so the
+	// capture saw the atmosphere's dark "ground" all round: the sea, which reflects that cubemap,
+	// stayed near-black from the beach (Kanpeki, PR 28 dark far sea).
+	AActor* A = SkyLightActor.Get();
+	const UAVFrameSubsystem* Frames = UAVFrameSubsystem::Get(this);
+	if (!A || !Frames)
 	{
-		if (FVector::DistSquared(A->GetActorLocation(), CamEngine) > FMath::Square(1000.0))
+		return;
+	}
+	FVector Target = CamEngine;
+	const float MinAlt = CVarSkyLightMinAltitude.GetValueOnGameThread();
+	if (MinAlt >= 0.0f && BottomR > 0.0)
+	{
+		const AV::DVec3 P = Frames->EngineToFrameLocal(CamEngine);
+		const double R = P.Length();
+		if (R > 1.0 && R < BottomR + MinAlt)
 		{
-			A->SetActorLocation(CamEngine);
+			Target = Frames->FrameLocalToEngine(P * ((BottomR + MinAlt) / R));
 		}
+	}
+	if (FVector::DistSquared(A->GetActorLocation(), Target) > FMath::Square(1000.0))
+	{
+		A->SetActorLocation(Target);
 	}
 }
 

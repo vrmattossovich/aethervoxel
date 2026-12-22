@@ -16,11 +16,9 @@
 
 #include "Camera/PlayerCameraManager.h"
 #include "Components/DirectionalLightComponent.h"
-#include "Components/SkyLightComponent.h"
 #include "Components/InstancedStaticMeshComponent.h"
 #include "Engine/CollisionProfile.h"
 #include "Engine/PostProcessVolume.h"
-#include "Engine/SkyLight.h"
 #include "Engine/StaticMesh.h"
 #include "Engine/Texture2D.h"
 #include "Engine/World.h"
@@ -58,8 +56,6 @@ static TAutoConsoleVariable<int32> CVarReflectionHitLighting(TEXT("AV.Water.Refl
 	TEXT("2 = always. The voxel terrain has no Lumen surface cache cards, so with surface-cache lighting the ")
 	TEXT("far-water reflection rays that hit terrain could come back dark. Off by default: Kanpeki round 4 found it ")
 	TEXT("did not change the black far field at the beach and cost ~35 fps there (render-thread Draw time)."));
-static TAutoConsoleVariable<bool> CVarRecaptureSkyOnSurface(TEXT("AV.Water.RecaptureSkyOnSurface"), true,
-	TEXT("Recapture the sky light when the camera comes out of the water. The sea's reflection reads the sky light's cubemap; one captured while the camera was under the surface left the far sea black for ~20 s after climbing out (Kanpeki, PR 28)."));
 static TAutoConsoleVariable<bool> CVarSpray(TEXT("AV.Water.Spray"), true, TEXT("Splash droplets."));
 static TAutoConsoleVariable<bool> CVarUnderwater(TEXT("AV.Water.Underwater"), true, TEXT("Underwater post-process (absorption, caustics, light shafts, Snell's window)."));
 static TAutoConsoleVariable<float> CVarForceChop(TEXT("AV.Water.ForceChop"), -1.0f, TEXT("Override the sea state (wave amplitude scale, 1 = moderate sea); -1 = follow the wind."));
@@ -1374,26 +1370,6 @@ void UAVWaterSubsystem::UpdateMaterialParameters()
 	Apply(LakeMID, LakeChop);
 }
 
-void UAVWaterSubsystem::RecaptureSkyLight(const TCHAR* Why)
-{
-	UWorld* World = GetWorld();
-	// Swimming at the surface dips the camera in and out: one capture per 2 s is plenty.
-	if (!World || World->GetRealTimeSeconds() - LastSkyRecaptureS < 2.0)
-	{
-		return;
-	}
-	LastSkyRecaptureS = World->GetRealTimeSeconds();
-	for (TActorIterator<ASkyLight> It(World); It; ++It)
-	{
-		if (USkyLightComponent* L = It->GetLightComponent())
-		{
-			L->SetCaptureIsDirty();
-			L->RecaptureSky();
-			UE_LOG(LogAetherVoxel, Log, TEXT("AVWater: sky light recaptured (%s)."), Why);
-		}
-	}
-}
-
 void UAVWaterSubsystem::UpdateUnderwater(float DeltaTime)
 {
 	UWorld* World = GetWorld();
@@ -1410,10 +1386,6 @@ void UAVWaterSubsystem::UpdateUnderwater(float DeltaTime)
 	if (bCameraWasUnder && !bUnder)
 	{
 		WetVisor = 1.0f; // surfaced: water runs off the visor
-		if (CVarRecaptureSkyOnSurface.GetValueOnGameThread())
-		{
-			RecaptureSkyLight(TEXT("camera surfaced"));
-		}
 	}
 	bCameraWasUnder = bUnder;
 	WetVisor = FMath::Max(0.0f, WetVisor - DeltaTime / 5.0f);
