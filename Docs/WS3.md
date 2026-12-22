@@ -208,6 +208,11 @@ needs DX12 with SM6 and an editor restart. GPUs without ray tracing fall back to
 | `AV.Vegetation.HoldSeconds` | 1.5 | longest no-pop handover |
 | `AV.Vegetation.Thinning` | 0.35 | share kept per LOD step past full density |
 | `AV.Vegetation.ShadowMaxLod` | 4 | coarsest chunk LOD whose vegetation casts shadows |
+| `AV.Vegetation.ShadowCache` | 2 | 0 engine default (swaying foliage re-renders its cached shadow pages every frame), 1 rigid everywhere (shadows stop swaying), 2 rigid outside a ring round the camera |
+| `AV.Vegetation.ShadowSwayDistance` | 25 | ring radius (m) for ShadowCache 2; components re-test after 2 m of movement, with 10 m of hysteresis |
+| `AV.Vegetation.ClusterChunksLod0` | -1 | chunks per cluster side at LOD 0 only (-1 = ClusterChunks); smaller lets the sway ring freeze more of the near forest |
+| `AV.Vegetation.TreeFullDensityLod` | 3 | finest LOD at which trees thin nothing; changing it re-scatters |
+| `AV.Vegetation.Report` | command | per mesh slot: kind, Nanite, instances, components, shadow, cull, Auto (swaying-shadow) components and instances; per LOD ("AV veg ring"): Auto share, mean component width, farthest Auto box |
 | `AV.Voxel.GameThreadBudgetMs` | 1.0 | upload time slice (the total including the swap stays near 1.5 ms) |
 | `AV.Atmosphere.Enable` | 1 | planet-centred SkyAtmosphere, hide flat height fog |
 | `AV.Atmosphere.KeepHeightFog` | 0 | keep ExponentialHeightFog on bodies |
