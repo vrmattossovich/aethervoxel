@@ -18,6 +18,9 @@ Plugins/*/Intermediate/
 build/
 Build/
 
+# Python bytecode
+__pycache__/
+*.pyc
 # Licensed third-party content (Fab / Marketplace packs). Stays on the owner's machine only:
 # never commit it. Code that uses it must fall back to the procedural/placeholder assets.
 Content/ThirdParty/

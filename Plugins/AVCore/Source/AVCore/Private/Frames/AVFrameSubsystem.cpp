@@ -10,11 +10,21 @@
 #include "Debug/AVStats.h"
 #include "Engine/World.h"
 #include "Engine/Engine.h"
+#include "Components/LocalLightComponent.h"
+#include "UObject/UObjectIterator.h"
+#include "GameFramework/WorldSettings.h"
 #include "HAL/PlatformTime.h"
 #include "HAL/IConsoleManager.h"
 
 DECLARE_CYCLE_STAT(TEXT("Frames update"), STAT_AV_FramesUpdate, STATGROUP_AetherVoxel);
 DECLARE_CYCLE_STAT(TEXT("Frame handoff"), STAT_AV_FrameHandoff, STATGROUP_AetherVoxel);
+
+static TAutoConsoleVariable<int32> CVarRefreshLightsOnRebase(
+	TEXT("AV.Frames.RefreshLightsOnRebase"), 1,
+	TEXT("1: after a floating-origin shift, re-register every point, spot and rect light so the GPU scene gets its new\n")
+	TEXT("position. A world-origin shift moves the render scene's lights without marking the GPU scene's light data dirty,\n")
+	TEXT("which trips the GPUScene 'LightData' compare ensure. 0: leave them (to compare)."),
+	ECVF_Default);
 
 static TAutoConsoleVariable<float> CVarRebaseThreshold(
 	TEXT("AV.Frames.RebaseThreshold"), 20000.0f,
@@ -70,6 +80,22 @@ void UAVFrameSubsystem::Initialize(FSubsystemCollectionBase& Collection)
 	{
 		CurrentTime = Clock->GetUniversalTime();
 		ClockHandle = Clock->OnClockAdvanced.AddUObject(this, &UAVFrameSubsystem::OnClockAdvanced);
+	}
+}
+
+void UAVFrameSubsystem::OnWorldBeginPlay(UWorld& InWorld)
+{
+	Super::OnWorldBeginPlay(InWorld);
+	// Engine Z is a rebased, frame-local axis, not "down": KillZ (-10.5 km by default) would destroy
+	// any pawn whose movement component checks it, e.g. a pilot sitting in a craft that descends
+	// more than 10.5 km between two rebases (AV.Frames.RebaseThreshold is 20 km).
+	if (AWorldSettings* Settings = InWorld.GetWorldSettings())
+	{
+		if (Settings->bEnableWorldBoundsChecks)
+		{
+			Settings->bEnableWorldBoundsChecks = false;
+			UE_LOG(LogAetherVoxel, Log, TEXT("Frames: world bounds / KillZ checks off (floating-origin planets)."));
+		}
 	}
 }
 
@@ -429,6 +455,21 @@ void UAVFrameSubsystem::ShiftWorld(const AV::DVec3& ShiftM)
 	const AV::DVec3 Applied{double(DoneX) * AV::UUToMetres, double(DoneY) * AV::UUToMetres, double(DoneZ) * AV::UUToMetres};
 	const FVector AppliedUU{double(DoneX), double(DoneY), double(DoneZ)};
 	AV::ApplyRebase(Rebase, Applied);
+
+	int32 Refreshed = 0;
+	if (CVarRefreshLightsOnRebase.GetValueOnGameThread() != 0)
+	{
+		// Rebases are rare (every 20 km of travel) and local lights few, so a full re-register is cheap.
+		for (TObjectIterator<ULocalLightComponent> It; It; ++It)
+		{
+			if (It->GetWorld() == World && It->IsRegistered())
+			{
+				It->MarkRenderStateDirty();
+				++Refreshed;
+			}
+		}
+	}
+	UE_LOG(LogAetherVoxel, Verbose, TEXT("Origin shift %.0f, %.0f, %.0f m (%d local lights re-registered)."), Applied.X, Applied.Y, Applied.Z, Refreshed);
 
 	if (UAVEventBus* Bus = GetWorld()->GetSubsystem<UAVEventBus>())
 	{

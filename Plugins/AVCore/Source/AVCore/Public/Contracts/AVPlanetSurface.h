@@ -110,6 +110,9 @@ struct AVCORE_API FAVSurfacePoint
 	UPROPERTY(BlueprintReadOnly, Category = "AetherVoxel|Surface") double TemperatureC = 0.0;
 	UPROPERTY(BlueprintReadOnly, Category = "AetherVoxel|Surface") double Moisture = 0.0;
 	UPROPERTY(BlueprintReadOnly, Category = "AetherVoxel|Surface") FName Biome;
+	/** Near a biome edge: the neighbouring biome and its share (0..0.5). Vegetation mixes in its plants at that rate. */
+	UPROPERTY(BlueprintReadOnly, Category = "AetherVoxel|Surface") FName SecondBiome;
+	UPROPERTY(BlueprintReadOnly, Category = "AetherVoxel|Surface") double SecondBiomeWeight = 0.0;
 	/** Water surface height above the mean radius here, if any water covers this point. */
 	UPROPERTY(BlueprintReadOnly, Category = "AetherVoxel|Surface") bool bUnderwater = false;
 	UPROPERTY(BlueprintReadOnly, Category = "AetherVoxel|Surface") double WaterSurfaceHeight = 0.0;
