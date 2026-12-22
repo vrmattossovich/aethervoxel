@@ -75,7 +75,7 @@ static TAutoConsoleVariable<float> CVarWakePush(TEXT("AV.Water.WakePush"), 1.6f,
 static TAutoConsoleVariable<int32> CVarFoamMode(TEXT("AV.Water.FoamMode"), 2,
 	TEXT("How froth whitens the water: 0 = scattering only, 1 = plus the surface's base colour through opacity (froth only), 2 = plus emissive lit by the sun and sky (default; froth is white whatever the surface lighting)."));
 static TAutoConsoleVariable<float> CVarDebugFoam(TEXT("AV.Water.DebugFoam"), 0.0f,
-	TEXT("Debug: draw the water as glowing foam - red = the field's foam, green = the froth drawn - at this emissive strength (e.g. 20000; 0 = off)."));
+	TEXT("Debug: draw the water as unlit, exposure-independent foam colours - red = the field's foam, green = the froth drawn, dark blue = none (1 = on)."));
 static TAutoConsoleVariable<float> CVarMinRoughness(TEXT("AV.Water.MinRoughness"), 0.08f,
 	TEXT("Roughness floor on the water: below it the sun's glint off ripples under the eye drew a few pixels at the sun's radiance, which bloom smeared into red-orange half-discs (PR 34)."));
 static TAutoConsoleVariable<float> CVarSprayNearFade(TEXT("AV.Water.SprayNearFade"), 0.6f,

@@ -283,3 +283,23 @@ sprint at the old push (1). After each stop the frame is held and shot three mor
 `debug_foam`, `foam_mode_1_opacity` and `foam_mode_0_scatter`. The held climb-out frame checks
 `old_roughness` (the glows should return), `bloom_off`, the foam views, `ripple_shading_off` and
 `local_lights_off`.
+
+Round 3 (84e2cfc) fixed the oval, the glows and the wading speed, but the froth read as a
+glaring white patch: soft ~0.5 m sine blobs, with emissive added on top of the lit water and its
+whitened scattering. Round 4:
+
+- **Bubble-scale froth**, previewed offline from the wader's eye before Kanpeki with
+  `Tools/water_froth_preview.py out.png`, which mirrors the shader's froth block. Holes are the
+  interiors of 0.22 m Voronoi cells, their rims roughened by 4.5 cm bubbles. Foam over ~0.25
+  closes into sheets with holes; thinner foam leaves flecks along the cell rims. Past 8 m it
+  fades to an even coverage.
+- **Brightness**: in FoamMode 2 the froth covers the water (opacity), has no base colour, and is
+  drawn as albedo-0.75 white lit by `FoamLight`. That is exactly a white diffuse surface in the
+  same sun, never brighter. Scattering whitening is cut to a quarter under it.
+- **Debug view**: `AV.Water.DebugFoam 1` is unlit and divides out exposure (EyeAdaptationInverse):
+  red = field foam, green = froth drawn, dark blue = none.
+- **Test**: each wade step first walks to its depth band, and the stopped shot waits until the player
+  is below 0.3 m/s. A waist-deep walk (0.9-1.1 m) is added.
+- **Glows**: in round 3 none showed with or without the roughness floor, so the floor is unproven.
+  The soft orange spot left in `ripple_shading_off` sits where flat water mirrors the 74 degree
+  sun when looking 45 degrees down. That points to the sun's reflection under the eye.

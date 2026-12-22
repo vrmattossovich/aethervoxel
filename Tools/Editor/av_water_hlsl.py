@@ -60,6 +60,33 @@ def water_shade_hlsl():
     # Normal from the analytic wave gradient plus the interactive ripple texture (height, slope,
     # foam from AVRender's ripple field), and foam: churned water plus whitecaps in high seas.
     return waves_hlsl_arrays() + r"""
+struct AVFoamFns
+{
+    float2 Hash2(float2 p)
+    {
+        p = fmod(p, 289.0); // keep the sine hash's argument small (cell indices of a world-wide grid)
+        return frac(sin(float2(dot(p, float2(127.1, 311.7)), dot(p, float2(269.5, 183.3)))) * 43758.5453);
+    }
+    // Distances to the nearest and second-nearest Voronoi points (cell units).
+    float2 Vor(float2 P)
+    {
+        float2 I = floor(P);
+        float2 Fr = P - I;
+        float F1 = 9.0, F2 = 9.0;
+        [unroll] for (int y = -1; y <= 1; ++y)
+        {
+            [unroll] for (int x = -1; x <= 1; ++x)
+            {
+                float2 O = float2(x, y);
+                float D = length(O + Hash2(I + O) - Fr);
+                F2 = D < F1 ? F1 : min(F2, D);
+                F1 = min(F1, D);
+            }
+        }
+        return float2(F1, F2);
+    }
+};
+AVFoamFns AVFoam;
 float3 Pm = LocalCm * 0.01 + Org;
 float3 Nv = normalize(N);
 float Dist = Depth * 0.01;
@@ -106,22 +133,26 @@ if (RipOn > 0.5)
 }
 Foam = saturate(Foam + smoothstep(0.55, 0.95, H / max(Hmax, 1e-3)) * saturate(Chop - 0.9) * 0.7);
 // Foam is froth: white bubble patches with clear water between them, not a haze. Fed straight to
-// the scattering, thin foam spread over a wake (0.05-0.2) tinted metres of water a milky pale green
-// (Kanpeki, PR 28 follow-up). Threshold the foam amount against a drifting bubble-cell pattern
-// (~0.15-0.6 m): thin foam leaves a few streaks, thick foam closes into white, edges are sharp.
-// FoamCrisp (AV.Water.FoamCrisp) blends back to the smooth field for A/B. Even thick foam keeps
-// holes (~80 % cover at 1, ~35 % at 0.55, ~12 % at 0.27): a solid threshold turned a splash's round foam blob into a flat pale
-// oval (Kanpeki, PR 34 round 2).
+// the scattering, thin foam spread over a wake tinted metres of water a milky pale green (Kanpeki,
+// PR 34 round 1); a sine pattern of ~0.5 m cells drew soft white blobs (round 3). The froth is now
+// built at bubble scale and checked offline from the wader's eye before Kanpeki
+// (Docs/Water.md, "The wake's look"): holes are the interiors of ~0.22 m Voronoi cells, their
+// rims roughened by ~4.5 cm bubbles; foam over ~0.25 closes the cells into sheets with holes,
+// thinner foam leaves flecks clustered along the cell rims, and under ~0.05 nothing. Past ~8 m
+// the bubbles are under a pixel, so it fades to an even, sparser coverage. FoamCrisp
+// (AV.Water.FoamCrisp) blends back to the smooth field for A/B.
 float RawFoam = Foam;
-if (FoamCrisp > 0.0)
+if (FoamCrisp > 0.0 && Foam > 0.002)
 {
-    float3 Q = Pm * 7.0 + float3(0.31, 0.17, 0.0) * T;
-    float Cells = sin(Q.x + 1.9 * sin(Q.y * 0.71 + 0.4 * T)) * sin(Q.y * 1.13 + 1.6 * sin(Q.z * 0.83 + Q.x * 0.37))
-                * sin(Q.z * 1.07 + 1.3 * sin(Q.x * 0.59 - 0.3 * T));
-    float3 Q2 = Pm * 2.3 - float3(0.11, 0.23, 0.0) * T;
-    float Streak = sin(Q2.x + 1.4 * sin(Q2.y * 0.9)) * sin(Q2.y * 1.2 + 1.1 * sin(Q2.z * 0.8 + Q2.x * 0.5));
-    float Pat = saturate(0.5 + 0.35 * Cells + 0.25 * Streak);
-    float Froth = saturate((Pat - (0.75 - 0.5 * Foam)) * 5.0) * saturate(Foam * 8.0);
+    float2 Fuv = float2(dot(Pm, RipAX), dot(Pm, RipAY)) + float2(0.013, 0.007) * T;
+    float2 A = AVFoam.Vor(Fuv / 0.22);
+    float2 B = AVFoam.Vor(Fuv / 0.045 + float2(3.7, 1.3));
+    float E = A.y - A.x;
+    float Lacy = E + 0.35 * (B.x - 0.4);
+    float Sheet = saturate((-0.15 + 0.85 * Foam - Lacy) / 0.06);
+    float Fleck = saturate((0.12 + 0.35 * Foam - B.x) / 0.08) * saturate((0.15 + 0.6 * Foam - E) / 0.2);
+    float Froth = max(Sheet, Fleck) * saturate(Foam * 5.0) * (0.85 + 0.15 * saturate((B.y - B.x) * 3.0));
+    Froth = lerp(Froth, saturate(Foam * 0.5), saturate((Dist - 8.0) / 20.0));
     Foam = lerp(Foam, Froth, saturate(FoamCrisp));
 }
 BaseOut = Foam * float3(0.82, 0.86, 0.88);
@@ -135,15 +166,21 @@ BaseOut = Foam * float3(0.82, 0.86, 0.88);
 // for A/B only.
 OpacityOut = saturate(Foam * 0.9) * FoamOpS;
 // Bubbles scatter light hard and nearly white: blend the water's scattering toward that with foam.
-ScatterOut = lerp(ScatBase, float3(1.6, 1.7, 1.8), saturate(Foam));
+ScatterOut = lerp(ScatBase, float3(1.6, 1.7, 1.8), saturate(Foam) * (FoamMode > 1.5 ? 0.25 : 1.0));
 // Froth is an opaque white skin on the surface, which scattering alone cannot draw: over a pale
-// sandy bed it barely changed anything (Kanpeki, PR 34 round 2: foam 0.9 in the field, no white on
-// screen). FoamMode (AV.Water.FoamMode): 0 = scattering only; 1 = also the surface's own base
-// colour through opacity, limited to the froth (Epic's way; at 0.9 over a wide area it once shut
-// the volume off, so it waits on an A/B); 2 = also emissive, lit by the sun and sky passed in
-// FoamLight (irradiance / pi, no shadowing), so froth is white whatever the surface lighting does.
-float FoamSurf = Foam * (FoamMode > 0.5 && FoamMode < 1.5 ? 1.0 : 0.0);
-OpacityOut = max(OpacityOut, saturate(FoamSurf * 0.95));
+// sandy bed it barely changed anything (Kanpeki, PR 34 round 2: foam 0.9 in the field, no white).
+// FoamMode (AV.Water.FoamMode): 0 = scattering only; 1 = also the surface's base colour through
+// opacity (Epic's way; cream and dim here); 2 (default) = the froth covers the water (opacity) and
+// is drawn as a white diffuse skin, albedo 0.75, lit by the sun and sky passed in FoamLight
+// (irradiance / pi, unshadowed) as emissive with no base colour, so it is exactly as bright as a
+// white surface in the same light and never brighter (round 3 added emissive on top of the lit
+// water and whitened scattering: a glaring blown-out patch).
+float FoamCover = Foam * (FoamMode > 0.5 ? 1.0 : 0.0);
+OpacityOut = max(OpacityOut, saturate(FoamCover * 0.95));
+if (FoamMode > 1.5)
+{
+    BaseOut = 0;
+}
 // Distant water looks rougher: wave facets smaller than a pixel blur the sky's reflection.
 // Keep every reflection a few degrees above the horizon. At grazing angles (a swimmer's or
 // wader's eye, the sea seen from a beach) the reflected rays run almost level over the water and
@@ -182,19 +219,20 @@ if (!all(isfinite(ScatterOut)))
 {
     ScatterOut = ScatBase;
 }
-EmissiveOut = Foam * float3(0.82, 0.86, 0.88) * FoamLight * (FoamMode > 1.5 ? 1.0 : 0.0);
+EmissiveOut = saturate(Foam) * 0.75 * FoamLight * (FoamMode > 1.5 ? 1.0 : 0.0);
 if (!all(isfinite(BaseOut)) || !all(isfinite(EmissiveOut)))
 {
     BaseOut = 0;
     EmissiveOut = 0;
 }
-// Debug (AV.Water.DebugFoam): foam as glowing colour - red = the field's foam, green = the froth
-// drawn - to see whether the camera is looking at foam at all and what the material makes of it.
+// Debug (AV.Water.DebugFoam): foam as unlit colour that ignores exposure (ExpInv, the eye
+// adaptation inverse) - red = the field's foam, green = the froth drawn, dark blue = water with
+// none - so the view can be trusted (round 3's lit debug blew out yellow everywhere).
 if (DebugFoam > 0.0)
 {
     BaseOut = 0;
     OpacityOut = 1;
-    EmissiveOut = float3(RawFoam, Foam, 0.0) * DebugFoam;
+    EmissiveOut = float3(saturate(RawFoam), saturate(Foam), 0.12) * ExpInv * saturate(DebugFoam);
 }
 // Debug (AV.Water.DebugFlat): the surface as a flat glowing magenta, to see where the mesh is.
 if (DebugFlat > 0.0)
