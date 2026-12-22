@@ -283,6 +283,47 @@ namespace AV::Orbital
 		return O;
 	}
 
+	/**
+	 * DescribeOrbit for a readout (HUD, orbit display). A bound state (negative energy) always reads
+	 * as closed. Near-radial bound states are the norm on a slow-spinning airless world: standing near
+	 * a pole of the tidally locked Moon, or the vertical last part of a landing burn. There h -> 0 and
+	 * DescribeOrbit calls the state Degenerate, or rounding puts e a hair above 1 (Hyperbolic), and a
+	 * display showed ESCAPE. Here the degenerate ellipse is kept: e just under 1, periapsis near the
+	 * centre, apoapsis 2a - rp, and times from the eccentric anomaly (e cos E = 1 - r/a,
+	 * e sin E = r.v / sqrt(mu a)), which stays well defined as e -> 1. Propagation and planning keep
+	 * using DescribeOrbit.
+	 */
+	inline OrbitDescription DescribeOrbitForReadout(const KinematicState& S, double Mu)
+	{
+		OrbitDescription O = DescribeOrbit(S, Mu);
+		if (O.Kind == ConicKind::Elliptic || !(O.Energy < 0.0) || O.Radius <= 0.0 || Mu <= 0.0)
+		{
+			return O;
+		}
+		O.Kind = ConicKind::Elliptic;
+		O.Eccentricity = O.Eccentricity < 1.0 - 1e-12 ? O.Eccentricity : 1.0 - 1e-12;
+		const double A = -Mu / (2.0 * O.Energy);
+		O.SemiMajorAxis = A;
+		const double Rp = O.SemiLatusRectum / (1.0 + O.Eccentricity);
+		O.PeriapsisRadius = Rp;
+		O.ApoapsisRadius = 2.0 * A - Rp;
+		O.Period = OrbitalPeriod(A, Mu);
+		const double EcosE = 1.0 - O.Radius / A;
+		const double EsinE = Dot(S.Position, S.Velocity) / std::sqrt(Mu * A);
+		double Ea = std::atan2(EsinE, EcosE);
+		if (Ea < 0.0)
+		{
+			Ea += TwoPi;
+		}
+		const double N = TwoPi / O.Period;
+		const double M = Ea - EsinE; // mean anomaly, 0..2pi
+		O.TimeSincePeriapsis = M / N;
+		O.TimeToPeriapsis = (TwoPi - M) / N;
+		const double ToApo = (Pi - M) / N;
+		O.TimeToApoapsis = ToApo >= 0.0 ? ToApo : ToApo + O.Period;
+		return O;
+	}
+
 	/** Elements (closed orbits only) for a state at universal time T: inverse of ElementsToState. */
 	inline bool StateToElements(const KinematicState& S, double Mu, double T, OrbitalElements& Out)
 	{

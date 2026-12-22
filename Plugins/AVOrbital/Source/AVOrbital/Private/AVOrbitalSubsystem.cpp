@@ -1059,7 +1059,7 @@ void UAVOrbitalSubsystem::UpdateReadout(double T)
 	}
 	const double Mu = System->MuOf(F.Body);
 	const double Radius = System->RadiusOf(F.Body);
-	const AV::Orbital::OrbitDescription O = AV::Orbital::DescribeOrbit(F.Bci, Mu);
+	const AV::Orbital::OrbitDescription O = AV::Orbital::DescribeOrbitForReadout(F.Bci, Mu); // bound always reads closed (near-radial at rest on the Moon)
 	Readout.BodyId = BodyName(F.Body);
 	Readout.Altitude = O.Radius - Radius;
 	Readout.OrbitalSpeed = O.Speed;
