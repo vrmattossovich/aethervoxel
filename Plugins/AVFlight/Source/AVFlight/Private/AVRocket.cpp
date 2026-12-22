@@ -1556,8 +1556,10 @@ bool AAVRocket::PlanDeorbit(double& OutDelaySeconds)
 		bool bOpen = true;
 		auto Check = [Surface, &TreeBiomes, &bOpen](const AV::DVec3& D, bool bNeedOpen)
 		{
-			const FAVSurfacePoint Pt = Surface->QuerySurface(FVector3d(D.X, D.Y, D.Z), 2);
-			if (bNeedOpen && TreeBiomes.Contains(Pt.Biome))
+			const FAVSurfacePoint Pt = Surface->QuerySurface(FVector3d(D.X, D.Y, D.Z), 3);
+			// Near a biome edge the scatter mixes in the neighbour's plants (up to half of them), so a
+			// desert point beside a forest still grows its trees: both biomes must be treeless.
+			if (bNeedOpen && (TreeBiomes.Contains(Pt.Biome) || (Pt.SecondBiomeWeight > 0.02 && TreeBiomes.Contains(Pt.SecondBiome))))
 			{
 				bOpen = false;
 			}
@@ -1567,7 +1569,7 @@ bool AAVRocket::PlanDeorbit(double& OutDelaySeconds)
 		{
 			return 0;
 		}
-		for (const double Ring : {4000.0, 10000.0})
+		for (const double Ring : {1500.0, 4000.0, 10000.0})
 		{
 			for (int32 K = 0; K < 8; ++K)
 			{
@@ -1596,10 +1598,11 @@ bool AAVRocket::PlanDeorbit(double& OutDelaySeconds)
 		if (Sc == 2)
 		{
 			OutDelaySeconds = Delay;
-			const FAVSurfacePoint Pt = Surface->QuerySurface(FVector3d(Td.X, Td.Y, Td.Z), 2);
-			UE_LOG(LogAVFlight, Log, TEXT("Rocket deorbit plan: burn in %.0f s, touchdown %.0f km downrange on open land (%s, %.0f m; %.0f s descent, %d burn times tried, %.0f ms)."),
+			const FAVSurfacePoint Pt = Surface->QuerySurface(FVector3d(Td.X, Td.Y, Td.Z), 3);
+			const FString Edge = Pt.SecondBiomeWeight > 0.02 ? FString::Printf(TEXT(" edging %s %.0f%%"), *Pt.SecondBiome.ToString(), Pt.SecondBiomeWeight * 100.0) : FString();
+			UE_LOG(LogAVFlight, Log, TEXT("Rocket deorbit plan: burn in %.0f s, touchdown %.0f km downrange on open land (%s%s, %.0f m; %.0f s descent, %d burn times tried, %.0f ms)."),
 				Delay, FMath::Acos(FMath::Clamp(AV::Dot(St.Position.Normalized(), P.Touchdown.Normalized()), -1.0, 1.0)) * Mean / 1000.0,
-				*Pt.Biome.ToString(), Pt.Height, P.Seconds, Tried, (FPlatformTime::Seconds() - Start) * 1000.0);
+				*Pt.Biome.ToString(), *Edge, Pt.Height, P.Seconds, Tried, (FPlatformTime::Seconds() - Start) * 1000.0);
 			return true;
 		}
 	}
@@ -2041,7 +2044,7 @@ void AAVRocket::UpdateInstruments()
 	OrbitText->SetText(FText::FromString(FString::Printf(
 		TEXT("AP %s  T-%s<br>PE %s  T-%s<br>ECC %.3f%s<br>DV %.0f m/s (stage %.0f)<br>STAGE %d/%d  %s<br>%s"),
 		O.ApoapsisAltitude >= 0.0 ? *RocketDistance(O.ApoapsisAltitude) : TEXT("ESCAPE"), *RocketTime(O.TimeToApoapsis),
-		*RocketDistance(O.PeriapsisAltitude), *RocketTime(O.TimeToPeriapsis), O.Eccentricity, O.bClosed ? TEXT("  ORBIT") : TEXT(""),
+		*RocketDistance(O.PeriapsisAltitude), *RocketTime(O.TimeToPeriapsis), O.Eccentricity, (O.bClosed && O.PeriapsisAltitude > 0.0) ? TEXT("  ORBIT") : TEXT(""),
 		Air.DeltaV, Air.StageDeltaV, St.FirstStage + 1, S.NumStages, UTF8_TO_TCHAR(S.Stages[St.FirstStage].Name),
 		*CS.AssistMode)));
 

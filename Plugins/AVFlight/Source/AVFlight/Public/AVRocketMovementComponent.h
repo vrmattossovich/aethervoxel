@@ -31,6 +31,7 @@
 #include "Contracts/AVOrbitalTravel.h"
 #include "Events/AVEventBus.h"
 #include "Pure/AVRocketModel.h"
+#include "Tasks/Task.h"
 #include "AVRocketMovementComponent.generated.h"
 
 class UAVFrameSubsystem;
@@ -67,6 +68,11 @@ public:
 	void SetPiloted(bool bInPiloted);
 	bool IsPiloted() const { return bPiloted; }
 	void Unpark();
+
+	/** The body this rocket stands on or orbits. Set at spawn; follows the player only while it carries the frame focus. */
+	FName GetBodyId() const { return BodyId; }
+	/** Left behind on another body: hidden, no collision, not simulated, until the player is back on BodyId. */
+	bool IsAway() const { return bAway; }
 
 	/** Teleport the simulation (orbital rails, cruise, debug). Wakes a parked or clamped vehicle; keeps a wreck. */
 	void SetSimKinematics(const AV::DVec3& Position, const AV::DVec3& InVelocity, const AV::DQuat& Orientation, const AV::DVec3& AngularVelocity);
@@ -130,7 +136,8 @@ private:
 	/** A clear, level, dry spot for the legs near Predicted (frame-local): nearest first, out to
 	 *  120 m, away from trees, shrubs and rocks (the planet's own scatter, so it works before
 	 *  vegetation collision has streamed in). False when there is none. */
-	bool PickLandingSite(const UAVFrameSubsystem& Frames, const AV::DVec3& Predicted, AV::DVec3& OutSite) const;
+	void StartSiteSearch(const UAVFrameSubsystem& Frames, const AV::DVec3& Predicted);
+	void PollSiteSearch(const UAVFrameSubsystem& Frames);
 	void CollectIgnoredActors(TArray<AActor*>& Out) const;
 
 	AV::Rocket::RocketSpec Spec;
@@ -154,7 +161,15 @@ private:
 	bool bLandSiteTried = false;
 	bool bLandSite = false;
 	AV::DVec3 LandSite;
+	TSharedPtr<struct FAVRocketSiteJob, ESPMode::ThreadSafe> SiteJob;
+	UE::Tasks::FTask SiteTask;
 	bool bPiloted = false;
+	bool bAway = false;
+	FName BodyId;
+
+	/** Frame handoff: true when handled here (the rocket stays on, or returns to, its own body). */
+	bool HandleBodyChange(FName FromFrame, FName ToFrame);
+	void SetAway(bool bInAway);
 	float RestSeconds = 0.0f;
 	bool bInitialised = false;
 	EAVExternalControl ExternalControl = EAVExternalControl::None;

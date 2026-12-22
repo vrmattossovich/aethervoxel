@@ -265,6 +265,11 @@ FAVSurfacePoint UAVPlanetDensitySource::QuerySurface(const FVector3d& UnitDirect
 	{
 		P.Biome = FName(UTF8_TO_TCHAR(Generator->Archetype().Biomes[S.Biome].Name.c_str()));
 	}
+	if (S.Biome2 >= 0 && S.Blend2 > 0.0)
+	{
+		P.SecondBiome = FName(UTF8_TO_TCHAR(Generator->Archetype().Biomes[S.Biome2].Name.c_str()));
+		P.SecondBiomeWeight = S.Blend2;
+	}
 	return P;
 }
 

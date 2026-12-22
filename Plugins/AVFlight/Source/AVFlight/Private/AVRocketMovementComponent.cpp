@@ -7,6 +7,7 @@
 #include "Contracts/AVEnvironmentQuery.h"
 #include "Contracts/AVPlanetSurface.h"
 #include "Events/AVCoreEvents.h"
+#include "Frames/AVFrameAnchorComponent.h"
 #include "Frames/AVFrameSubsystem.h"
 #include "Services/AVServiceRegistry.h"
 #include "Time/AVUniversalClockSubsystem.h"
@@ -14,6 +15,8 @@
 #include "GameFramework/Actor.h"
 #include "HAL/IConsoleManager.h"
 #include "HAL/PlatformTime.h"
+#include "Tasks/Task.h"
+#include <atomic>
 
 static TAutoConsoleVariable<int32> CVarRocketPseudoForces(
 	TEXT("AV.Rocket.PseudoForces"), 1,
@@ -72,6 +75,9 @@ namespace AVRocketMovementLocal
 	constexpr double RocketSiteClearance = 6.0;      // m from an obstacle's footprint to the stack's axis (legs reach ~4 m)
 	constexpr double RocketSiteMaxSlope = 8.0;       // deg
 	constexpr double RocketSiteMaxSpread = 1.0;      // m of height over the legs' 10 m circle
+	constexpr double RocketSiteWideClear = 30.0;     // m: clearance beyond this earns nothing more
+	constexpr double RocketSiteDistanceCost = 0.15;  // clearance metres given up per metre of divert
+	constexpr double RocketSiteScatterMargin = 40.0; // m of scatter beyond the search ring, to measure clearance there
 	constexpr double RocketSitePickAgl = 1500.0;     // m: pick once the burn is this low
 	constexpr double RocketSitePickHoriz = 60.0;     // m/s: ...and slow enough sideways for the prediction to hold
 
@@ -95,7 +101,20 @@ namespace AVRocketMovementLocal
 		if (AY >= AZ) { return D.Y < 0.0 ? 3 : 2; }
 		return D.Z < 0.0 ? 5 : 4;
 	}
+
+	bool RocketPickLandingSite(const IAVPlanetSurface* Surface, const AV::DVec3& Predicted, AV::DVec3& OutSite);
 }
+
+/** One landing-site search, run on a worker so the ~0.4 s of scatter and scoring never stalls a frame. */
+struct FAVRocketSiteJob
+{
+	const IAVPlanetSurface* Surface = nullptr;
+	FName BodyId;
+	AV::DVec3 Predicted;
+	AV::DVec3 Site;
+	bool bFound = false;
+	std::atomic<bool> bDone{false};
+};
 
 using namespace AVRocketMovementLocal;
 
@@ -116,6 +135,10 @@ void UAVRocketMovementComponent::BeginPlay()
 	Super::BeginPlay();
 	ResetFromActor(false);
 	bInitialised = true;
+	if (const UAVFrameSubsystem* Frames = UAVFrameSubsystem::Get(this))
+	{
+		BodyId = Frames->GetActiveFrameId();
+	}
 
 	if (UAVUniversalClockSubsystem* Clock = UAVUniversalClockSubsystem::Get(this))
 	{
@@ -124,10 +147,10 @@ void UAVRocketMovementComponent::BeginPlay()
 	if (UAVEventBus* Bus = UAVEventBus::Get(this))
 	{
 		TWeakObjectPtr<UAVRocketMovementComponent> WeakThis(this);
-		HandoffHandle = Bus->Subscribe<FAVFrameHandoffEvent>([WeakThis](const FAVFrameHandoffEvent&)
+		HandoffHandle = Bus->Subscribe<FAVFrameHandoffEvent>([WeakThis](const FAVFrameHandoffEvent& E)
 		{
 			UAVRocketMovementComponent* Self = WeakThis.Get();
-			if (!Self)
+			if (!Self || Self->HandleBodyChange(E.FromFrame, E.ToFrame))
 			{
 				return;
 			}
@@ -160,6 +183,11 @@ void UAVRocketMovementComponent::EndPlay(const EEndPlayReason::Type Reason)
 	{
 		Bus->Unsubscribe(HandoffHandle);
 	}
+	if (SiteJob.IsValid())
+	{
+		SiteTask.Wait(); // the job reads the planet surface, which may go away with the world
+		SiteJob.Reset();
+	}
 	Super::EndPlay(Reason);
 }
 
@@ -186,6 +214,81 @@ void UAVRocketMovementComponent::ResetFromActor(bool bKeepAngularVelocity)
 	RenderPosition = Sim.Position;
 	RenderOrientation = Sim.Orientation;
 	RestSeconds = 0.0f;
+}
+
+bool UAVRocketMovementComponent::HandleBodyChange(FName FromFrame, FName ToFrame)
+{
+	const UAVFrameSubsystem* Frames = UAVFrameSubsystem::Get(this);
+	AActor* Owner = GetOwner();
+	if (!Frames || !Owner)
+	{
+		return false;
+	}
+	const UAVFrameAnchorComponent* Focus = Frames->GetFocus();
+	const bool bCarriesFocus = bPiloted || (Focus && Focus->GetOwner() == Owner);
+	if (bCarriesFocus)
+	{
+		BodyId = ToFrame; // it flew there (or was taken there) with the player
+		if (bAway)
+		{
+			SetAway(false);
+		}
+		return false;
+	}
+	if (!bAway && FromFrame == BodyId && ToFrame != BodyId)
+	{
+		// Left behind on its own body. The frame system has just re-expressed it in the new frame, which
+		// for a rocket standing on another world means somewhere in empty space (it would fall and be
+		// lost). Keep Sim as it was - body-local on BodyId - and take the rocket out of the world until
+		// the player comes back to that body.
+		SetAway(true);
+		UE_LOG(LogAVFlight, Log, TEXT("Rocket %s stays on %s; hidden until the player returns there."),
+			*Owner->GetName(), *BodyId.ToString());
+		return true;
+	}
+	if (bAway)
+	{
+		if (ToFrame == BodyId)
+		{
+			SetAway(false);
+			UE_LOG(LogAVFlight, Log, TEXT("Rocket %s is back in the world on %s."), *Owner->GetName(), *BodyId.ToString());
+		}
+		return true; // Sim stays body-local on BodyId either way
+	}
+	return false;
+}
+
+void UAVRocketMovementComponent::SetAway(bool bInAway)
+{
+	AActor* Owner = GetOwner();
+	bAway = bInAway;
+	ClearDebris();
+	Velocity = FVector::ZeroVector;
+	if (bAway)
+	{
+		Controls.bEngineOn = false;
+		Sim.bEngineRunning = false;
+		Sim.Velocity = {};
+		Sim.AngularVelocity = {};
+		if (Sim.Phase != AV::Rocket::RocketPhase::Clamped && Sim.Phase != AV::Rocket::RocketPhase::Destroyed)
+		{
+			Sim.Phase = AV::Rocket::RocketPhase::Parked;
+		}
+	}
+	PrevSim = Sim;
+	RenderPosition = Sim.Position;
+	RenderOrientation = Sim.Orientation;
+	RestSeconds = 0.0f;
+	if (Owner)
+	{
+		Owner->SetActorHiddenInGame(bAway);
+		Owner->SetActorEnableCollision(!bAway);
+		Owner->SetActorTickEnabled(!bAway);
+		if (!bAway)
+		{
+			PlaceActor(1.0f);
+		}
+	}
 }
 
 void UAVRocketMovementComponent::SetPiloted(bool bInPiloted)
@@ -320,10 +423,9 @@ double UAVRocketMovementComponent::AnalyticSurfaceRadius(const UAVFrameSubsystem
 	return 0.0;
 }
 
-bool UAVRocketMovementComponent::PickLandingSite(const UAVFrameSubsystem& Frames, const AV::DVec3& Predicted, AV::DVec3& OutSite) const
+// Runs on a worker (IAVPlanetSurface queries are thread-safe; see the aircraft spawn planner).
+bool AVRocketMovementLocal::RocketPickLandingSite(const IAVPlanetSurface* Surface, const AV::DVec3& Predicted, AV::DVec3& OutSite)
 {
-	const UAVServiceRegistry* Registry = UAVServiceRegistry::Get(this);
-	const IAVPlanetSurface* Surface = Registry ? Registry->Get<IAVPlanetSurface>(Frames.GetActiveFrameId()) : nullptr;
 	if (!Surface || !Surface->HasSolidSurface())
 	{
 		return false;
@@ -345,7 +447,7 @@ bool UAVRocketMovementComponent::PickLandingSite(const UAVFrameSubsystem& Frames
 	struct FSiteObstacle { AV::DVec3 P; double R; };
 	TArray<FSiteObstacle> Obstacles;
 	const TConstArrayView<FAVVegetationType> Types = Surface->GetVegetationTypes();
-	const double Half = RocketSiteSearchRadius + RocketSiteClearance + 4.0;
+	const double Half = RocketSiteSearchRadius + RocketSiteScatterMargin;
 	bool bQuadrantOk[4] = {false, false, false, false};
 	TArray<FAVScatterInstance> Instances;
 	for (int32 Q = 0; Q < 4; ++Q)
@@ -380,8 +482,12 @@ bool UAVRocketMovementComponent::PickLandingSite(const UAVFrameSubsystem& Frames
 		bQuadrantOk[Q] = true;
 	}
 
-	// Candidates in rings, nearest first; the first clear, level, dry one wins.
+	// Candidates in rings. Each clear, level, dry one is scored by how wide its clearing is (up to
+	// RocketSiteWideClear, and only as far as the scatter reaches) less a cost for the divert to it:
+	// a spot in a wide clearing beats a 6 m gap between trees right under the prediction.
 	int32 Checked = 0;
+	int32 Valid = 0;
+	double BestScore = -1e30, BestRing = 0.0, BestClear = 0.0, BestSlope = 0.0;
 	for (double Ring = 0.0; Ring <= RocketSiteSearchRadius; Ring += RocketSiteStep)
 	{
 		const int32 N = Ring < 1.0 ? 1 : FMath::Max(6, FMath::RoundToInt32(2.0 * PI * Ring / RocketSiteStep));
@@ -397,17 +503,23 @@ bool UAVRocketMovementComponent::PickLandingSite(const UAVFrameSubsystem& Frames
 			++Checked;
 			const AV::DVec3 Dir = DirAt(A, B);
 			const AV::DVec3 Flat = Dir * R0;
-			bool bClear = true;
+			double Clear = FMath::Min(RocketSiteWideClear, Half - Ring);
 			for (const FSiteObstacle& O : Obstacles)
 			{
 				const AV::DVec3 D = O.P.Normalized() * R0 - Flat;
-				if (D.LengthSquared() < FMath::Square(O.R + RocketSiteClearance))
+				const double Reach = Clear + O.R;
+				const double D2 = D.LengthSquared();
+				if (D2 < Reach * Reach)
 				{
-					bClear = false;
-					break;
+					Clear = FMath::Sqrt(D2) - O.R;
+					if (Clear < RocketSiteClearance)
+					{
+						break;
+					}
 				}
 			}
-			if (!bClear)
+			const double SiteScore = Clear - RocketSiteDistanceCost * Ring;
+			if (Clear < RocketSiteClearance || SiteScore <= BestScore)
 			{
 				continue;
 			}
@@ -433,15 +545,63 @@ bool UAVRocketMovementComponent::PickLandingSite(const UAVFrameSubsystem& Frames
 			{
 				continue;
 			}
+			++Valid;
+			BestScore = SiteScore;
+			BestRing = Ring;
+			BestClear = Clear;
+			BestSlope = P.SlopeDegrees;
 			OutSite = Dir * (R0 + P.Height);
-			UE_LOG(LogAVFlight, Log, TEXT("Rocket landing site: %.0f m from the predicted touchdown, slope %.1f deg, %d obstacles, %d candidates, %.1f ms."),
-				Ring, P.SlopeDegrees, Obstacles.Num(), Checked, (FPlatformTime::Seconds() - StartSeconds) * 1000.0);
-			return true;
 		}
+	}
+	if (Valid > 0)
+	{
+		UE_LOG(LogAVFlight, Log, TEXT("Rocket landing site: %.0f m from the predicted touchdown, clear %.0f m around, slope %.1f deg, %d obstacles, %d candidates, %.1f ms."),
+			BestRing, BestClear, BestSlope, Obstacles.Num(), Checked, (FPlatformTime::Seconds() - StartSeconds) * 1000.0);
+		return true;
 	}
 	UE_LOG(LogAVFlight, Warning, TEXT("Rocket landing site: nothing clear and level within %.0f m (%d obstacles, %d candidates); landing where it falls."),
 		RocketSiteSearchRadius, Obstacles.Num(), Checked);
 	return false;
+}
+
+void UAVRocketMovementComponent::StartSiteSearch(const UAVFrameSubsystem& Frames, const AV::DVec3& Predicted)
+{
+	if (SiteJob.IsValid())
+	{
+		return; // one at a time
+	}
+	const UAVServiceRegistry* Registry = UAVServiceRegistry::Get(this);
+	const IAVPlanetSurface* Surface = Registry ? Registry->Get<IAVPlanetSurface>(Frames.GetActiveFrameId()) : nullptr;
+	if (!Surface || !Surface->HasSolidSurface())
+	{
+		return;
+	}
+	TSharedPtr<FAVRocketSiteJob, ESPMode::ThreadSafe> Job = MakeShared<FAVRocketSiteJob, ESPMode::ThreadSafe>();
+	Job->Surface = Surface;
+	Job->BodyId = Frames.GetActiveFrameId();
+	Job->Predicted = Predicted;
+	SiteJob = Job;
+	SiteTask = UE::Tasks::Launch(UE_SOURCE_LOCATION, [Job]()
+	{
+		Job->bFound = RocketPickLandingSite(Job->Surface, Job->Predicted, Job->Site);
+		Job->bDone.store(true, std::memory_order_release);
+	});
+}
+
+void UAVRocketMovementComponent::PollSiteSearch(const UAVFrameSubsystem& Frames)
+{
+	if (!SiteJob.IsValid() || !SiteJob->bDone.load(std::memory_order_acquire))
+	{
+		return;
+	}
+	const bool bUse = SiteJob->bFound && bLandSiteTried && SiteJob->BodyId == Frames.GetActiveFrameId()
+		&& Sim.Gd.Phase == AV::Rocket::GuidancePhase::LandingBurn;
+	if (bUse)
+	{
+		bLandSite = true;
+		LandSite = SiteJob->Site;
+	}
+	SiteJob.Reset();
 }
 
 void UAVRocketMovementComponent::CollectIgnoredActors(TArray<AActor*>& Out) const
@@ -550,6 +710,10 @@ void UAVRocketMovementComponent::OnFixedStep(double UniversalTime, double StepSe
 	{
 		return;
 	}
+	if (bAway)
+	{
+		return; // on another body: frozen until the player is back there
+	}
 	PrevSim = Sim;
 
 	StepDebris(*Frames, StepSeconds);
@@ -622,13 +786,15 @@ void UAVRocketMovementComponent::OnFixedStep(double UniversalTime, double StepSe
 		{
 			bLandSiteTried = true;
 			const double Tgo = GroundDistance / FMath::Max(5.0, -AV::Dot(Sim.Velocity, UpNow));
-			bLandSite = PickLandingSite(*Frames, Sim.Position + Vh * (0.5 * Tgo), LandSite);
+			StartSiteSearch(*Frames, Sim.Position + Vh * (0.5 * Tgo));
 		}
+		PollSiteSearch(*Frames);
 	}
 	else if (GPhase != AV::Rocket::GuidancePhase::Touchdown)
 	{
 		bLandSiteTried = false;
 		bLandSite = false;
+		PollSiteSearch(*Frames); // a search still running is dropped when it lands here
 	}
 	Env.bLandTarget = bLandSite;
 	Env.LandTarget = LandSite;
@@ -822,7 +988,7 @@ void UAVRocketMovementComponent::PlaceActor(float Alpha)
 void UAVRocketMovementComponent::TickComponent(float DeltaTime, ELevelTick TickType, FActorComponentTickFunction* ThisTickFunction)
 {
 	Super::TickComponent(DeltaTime, TickType, ThisTickFunction);
-	if (!bInitialised)
+	if (!bInitialised || bAway)
 	{
 		return;
 	}

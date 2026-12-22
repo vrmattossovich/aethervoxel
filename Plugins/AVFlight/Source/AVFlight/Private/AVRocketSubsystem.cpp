@@ -188,6 +188,11 @@ AAVRocket* UAVRocketSubsystem::FindNearestRocket() const
 	double BestD = TNumericLimits<double>::Max();
 	for (TActorIterator<AAVRocket> It(GetWorld()); It; ++It)
 	{
+		const UAVRocketMovementComponent* Move = It->GetRocketMovement();
+		if (Move && Move->IsAway())
+		{
+			continue; // standing on another body
+		}
 		const double D = FVector::DistSquared(From, It->GetActorLocation());
 		if (D < BestD)
 		{
@@ -520,9 +525,15 @@ void UAVRocketSubsystem::TickMission(float DeltaTime)
 		EndMission();
 		return;
 	}
+	UAVRocketMovementComponent* Move = Rocket->GetRocketMovement();
+	if (Move->IsAway())
+	{
+		MissionResult(false, FString::Printf(TEXT("the player left %s without the rocket"), *Move->GetBodyId().ToString()));
+		EndMission();
+		return;
+	}
 	MissionTimer += DeltaTime;
 	StageTimer += DeltaTime;
-	UAVRocketMovementComponent* Move = Rocket->GetRocketMovement();
 	const AV::Rocket::RocketState& St = Move->GetState();
 	const AV::Rocket::RocketSpec& S = Move->GetPureSpec();
 	const bool bDestroyed = St.Phase == AV::Rocket::RocketPhase::Destroyed;
@@ -698,6 +709,18 @@ void UAVRocketSubsystem::Tick(float DeltaTime)
 {
 	TickMission(DeltaTime);
 	LogPhaseChanges();
+	if (const UAVFrameSubsystem* Frames = UAVFrameSubsystem::Get(this))
+	{
+		if (Frames->GetActiveFrameId() != AutoSpawnBody)
+		{
+			// Arrived on another body: rockets left elsewhere do not count, so this one may get its own.
+			AutoSpawnBody = Frames->GetActiveFrameId();
+			bAutoSpawnDone = false;
+			AutoTries = 0;
+			StillSeconds = 0.0f;
+			RetrySeconds = 0.0f;
+		}
+	}
 	if (bAutoSpawnDone || CVarRocketAutoSpawn.GetValueOnGameThread() == 0)
 	{
 		return;
@@ -716,9 +739,9 @@ void UAVRocketSubsystem::Tick(float DeltaTime)
 	{
 		return;
 	}
-	if (TActorIterator<AAVRocket>(GetWorld()))
+	if (FindNearestRocket())
 	{
-		bAutoSpawnDone = true; // one is already in the level
+		bAutoSpawnDone = true; // one already stands on this body
 		return;
 	}
 	FVector Ground, Up, Dorsal;

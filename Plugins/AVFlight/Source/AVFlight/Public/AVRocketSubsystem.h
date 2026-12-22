@@ -93,6 +93,7 @@ private:
 	float StillSeconds = 0.0f;
 	float RetrySeconds = 0.0f;
 	int32 AutoTries = 0;
+	FName AutoSpawnBody; // the body the auto-spawn last ran for; a new body gets its own rocket
 
 	// Phase log.
 	TWeakObjectPtr<AAVRocket> Watched;

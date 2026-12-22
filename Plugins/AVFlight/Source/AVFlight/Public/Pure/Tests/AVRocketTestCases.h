@@ -313,6 +313,13 @@ namespace AV::Tests::Rocket
 		Fly(S, C, W, St, O0.Period, [](const RocketState&) { return false; });
 		const OrbitInfo O1 = St.Air.Orbit;
 		R.True("Rocket/Orbit: closed orbit with a period", O0.bClosed && O0.Period > 1500.0);
+		{
+			// At rest on a world that does not spin: bound, not an escape (the panel used to read ESCAPE).
+			const double MuMoon = 1.62 * 1.7374e6 * 1.7374e6;
+			const OrbitInfo Rest = ComputeOrbit(DVec3{1.7374e6 - 83.0, 0.0, 0.0}, DVec3{0.0, 0.0, 0.0}, MuMoon, 1.7374e6);
+			R.True("Rocket/Orbit: at rest on an airless world is bound, not escape", Rest.bClosed && Rest.Eccentricity < 1.0 && Rest.ApoapsisAltitude > -100.0 && Rest.ApoapsisAltitude < 0.0);
+			R.True("Rocket/Orbit: ...with periapsis below the ground", Rest.PeriapsisAltitude < -1.0e6);
+		}
 		R.Near("Rocket/Orbit: apoapsis holds over one orbit", std::fabs(O1.ApoapsisAltitude - O0.ApoapsisAltitude), 1000.0);
 		R.Near("Rocket/Orbit: periapsis holds over one orbit", std::fabs(O1.PeriapsisAltitude - O0.PeriapsisAltitude), 1000.0);
 		R.True("Rocket/Orbit: no failure in vacuum", St.Failure == RocketFailure::None);

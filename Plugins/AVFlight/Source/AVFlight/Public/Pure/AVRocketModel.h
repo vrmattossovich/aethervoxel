@@ -787,6 +787,12 @@ namespace AV::Rocket
 		const double H2 = H.LengthSquared();
 		const double E2 = 1.0 + 2.0 * Energy * H2 / (Mu * Mu);
 		O.Eccentricity = std::sqrt(E2 > 0.0 ? E2 : 0.0);
+		if (Energy < 0.0 && O.Eccentricity >= 1.0)
+		{
+			// Bound but (nearly) radial: standing on a slow-spinning world, or a vertical hop. Rounding puts
+			// e at 1, which would read as an escape; it is the degenerate ellipse through the centre.
+			O.Eccentricity = 1.0 - 1e-12;
+		}
 		const double P = H2 / Mu; // semi-latus rectum
 		O.PeriapsisAltitude = P / (1.0 + O.Eccentricity) - BodyRadius;
 		if (Energy < 0.0 && O.Eccentricity < 1.0)
