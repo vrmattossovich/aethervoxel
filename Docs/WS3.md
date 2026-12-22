@@ -168,11 +168,11 @@ Paid or licensed packs (Fab, Marketplace) must never be committed: the repositor
   shared library never refers to a licensed collection.
 * The shared run (no `--local`) skips `/Game/ThirdParty`, so the committed library can never
   point at licensed content.
-* Ray tracing: vegetation enters the ray-tracing scene (hardware Lumen) only where it casts
-  shadows, out to `AV.Vegetation.ShadowMaxLod`; ground cover never does. With a dense licensed
-  forest bound, every chunk's trees were separate BVH instances (14k on the home planet spawn,
-  10 ms InitViews on Kanpeki). `AV.Vegetation.RayTracing` 0 / 1 (default) / 2 = none / near
-  shadow casters / every shadow caster.
+* Ray tracing: ground cover never enters the ray-tracing scene (hardware Lumen); shadow casters
+  do. `AV.Vegetation.RayTracing` 0 / 1 / 2 (default) = none / shadow casters out to
+  `AV.Vegetation.ShadowMaxLod` / every shadow caster. On the test PC with a dense licensed forest,
+  1 with ShadowMaxLod 2 cut ray tracing instances from 15.9k to 8.7k without changing the frame
+  time; the render thread there is bound by InitViews (about 14 ms).
 
 ## Rendering config
 

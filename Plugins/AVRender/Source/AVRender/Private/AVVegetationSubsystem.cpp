@@ -48,10 +48,10 @@ static TAutoConsoleVariable<float> CVarVegThinning(TEXT("AV.Vegetation.Thinning"
 	TEXT("Distant chunks are coarse, so they keep fewer, slightly larger trees (0.35: same look as 0.5 on the ground, 2 km view 58 -> 80 fps on Kanpeki)."));
 static TAutoConsoleVariable<int32> CVarVegShadowLod(TEXT("AV.Vegetation.ShadowMaxLod"), 4,
 	TEXT("Coarsest chunk LOD whose vegetation casts shadows (distant forests are shaded by the terrain's AO and the sky)."));
-static TAutoConsoleVariable<int32> CVarVegRayTracing(TEXT("AV.Vegetation.RayTracing"), 1,
+static TAutoConsoleVariable<int32> CVarVegRayTracing(TEXT("AV.Vegetation.RayTracing"), 2,
 	TEXT("Which vegetation enters the ray-tracing scene (Lumen GI and reflections): 0 none, 1 shadow casters out to ")
-	TEXT("AV.Vegetation.ShadowMaxLod (default), 2 every shadow caster. Each chunk's trees and rocks are their own ")
-	TEXT("instances in the BVH, so distant forests cost render-thread time (InitViews, ray tracing instance gather) for little light."));
+	TEXT("AV.Vegetation.ShadowMaxLod, 2 every shadow caster (default). 1 halves the ray tracing instances in a dense ")
+	TEXT("forest but, measured on the test PC, did not change the frame time: the render thread is bound by InitViews."));
 static TAutoConsoleVariable<float> CVarVegHoldSeconds(TEXT("AV.Vegetation.HoldSeconds"), 1.5f,
 	TEXT("Longest time a replaced chunk keeps its vegetation while the new chunks scatter."));
 
