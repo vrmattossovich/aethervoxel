@@ -222,6 +222,7 @@ private:
 	AV::DVec3 LastFocusPosition;
 	bool bHasLastFocus = false;
 	double FocusSpeed = 0.0;         // m/s, first focus
+	bool bForceSelect = false;       // select now even if the target is still meshing (teleport)
 	// Per-step timing for the commit log (FPlatformTime seconds / ms).
 	double SelectionStartTime = 0.0;
 	double StepAdoptTime = 0.0;

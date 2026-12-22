@@ -78,6 +78,8 @@ static TAutoConsoleVariable<float> CVarShoreMinOffset(TEXT("AV.Voxel.ShoreMinOff
 static TAutoConsoleVariable<float> CVarShorePriority(TEXT("AV.Voxel.ShorePriority"), 2.0f,
 	TEXT("Selection order: nodes on the sea-level band refine (and spend the budget) as if their error were this many times larger. Order only: the ")
 	TEXT("settled leaf set is unchanged. 1 = off."));
+static TAutoConsoleVariable<float> CVarRetargetSeconds(TEXT("AV.Voxel.RetargetSeconds"), 3.0f,
+	TEXT("A target still meshing after this long may be replaced by a fresh selection (otherwise the next selection waits until the target is committing)."));
 static TAutoConsoleVariable<bool> CVarLogCommits(TEXT("AV.Voxel.LogCommits"), true,
 	TEXT("Log one line per commit until the terrain settles after an arrival, teleport or restream: where each step's time goes."));
 static TAutoConsoleVariable<int32> CVarMaxJobs(TEXT("AV.Voxel.MaxJobs"), 0, TEXT("Mesh jobs in flight; 0 = 2 x worker threads."));
@@ -1083,6 +1085,7 @@ void UAVVoxelWorldSubsystem::TrackFocusJumps(float DeltaTime, double Now)
 		return;
 	}
 	const AV::Voxel::StreamingFocus& F = Foci[0];
+	const double PrevSpeed = FocusSpeed;
 	FocusSpeed = F.Velocity.Length();
 	if (SettleEpochStart < 0.0)
 	{
@@ -1091,13 +1094,17 @@ void UAVVoxelWorldSubsystem::TrackFocusJumps(float DeltaTime, double Now)
 	if (bHasLastFocus)
 	{
 		const double Moved = (F.Position - LastFocusPosition).Length();
-		const double Explained = FocusSpeed * FMath::Max(double(DeltaTime), 0.0) * 2.0;
+		// A focus that derives its velocity from its own displacement reports the teleport itself
+		// as speed in that frame (round 3 missed the 322 m beach move): judge by the slower of
+		// this frame's and last frame's speed.
+		const double Explained = FMath::Min(FocusSpeed, PrevSpeed) * FMath::Max(double(DeltaTime), 0.0) * 2.0;
 		if (Moved - Explained > CVarJumpMetres.GetValueOnGameThread())
 		{
 			UE_LOG(LogAetherVoxel, Log, TEXT("AVVoxel: focus jumped %.0f m in one frame (teleport): new-chunk budget back to %d, settle timer restarted"),
 				Moved, CVarMaxNewChunks.GetValueOnGameThread());
 			StartSettleEpoch(Now, TEXT("teleport"));
 			bSelectSoon = true;
+			bForceSelect = true;
 		}
 	}
 	LastFocusPosition = F.Position;
@@ -1112,10 +1119,21 @@ void UAVVoxelWorldSubsystem::UpdateSettled(double Now)
 	// afford, its leaves are all meshed, and that leaf set is what is on screen.
 	const bool bNow = bVoxelActive && Mode == ETerrainMode::Voxel && TargetTree && !Target.IsEmpty() && VoxelLayer->IsIdle() && PendingMeshes == 0 &&
 		!bAdoptedLimited && bTargetShown;
+	if (bSettled && !bNow && bSettleLogged)
+	{
+		// Settled, then the view moved enough to need new chunks: time the catch-up too (only
+		// slow ones are logged, so walking doesn't fill the log).
+		StartSettleEpoch(Now, TEXT("movement"));
+	}
 	bSettled = bNow;
+	const bool bQuiet = SettleEpochReason == TEXT("movement") && Now - SettleEpochStart < 3.0;
 	if (bNow && !bSettleLogged && SettleEpochStart >= 0.0)
 	{
 		bSettleLogged = true;
+		if (bQuiet)
+		{
+			return;
+		}
 		UE_LOG(LogAetherVoxel, Log, TEXT("AVVoxel: settled %.1f s after %s (%d commits, %d chunks, peak budget %d, shore clamp %lld verts so far) LODs:%s"),
 			Now - SettleEpochStart, *SettleEpochReason, CommitsDone - SettleEpochCommits, VoxelLayer->NumChunks(), PeakNewChunkBudget,
 			Context->ShoreMoved.load(), *CommittedLodHistogram);
@@ -1192,6 +1210,17 @@ void UAVVoxelWorldSubsystem::MaybeStartSelection(double Now)
 	{
 		return;
 	}
+	// One target at a time: while the adopted target is still meshing, a new selection would
+	// replace it before it is shown. Every replacement re-rings its neighbours and moves the goal
+	// again; while settling, 13k leaves stayed pending and nothing swapped for 59 s (Kanpeki,
+	// PR 29 round 3). Select again once the target is committing (against the committing tree)
+	// or shown, after a teleport, or when a target is taking longer than AV.Voxel.RetargetSeconds.
+	if (!Target.IsEmpty() && !bTargetShown && !CommittingTree.IsValid() && !bForceSelect &&
+		Now - StepAdoptTime < CVarRetargetSeconds.GetValueOnGameThread())
+	{
+		return;
+	}
+	bForceSelect = false;
 	LastSelectionTime = Now;
 	bSelectSoon = false;
 
@@ -1676,7 +1705,8 @@ void UAVVoxelWorldSubsystem::TickLayers(double Deadline)
 		bSelectSoon = true;
 		bVoxelCommitDirty = true; // the target may have moved on while this commit ran
 		++CommitsDone;
-		if (!bSettleLogged && CVarLogCommits.GetValueOnGameThread())
+		if (!bSettleLogged && CVarLogCommits.GetValueOnGameThread() &&
+			(SettleEpochReason != TEXT("movement") || FPlatformTime::Seconds() - SettleEpochStart > 3.0))
 		{
 			// Where a settling step's time goes (Kanpeki: 28 commits took 73.6 s at spawn).
 			const double SwapTime = FPlatformTime::Seconds();

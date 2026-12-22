@@ -192,6 +192,15 @@ strip lay over what were really 1 m shallows. Two causes:
      1061 -> 416 ms, rings 1095 -> 459 ms, same leaves and rings bit for bit); the overlay's LOD
      histogram is built per swap, not per frame. `AV.Voxel.LogCommits` logs select / meshing /
      layer ms per commit until settled.
+   - **Round 3 (Kanpeki: 59 s between the first two commits, 13k leaves pending at the beach):**
+     a new selection was adopted whenever the upload layer was free, i.e. also while the target
+     was still meshing. Each replacement re-rang its neighbours and moved the goal, so pending
+     never reached zero. Now one target at a time: the next selection starts when the target
+     is committing (against the committing tree) or shown, after a teleport, or once a target
+     has been meshing for `AV.Voxel.RetargetSeconds` (3 s). Teleport detection uses the slower
+     of this and last frame's focus speed (a focus that derives velocity from displacement
+     reported the 322 m beach move as speed). A settled view that needs new chunks again starts
+     a "movement" epoch; its commits and settle line are logged only past 3 s.
 2. **Coarse vertices above the sea.** Surface Nets averages a cell's crossings; over a concave
    beach (flat bed, then rising land), and with the generator's smoother coarse field, a coarse
    vertex sits up to a voxel above the true ground. **Shore clamp** (`AV.Voxel.ShoreBandVoxels` 1,
