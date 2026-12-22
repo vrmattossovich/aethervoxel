@@ -561,6 +561,7 @@ def build_meteor():
     c = custom(mat, -450, 0, "AV meteor streak", METEOR_HLSL, ["UV", "Col", "ColA", "Brightness"], F3)
     link(uv, "", c, "UV")
     link(col, "", c, "Col")
+    link(col, "A", c, "ColA")  # VertexColor's default output is RGB only
     link(bright, "", c, "Brightness")
     to_prop(c, "", unreal.MaterialProperty.MP_EMISSIVE_COLOR)
     finish(mat)
