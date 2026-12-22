@@ -141,7 +141,18 @@ void SAVHudCanvas::PaintSuit(const FAVUIPainter& P, const FAVUIModel& M, const F
 		ShadowText(P, Val, FVector2D(X + W, Y), 20.0, Col, EAVTextAlign::Right, EAVFont::Mono);
 		Y += 28.0;
 	};
-	Row(TEXT("GRAVITY"), FString::Printf(TEXT("%.2f g"), S.GravityG), HudWhite);
+	if (S.bSubmerged)
+	{
+		// Under water depth matters more than gravity: depth against the suit's rated limit.
+		const AV::UI::Quantity D = AV::UI::Altitude(S.DepthM, U);
+		const AV::UI::Quantity Lim = AV::UI::Altitude(S.MaxDepthM, U);
+		Row(TEXT("DEPTH"), FString::Printf(TEXT("%s / %.0f"), *AVUIDraw::ToFString(AV::UI::FormatQuantity(D, 1)), Lim.Value),
+			S.bDepthWarning ? Amber : HudWhite);
+	}
+	else
+	{
+		Row(TEXT("GRAVITY"), FString::Printf(TEXT("%.2f g"), S.GravityG), HudWhite);
+	}
 	Row(TEXT("PRESSURE"), AVUIDraw::ToFString(AV::UI::FormatQuantity(AV::UI::Pressure(S.PressureKPa, U), U == AV::UI::Units::Aviation ? 0 : 1)), HudWhite);
 	Row(TEXT("TEMP"), AVUIDraw::ToFString(AV::UI::FormatQuantity(AV::UI::Temperature(S.TemperatureC, U), 0)), S.bTemperatureWarning ? Amber : HudWhite);
 	const FString Air = S.bBreathable ? FString(TEXT("BREATHABLE")) : (S.bHelmetSealed

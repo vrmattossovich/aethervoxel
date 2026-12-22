@@ -66,6 +66,10 @@ public:
 	void StartBenchmark(int32 FramesPerPhase);
 
 	float GetSunElevationDeg() const { return SunElevationDeg; }
+	/** The atmosphere sun light (null before the scene is bound). Water reads it for underwater light. */
+	UDirectionalLightComponent* GetSunLight() const { return Sun.Get(); }
+	/** 0 at night .. 1 in full day, as last applied to the sky. */
+	float GetDaylight() const { return LastDaylight; }
 	float GetLocalSolarHours() const { return LocalHours; }
 	/** True while the volumetric cloud layer is drawn (the hazard volumes then ride in it). */
 	bool AreCloudsDrawn() const { return CloudQuality > 0.0f; }

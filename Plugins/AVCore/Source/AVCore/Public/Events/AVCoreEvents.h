@@ -125,3 +125,24 @@ struct AVCORE_API FAVTerrainChunksChangedEvent
 	/** True when the body changed or the terrain restreamed: drop everything for older bodies. */
 	bool bReset = false;
 };
+
+/**
+ * Published by AVRender's water when something hits or leaves the water hard enough to splash
+ * (a player diving in, a hull slapping a wave, an aircraft ditching). AVAudio plays it.
+ */
+USTRUCT(BlueprintType)
+struct AVCORE_API FAVWaterSplashEvent
+{
+	GENERATED_BODY()
+
+	/** Where on the surface, engine axes. */
+	UPROPERTY(BlueprintReadOnly, Category = "AetherVoxel|Water") FVector EnginePosition = FVector::ZeroVector;
+	/** 0..1 size class (AV::Water::PlanSplash). */
+	UPROPERTY(BlueprintReadOnly, Category = "AetherVoxel|Water") float Energy01 = 0.0f;
+	/** Speed through the surface, m/s. */
+	UPROPERTY(BlueprintReadOnly, Category = "AetherVoxel|Water") float ImpactSpeedMs = 0.0f;
+	/** Rough size of the body across the surface, metres. */
+	UPROPERTY(BlueprintReadOnly, Category = "AetherVoxel|Water") float SizeM = 0.0f;
+	/** True going in, false bursting out (a breach). */
+	UPROPERTY(BlueprintReadOnly, Category = "AetherVoxel|Water") bool bEntering = true;
+};

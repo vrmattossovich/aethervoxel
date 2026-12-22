@@ -194,6 +194,8 @@ enum class EAVAcousticSpace : uint8
 	Cockpit,
 	/** Unenclosed, in an atmosphere. */
 	OpenAir,
+	/** Ears under water: airborne sound barely crosses the surface; water carries the rest. */
+	Underwater,
 };
 
 /** Where and how the listener hears the world. Produced by AVPlayer/AVFlight, read by AVAudio. */

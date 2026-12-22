@@ -250,6 +250,29 @@ namespace AV::Tests::Player
 
 	// --- Suit -------------------------------------------------------------------------------
 
+	inline void SuitUnderwaterCases(Reporter& R)
+	{
+		SuitParams P;
+		SuitState S;
+		SuitWater W;
+		W.bSubmerged = true;
+		W.DepthM = 10.0;
+		W.Density = 1025.0;
+		SuitReadoutValues A = S.Step(P, 9.81, 101325.0, 288.15, 60.0, 1.3, W);
+		R.True("Suit: under water the helmet seals even beneath breathable air", A.bHelmetSealed && !A.bBreathable);
+		R.Near("Suit: 60 s swimming (x1.3) burns 78 s of O2", std::fabs(S.O2Seconds - (P.O2CapacitySeconds - 78.0)), 1e-9);
+		R.Near("Suit: 10 m of sea water reads ~201.9 kPa", std::fabs(A.PressureKPa - (101.325 + 1025.0 * 9.81 * 10.0 / 1000.0)), 1e-9);
+		R.True("Suit: submerged flag and depth reported", A.bSubmerged && std::fabs(A.DepthM - 10.0) < 1e-12);
+		R.True("Suit: no depth warning at 10 m", !A.bDepthWarning);
+		W.DepthM = 0.85 * P.MaxDepthM;
+		A = S.Step(P, 9.81, 101325.0, 288.15, 0.1, 1.0, W);
+		R.True("Suit: depth warning past 80% of the rating", A.bDepthWarning);
+		const double Before = S.O2Seconds;
+		A = S.Step(P, 9.81, 101325.0, 288.15, 5.0, 1.0); // surfaced
+		R.True("Suit: surfacing in breathable air opens the helmet and refills", A.bBreathable && !A.bHelmetSealed && S.O2Seconds > Before);
+		R.True("Suit: surfaced readout clears the water fields", !A.bSubmerged && A.DepthM == 0.0 && !A.bDepthWarning);
+	}
+
 	inline void SuitCases(Reporter& R)
 	{
 		const BodyEnvironmentModel Home;
@@ -446,6 +469,7 @@ namespace AV::Tests::Player
 		JumpAssistCases(R);
 		MoveStateCases(R);
 		SuitCases(R);
+		SuitUnderwaterCases(R);
 		LadderMath(R);
 		ShotMetricsCases(R);
 	}

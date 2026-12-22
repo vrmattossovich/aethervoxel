@@ -126,6 +126,8 @@ namespace AV::Audio
 		Helmet,
 		Cockpit,
 		OpenAir,
+		/** Head below the water surface (suit helmet sealed). */
+		Underwater,
 	};
 
 	struct ListenerInput
@@ -193,6 +195,19 @@ namespace AV::Audio
 			M.RadioLowHz = 300.0f;
 			M.RadioHighHz = 4800.0f;
 			M.RadioDrive = 0.3f;
+			break;
+		case Space::Underwater:
+			// The air-water interface reflects almost all airborne sound (impedance ratio ~3600:1,
+			// roughly -30 dB through a flat surface); what leaks in is a dull low thump. The suit
+			// speaker still plays the radio, but bone conduction through the wet helmet narrows it.
+			M.ExternalGain = static_cast<float>(Air * 0.08);
+			M.ExternalLowpassHz = 450.0f;
+			M.InteriorGain = 0.0f;
+			M.RadioLowHz = 260.0f;
+			M.RadioHighHz = 4200.0f;
+			M.RadioDrive = 0.32f;
+			// Sound in water: what Doppler and thunder delay use while the head is under.
+			M.SpeedOfSound = 1482.0f;
 			break;
 		}
 		const double Plasma = std::clamp((In.Heating01 - 0.6) / 0.25, 0.0, 1.0);

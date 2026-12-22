@@ -12,6 +12,7 @@
 #include "../AVDsp.h"
 #include "../AVRadioSynth.h"
 #include "../AVTuning.h"
+#include "../AVWaterSound.h"
 #include "../AVWormholeSound.h"
 
 #include <cmath>
@@ -713,6 +714,94 @@ namespace AV::AudioTests
 		R.True("wormhole sound: bounded and finite throughout", bAllFinite && WorstPeak <= 1.0f);
 	}
 
+	inline void WaterSounds(Reporter& R)
+	{
+		// Minnaert: a 1 mm bubble at the surface rings near 3.26 kHz; deeper (higher pressure) is higher.
+		R.Near("minnaert: 1 mm bubble ~3.26 kHz", std::fabs(MinnaertFrequency(1.0e-3, 101325.0, 1000.0) - 3260.0) / 3260.0, 0.02);
+		R.True("minnaert: smaller bubbles ring higher", MinnaertFrequency(0.5e-3) > MinnaertFrequency(2.0e-3));
+		R.True("minnaert: deeper bubbles ring higher", MinnaertFrequency(1.0e-3, 101325.0 + 1025.0 * 9.81 * 20.0) > 1.7 * MinnaertFrequency(1.0e-3));
+
+		ListenerInput Under;
+		Under.Where = Space::Underwater;
+		const AcousticMix MU = ComputeAcousticMix(Under);
+		const AcousticMix MO = ComputeAcousticMix(ListenerInput());
+		R.True("underwater: airborne sound >= 20 dB down and dull", MU.ExternalGain < 0.1f * MO.ExternalGain && MU.ExternalLowpassHz < 600.0f);
+		R.True("underwater: sound speed of water", std::fabs(MU.SpeedOfSound - 1482.0f) < 1.0f);
+		R.True("underwater: radio still plays through the suit band", MU.RadioHighHz <= 5000.0f && MU.RadioLowHz >= 200.0f);
+
+		auto RenderStereo = [](WaterSound& W, double Seconds, double& OutRms, float& OutPeak, bool& bFinite) {
+			const int Frames = static_cast<int>(Seconds * TestRate);
+			std::vector<float> Buf(static_cast<size_t>(Frames) * 2u);
+			W.Render(Buf.data(), Frames, 2);
+			double Sum = 0.0;
+			OutPeak = 0.0f;
+			bFinite = true;
+			for (float X : Buf)
+			{
+				Sum += static_cast<double>(X) * X;
+				OutPeak = std::fabs(X) > OutPeak ? std::fabs(X) : OutPeak;
+				bFinite = bFinite && std::isfinite(X);
+			}
+			OutRms = Buf.empty() ? 0.0 : std::sqrt(Sum / static_cast<double>(Buf.size()));
+		};
+		double Rms = 0.0;
+		float Pk = 0.0f, Worst = 0.0f;
+		bool bFinite = true, bAll = true;
+
+		WaterSound Quiet(TestRate);
+		RenderStereo(Quiet, 1.0, Rms, Pk, bFinite);
+		R.True("water sound: silent in air with nothing happening", Rms < 1e-6 && Pk < 1e-5f);
+
+		WaterSound Dive(TestRate, 3);
+		WaterSoundParams P;
+		P.Submerged = 1.0f;
+		P.DepthM = 4.0f;
+		Dive.SetParams(P);
+		double RmsAmbient = 0.0;
+		RenderStereo(Dive, 2.0, RmsAmbient, Pk, bFinite);
+		bAll &= bFinite; Worst = std::max(Worst, Pk);
+		R.True("water sound: under water there is a rumble", RmsAmbient > 1e-3);
+
+		P.bRegulator = true;
+		Dive.SetParams(P);
+		double RmsBreath = 0.0;
+		RenderStereo(Dive, 9.2, RmsBreath, Pk, bFinite); // two breaths at rest
+		bAll &= bFinite; Worst = std::max(Worst, Pk);
+		R.True("water sound: regulator breathing adds hiss and bubbles", RmsBreath > RmsAmbient * 1.05);
+
+		WaterSound Air(TestRate, 4);
+		SplashSound S;
+		S.Gain = 0.8f;
+		S.Energy01 = 1.0f;
+		Air.TriggerSplash(S);
+		double RmsSplash = 0.0, RmsAfter = 0.0;
+		RenderStereo(Air, 0.5, RmsSplash, Pk, bFinite);
+		bAll &= bFinite; Worst = std::max(Worst, Pk);
+		R.True("water sound: a big splash is loud", RmsSplash > 0.01);
+		RenderStereo(Air, 4.0, Rms, Pk, bFinite);
+		RenderStereo(Air, 1.0, RmsAfter, Pk, bFinite);
+		bAll &= bFinite;
+		R.True("water sound: the splash dies away", RmsAfter < RmsSplash * 0.02 && Air.SplashRemaining() == 0.0);
+
+		WaterSound Small(TestRate, 4);
+		SplashSound Tiny = S;
+		Tiny.Energy01 = 0.05f;
+		Tiny.Gain = 0.3f;
+		Small.TriggerSplash(Tiny);
+		double RmsTiny = 0.0;
+		RenderStereo(Small, 0.5, RmsTiny, Pk, bFinite);
+		R.True("water sound: small splashes are quieter", RmsTiny < RmsSplash * 0.6);
+
+		WaterSound Swim(TestRate, 5);
+		WaterSoundParams Sw;
+		Sw.Slosh = 1.0f;
+		Swim.SetParams(Sw);
+		RenderStereo(Swim, 3.0, Rms, Pk, bFinite);
+		bAll &= bFinite; Worst = std::max(Worst, Pk);
+		R.True("water sound: swimming at the surface sloshes", Rms > 5e-3);
+		R.True("water sound: bounded and finite", bAll && Worst <= 1.0f);
+	}
+
 	inline void RunAll(Reporter& R)
 	{
 		TuningTable432(R);
@@ -735,5 +824,6 @@ namespace AV::AudioTests
 		WeatherBedResponds(R);
 		ChimeIsTuned(R);
 		WormholeSound(R);
+		WaterSounds(R);
 	}
 } // namespace AV::AudioTests
