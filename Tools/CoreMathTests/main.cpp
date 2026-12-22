@@ -7,6 +7,7 @@
 //   ./Build/CoreMathTests/av_core_math_tests
 
 #include "Pure/Tests/AVCoreTestCases.h"
+#include "Pure/Tests/AVWaterTestCases.h"
 
 #include <cstdio>
 
@@ -38,6 +39,7 @@ int main()
 {
 	ConsoleReporter R;
 	AV::Tests::RunAll(R);
+	AV::Tests::Water::RunAll(R);
 	std::printf("\n%d passed, %d failed\n", R.Passed, R.Failed);
 	return R.Failed == 0 ? 0 : 1;
 }

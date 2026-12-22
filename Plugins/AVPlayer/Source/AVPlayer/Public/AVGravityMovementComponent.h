@@ -13,8 +13,12 @@
 // body frame (AV::Player::GravityBasis) and hands it over with SetDesiredBodyRotation(); the
 // capsule's up therefore always equals -gravity, which CMC's floor checks require.
 //
-// Also: tuned acceleration curves, sprint, suit-thruster zero-g (MOVE_Flying), and a ladder
-// custom mode. The rotating-frame pseudo-forces (centrifugal ~0.01 m/s^2, Coriolis) are below
+// Also: tuned acceleration curves, sprint, suit-thruster zero-g (MOVE_Flying), a ladder custom
+// mode, and a swim custom mode. Swimming: every tick the water is sampled at the eye through
+// IAVWaterQuery (AVRender's ocean, lakes and waves); AV::Water::ShouldSwim switches modes on the
+// wading depth, and PhysSwim integrates AV::Water::StepSwim (buoyancy from a Boyle's-law diver,
+// drag, added mass, swim thrust; waves lift you) then sweeps the capsule. A bank within reach of
+// the surface is climbed out of with a measured hop (LedgeClimbSpeed). The rotating-frame pseudo-forces (centrifugal ~0.01 m/s^2, Coriolis) are below
 // perception at the WS0 day length and are intentionally ignored.
 
 #pragma once
@@ -23,6 +27,8 @@
 #include "GameFramework/CharacterMovementComponent.h"
 #include "AVCoreTypes.h"
 #include "AVPlayerTypes.h"
+#include "Contracts/AVWaterQuery.h"
+#include "Pure/AVWater.h"
 #include "AVGravityMovementComponent.generated.h"
 
 class UAVPlayerTuning;
@@ -76,6 +82,27 @@ public:
 
 	void SetSprinting(bool bInSprinting) { bSprinting = bInSprinting; }
 	bool IsSprinting() const { return bSprinting && IsMovingOnGround(); }
+	bool IsSwimSprinting() const { return bSprinting && IsSwimming(); }
+
+	// --- Water -------------------------------------------------------------------------------
+
+	/** In the swim custom mode (CMC's MOVE_Swimming and water volumes are not used). */
+	virtual bool IsSwimming() const override { return MovementMode == MOVE_Custom && CustomMovementMode == AVPlayerMove::Swim; }
+
+	/** Water at the eye, sampled this tick (bHasWater false away from water or without a provider). */
+	const FAVWaterSample& GetWaterAtEye() const { return WaterAtEye; }
+
+	/** Water depth over the soles, metres (0 when dry). Ground speed falls with it (AV::Water::WadeSpeedFactor). */
+	double GetWadeDepth() const { return WadeDepth; }
+
+	/** Eye depth below the wavy surface, metres (negative above; very negative away from water). */
+	double GetEyeDepth() const { return WaterAtEye.bHasWater ? WaterAtEye.Depth : -1.0e9; }
+
+	/** Forces of the last swim step (submerged fraction, buoyancy, pressure). */
+	const AV::Water::SwimForces& GetSwimForces() const { return SwimForces; }
+
+	/** Eye height above the capsule centre, cm (set by the character from tuning). */
+	void SetEyeHeight(float InEyeHeight) { EyeHeight = InEyeHeight; }
 
 	// --- Ladder ------------------------------------------------------------------------------
 
@@ -93,7 +120,12 @@ protected:
 
 private:
 	void RefreshEnvironment();
+	void RefreshWater();
+	void UpdateSwimMode();
 	void PhysLadder(float DeltaTime, int32 Iterations);
+	void PhysSwim(float DeltaTime, int32 Iterations);
+	/** At the surface against a bank: hop out if a walkable top is within reach. */
+	bool TryClimbOutOfWater(const FVector& Forward);
 
 	struct FGravityOverride
 	{
@@ -118,4 +150,11 @@ private:
 	FVector LadderTop = FVector::ZeroVector;
 	FVector LadderOutward = FVector::ForwardVector;
 	float LadderInput = 0.0f;
+
+	FAVWaterSample WaterAtEye;
+	double WadeDepth = 0.0;
+	AV::Water::SwimForces SwimForces;
+	float EyeHeight = 68.0f;
+	/** Seconds before another bank climb is tried (stops repeated hops against a wall). */
+	float ClimbCooldown = 0.0f;
 };

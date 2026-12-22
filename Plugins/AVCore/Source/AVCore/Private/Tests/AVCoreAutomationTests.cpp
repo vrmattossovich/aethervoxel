@@ -6,6 +6,7 @@
 
 #include "Misc/AutomationTest.h"
 #include "Pure/Tests/AVCoreTestCases.h"
+#include "Pure/Tests/AVWaterTestCases.h"
 #include "AVCoreConversions.h"
 
 #if WITH_DEV_AUTOMATION_TESTS
@@ -37,6 +38,16 @@ bool FAVCoreMathTest::RunTest(const FString& Parameters)
 {
 	FAutomationReporter Reporter(*this);
 	AV::Tests::RunAll(Reporter);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAVCoreWaterTest, "AetherVoxel.Core.Water",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::ProductFilter)
+
+bool FAVCoreWaterTest::RunTest(const FString& Parameters)
+{
+	FAutomationReporter Reporter(*this);
+	AV::Tests::Water::RunAll(Reporter);
 	return true;
 }
 

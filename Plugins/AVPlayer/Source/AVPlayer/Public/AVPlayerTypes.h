@@ -26,6 +26,8 @@ enum class EAVPlayerMoveState : uint8
 namespace AVPlayerMove
 {
 	constexpr uint8 Ladder = 1;
+	/** In open water (IAVWaterQuery): buoyancy, drag and swim thrust (AV::Water::StepSwim). */
+	constexpr uint8 Swim = 2;
 }
 
 FORCEINLINE EAVPlayerMoveState ToUnreal(AV::Player::MoveState S) { return static_cast<EAVPlayerMoveState>(S); }

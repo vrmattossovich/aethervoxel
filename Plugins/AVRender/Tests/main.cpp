@@ -589,6 +589,38 @@ namespace
 		}
 		Check(bMonotonic, "fade is monotonic and within 0..1");
 	}
+	void DropTrianglesClipsOnlyFlaggedVertices()
+	{
+		SphereCapParams P;
+		P.Centre = DVec3{0, 0, 1};
+		P.Radius = 500000.0;
+		P.Extent = 300.0;
+		P.InnerSpacing = 10.0;
+		P.Rings = 8;
+		P.Segments = 16;
+		SphereCapMesh M;
+		BuildSphereCap(P, M);
+		const size_t Tris = M.Indices.size() / 3;
+		std::vector<uint8_t> Keep(static_cast<size_t>(M.NumVertices()), 1);
+		Check(DropTriangles(M, Keep) == 0 && M.Indices.size() / 3 == Tris, "trim: all kept keeps every triangle");
+		// Reject the outer ring's first vertex: exactly the triangles using it go.
+		const uint32_t V = 1u + static_cast<uint32_t>((P.Rings - 1) * P.Segments);
+		size_t Using = 0;
+		for (size_t T = 0; T < M.Indices.size(); T += 3)
+		{
+			Using += (M.Indices[T] == V || M.Indices[T + 1] == V || M.Indices[T + 2] == V) ? 1 : 0;
+		}
+		Keep[V] = 0;
+		const size_t Removed = DropTriangles(M, Keep);
+		bool bNone = true;
+		for (uint32_t I : M.Indices)
+		{
+			bNone &= I != V;
+		}
+		Check(Removed == Using && Using > 0, "trim: removes exactly the triangles touching a rejected vertex");
+		Check(bNone && M.Indices.size() % 3 == 0, "trim: no index to a rejected vertex remains");
+	}
+
 }
 
 namespace
@@ -1314,6 +1346,7 @@ int main()
 	const std::pair<const char*, std::function<void()>> Tests[] = {
 		{"OceanCoversHorizon", OceanCoversHorizon},
 		{"LakeCap", LakeCap},
+		{"DropTrianglesClipsOnlyFlaggedVertices", DropTrianglesClipsOnlyFlaggedVertices},
 		{"PolarCentre", PolarCentre},
 		{"AtlasMapping", AtlasMapping},
 		{"WeatherDeterminismAndRange", WeatherDeterminismAndRange},
