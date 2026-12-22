@@ -74,8 +74,6 @@ public:
 	int32 GetInstanceCount() const { return TotalInstances; }
 	int32 GetChunkCount() const { return Chunks.Num(); }
 	int32 GetComponentCount() const;
-	/** AV.Vegetation.SwayCheck: frame-to-frame change near/mid/far for no sway and each shadow cache mode. */
-	void StartSwayCheck();
 	/** AV.Vegetation.Report: per mesh slot, instances, components, Nanite, shadows and cull, largest first. */
 	void Report() const;
 
@@ -159,7 +157,6 @@ private:
 	void ApplyShadowCache(UInstancedStaticMeshComponent* C) const;
 	/** Re-tests the sway ring as the camera moves (throttled). */
 	void UpdateShadowRing();
-	void TickSwayCheck();
 	void ReapplyRenderSettings();
 	void ReleaseComponent(UInstancedStaticMeshComponent* C);
 	void CancelJobs();
@@ -184,31 +181,6 @@ private:
 	bool bHaveRingCamera = false;
 	double NextRingSeconds = 0.0;
 
-	// AV.Vegetation.SwayCheck
-	struct FSwayStep
-	{
-		FString Name;
-		TArray<TPair<FString, FString>> CVars;
-		TArray<TPair<FString, FString>> Saved;
-	};
-	TArray<FSwayStep> SwaySteps;
-	TArray<TPair<FString, FString>> SwayGlobals;
-	TArray<FVector3d> SwayResults;
-	TArray<FColor> SwayFrameA;
-	TArray<FColor> SwayCapture;
-	FIntPoint SwayCaptureSize = FIntPoint::ZeroValue;
-	uint64 SwayCaptureFrame = 0;
-	uint64 SwayFrameNumberA = 0;
-	double SwayCaptureSeconds = 0.0;
-	double SwayCaptureSecondsA = 0.0;
-	bool bSwayCapturePending = false;
-	FDelegateHandle SwayCaptureHandle;
-	/** Asks the engine for one screenshot (UI hidden); OnScreenshotCaptured fills SwayCapture. */
-	bool RequestSwayCapture();
-	FIntPoint SwaySize = FIntPoint::ZeroValue;
-	int32 SwayStep = -1;
-	int32 SwayPhase = 0;
-	double SwayNext = 0.0;
 	UPROPERTY() TArray<TObjectPtr<UMaterialInterface>> PlaceholderMaterials;
 	UPROPERTY() TObjectPtr<UMaterialParameterCollection> PackWind;
 	UPROPERTY() TObjectPtr<UMaterialParameterCollection> PackSnow;

@@ -16,11 +16,7 @@
 #include "Components/InstancedStaticMeshComponent.h"
 #include "Camera/PlayerCameraManager.h"
 #include "Engine/CollisionProfile.h"
-#include "Engine/Engine.h"
-#include "Engine/GameViewportClient.h"
 #include "GameFramework/PlayerController.h"
-#include "UnrealClient.h"
-#include "HighResScreenshot.h"
 #include "Engine/StaticMesh.h"
 #include "Engine/World.h"
 #include "GameFramework/Actor.h"
@@ -64,7 +60,8 @@ static TAutoConsoleVariable<int32> CVarVegClusterChunks(TEXT("AV.Vegetation.Clus
 	TEXT("(the render thread's InitViews pays per component) but each streaming change rebuilds more instances."));
 static TAutoConsoleVariable<int32> CVarVegClusterChunksLod0(TEXT("AV.Vegetation.ClusterChunksLod0"), -1,
 	TEXT("Chunks per side of a cluster at chunk LOD 0 only (the ring round the camera). -1 = AV.Vegetation.ClusterChunks. Smaller\n")
-	TEXT("clusters let the shadow sway ring (AV.Vegetation.ShadowCache 2) freeze more of the near forest, for more components."));
+	TEXT("clusters let the shadow sway ring (AV.Vegetation.ShadowCache 2) freeze more of the near forest, for more components.\n")
+	TEXT("Kanpeki: 2 / 1 cut the swaying share of LOD 0 instances 37% -> 23% / 12% (2370 -> 3011 / 4363 components) for <= 0.4 ms."));
 static TAutoConsoleVariable<int32> CVarVegClusterGrowLod(TEXT("AV.Vegetation.ClusterGrowLod"), -1,
 	TEXT("Past this chunk LOD the cluster side doubles per LOD, up to 8x. -1 = never (default). On Kanpeki with a dense pack, 2 cut ")
 	TEXT("components 2404 -> 1766 but saved only ~0.5 ms and its bigger cluster rebuilds raised flight p95 22.8 -> 30.3 ms."));
@@ -76,8 +73,10 @@ static TAutoConsoleVariable<int32> CVarVegInstancer(TEXT("AV.Vegetation.Instance
 static TAutoConsoleVariable<int32> CVarVegShadowCache(TEXT("AV.Vegetation.ShadowCache"), 2,
 	TEXT("How swaying (WPO) foliage treats cached virtual shadow map pages. A component with a WPO material re-renders its\n")
 	TEXT("cached pages every frame under the engine default, whether or not it is near enough to sway.\n")
-	TEXT("0 engine default everywhere. 1 rigid everywhere: shadows stop swaying (-3.0 ms GPU on Kanpeki, dense local forest).\n")
-	TEXT("2 (default) ring: components within AV.Vegetation.ShadowSwayDistance of the camera keep swaying shadows, the rest are rigid."));
+	TEXT("0 engine default everywhere. 1 rigid everywhere: shadows stop swaying. 2 (default) ring: components within\n")
+	TEXT("AV.Vegetation.ShadowSwayDistance of the camera keep swaying shadows, the rest are rigid. Kanpeki, dense local forest\n")
+	TEXT("with Nanite trees, GPU ms at spawn: 0 = 17.8, 2 = 17.3, 1 = 15.7-16.4. The ring cannot reach 1: even with only 12%\n")
+	TEXT("of the LOD 0 instances left swaying, the near shadow pages they touch still re-render every frame."));
 static TAutoConsoleVariable<float> CVarVegShadowSwayDistance(TEXT("AV.Vegetation.ShadowSwayDistance"), 25.0f,
 	TEXT("With AV.Vegetation.ShadowCache 2: components whose bounds come within this distance (m) of the camera keep swaying shadows."));
 static TAutoConsoleVariable<int32> CVarVegTreeFullDensityLod(TEXT("AV.Vegetation.TreeFullDensityLod"), 3,
@@ -87,29 +86,6 @@ static TAutoConsoleVariable<float> CVarVegHoldSeconds(TEXT("AV.Vegetation.HoldSe
 
 namespace
 {
-	FAutoConsoleCommandWithWorld GVegSwayCmd(TEXT("AV.Vegetation.SwayCheck"),
-		TEXT("Strong-wind shadow sway check at the current (still, sunlit) view: frame-to-frame image change near, mid and far for\n")
-		TEXT("no sway, ShadowCache 0, 1 and 2. Hide the HUD first. Results in the log (\"AV sway\")."),
-		FConsoleCommandWithWorldDelegate::CreateLambda([](UWorld* World)
-		{
-			if (UAVVegetationSubsystem* V = World ? World->GetSubsystem<UAVVegetationSubsystem>() : nullptr)
-			{
-				V->StartSwayCheck();
-			}
-		}));
-
-	/** Sets a console variable and returns its previous value ("" when it does not exist). */
-	FString SetCVarSaved(const TCHAR* Name, const FString& Value)
-	{
-		if (IConsoleVariable* V = IConsoleManager::Get().FindConsoleVariable(Name))
-		{
-			const FString Old = V->GetString();
-			V->Set(*Value, ECVF_SetByConsole);
-			return Old;
-		}
-		return FString();
-	}
-
 	FAutoConsoleCommandWithWorld GVegReportCmd(TEXT("AV.Vegetation.Report"),
 		TEXT("Log every vegetation mesh slot: instances, components, Nanite, shadow and cull, largest first."),
 		FConsoleCommandWithWorldDelegate::CreateLambda([](UWorld* World)
@@ -703,7 +679,6 @@ void UAVVegetationSubsystem::Tick(float DeltaTime)
 		}
 	}
 	UpdateShadowRing();
-	TickSwayCheck();
 	AdoptResults();
 	ProcessDeferredRemovals(false);
 	LaunchJobs();
@@ -1040,193 +1015,6 @@ void UAVVegetationSubsystem::RebuildCluster(uint64 ClusterKey, FCluster& Cluster
 		C->SetVisibility(true);
 	}
 	Cluster.Instances = Instances;
-}
-
-void UAVVegetationSubsystem::StartSwayCheck()
-{
-	if (SwayStep >= 0)
-	{
-		return;
-	}
-	SwaySteps.Reset();
-	SwaySteps.Add({TEXT("no sway (WindDistance 0)"), {{TEXT("AV.Vegetation.WindDistance"), TEXT("0")}}});
-	SwaySteps.Add({TEXT("ShadowCache 0 (engine default)"), {{TEXT("AV.Vegetation.ShadowCache"), TEXT("0")}}});
-	SwaySteps.Add({TEXT("ShadowCache 1 (rigid)"), {{TEXT("AV.Vegetation.ShadowCache"), TEXT("1")}}});
-	SwaySteps.Add({TEXT("ShadowCache 2 (ring)"), {{TEXT("AV.Vegetation.ShadowCache"), TEXT("2")}}});
-	SwayGlobals.Reset();
-	SwayGlobals.Emplace(TEXT("AV.Weather.ForceStorm"), SetCVarSaved(TEXT("AV.Weather.ForceStorm"), TEXT("1")));
-	SwayGlobals.Emplace(TEXT("AV.Weather.Wind"), SetCVarSaved(TEXT("AV.Weather.Wind"), TEXT("2")));
-	SwayStep = 0;
-	SwayPhase = 0;
-	SwayResults.Reset();
-	if (GEngine && GEngine->GameViewport && !SwayCaptureHandle.IsValid())
-	{
-		TWeakObjectPtr<UAVVegetationSubsystem> Weak(this);
-		SwayCaptureHandle = GEngine->GameViewport->OnScreenshotCaptured().AddLambda([Weak](int32 W, int32 Hh, const TArray<FColor>& Colors)
-		{
-			if (UAVVegetationSubsystem* Self = Weak.Get(); Self && Self->bSwayCapturePending)
-			{
-				Self->bSwayCapturePending = false;
-				Self->SwayCapture = Colors;
-				Self->SwayCaptureSize = FIntPoint(W, Hh);
-				Self->SwayCaptureFrame = GFrameCounter;
-				Self->SwayCaptureSecondsA = Self->SwayCaptureSeconds;
-				Self->SwayCaptureSeconds = FPlatformTime::Seconds();
-			}
-		});
-	}
-	if (!SwayCaptureHandle.IsValid())
-	{
-		UE_LOG(LogAetherVoxel, Error, TEXT("AV sway FAILED: no game viewport to capture."));
-		SwayStep = -1;
-		return;
-	}
-	UE_LOG(LogAetherVoxel, Display, TEXT("AV sway: check started (storm forced, wind x2), %d steps of ~5 s. Keep the camera still."), SwaySteps.Num());
-}
-
-bool UAVVegetationSubsystem::RequestSwayCapture()
-{
-	if (bSwayCapturePending || FScreenshotRequest::IsScreenshotRequested())
-	{
-		return false;
-	}
-	SwayCapture.Reset();
-	SwayCaptureFrame = 0;
-	bSwayCapturePending = true;
-	// bShowUI false: HUD and widgets are left out. With OnScreenshotCaptured bound, nothing is written to disk.
-	FScreenshotRequest::RequestScreenshot(false);
-	return true;
-}
-
-void UAVVegetationSubsystem::TickSwayCheck()
-{
-	if (SwayStep < 0)
-	{
-		return;
-	}
-	const double Now = FPlatformTime::Seconds();
-	FSwayStep& Step = SwaySteps[SwayStep];
-	switch (SwayPhase)
-	{
-	case 0: // apply, then let wind, sway and the shadow cache settle
-		Step.Saved.Reset();
-		for (const TPair<FString, FString>& C : Step.CVars)
-		{
-			Step.Saved.Emplace(C.Key, SetCVarSaved(*C.Key, C.Value));
-		}
-		SwayNext = Now + 4.0;
-		SwayPhase = 1;
-		return;
-	case 1: // first capture, through the engine's screenshot path (the frame after it renders, UI hidden)
-		if (Now < SwayNext || !RequestSwayCapture())
-		{
-			return;
-		}
-		SwayPhase = 2;
-		return;
-	case 2:
-		if (SwayCaptureFrame == 0)
-		{
-			return;
-		}
-		SwayFrameA = MoveTemp(SwayCapture);
-		SwaySize = SwayCaptureSize;
-		SwayFrameNumberA = SwayCaptureFrame;
-		SwayNext = Now + 0.25;
-		SwayPhase = 3;
-		return;
-	case 3:
-		if (Now < SwayNext || !RequestSwayCapture())
-		{
-			return;
-		}
-		SwayPhase = 4;
-		return;
-	case 4:
-	{
-		if (SwayCaptureFrame == 0)
-		{
-			return;
-		}
-		const TArray<FColor> B = MoveTemp(SwayCapture);
-		const FIntPoint Size = SwayCaptureSize;
-		const uint64 FrameB = SwayCaptureFrame;
-		bool bSame = FrameB == SwayFrameNumberA || Size != SwaySize;
-		if (!bSame)
-		{
-			bSame = FMemory::Memcmp(B.GetData(), SwayFrameA.GetData(), B.Num() * sizeof(FColor)) == 0;
-		}
-		if (bSame)
-		{
-			UE_LOG(LogAetherVoxel, Error, TEXT("AV sway FAILED %s: the two captures are identical (frames %llu and %llu, %dx%d vs %dx%d). Capture is broken; ignore this run."),
-				*Step.Name, SwayFrameNumberA, FrameB, SwaySize.X, SwaySize.Y, Size.X, Size.Y);
-		}
-		// Mean absolute luminance change per screen band (rows from the top), central 80% of columns.
-		static const float Bands[4] = {0.25f, 0.45f, 0.70f, 1.0f}; // far | mid | near
-		FVector3d Mean = FVector3d::ZeroVector;
-		if (Size == SwaySize)
-		{
-			for (int32 Band = 0; Band < 3; ++Band)
-			{
-				const int32 Y0 = int32(Bands[Band] * Size.Y), Y1 = int32(Bands[Band + 1] * Size.Y);
-				const int32 X0 = Size.X / 10, X1 = Size.X - Size.X / 10;
-				double Sum = 0.0;
-				int64 N = 0;
-				for (int32 Y = Y0; Y < Y1; Y += 2)
-				{
-					for (int32 X = X0; X < X1; X += 2)
-					{
-						const FColor& Pa = SwayFrameA[Y * Size.X + X];
-						const FColor& Pb = B[Y * Size.X + X];
-						const double La = 0.2126 * Pa.R + 0.7152 * Pa.G + 0.0722 * Pa.B;
-						const double Lb = 0.2126 * Pb.R + 0.7152 * Pb.G + 0.0722 * Pb.B;
-						Sum += FMath::Abs(La - Lb);
-						++N;
-					}
-				}
-				Mean[Band] = N ? Sum / double(N) : 0.0;
-			}
-		}
-		SwayResults.Add(Mean);
-		UE_LOG(LogAetherVoxel, Display, TEXT("AV sway  %-32s change per pixel (0-255): far %.3f  mid %.3f  near %.3f   (frames %llu -> %llu, %.2f s)"),
-			*Step.Name, Mean.X, Mean.Y, Mean.Z, SwayFrameNumberA, FrameB, SwayCaptureSeconds - SwayCaptureSecondsA);
-		for (int32 I = Step.Saved.Num() - 1; I >= 0; --I)
-		{
-			SetCVarSaved(*Step.Saved[I].Key, Step.Saved[I].Value);
-		}
-		SwayPhase = 0;
-		if (++SwayStep < SwaySteps.Num())
-		{
-			return;
-		}
-		for (const TPair<FString, FString>& G : SwayGlobals)
-		{
-			SetCVarSaved(*G.Key, G.Value);
-		}
-		SwayStep = -1;
-		if (SwayCaptureHandle.IsValid() && GEngine && GEngine->GameViewport)
-		{
-			GEngine->GameViewport->OnScreenshotCaptured().Remove(SwayCaptureHandle);
-		}
-		SwayCaptureHandle.Reset();
-		if (SwayResults.Num() == 4 && SwayResults[1].GetMax() < 0.05)
-		{
-			UE_LOG(LogAetherVoxel, Error, TEXT("AV sway FAILED: ShadowCache 0 in a storm shows no motion (max band %.3f). Look at moving foliage in sunlight, camera still, and run again."), SwayResults[1].GetMax());
-		}
-		else if (SwayResults.Num() == 4)
-		{
-			// Shadow share of the change = default - rigid; how much of it the ring keeps per band.
-			const FVector3d Shadow = SwayResults[1] - SwayResults[2];
-			const FVector3d Ring = SwayResults[3] - SwayResults[2];
-			auto Pct = [](double Keep, double Of) { return Of > 1e-3 ? 100.0 * Keep / Of : 0.0; };
-			UE_LOG(LogAetherVoxel, Display, TEXT("AV sway  shadow sway (default - rigid): far %.3f  mid %.3f  near %.3f; ring keeps far %.0f%%  mid %.0f%%  near %.0f%%"),
-				Shadow.X, Shadow.Y, Shadow.Z, Pct(Ring.X, Shadow.X), Pct(Ring.Y, Shadow.Y), Pct(Ring.Z, Shadow.Z));
-		}
-		return;
-	}
-	default:
-		SwayStep = -1;
-	}
 }
 
 void UAVVegetationSubsystem::Report() const
