@@ -254,6 +254,11 @@ namespace AV::Tests::Water
 	inline void SwimMode(Reporter& R)
 	{
 		R.True("Knee-deep water: keep walking", !ShouldSwim(false, 0.5, true));
+		R.Near("Dry ground: no wading drag", WadeSpeedFactor(0.0) - 1.0, 0.0);
+		R.True("Knee-deep wading: a 4.2 m/s walk drops to 1.4-2.0 m/s", 4.2 * WadeSpeedFactor(0.5) > 1.4 && 4.2 * WadeSpeedFactor(0.5) < 2.0);
+		R.True("Waist-deep wading: under 1.1 m/s walking", 4.2 * WadeSpeedFactor(1.0) < 1.1);
+		R.True("Wading drag grows with depth", WadeSpeedFactor(0.2) > WadeSpeedFactor(0.5) && WadeSpeedFactor(0.5) > WadeSpeedFactor(1.0));
+		R.True("Wading drag is finite for NaN depth", WadeSpeedFactor(std::nan("")) == 1.0);
 		R.True("Chest-deep water: start swimming", ShouldSwim(false, 1.3, true));
 		R.True("In the hysteresis band a swimmer keeps swimming", ShouldSwim(true, 1.15, true));
 		R.True("In the band a walker keeps walking", !ShouldSwim(false, 1.15, true));

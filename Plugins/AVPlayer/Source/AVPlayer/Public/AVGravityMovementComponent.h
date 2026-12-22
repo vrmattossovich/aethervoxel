@@ -92,6 +92,9 @@ public:
 	/** Water at the eye, sampled this tick (bHasWater false away from water or without a provider). */
 	const FAVWaterSample& GetWaterAtEye() const { return WaterAtEye; }
 
+	/** Water depth over the soles, metres (0 when dry). Ground speed falls with it (AV::Water::WadeSpeedFactor). */
+	double GetWadeDepth() const { return WadeDepth; }
+
 	/** Eye depth below the wavy surface, metres (negative above; very negative away from water). */
 	double GetEyeDepth() const { return WaterAtEye.bHasWater ? WaterAtEye.Depth : -1.0e9; }
 
@@ -149,6 +152,7 @@ private:
 	float LadderInput = 0.0f;
 
 	FAVWaterSample WaterAtEye;
+	double WadeDepth = 0.0;
 	AV::Water::SwimForces SwimForces;
 	float EyeHeight = 68.0f;
 	/** Seconds before another bank climb is tried (stops repeated hops against a wall). */

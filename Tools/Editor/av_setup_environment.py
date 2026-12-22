@@ -680,15 +680,24 @@ def build_water():
     dbgflat = node(mat, unreal.MaterialExpressionScalarParameter, -1600, 1900, parameter_name="DebugFlat", default_value=0.0)
     # AV.Water.FoamCrisp: foam as crisp froth (1) or the old smooth haze (0).
     crisp = node(mat, unreal.MaterialExpressionScalarParameter, -1600, 2100, parameter_name="FoamCrisp", default_value=1.0)
+    # AV.Water.FoamMode / DebugFoam / MinRoughness; FoamLight = sun + sky irradiance / pi (set each frame).
+    foammode = node(mat, unreal.MaterialExpressionScalarParameter, -1600, 2200, parameter_name="FoamMode", default_value=2.0)
+    dbgfoam = node(mat, unreal.MaterialExpressionScalarParameter, -1600, 2300, parameter_name="DebugFoam", default_value=0.0)
+    minrough = node(mat, unreal.MaterialExpressionScalarParameter, -1600, 2400, parameter_name="MinRoughness", default_value=0.08)
+    foamlight = node(mat, unreal.MaterialExpressionVectorParameter, -1600, 2500, parameter_name="FoamLight",
+                     default_value=unreal.LinearColor(0.0, 0.0, 0.0, 0.0))
+    foamlight_rgb = node(mat, unreal.MaterialExpressionComponentMask, -1400, 2500, r=True, g=True, b=True, a=False)
+    link_any(foamlight, "", foamlight_rgb, ["", "Input"])
     c = custom(mat, -900, 200, "AV water waves, ripples and foam (world-space normal)", av_water_hlsl.water_shade_hlsl(),
                ["LocalCm", "Org", "N", "T", "Depth", "Chop", "Rough", "WP", "RipC", "RipAX", "RipAY", "RipInv", "RipOn", "RipTex", "Vcam", "MinReflectUp",
-                "RipNrm", "RipFoamS", "FoamOpS", "DebugFlat", "ScatBase", "FoamCrisp"], F3,
+                "RipNrm", "RipFoamS", "FoamOpS", "DebugFlat", "ScatBase", "FoamCrisp", "FoamMode", "DebugFoam", "MinRough", "FoamLight"], F3,
                [("BaseOut", F3), ("RoughOut", F1), ("OpacityOut", F1), ("EmissiveOut", F3), ("ScatterOut", F3)])
     for n, src in (("LocalCm", local), ("Org", org), ("N", nrm), ("T", t), ("Depth", depth), ("Chop", chop),
                    ("Rough", rough), ("WP", wp), ("RipC", ripc), ("RipAX", ripx), ("RipAY", ripy),
                    ("RipInv", ripinv), ("RipOn", ripon), ("RipTex", riptex), ("Vcam", camv), ("MinReflectUp", minup),
                    ("RipNrm", ripnrm), ("RipFoamS", ripfoam), ("FoamOpS", foamop), ("DebugFlat", dbgflat), ("ScatBase", scat),
-                   ("FoamCrisp", crisp)):
+                   ("FoamCrisp", crisp), ("FoamMode", foammode), ("DebugFoam", dbgfoam), ("MinRough", minrough),
+                   ("FoamLight", foamlight_rgb)):
         link(src, "", c, n)
     to_prop(c, "", unreal.MaterialProperty.MP_NORMAL)
     to_prop(c, "BaseOut", unreal.MaterialProperty.MP_BASE_COLOR)

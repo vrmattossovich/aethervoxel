@@ -256,3 +256,30 @@ Round 2 (`AV.Player.WaterTestLook`, default on) replaces the cycles with three c
   come from `IAVWaterQuery::SampleSurfaceStats` on the same frame. "FAILED: no foam to judge" is
   logged if there is none; the 3 s figure shows how long it lingers.
 - **Splash.** Shots at impact and +0.3 s, each traced.
+
+Round 2 (ccf8273) results and round 3 changes:
+
+- **The oval** went only with ripple shading off. It was a splash's round foam blob (splashes
+  lay 0.4-1.0 foam) that the froth threshold had turned solid, so it drew as a flat pale disc.
+  The froth now keeps holes even at full foam: ~80 % cover at 1, ~35 % at 0.55, ~12 % at 0.27.
+- **The red-orange glows** went only with bloom off, which left three single, very bright pixels.
+  They are the sun's glint off ripples right under the eye. At roughness 0.04 a few pixels reach
+  the sun's radiance, and bloom smears them into half-discs. Roughness now has a floor of 0.08
+  (`AV.Water.MinRoughness`). The finite-value guard also covers base colour and emissive now.
+- **No white froth**, although the field held foam 0.9-1.0 near the wader. Scattering alone
+  barely shows over a pale sandy bed. `AV.Water.FoamMode` makes froth a white surface skin:
+  0 = scattering only, 1 = also base colour through opacity (Epic's way), 2 = also emissive lit by
+  the sun and sky (`FoamLight` = irradiance / pi, not shadowed; the default). `AV.Water.DebugFoam`
+  draws the field's foam red and the froth green over the same frame.
+- **Rings**: slope ~0.05 at push 1 was too faint, and push 3 (slope 0.15) broke the reflections
+  into dark blotches. The default is now `AV.Water.WakePush 1.6`.
+- **Wading drag** was missing: the player walked 4.2 m/s through 1.1 m of water. Ground speed now
+  scales with `AV::Water::WadeSpeedFactor(depth over the soles)` = 1 / (1 + 3.5 d^1.5). That gives
+  ~1.7 m/s walking at the knee and ~0.9 at the waist; a run gives ~2.9 and ~1.6.
+  `UAVGravityMovementComponent::GetWadeDepth()` exposes the depth.
+
+The round 3 test wades at 0.5-0.7 m (steering back when deeper or shallower): a walk, a sprint, and a
+sprint at the old push (1). After each stop the frame is held and shot three more times:
+`debug_foam`, `foam_mode_1_opacity` and `foam_mode_0_scatter`. The held climb-out frame checks
+`old_roughness` (the glows should return), `bloom_off`, the foam views, `ripple_shading_off` and
+`local_lights_off`.

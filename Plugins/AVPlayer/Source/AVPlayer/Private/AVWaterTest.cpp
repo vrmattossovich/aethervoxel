@@ -189,7 +189,8 @@ namespace AVWaterTestPrivate
 			}
 			else if (Phase == EPhase::Wade)
 			{
-				RestoreDiagCVar(TEXT("AV.Water.WakePush"));
+				RestorePush();
+				SetWorldSlow(false);
 			}
 			Phase = EPhase::Done;
 			Release();
@@ -464,16 +465,18 @@ namespace AVWaterTestPrivate
 		struct FElimStep { const TCHAR* Label; const TCHAR* CVar; const TCHAR* Value; bool bHideLights; };
 		static const TArray<FElimStep>& ElimSteps()
 		{
+			// Round 2 named them: the oval went only with ripple shading off (a splash's foam blob,
+			// thresholded solid), the glows only with bloom off (a few sun-glint pixels). Round 3
+			// checks the fixes against the old settings and shows the foam mask on the same frame.
 			static const TArray<FElimStep> List = {
 				{TEXT("ref"), nullptr, nullptr, false},
-				{TEXT("visor_off"), TEXT("AV.Water.WetVisorDraw"), TEXT("0"), false},
-				{TEXT("waterline_off"), TEXT("AV.Water.MeniscusAbove"), TEXT("0"), false},
-				{TEXT("underwater_off"), TEXT("AV.Water.Underwater"), TEXT("0"), false},
-				{TEXT("spray_off"), TEXT("AV.Water.SprayDraw"), TEXT("0"), false},
+				{TEXT("old_roughness"), TEXT("AV.Water.MinRoughness"), TEXT("0"), false},
+				{TEXT("bloom_off"), TEXT("r.BloomQuality"), TEXT("0"), false},
+				{TEXT("debug_foam"), TEXT("AV.Water.DebugFoam"), TEXT("20000"), false},
+				{TEXT("foam_mode_0_scatter"), TEXT("AV.Water.FoamMode"), TEXT("0"), false},
+				{TEXT("foam_mode_1_opacity"), TEXT("AV.Water.FoamMode"), TEXT("1"), false},
 				{TEXT("ripple_shading_off"), TEXT("AV.Water.RippleShading"), TEXT("0"), false},
 				{TEXT("local_lights_off"), nullptr, nullptr, true},
-				{TEXT("bloom_off"), TEXT("r.BloomQuality"), TEXT("0"), false},
-				{TEXT("lens_flare_off"), TEXT("r.LensFlareQuality"), TEXT("0"), false},
 				{TEXT("ref_again"), nullptr, nullptr, false},
 			};
 			return List;
@@ -524,6 +527,16 @@ namespace AVWaterTestPrivate
 				}
 			}
 			HiddenLights.Reset();
+		}
+
+		void RestorePush()
+		{
+			IConsoleVariable* V = IConsoleManager::Get().FindConsoleVariable(TEXT("AV.Water.WakePush"));
+			if (V && !SavedPush.IsEmpty())
+			{
+				V->Set(*SavedPush, ECVF_SetByConsole);
+			}
+			SavedPush.Reset();
 		}
 
 		/** Foam and ripples around the player now: logged with each wake shot; no foam = nothing to judge. */
@@ -1269,39 +1282,62 @@ namespace AVWaterTestPrivate
 				break;
 			}
 			case EPhase::WadeIn:
-				// From the beach walk out until the water is ~0.7 m deep at the feet (eye ~0.9 m above it).
+			{
+				// From the beach walk out until the water is 0.5-0.7 m deep over the soles.
+				const double Wade = P->GetGravityMovement()->GetWadeDepth();
 				P->FaceDirection(-ShoreDir);
 				P->SetViewPitchDegrees(-20.0f);
-				Input(FVector2D(0.0, bSwimming ? -1.0 : 1.0), 0.0f, false);
-				if ((Depth > -1.0 && Depth < -0.5 && !bSwimming) || PhaseTime > 25.0)
+				Input(FVector2D(0.0, (bSwimming || Wade > 0.7) ? -1.0 : 1.0), 0.0f, false);
+				if ((Wade > 0.5 && Wade < 0.7 && !bSwimming) || PhaseTime > 25.0)
 				{
-					Report(PhaseTime > 25.0 ? TEXT("wade: FAILED to reach wading depth in 25 s, wading where it stands") : TEXT("wade: knee-to-waist deep"));
+					Report(PhaseTime > 25.0 ? TEXT("wade: FAILED to reach 0.5-0.7 m in 25 s, wading where it stands") : TEXT("wade: 0.5-0.7 m deep"));
 					Input(FVector2D::ZeroVector, 0.0f, false);
 					WadeStep = 0;
 					Enter(EPhase::Wade);
 				}
 				break;
+			}
 			case EPhase::Wade:
 			{
 				// Along the shore at wading depth. Steps: walk right, sprint left, sprint right with 3x
 				// ring push. Each: 3 s moving, a shot at 2.5 s (moving) and one 0.4 s after stopping.
-				static const TCHAR* Names[] = {TEXT("walk"), TEXT("sprint"), TEXT("sprint_push_x3")};
+				static const TCHAR* Names[] = {TEXT("walk"), TEXT("sprint"), TEXT("sprint_old_push")};
 				const bool bSprintStep = WadeStep >= 1;
 				const double Side = (WadeStep % 2 == 0) ? 1.0 : -1.0;
 				if (PhaseTime - Dt <= 0.0 && WadeStep == 2)
 				{
-					SetDiagCVar(TEXT("AV.Water.WakePush"), TEXT("3"));
+					// Round 2's rings, for comparison. Saved apart from DiagSaved: the held foam
+					// variants below switch other cvars meanwhile.
+					if (IConsoleVariable* PushVar = IConsoleManager::Get().FindConsoleVariable(TEXT("AV.Water.WakePush")))
+					{
+						SavedPush = PushVar->GetString();
+						PushVar->Set(TEXT("1"), ECVF_SetByConsole);
+						UE_LOG(LogAVPlayer, Log, TEXT("AVWaterTest: AV.Water.WakePush = 1 (was %s)."), *SavedPush);
+					}
 				}
 				// Walk: face the sea and strafe (the trail runs across the frame). Sprint needs forward
 				// input, so face along the shore and run (the shot shows the bow wave and the stir at
 				// the legs). After stopping, turn back along the fresh trail and look down it.
-				const FVector Along = FVector::CrossProduct(P->GetActorUpVector(), ShoreDir).GetSafeNormal() * Side;
+				const FVector UpA = P->GetActorUpVector();
+				const FVector Along = FVector::CrossProduct(UpA, ShoreDir).GetSafeNormal() * Side;
 				const bool bMoving = PhaseTime < 3.0;
+				// Hold 0.5-0.7 m: steer toward the sea when shallower, toward the beach when deeper.
+				const double WadeNow = P->GetGravityMovement()->GetWadeDepth();
+				const double Seaward = WadeNow < 0.5 ? 0.6 : (WadeNow > 0.7 ? -0.6 : 0.0);
 				if (bMoving)
 				{
 					P->FaceDirection(bSprintStep ? Along : -ShoreDir);
 					P->SetViewPitchDegrees(-45.0f);
-					Input(bSprintStep ? FVector2D(0.0, 1.0) : FVector2D(Side, 0.0), 0.0f, bSprintStep);
+					if (bSprintStep)
+					{
+						// Facing along the shore: the sea is to one side.
+						const double SeaSide = FVector::DotProduct(-ShoreDir, FVector::CrossProduct(UpA, Along)) >= 0.0 ? 1.0 : -1.0;
+						Input(FVector2D(Seaward * SeaSide, 1.0), 0.0f, true);
+					}
+					else
+					{
+						Input(FVector2D(Side, Seaward), 0.0f, false);
+					}
 				}
 				else
 				{
@@ -1325,15 +1361,44 @@ namespace AVWaterTestPrivate
 					LogState(*Stopped);
 					WakeStats(*Stopped, true);
 					Shot(*Stopped);
+					SetWorldSlow(true); // hold this frame for the foam variants below
 				}
-				if (PhaseTime > 6.0)
+				// The held stopped frame with the foam drawn three other ways (0.35 s each to apply).
 				{
-					// 2.6 s more standing: logged, to see how long the froth lingers.
+					static const TCHAR* VarLabel[] = {TEXT("debug_foam"), TEXT("foam_mode_1_opacity"), TEXT("foam_mode_0_scatter")};
+					static const TCHAR* VarCVar[] = {TEXT("AV.Water.DebugFoam"), TEXT("AV.Water.FoamMode"), TEXT("AV.Water.FoamMode")};
+					static const TCHAR* VarValue[] = {TEXT("20000"), TEXT("1"), TEXT("0")};
+					for (int32 Vi = 0; Vi < 3; ++Vi)
+					{
+						const double T0 = 3.45 + 0.5 * Vi;
+						if (PhaseTime > T0 && PhaseTime - Dt <= T0)
+						{
+							SetDiagCVar(VarCVar[Vi], VarValue[Vi]);
+						}
+						if (PhaseTime > T0 + 0.35 && PhaseTime - Dt <= T0 + 0.35)
+						{
+							const FString L = FString::Printf(TEXT("wade_%s_stopped_%s"), Names[WadeStep], VarLabel[Vi]);
+							bShotTaken = false;
+							Shot(*L);
+						}
+						if (PhaseTime > T0 + 0.45 && PhaseTime - Dt <= T0 + 0.45)
+						{
+							RestoreDiagCVar(VarCVar[Vi]);
+						}
+					}
+					if (PhaseTime > 4.95 && PhaseTime - Dt <= 4.95)
+					{
+						SetWorldSlow(false);
+					}
+				}
+				if (PhaseTime > 7.6)
+				{
+					// ~2.6 s more standing in world time (1.5 s of the wait was held): how long the froth lingers.
 					const FString Later = FString::Printf(TEXT("wade_%s_stopped_3s"), Names[WadeStep]);
 					WakeStats(*Later, false);
 					if (WadeStep == 2)
 					{
-						RestoreDiagCVar(TEXT("AV.Water.WakePush"));
+						RestorePush();
 					}
 					if (++WadeStep >= 3)
 					{
@@ -1371,6 +1436,7 @@ namespace AVWaterTestPrivate
 		bool bWakeShot = false;
 		int32 ElimIndex = 0;
 		int32 WadeStep = 0;
+		FString SavedPush;
 		bool bImpactShot = false;
 		bool bImpactLateShot = false;
 		TArray<TWeakObjectPtr<ULocalLightComponent>> HiddenLights;

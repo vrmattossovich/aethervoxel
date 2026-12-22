@@ -109,7 +109,10 @@ Foam = saturate(Foam + smoothstep(0.55, 0.95, H / max(Hmax, 1e-3)) * saturate(Ch
 // the scattering, thin foam spread over a wake (0.05-0.2) tinted metres of water a milky pale green
 // (Kanpeki, PR 28 follow-up). Threshold the foam amount against a drifting bubble-cell pattern
 // (~0.15-0.6 m): thin foam leaves a few streaks, thick foam closes into white, edges are sharp.
-// FoamCrisp (AV.Water.FoamCrisp) blends back to the smooth field for A/B.
+// FoamCrisp (AV.Water.FoamCrisp) blends back to the smooth field for A/B. Even thick foam keeps
+// holes (~80 % cover at 1, ~35 % at 0.55, ~12 % at 0.27): a solid threshold turned a splash's round foam blob into a flat pale
+// oval (Kanpeki, PR 34 round 2).
+float RawFoam = Foam;
 if (FoamCrisp > 0.0)
 {
     float3 Q = Pm * 7.0 + float3(0.31, 0.17, 0.0) * T;
@@ -118,7 +121,7 @@ if (FoamCrisp > 0.0)
     float3 Q2 = Pm * 2.3 - float3(0.11, 0.23, 0.0) * T;
     float Streak = sin(Q2.x + 1.4 * sin(Q2.y * 0.9)) * sin(Q2.y * 1.2 + 1.1 * sin(Q2.z * 0.8 + Q2.x * 0.5));
     float Pat = saturate(0.5 + 0.35 * Cells + 0.25 * Streak);
-    float Froth = saturate((Foam * 1.7 - (1.0 - Pat)) * 7.0);
+    float Froth = saturate((Pat - (0.75 - 0.5 * Foam)) * 5.0) * saturate(Foam * 8.0);
     Foam = lerp(Foam, Froth, saturate(FoamCrisp));
 }
 BaseOut = Foam * float3(0.82, 0.86, 0.88);
@@ -133,6 +136,14 @@ BaseOut = Foam * float3(0.82, 0.86, 0.88);
 OpacityOut = saturate(Foam * 0.9) * FoamOpS;
 // Bubbles scatter light hard and nearly white: blend the water's scattering toward that with foam.
 ScatterOut = lerp(ScatBase, float3(1.6, 1.7, 1.8), saturate(Foam));
+// Froth is an opaque white skin on the surface, which scattering alone cannot draw: over a pale
+// sandy bed it barely changed anything (Kanpeki, PR 34 round 2: foam 0.9 in the field, no white on
+// screen). FoamMode (AV.Water.FoamMode): 0 = scattering only; 1 = also the surface's own base
+// colour through opacity, limited to the froth (Epic's way; at 0.9 over a wide area it once shut
+// the volume off, so it waits on an A/B); 2 = also emissive, lit by the sun and sky passed in
+// FoamLight (irradiance / pi, no shadowing), so froth is white whatever the surface lighting does.
+float FoamSurf = Foam * (FoamMode > 0.5 && FoamMode < 1.5 ? 1.0 : 0.0);
+OpacityOut = max(OpacityOut, saturate(FoamSurf * 0.95));
 // Distant water looks rougher: wave facets smaller than a pixel blur the sky's reflection.
 // Keep every reflection a few degrees above the horizon. At grazing angles (a swimmer's or
 // wader's eye, the sea seen from a beach) the reflected rays run almost level over the water and
@@ -153,6 +164,11 @@ float3 Vc = normalize(Vcam);
     }
 }
 RoughOut = lerp(Rough + 0.07 * saturate(Dist / 350.0), 0.55, Foam);
+// The sun's glint off tilted ripples right under the eye drew a few pixels at the sun's radiance
+// (half-float range), which bloom turned into red-orange half-discs along the frame's bottom edge
+// (Kanpeki, PR 34 round 2: gone only with bloom off). A small roughness floor spreads the glint
+// over a resolvable lobe (MinRough, AV.Water.MinRoughness).
+RoughOut = max(RoughOut, MinRough);
 // Never hand the renderer a NaN normal: Lumen's and TSR's histories would keep it (as black) for
 // as long as the water stays on screen.
 if (!all(isfinite(Nw)) || !isfinite(RoughOut) || !isfinite(OpacityOut))
@@ -166,8 +182,21 @@ if (!all(isfinite(ScatterOut)))
 {
     ScatterOut = ScatBase;
 }
+EmissiveOut = Foam * float3(0.82, 0.86, 0.88) * FoamLight * (FoamMode > 1.5 ? 1.0 : 0.0);
+if (!all(isfinite(BaseOut)) || !all(isfinite(EmissiveOut)))
+{
+    BaseOut = 0;
+    EmissiveOut = 0;
+}
+// Debug (AV.Water.DebugFoam): foam as glowing colour - red = the field's foam, green = the froth
+// drawn - to see whether the camera is looking at foam at all and what the material makes of it.
+if (DebugFoam > 0.0)
+{
+    BaseOut = 0;
+    OpacityOut = 1;
+    EmissiveOut = float3(RawFoam, Foam, 0.0) * DebugFoam;
+}
 // Debug (AV.Water.DebugFlat): the surface as a flat glowing magenta, to see where the mesh is.
-EmissiveOut = 0;
 if (DebugFlat > 0.0)
 {
     Nw = Nv;

@@ -79,6 +79,7 @@ void UAVGravityMovementComponent::UpdateSwimMode()
 	const bool bSwimming = IsSwimming();
 	if (!WaterAtEye.bHasWater)
 	{
+		WadeDepth = 0.0;
 		if (bSwimming)
 		{
 			SetMovementMode(MOVE_Falling);
@@ -88,6 +89,7 @@ void UAVGravityMovementComponent::UpdateSwimMode()
 	const float HalfHeight = CharacterOwner->GetCapsuleComponent()->GetScaledCapsuleHalfHeight();
 	// How deep the water stands over the soles: eye depth plus the eye's height above them.
 	const double Wade = WaterAtEye.Depth + (EyeHeight + HalfHeight) * 0.01;
+	WadeDepth = FMath::Max(Wade, 0.0);
 	const AV::Water::SwimModeParams Params = Tuning ? Tuning->MakeSwimModeParams() : AV::Water::SwimModeParams();
 
 	bool bFloor = IsMovingOnGround();
@@ -177,11 +179,14 @@ void UAVGravityMovementComponent::RefreshGravity()
 
 float UAVGravityMovementComponent::GetMaxSpeed() const
 {
+	// Wading: the water over the soles slows the stride (no drag here before PR 34: 4.2 m/s
+	// through 1.1 m of water on Kanpeki).
+	const float Wading = IsMovingOnGround() ? float(AV::Water::WadeSpeedFactor(WadeDepth)) : 1.0f;
 	if (Tuning && bSprinting && (IsMovingOnGround() || IsFalling()))
 	{
-		return Tuning->RunSpeed;
+		return Tuning->RunSpeed * Wading;
 	}
-	return Super::GetMaxSpeed();
+	return Super::GetMaxSpeed() * Wading;
 }
 
 float UAVGravityMovementComponent::GetMaxAcceleration() const
