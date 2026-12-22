@@ -119,7 +119,7 @@ def load_spec(extra, local=False):
         if t["name"] in by_name:
             base = by_name[t["name"]]
             base["keywords"] = t["keywords"] + [k for k in base["keywords"] if k not in t["keywords"]]
-            for key in ("scale", "cull", "sink"):
+            for key in ("scale", "cull", "sink", "shadow"):
                 if key in t:
                     base[key] = t[key]
         else:

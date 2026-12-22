@@ -417,7 +417,9 @@ namespace
 		{
 			return S;
 		}
-		return bLocalOk ? L : (bSharedOk ? S : nullptr);
+		// Nothing loads: the shared binding (as before the local library) still sets the placeholder's
+		// cull, shadow and collision.
+		return bLocalOk ? L : S;
 	}
 }
 
@@ -545,7 +547,11 @@ void UAVVegetationSubsystem::UpdatePackParameters()
 		return;
 	}
 	UWorld* World = GetWorld();
-	const UAVWeatherSubsystem* Weather = World ? World->GetSubsystem<UAVWeatherSubsystem>() : nullptr;
+	if (!World)
+	{
+		return;
+	}
+	const UAVWeatherSubsystem* Weather = World->GetSubsystem<UAVWeatherSubsystem>();
 	const FAVLocalWeather* L = Weather ? &Weather->GetLocal() : nullptr;
 	if (PackWind)
 	{
