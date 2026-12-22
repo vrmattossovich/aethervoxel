@@ -47,6 +47,9 @@ public:
 
 	virtual bool ModifyCamera(float DeltaTime, FMinimalViewInfo& InOutPOV) override;
 
+	/** The camera manager this modifier is attached to (CameraOwner is protected in UCameraModifier). */
+	APlayerCameraManager* GetOwnerCamera() const { return CameraOwner; }
+
 private:
 	float KickAmount = 0.0f;
 	double Phase = 0.0;

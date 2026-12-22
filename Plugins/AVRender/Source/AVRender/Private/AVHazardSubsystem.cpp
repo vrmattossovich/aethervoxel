@@ -51,7 +51,7 @@ namespace
 	constexpr double LavaLightRangeM = 400000.0;
 	constexpr double ImpactRangeM = 40000.0;
 
-	FVector ToF(const AV::DVec3& V) { return FVector(V.X, V.Y, V.Z); }
+	FVector HzToF(const AV::DVec3& V) { return FVector(V.X, V.Y, V.Z); }
 
 	EAVHazardKind ToKind(Hz::Kind K) { return static_cast<EAVHazardKind>(K); }
 
@@ -102,7 +102,7 @@ namespace
 			}
 		}));
 
-	FAutoConsoleCommandWithWorldAndArgs CmdList(TEXT("AV.Hazards.List"), TEXT("Log the live disaster events on the active body (distance, phase, time)."),
+	FAutoConsoleCommandWithWorldAndArgs CmdHazardList(TEXT("AV.Hazards.List"), TEXT("Log the live disaster events on the active body (distance, phase, time)."),
 		FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>&, UWorld* World)
 		{
 			UAVHazardSubsystem* S = HazardsOf(World);
@@ -725,7 +725,7 @@ void UAVHazardSubsystem::UpdateShake(const Hz::PointState& P, const AV::DVec3& C
 	{
 		return;
 	}
-	if (!ShakeModifier || ShakeModifier->CameraOwner != PC->PlayerCameraManager)
+	if (!ShakeModifier || ShakeModifier->GetOwnerCamera() != PC->PlayerCameraManager)
 	{
 		ShakeModifier = Cast<UAVHazardCameraModifier>(PC->PlayerCameraManager->AddNewCameraModifier(UAVHazardCameraModifier::StaticClass()));
 	}
@@ -877,8 +877,8 @@ void UAVHazardSubsystem::UpdateMeteors(const Hz::PointState& P, const AV::DVec3&
 		const AV::DVec3 Dir = ((Out - Radiant * AV::Dot(Out, Radiant)).Normalized() * 0.6 - Up * 0.4).Normalized();
 		const double Speed = VisualRng.FRandRange(30000.0f, 65000.0f); // m/s
 		FStreak S;
-		S.Start = CamEngine + ToF(Pos - CamLocal) * AV::MetresToUU;
-		S.Velocity = ToF(Dir * Speed) * AV::MetresToUU;
+		S.Start = CamEngine + HzToF(Pos - CamLocal) * AV::MetresToUU;
+		S.Velocity = HzToF(Dir * Speed) * AV::MetresToUU;
 		S.Life = VisualRng.FRandRange(0.25f, 1.2f);
 		S.Brightness = FMath::Pow(VisualRng.FRand(), 3.0f) * 3.0f + 0.3f; // mostly faint, a few fireballs
 		S.LengthUU = float(Speed * 0.12 * AV::MetresToUU); // the glowing train trails ~0.12 s
