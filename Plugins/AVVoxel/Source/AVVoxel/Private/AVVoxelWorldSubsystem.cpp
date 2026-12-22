@@ -63,13 +63,13 @@ static TAutoConsoleVariable<bool> CVarVoxelEnable(TEXT("AV.Voxel.Enable"), true,
 static TAutoConsoleVariable<float> CVarPixelError(TEXT("AV.Voxel.PixelError"), 4.0f, TEXT("Target projected voxel size in pixels (lower = more detail, more chunks)."));
 static TAutoConsoleVariable<float> CVarHysteresis(TEXT("AV.Voxel.Hysteresis"), 0.25f, TEXT("Split at PixelError*(1+h), merge at PixelError*(1-h)."));
 static TAutoConsoleVariable<int32> CVarMaxNewChunks(TEXT("AV.Voxel.MaxNewChunks"), 48, TEXT("New chunks one selection may ask for (bounds the time to each commit; 2:1 balance adds more). 48 shows ground ~5 s after spawn on a 16-core PC; 384 took ~25 s."));
-static TAutoConsoleVariable<int32> CVarMaxNewChunksBurst(TEXT("AV.Voxel.MaxNewChunksBurst"), 768,
+static TAutoConsoleVariable<int32> CVarMaxNewChunksBurst(TEXT("AV.Voxel.MaxNewChunksBurst"), 1536,
 	TEXT("Settling burst: while the focus is slow (AV.Voxel.BurstMaxSpeed) and the last selection ran out of budget, each commit doubles the new-chunk budget, from ")
 	TEXT("AV.Voxel.MaxNewChunks up to this. The first commit after spawn or a teleport stays small (ground in ~5 s); the far field then converges in a few commits ")
 	TEXT("instead of ~100 (the beach took 20+ s to drop its coarse shore). 0 = no burst."));
 static TAutoConsoleVariable<float> CVarBurstMaxSpeed(TEXT("AV.Voxel.BurstMaxSpeed"), 100.0f,
 	TEXT("Focus speed (m/s) above which the budget stays at AV.Voxel.MaxNewChunks (fast flight keeps small, quick commits)."));
-static TAutoConsoleVariable<float> CVarJumpMetres(TEXT("AV.Voxel.JumpMetres"), 500.0f,
+static TAutoConsoleVariable<float> CVarJumpMetres(TEXT("AV.Voxel.JumpMetres"), 150.0f,
 	TEXT("A focus moving this much further in one frame than its velocity explains is a teleport: the budget restarts small and the settle timer restarts."));
 static TAutoConsoleVariable<float> CVarShoreBandVoxels(TEXT("AV.Voxel.ShoreBandVoxels"), 1.0f,
 	TEXT("Shore clamp: vertices within this many voxels (of their cell's LOD) of sea level are checked against the LOD 0 field and kept on the true side of the ")
@@ -1116,25 +1116,9 @@ void UAVVoxelWorldSubsystem::UpdateSettled(double Now)
 	if (bNow && !bSettleLogged && SettleEpochStart >= 0.0)
 	{
 		bSettleLogged = true;
-		TMap<int32, int32> PerLod;
-		if (Committed)
-		{
-			for (uint64 P : Committed->LeafSet())
-			{
-				++PerLod.FindOrAdd(AV::Voxel::ChunkKey::Unpack(P).Lod);
-			}
-		}
-		FString Hist;
-		for (int32 L = 0; L <= Context->Lattice.RootLod; ++L)
-		{
-			if (const int32* N = PerLod.Find(L))
-			{
-				Hist += FString::Printf(TEXT(" %d:%d"), L, *N);
-			}
-		}
 		UE_LOG(LogAetherVoxel, Log, TEXT("AVVoxel: settled %.1f s after %s (%d commits, %d chunks, peak budget %d, shore clamp %lld verts so far) LODs:%s"),
 			Now - SettleEpochStart, *SettleEpochReason, CommitsDone - SettleEpochCommits, VoxelLayer->NumChunks(), PeakNewChunkBudget,
-			Context->ShoreMoved.load(), *Hist);
+			Context->ShoreMoved.load(), *CommittedLodHistogram);
 	}
 }
 
@@ -1241,7 +1225,11 @@ void UAVVoxelWorldSubsystem::MaybeStartSelection(double Now)
 
 	// What the worker needs: the committed tree (immutable, shared: no copy) and the keys of the
 	// meshed chunks (a flat copy; the worker sorts it, which keeps the hashing off this thread).
-	TSharedPtr<const AV::Voxel::VoxelOctree> Previous = Committed;
+	// During a commit, select against the tree being committed (its meshes are all in the
+	// cache): the result is valid the moment it swaps in, so the next step can start then instead
+	// of after another selection (Kanpeki: 0.5-1 s per commit was spent re-selecting).
+	const bool bAgainstCommitting = CommittingTree.IsValid();
+	TSharedPtr<const AV::Voxel::VoxelOctree> Previous = bAgainstCommitting ? CommittingTree : Committed;
 	std::vector<uint64_t> Available;
 	Available.reserve(size_t(MeshCache.Num()));
 	for (const auto& It : MeshCache)
@@ -1250,7 +1238,7 @@ void UAVVoxelWorldSubsystem::MaybeStartSelection(double Now)
 	}
 	TSharedPtr<FAVVoxelBodyContext> Ctx = Context;
 	bSelectionInFlight = true;
-	SelectionCommitStamp = CommitsDone;
+	SelectionCommitStamp = bAgainstCommitting ? CommitsDone + 1 : CommitsDone;
 	SelectionStartTime = Now;
 	SelectionFuture = Async(EAsyncExecution::ThreadPool, [Ctx, Previous, Available = MoveTemp(Available), F = Foci, Settings]() mutable -> TSharedPtr<FAVVoxelSelectionResult>
 	{
@@ -1402,15 +1390,32 @@ void UAVVoxelWorldSubsystem::ScheduleJobs()
 	else
 	{
 		// Finished meshes and freed job slots only touch the leaves still waiting: near the
-		// ground that is tens of leaves, not the ~7k of the whole target.
+		// ground that is tens of leaves, not the ~7k of the whole target. The list is in launch
+		// order, so once a leaf finds no free slot every later one is still unlaunched and
+		// unmeshed: stop there. While settling, 11k leaves could be waiting, and walking all of
+		// them every frame a slot freed cost 6.9 ms of game thread (Kanpeki, PR 29 round 2).
 		int32 Out = 0;
-		for (int32 N = 0; N < PendingLeaves.Num(); ++N)
+		int32 N = 0;
+		for (; N < PendingLeaves.Num(); ++N)
 		{
 			const int32 I = PendingLeaves[N];
-			if (Target.IsValidIndex(I) && Visit(Target[I]))
+			if (!Target.IsValidIndex(I))
+			{
+				continue;
+			}
+			if (Visit(Target[I]))
 			{
 				PendingLeaves[Out++] = I;
+				if (bVoxelJobLimitHit)
+				{
+					++N;
+					break;
+				}
 			}
+		}
+		for (; N < PendingLeaves.Num(); ++N)
+		{
+			PendingLeaves[Out++] = PendingLeaves[N];
 		}
 		PendingLeaves.SetNum(Out, EAllowShrinking::No);
 	}
@@ -1502,6 +1507,14 @@ void UAVVoxelWorldSubsystem::MaybeBeginVoxelCommit()
 	CommittingTree = TargetTree;
 	StepCommitTime = FPlatformTime::Seconds();
 	VoxelLayer->BeginCommit(MoveTemp(Items));
+	if (bSelectionInFlight && SelectionCommitStamp == CommitsDone)
+	{
+		// Started against the old display: it would be dropped after the swap anyway. Let it
+		// finish unseen and start one against the committing tree now.
+		SelectionFuture = {};
+		bSelectionInFlight = false;
+		bSelectSoon = true;
+	}
 }
 
 // --- Heightfield shell ------------------------------------------------------------------------------
@@ -1646,6 +1659,19 @@ void UAVVoxelWorldSubsystem::TickLayers(double Deadline)
 			bTargetShown = CommittingTree == TargetTree;
 			Committed = MoveTemp(CommittingTree);
 			CommittingTree.Reset();
+			TMap<int32, int32> PerLod;
+			for (uint64 P : Committed->LeafSet())
+			{
+				++PerLod.FindOrAdd(AV::Voxel::ChunkKey::Unpack(P).Lod);
+			}
+			CommittedLodHistogram.Reset();
+			for (int32 L = 0; L <= Context->Lattice.RootLod; ++L)
+			{
+				if (const int32* Count = PerLod.Find(L))
+				{
+					CommittedLodHistogram += FString::Printf(TEXT(" %d:%d"), L, *Count);
+				}
+			}
 		}
 		bSelectSoon = true;
 		bVoxelCommitDirty = true; // the target may have moved on while this commit ran
@@ -1941,23 +1967,7 @@ void UAVVoxelWorldSubsystem::CollectOverlay(TArray<FString>& Lines) const
 	Lines.Add(FString::Printf(TEXT("voxel GT ms: frame %.2f, foci %.2f, drain %.2f, select %.2f, schedule %.2f, commit check %.2f, layers %.2f, evict %.2f"),
 		SectionMs[SecFrame], SectionMs[SecFoci], SectionMs[SecDrain], SectionMs[SecSelect], SectionMs[SecSchedule], SectionMs[SecCommit], SectionMs[SecLayers],
 		SectionMs[SecEvict]));
-	TMap<int32, int32> PerLod;
-	if (Committed)
-	{
-		for (uint64 P : Committed->LeafSet())
-		{
-			++PerLod.FindOrAdd(AV::Voxel::ChunkKey::Unpack(P).Lod);
-		}
-	}
-	FString Hist = TEXT("voxel LODs:");
-	for (int32 L = 0; L <= Context->Lattice.RootLod; ++L)
-	{
-		if (const int32* N = PerLod.Find(L))
-		{
-			Hist += FString::Printf(TEXT(" %d:%d"), L, *N);
-		}
-	}
-	Lines.Add(Hist);
+	Lines.Add(TEXT("voxel LODs:") + CommittedLodHistogram); // rebuilt per swap, not per frame (30k leaves)
 }
 
 // --- Console commands ------------------------------------------------------------------------------

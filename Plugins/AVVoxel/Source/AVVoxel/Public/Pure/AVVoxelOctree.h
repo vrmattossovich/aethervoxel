@@ -239,6 +239,33 @@ namespace AV::Voxel
 			return -1;
 		}
 
+		/**
+		 * FindLeafLod, trying Hint - 1, Hint and Hint + 1 first. Leaves never overlap, so the
+		 * answer is the same whatever order the LODs are tried in; next to a leaf of LOD Hint in
+		 * a (nearly) balanced set it is almost always one of the three, which cuts the hash
+		 * lookups of Balance and BuildRing from up to RootLod + 1 to about two (Kanpeki: the
+		 * selection worker took 500-900 ms per commit with ~30k leaves).
+		 */
+		int32_t FindLeafLodNear(const LatticePoint& P, int32_t Hint) const
+		{
+			const int32_t Lo = (std::max)(Hint - 1, 0), Hi = (std::min)(Hint + 1, int32_t(Lattice->RootLod));
+			for (int32_t L = Lo; L <= Hi; ++L)
+			{
+				if (Leaves.count(Lattice->ChunkAt(P.Face, P.A, P.B, P.C, L).Pack()))
+				{
+					return L;
+				}
+			}
+			for (int32_t L = 0; L <= Lattice->RootLod; ++L)
+			{
+				if ((L < Lo || L > Hi) && Leaves.count(Lattice->ChunkAt(P.Face, P.A, P.B, P.C, L).Pack()))
+				{
+					return L;
+				}
+			}
+			return -1;
+		}
+
 		/** Neighbour LODs around a leaf, folded across cube faces. */
 		LodRing BuildRing(const ChunkKey& K) const
 		{
@@ -262,7 +289,7 @@ namespace AV::Voxel
 							Out = RingAbsent;
 							continue;
 						}
-						const int32_t L = FindLeafLod(P);
+						const int32_t L = FindLeafLodNear(P, int32_t(K.Lod));
 						Out = L < 0 ? RingCulled : int8_t(L);
 					}
 				}
@@ -312,7 +339,7 @@ namespace AV::Voxel
 							{
 								continue;
 							}
-							const int32_t L = FindLeafLod(P);
+							const int32_t L = FindLeafLodNear(P, int32_t(K.Lod));
 							if (L > int32_t(K.Lod) + 1)
 							{
 								const ChunkKey Big = Lattice->ChunkAt(P.Face, P.A, P.B, P.C, L);

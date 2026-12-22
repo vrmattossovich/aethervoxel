@@ -229,6 +229,7 @@ private:
 	double StepCommitTime = 0.0;
 	double StepSelectMs = 0.0;
 	double StepSelectWorkerMs = 0.0;
+	FString CommittedLodHistogram;   // " lod:count ..." of Committed, rebuilt per swap
 
 	// Voxel meshes
 	TMap<uint64, FCachedMesh> MeshCache;

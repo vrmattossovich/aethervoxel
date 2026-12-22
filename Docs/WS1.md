@@ -174,7 +174,7 @@ strip lay over what were really 1 m shallows. Two causes:
    - **Settling burst:** when the adopted selection ran out of budget, something is displayed and
      the focus is slower than `AV.Voxel.BurstMaxSpeed` (100 m/s), the budget doubles per commit up
      to `AV.Voxel.MaxNewChunksBurst` (768). The first commit after spawn or a teleport stays at 48,
-     so the ground still shows in ~5 s. A teleport (focus moving `AV.Voxel.JumpMetres` more than its
+     so the ground still shows in ~5 s. A teleport (focus moving `AV.Voxel.JumpMetres` (150 m) more than its
      velocity explains in one frame) resets the budget. Fast flight keeps the old small commits.
    - **Stale selections dropped:** a selection started before the last swap is discarded and rerun
      (it only re-asked for the leaves that had just gone on screen: one wasted round per step).
@@ -184,6 +184,14 @@ strip lay over what were really 1 m shallows. Two causes:
    - **Honest state:** the overlay shows `layer <phase>, settled` or `converging N s (budget B, last
      asked K, limited)`. `IsStreamingSettled()` exposes it. One log line per arrival / teleport /
      restream: `AVVoxel: settled X s after <why> (N commits, M chunks, peak budget B, ...)`.
+   - **Round 2 (Kanpeki: 30 commits, ~2.5 s each, 6.9 ms schedule GT mid-burst):** the job
+     scheduler stops walking the pending list at the first leaf without a free slot (it walked
+     all ~11k every frame); selections started during a commit run against the committing tree,
+     so they are valid at the swap instead of being rerun; Balance/BuildRing try the neighbour's
+     LOD +-1 first and Bounds needs 10 tan() instead of 100 (pure bench, 107k leaves: select
+     1061 -> 416 ms, rings 1095 -> 459 ms, same leaves and rings bit for bit); the overlay's LOD
+     histogram is built per swap, not per frame. `AV.Voxel.LogCommits` logs select / meshing /
+     layer ms per commit until settled.
 2. **Coarse vertices above the sea.** Surface Nets averages a cell's crossings; over a concave
    beach (flat bed, then rising land), and with the generator's smoother coarse field, a coarse
    vertex sits up to a voxel above the true ground. **Shore clamp** (`AV.Voxel.ShoreBandVoxels` 1,
