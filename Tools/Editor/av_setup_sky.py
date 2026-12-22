@@ -197,144 +197,202 @@ float Hr = (R - Centre.w * 0.01 - Layer.x) / max(Layer.y, 1.0);
 float H = saturate(Hr);
 
 // --- Disaster volumes (AVRender UAVHazardSubsystem::GetCloudVolumes) ---------------------------
-// Up to 4 volumes, 4 vectors each: [0] base (planet-relative m) + kind (1 ash column, 2 cryo plume,
-// 3 haboob); column: [1] top, vent radius, umbrella radius, extinction /m; [2] lean at the top (m) +
-// lava luminance; [3] albedo + final height. Haboob: [1] wall height, storm radius, -, extinction;
-// [2] heading; [3] albedo + drift speed. They are clouds like any other: the renderer shadows and
-// multiple-scatters them, so they get real self-shadowing and no silhouette.
-float4 HV[16] = {Hz0, Hz1, Hz2, Hz3, Hz4, Hz5, Hz6, Hz7, Hz8, Hz9, Hz10, Hz11, Hz12, Hz13, Hz14, Hz15};
+// Up to 4 volumes, packed from slot 0, 4 vectors each: [0] base (planet-relative m) + kind
+// (1 ash column, 2 cryo plume, 3 haboob, 4 superstorm).
+//   column:     [1] top, vent radius, umbrella radius, extinction /m; [2] lean at the top (m) + lava
+//               luminance; [3] single-scattering albedo + final height
+//   haboob:     [1] wall height, storm radius, -, extinction; [2] heading; [3] albedo + drift speed
+//   superstorm: [1] eye radius, storm radius, spin (rad/s), extinction; [2] -, strength;
+//               [3] albedo
+// They are clouds like any other: the renderer shadows and multiple-scatters them. Every test is
+// bounded before any texture is read, and with no event (slot 0 empty) the whole block is one
+// uniform branch.
 float HzExt = 0.0;
 float3 HzAlb = 0.0;
 float3 HzEmi = 0.0;
-[loop] for (int Hi = 0; Hi < 4; ++Hi)
+float HzClear = 1.0; // multiplies the cloud's own extinction (a superstorm's eye)
+if (Hz0.w > 0.5)
 {
-    float4 HA = HV[Hi * 4], HB = HV[Hi * 4 + 1], HC = HV[Hi * 4 + 2], HD = HV[Hi * 4 + 3];
-    if (HA.w < 0.5)
+    float4 HV[16] = {Hz0, Hz1, Hz2, Hz3, Hz4, Hz5, Hz6, Hz7, Hz8, Hz9, Hz10, Hz11, Hz12, Hz13, Hz14, Hz15};
+    [loop] for (int Hi = 0; Hi < 4; ++Hi)
     {
-        continue;
-    }
-    float BaseR = length(HA.xyz);
-    float3 Up = HA.xyz / max(BaseR, 1.0);
-    float Hgt = R - BaseR; // metres above the vent (columns) or the ground at the camera (haboob)
-    float Dens = 0.0;
-    float Glow = 0.0;
-    float3 Alb = HD.rgb;
-    if (HA.w < 2.5)
-    {
-        // Eruption column / cryo plume.
-        float Top = HB.x;
-        if (Hgt < -300.0 || Hgt > Top + 300.0)
+        float4 HA = HV[Hi * 4], HB = HV[Hi * 4 + 1], HC = HV[Hi * 4 + 2], HD = HV[Hi * 4 + 3];
+        if (HA.w < 0.5)
         {
-            continue;
+            break; // packed: the first empty slot ends the list
         }
-        bool Cryo = HA.w > 1.5;
-        float Full = max(HD.a, Top);
-        float T01 = saturate(Hgt / max(Full, 1.0));
-        // The axis bends downwind with height (lean grows with the square of the height).
-        float3 Axis = Up * R + HC.xyz * (saturate(Hgt / max(Top, 1.0)) * saturate(Hgt / max(Top, 1.0)));
-        float3 Off = Pp - Axis;
-        Off -= Up * dot(Off, Up);
-        float Dl = length(Off);
-        // Entrainment widens a buoyant plume with height (half-width ~0.16 z here: real columns carry
-        // km-scale billows on top of the Morton-Taylor-Turner ~0.12 z); the top rounds off into the
-        // overshooting dome over its last ~12%.
-        float Rc = HB.y + (Cryo ? 0.08 : 0.16) * max(Hgt, 0.0);
-        Rc *= sqrt(saturate((Top - Hgt) / max(0.12 * Top, 200.0)));
-        // Churn: the noise frame rises with the column (~45 m/s).
-        float3 Qh = Pp - Up * (45.0 * HzTime) + float(Hi) * 731.0;
-        // Cauliflower outline: the surface is pushed in and out by lobes about the column's own size.
-        float N1 = Fn.Pv(ShapeTex, ShapeTexSampler, Qh / (0.9 * Rc + 800.0), 128.0, 16.0, 8.0).r;
-        float Col = 1.0 - smoothstep(0.5 * Rc, Rc, Dl + (0.5 - N1) * 0.8 * Rc);
-        // Umbrella: above neutral buoyancy (~0.8 of the final height) the column spreads sideways as a
-        // lumpy lens that thins outward and drifts downwind.
-        float Umb = 0.0;
-        if (HB.z > 0.0)
+        float BaseR = length(HA.xyz);
+        float3 Up = HA.xyz / max(BaseR, 1.0);
+        float Hgt = R - BaseR; // metres above the vent (columns) or the ground at the camera (haboob)
+        float Dens = 0.0;
+        float Glow = 0.0;
+        float3 Alb = HD.rgb;
+        if (HA.w < 2.5)
         {
+            // Eruption column / cryo plume.
+            float Top = HB.x;
+            if (Hgt < -300.0 || Hgt > Top + 300.0)
+            {
+                continue;
+            }
+            bool Cryo = HA.w > 1.5;
+            float Full = max(HD.a, Top);
+            float T01 = saturate(Hgt / max(Full, 1.0));
+            // The axis bends downwind with height (lean grows with the square of the height).
+            float Lh = saturate(Hgt / max(Top, 1.0));
+            float3 Off = Pp - (Up * R + HC.xyz * (Lh * Lh));
+            Off -= Up * dot(Off, Up);
+            float Dl = length(Off);
+            // Entrainment widens a buoyant plume with height (half-width ~0.16 z: Morton-Taylor-Turner
+            // ~0.12 z plus km-scale billows); the top rounds off into the overshooting dome.
+            float Rc = HB.y + (Cryo ? 0.08 : 0.16) * max(Hgt, 0.0);
+            Rc *= sqrt(saturate((Top - Hgt) / max(0.12 * Top, 200.0)));
+            // Umbrella: a lumpy lens above neutral buoyancy (~0.8 of the final height), drifting downwind.
+            float Hc = 0.8 * Full;
             float3 Ou = Pp - (Up * R + HC.xyz * 1.2);
             Ou -= Up * dot(Ou, Up);
-            float N2 = Fn.Pv(ShapeTex, ShapeTexSampler, Qh / (0.25 * HB.z) + 0.31, 128.0, 16.0, 8.0).r;
-            float Du = length(Ou) + (0.5 - N2) * 0.45 * HB.z;
-            float Hc = 0.8 * Full;
-            float Th = 0.14 * Full * (1.0 - 0.65 * saturate(Du / HB.z)) * (0.7 + 0.6 * N2);
-            Umb = (1.0 - smoothstep(0.6 * HB.z, HB.z, Du)) * (1.0 - smoothstep(0.3 * Th, Th, abs(Hgt - Hc)));
+            float Du0 = length(Ou);
+            bool InUmb = HB.z > 0.0 && abs(Hgt - Hc) < 0.2 * Full && Du0 < 1.5 * HB.z;
+            // Bound before any texture read: well outside both the column and the umbrella.
+            if (Dl > 1.5 * Rc + 300.0 && !InUmb)
+            {
+                continue;
+            }
+            // Churn: the noise frame rises with the column. 15 m/s reads as boiling without smearing
+            // the cloud renderer's temporal reprojection (45 m/s did).
+            float3 Qh = Pp - Up * (15.0 * HzTime) + float(Hi) * 731.0;
+            // Cauliflower outline: two octaves of lobes push the surface in and out, the big ones
+            // about half the column's radius, the small ones a few hundred metres.
+            float N1 = Fn.Pv(ShapeTex, ShapeTexSampler, Qh / (0.5 * Rc + 500.0), 128.0, 16.0, 8.0).r;
+            float N1b = Fn.Pv(ShapeTex, ShapeTexSampler, Qh / 900.0 + 0.53, 128.0, 16.0, 8.0).r;
+            float Col = 1.0 - smoothstep(0.55 * Rc, Rc, Dl + (0.5 - N1) * 0.7 * Rc + (0.5 - N1b) * 600.0);
+            float Umb = 0.0;
+            if (InUmb)
+            {
+                float N2 = Fn.Pv(ShapeTex, ShapeTexSampler, Qh / (0.2 * HB.z) + 0.31, 128.0, 16.0, 8.0).r;
+                float Du = Du0 + (0.5 - N2) * 0.45 * HB.z + (0.5 - N1b) * 1500.0;
+                float Th = 0.14 * Full * (1.0 - 0.65 * saturate(Du / HB.z)) * (0.7 + 0.6 * N2);
+                Umb = (1.0 - smoothstep(0.6 * HB.z, HB.z, Du)) * (1.0 - smoothstep(0.3 * Th, Th, abs(Hgt - Hc)));
+            }
+            float Bil = saturate((max(Col, Umb) - 0.12) / 0.5);
+            if (Bil <= 0.0)
+            {
+                continue;
+            }
+            Dens = Bil;
+            if (Bil < 0.97) // the solid core needs no erosion detail
+            {
+                float3 Dt = Fn.Pv(DetailTex, DetailTexSampler, Qh / 380.0, 32.0, 8.0, 4.0).rgb;
+                float Fb = Dt.r * 0.625 + Dt.g * 0.25 + Dt.b * 0.125;
+                Dens = saturate((Bil - Fb * 0.4) / 0.6);
+            }
+            if (Cryo)
+            {
+                Dens *= lerp(1.0, 0.45, T01); // the veil thins as it rises and spreads
+            }
+            else
+            {
+                Alb = lerp(Alb, float3(0.88, 0.88, 0.88), 0.6 * T01); // steam condenses higher up
+            }
+            // Lava light: the underside glows over its lowest few hundred metres; the crater fountain
+            // (inside the vent radius) is ~30x brighter.
+            float Hp = max(Hgt, 0.0);
+            Glow = HC.w * (exp(-Hp / 350.0) + 30.0 * exp(-Hp / 70.0) * (1.0 - smoothstep(0.0, HB.y, Dl)));
         }
-        float S0 = max(Col, Umb);
-        if (S0 <= 0.001)
+        else if (HA.w < 3.5)
         {
-            continue;
-        }
-        float Bil = saturate((S0 - 0.12) / 0.5);
-        if (Bil <= 0.0)
-        {
-            continue;
-        }
-        float3 Dt = Fn.Pv(DetailTex, DetailTexSampler, Qh / 520.0, 32.0, 8.0, 4.0).rgb;
-        float Fb = Dt.r * 0.625 + Dt.g * 0.25 + Dt.b * 0.125;
-        Dens = saturate((Bil - Fb * 0.35) / 0.65);
-        if (Cryo)
-        {
-            Dens *= lerp(1.0, 0.3, T01); // the veil thins as it rises and spreads
+            // Haboob: the dust wall at the leading edge of an outflow disc, drifting along its heading.
+            float Hh = HB.x;
+            if (Hgt > Hh * 1.4)
+            {
+                continue;
+            }
+            float Dist = acos(clamp(dot(Dir, Up), -1.0, 1.0)) * BaseR;
+            float X0 = HB.y - Dist;
+            if (X0 < -2000.0)
+            {
+                continue;
+            }
+            float3 Away = Dir - Up * dot(Dir, Up);
+            float Ahead = dot(Away / max(length(Away), 1e-6), HC.xyz);
+            // The noise rides with the storm and churns upward in the head.
+            float3 Qw = Pp - HC.xyz * (HD.a * HzTime) - Dir * (10.0 * HzTime) + float(Hi) * 517.0;
+            // Ragged front (lobes a few km across push ahead or lag), needed only near the edge.
+            float X = X0;
+            if (X0 < 3500.0)
+            {
+                X += (Fn.Pv(ShapeTex, ShapeTexSampler, Qw / 7000.0 + 0.41, 128.0, 16.0, 8.0).r - 0.5) * 3000.0;
+                if (X < -300.0)
+                {
+                    continue;
+                }
+            }
+            float Front = smoothstep(-300.0, 250.0, X);
+            // The trailing half thins toward the back (as the pure model's 0.4 R fade).
+            float Body = 1.0 - saturate(-Ahead) * smoothstep(0.4 * HB.y, HB.y, Dist);
+            // The gust-front head is tallest just behind the edge, lower farther back and on the flanks.
+            float Head = lerp(0.45, 1.0, smoothstep(-0.3, 0.7, Ahead)) * lerp(1.0, 0.4, smoothstep(2000.0, 14000.0, X));
+            if (Hgt > Hh * Head * 1.3)
+            {
+                continue;
+            }
+            float Hl = Hh * Head * (0.7 + 0.6 * Fn.Pv(ShapeTex, ShapeTexSampler, Qw / 2500.0 + 0.77, 128.0, 16.0, 8.0).r);
+            float Vert = 1.0 - smoothstep(0.5 * Hl, Hl, Hgt);
+            float S0 = Front * Body * Vert * lerp(1.0, 0.55, saturate(Hgt / max(Hl, 1.0)));
+            if (S0 <= 0.001)
+            {
+                continue;
+            }
+            float Big = Fn.Pv(ShapeTex, ShapeTexSampler, Qw / 1700.0 + 0.13, 128.0, 16.0, 8.0).r;
+            float Bil = saturate((S0 * (0.5 + 0.5 * Big) - 0.18) / 0.55);
+            if (Bil <= 0.0)
+            {
+                continue;
+            }
+            Dens = Bil;
+            if (Bil < 0.97)
+            {
+                float3 Dt = Fn.Pv(DetailTex, DetailTexSampler, Qw / 430.0, 32.0, 8.0, 4.0).rgb;
+                float Fb = Dt.r * 0.625 + Dt.g * 0.25 + Dt.b * 0.125;
+                Dens = saturate((Bil - Fb * 0.3) / 0.7);
+            }
         }
         else
         {
-            Alb *= lerp(1.0, 1.7, T01); // grey-brown tephra below, paler with condensed steam above
+            // Superstorm on a gas giant: spiral rain bands and a towering eyewall rising through the
+            // deck, with a clear eye (the deck's own cloud thins there). Rigid rotation of the pattern.
+            float Dist = acos(clamp(dot(Dir, Up), -1.0, 1.0)) * BaseR;
+            float Rn = Dist / max(HB.y, 1.0);
+            if (Rn > 1.1)
+            {
+                continue;
+            }
+            float Eye = 1.0 - smoothstep(0.7 * HB.x, 1.1 * HB.x, Dist);
+            HzClear *= lerp(1.0, 0.12, Eye * HC.w);
+            float3 Ref = abs(Up.z) < 0.9 ? float3(0.0, 0.0, 1.0) : float3(1.0, 0.0, 0.0);
+            float3 E1 = normalize(cross(Ref, Up));
+            float3 E2 = cross(Up, E1);
+            float3 Away = Dir - Up * dot(Dir, Up);
+            float Theta = atan2(dot(Away, E2), dot(Away, E1));
+            float Phase = 2.0 * (Theta - HB.z * HzTime) + 5.0 * log(max(Rn, 0.02));
+            float Arms = smoothstep(0.15, 0.85, 0.5 + 0.5 * cos(Phase)) * (1.0 - smoothstep(0.75, 1.05, Rn)) * smoothstep(0.08, 0.2, Rn);
+            float Wall = exp(-pow((Dist - 1.35 * HB.x) / (0.45 * HB.x), 2.0));
+            float Tower = max(0.75 * Arms, Wall) * HC.w;
+            // Towers reach the top of the deck layer; bands between them stay lower.
+            float TopH = lerp(0.45, 1.0, Tower);
+            float Vert = (1.0 - smoothstep(TopH - 0.12, TopH, H)) * smoothstep(0.0, 0.08, H);
+            if (Tower * Vert <= 0.01)
+            {
+                continue;
+            }
+            float Big = Fn.Pv(ShapeTex, ShapeTexSampler, (Pp + Wind.xyz) / 4000.0 + 0.19, 128.0, 16.0, 8.0).r;
+            Dens = saturate((Tower * Vert * (0.45 + 0.55 * Big) - 0.15) / 0.5);
         }
-        // Lava light: the underside of the column glows dull orange over its lowest few hundred
-        // metres; the fountain in the crater (inside the vent radius) is ~30x brighter.
-        float Hp = max(Hgt, 0.0);
-        Glow = HC.w * (exp(-Hp / 350.0) + 30.0 * exp(-Hp / 70.0) * (1.0 - smoothstep(0.0, HB.y, Dl)));
+        float Ex = Dens * HB.w;
+        HzExt += Ex;
+        HzAlb += Ex * saturate(Alb);
+        HzEmi += Ex * Glow * float3(1.0, 0.36, 0.09);
     }
-    else
-    {
-        // Haboob: the dust wall at the leading edge of an outflow disc, drifting along its heading.
-        float Hh = HB.x;
-        if (Hgt > Hh * 1.4)
-        {
-            continue;
-        }
-        float Dist = acos(clamp(dot(Dir, Up), -1.0, 1.0)) * BaseR;
-        if (Dist > HB.y + 2000.0)
-        {
-            continue;
-        }
-        float3 Away = Dir - Up * dot(Dir, Up);
-        float Ahead = dot(Away / max(length(Away), 1e-6), HC.xyz);
-        // The noise rides with the storm and churns upward in the head.
-        float3 Lu = Dir;
-        float3 Qw = Pp - HC.xyz * (HD.a * HzTime) - Lu * (14.0 * HzTime) + float(Hi) * 517.0;
-        // Ragged front: lobes a few km across push ahead or lag behind.
-        float Edge = Fn.Pv(ShapeTex, ShapeTexSampler, Qw / 7000.0 + 0.41, 128.0, 16.0, 8.0).r;
-        float X = HB.y - Dist + (Edge - 0.5) * 3000.0; // metres behind the front
-        if (X < -300.0)
-        {
-            continue;
-        }
-        float Front = smoothstep(-300.0, 250.0, X);
-        // The trailing half thins toward the back (as the pure model's 0.4 R fade).
-        float Body = 1.0 - saturate(-Ahead) * smoothstep(0.4 * HB.y, HB.y, Dist);
-        // The gust-front head is tallest just behind the edge, lower farther back and on the flanks.
-        float Head = lerp(0.45, 1.0, smoothstep(-0.3, 0.7, Ahead)) * lerp(1.0, 0.4, smoothstep(2000.0, 14000.0, X));
-        float Hl = Hh * Head * (0.7 + 0.6 * Fn.Pv(ShapeTex, ShapeTexSampler, Qw / 2500.0 + 0.77, 128.0, 16.0, 8.0).r);
-        float Vert = 1.0 - smoothstep(0.5 * Hl, Hl, Hgt);
-        float S0 = Front * Body * Vert * lerp(1.0, 0.55, saturate(Hgt / max(Hl, 1.0)));
-        if (S0 <= 0.001)
-        {
-            continue;
-        }
-        float Big = Fn.Pv(ShapeTex, ShapeTexSampler, Qw / 1700.0 + 0.13, 128.0, 16.0, 8.0).r;
-        float Bil = saturate((S0 * (0.5 + 0.5 * Big) - 0.18) / 0.55);
-        if (Bil <= 0.0)
-        {
-            continue;
-        }
-        float3 Dt = Fn.Pv(DetailTex, DetailTexSampler, Qw / 430.0, 32.0, 8.0, 4.0).rgb;
-        float Fb = Dt.r * 0.625 + Dt.g * 0.25 + Dt.b * 0.125;
-        Dens = saturate((Bil - Fb * 0.3) / 0.7);
-    }
-    float Ex = Dens * HB.w;
-    HzExt += Ex;
-    HzAlb += Ex * saturate(Alb);
-    HzEmi += Ex * Glow * float3(1.0, 0.36, 0.09);
 }
 
 // Weather atlas by direction: mirror of AV::Render::Weather::Atlas (FaceSize 128, gutter 1).
@@ -452,6 +510,8 @@ Emissive = 0;
     CloudAlb = TintG.rgb * lerp(0.97, 0.85, Rain);
 }
 // Clouds and disaster volumes share the sample: extinctions add, albedo is extinction-weighted.
+Extinction *= HzClear;
+Emissive *= HzClear;
 if (HzExt > 0.0)
 {
     float CloudE = Extinction.x;

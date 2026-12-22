@@ -327,12 +327,18 @@ namespace AV::Tests::Player
 		// Night sky: 60 single-pixel stars, then one 3 px wide streak 80 px long.
 		Fill(6, 5, 5);
 		for (int K = 0; K < 60; ++K) { Put((K * 37) % W, (K * 53) % H, 220, 220, 220); }
-		R.True("Shot: single-pixel stars are not streaks", Shot::StreakPixels(Img, All) == 0);
+		// Bloomed bright stars: 5x5 blobs, which a 2x2 block count took for streaks (Kanpeki round 3).
+		for (int K = 0; K < 12; ++K)
+		{
+			for (int Dy = -2; Dy <= 2; ++Dy) { for (int Dx = -2; Dx <= 2; ++Dx) { Put(20 + K * 24 + Dx, 150 + Dy, 200, 200, 200); } }
+		}
+		R.True("Shot: stars, even bloomed ones, are not streaks", Shot::Streaks(Img, All).Count == 0);
 		for (int T = 0; T < 80; ++T)
 		{
 			for (int Wd = 0; Wd < 3; ++Wd) { Put(100 + T, 40 + T / 2 + Wd, 200, 230, 210); }
 		}
-		R.True("Shot: a 3 px meteor streak is found", Shot::StreakPixels(Img, All) >= 80);
+		const Shot::StreakResult Sr = Shot::Streaks(Img, All);
+		R.True("Shot: a 3 px meteor streak is one streak, 80 px long", Sr.Count == 1 && Sr.Longest >= 78);
 
 		// Blow-out: a fifth of the frame clipped.
 		Fill(90, 110, 130);

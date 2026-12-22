@@ -110,6 +110,31 @@ namespace
 			}
 		}));
 
+	FAutoConsoleCommandWithWorldAndArgs CmdHazardQuiet(TEXT("AV.Hazards.Quiet"),
+		TEXT("AV.Hazards.Quiet <seconds>: hide this body's natural events for that long (triggered ones stay); 0 ends it. For tests and screenshots."),
+		FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& Args, UWorld* World)
+		{
+			UAVHazardSubsystem* S = HazardsOf(World);
+			const UAVUniversalClockSubsystem* Clock = UAVUniversalClockSubsystem::Get(World);
+			if (!S || !Clock)
+			{
+				return;
+			}
+			const double Secs = Args.Num() > 0 ? FCString::Atod(*Args[0]) : 600.0;
+			S->SetQuietUntil(Secs > 0.0 ? Clock->GetUniversalTime() + Secs : -1.0);
+			UE_LOG(LogAetherVoxel, Log, TEXT("AV.Hazards.Quiet: natural events %s."), Secs > 0.0 ? *FString::Printf(TEXT("hidden for %.0f s"), Secs) : TEXT("back"));
+		}));
+
+	FAutoConsoleCommandWithWorld CmdHazardClear(TEXT("AV.Hazards.Clear"), TEXT("End every event started with AV.Hazards.Trigger on this body."),
+		FConsoleCommandWithWorldDelegate::CreateLambda([](UWorld* World)
+		{
+			if (UAVHazardSubsystem* S = HazardsOf(World))
+			{
+				S->ClearTriggered();
+				UE_LOG(LogAetherVoxel, Log, TEXT("AV.Hazards.Clear: triggered events ended."));
+			}
+		}));
+
 	FAutoConsoleCommandWithWorldAndArgs CmdHazardList(TEXT("AV.Hazards.List"), TEXT("Log the live disaster events on the active body (distance, phase, time)."),
 		FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>&, UWorld* World)
 		{
@@ -300,6 +325,7 @@ void UAVHazardSubsystem::ResetBody()
 	{
 		Forced.clear();
 		Announced.Reset();
+		QuietUntil = -1.0;
 	}
 	CollectedFrom = CollectedTo = -1.0e30;
 	NextCollectRealSeconds = 0.0;
@@ -625,7 +651,15 @@ void UAVHazardSubsystem::Tick(float DeltaTime)
 
 	// Forced events end on their own; merge with the collected ones.
 	Forced.erase(std::remove_if(Forced.begin(), Forced.end(), [T](const Hz::Event& E) { return E.End() < T; }), Forced.end());
-	Events = Collected;
+	// AV.Hazards.Quiet hides the natural events (a test wants only what it triggered).
+	if (T < QuietUntil)
+	{
+		Events.clear();
+	}
+	else
+	{
+		Events = Collected;
+	}
 	Events.insert(Events.end(), Forced.begin(), Forced.end());
 	Events.erase(std::remove_if(Events.begin(), Events.end(), [T](const Hz::Event& E) { return E.End() < T; }), Events.end());
 
@@ -939,8 +973,19 @@ void UAVHazardSubsystem::UpdateMeteors(const Hz::PointState& P, const AV::DVec3&
 	const double Dec = 0.2 + 0.6 * AV::HashToUnit(AV::Mix64(ShowerId ^ 0x7AD2));
 	const AV::DVec3 Radiant = (East * (FMath::Cos(RA) * FMath::Cos(Dec)) + North * (FMath::Sin(RA) * FMath::Cos(Dec)) + Up * FMath::Sin(Dec)).Normalized();
 	// Poisson births; each meteor burns at 80-110 km altitude, 30-250 km away, moving away from the radiant.
+	// Only the sky in front of the camera is populated (azimuth within 75 degrees of the view), at
+	// the all-sky rate times that share: what can be seen is statistically the same, and a streak
+	// born behind the viewer is wasted (Kanpeki round 3: three shots, none had one in view).
+	constexpr double ViewHalfAz = 75.0 * (AV::Pi / 180.0);
+	double ViewAz = 0.0;
+	{
+		const APlayerController* PC = GetWorld() ? GetWorld()->GetFirstPlayerController() : nullptr;
+		const FVector F = PC && PC->PlayerCameraManager ? PC->PlayerCameraManager->GetCameraRotation().Vector() : FVector::ForwardVector;
+		const AV::DVec3 Fl{F.X, F.Y, F.Z};
+		ViewAz = FMath::Atan2(AV::Dot(Fl, North), AV::Dot(Fl, East));
+	}
 	int32 Births = 0;
-	double Expect = Rate * RealDt;
+	double Expect = Rate * RealDt * (2.0 * ViewHalfAz / AV::TwoPi);
 	while (Streaks.Num() < MaxStreaks && Expect > 0.0 && Births < 4)
 	{
 		if (VisualRng.FRand() >= float(FMath::Min(1.0, Expect)))
@@ -949,7 +994,7 @@ void UAVHazardSubsystem::UpdateMeteors(const Hz::PointState& P, const AV::DVec3&
 		}
 		Expect -= 1.0;
 		++Births;
-		const double Az = VisualRng.FRandRange(0.0f, float(AV::TwoPi));
+		const double Az = ViewAz + VisualRng.FRandRange(float(-ViewHalfAz), float(ViewHalfAz));
 		const double Range = VisualRng.FRandRange(30000.0f, 250000.0f);
 		const double Alt = VisualRng.FRandRange(80000.0f, 110000.0f);
 		const AV::DVec3 Horiz = East * FMath::Cos(Az) + North * FMath::Sin(Az);
@@ -962,8 +1007,10 @@ void UAVHazardSubsystem::UpdateMeteors(const Hz::PointState& P, const AV::DVec3&
 		S.Start = CamEngine + HzToF(Pos - CamLocal) * AV::MetresToUU;
 		S.Velocity = HzToF(Dir * Speed) * AV::MetresToUU;
 		S.Life = VisualRng.FRandRange(0.25f, 1.2f);
-		S.Brightness = FMath::Pow(VisualRng.FRand(), 3.0f) * 3.0f + 0.3f; // mostly faint, a few fireballs
-		S.LengthUU = float(Speed * 0.12 * AV::MetresToUU); // the glowing train trails ~0.12 s
+		// Shower meteors seen by eye are mostly as bright as the brightest stars or brighter (the
+		// faint ones are lost in the star field anyway); a few are fireballs.
+		S.Brightness = FMath::Pow(VisualRng.FRand(), 2.0f) * 4.0f + 1.0f;
+		S.LengthUU = float(Speed * 0.2 * AV::MetresToUU); // the glowing train trails ~0.2 s
 		Streaks.Add(S);
 		++StreaksBorn;
 	}
@@ -1243,7 +1290,7 @@ void UAVHazardSubsystem::UpdateVolumes(double T, const AV::DVec3& CamLocal)
 	for (int32 I = 0; CVarHazardsVolumes.GetValueOnGameThread() && I < int32(Events.size()); ++I)
 	{
 		const Hz::Event& E = Events[size_t(I)];
-		if (!E.Active(T) || (E.Type != Hz::Kind::Eruption && E.Type != Hz::Kind::Haboob))
+		if (!E.Active(T) || (E.Type != Hz::Kind::Eruption && E.Type != Hz::Kind::Haboob && E.Type != Hz::Kind::Superstorm))
 		{
 			continue;
 		}
@@ -1266,12 +1313,17 @@ void UAVHazardSubsystem::UpdateVolumes(double T, const AV::DVec3& CamLocal)
 	// with a hard edge where it met the ground. Meshes stay for bodies without clouds (airless moons).
 	const UAVSkySubsystem* Sky = GetWorld() ? GetWorld()->GetSubsystem<UAVSkySubsystem>() : nullptr;
 	const bool bCloudPass = CVarHazardsCloudVolumes.GetValueOnGameThread() && Sky && Sky->AreCloudsDrawn();
+	// Superstorms only exist as cloud-pass volumes (bands in a gas giant's deck); no mesh fallback.
+	if (!bCloudPass)
+	{
+		Picks.RemoveAll([this](const FPick& Pk) { return Events[size_t(Pk.Index)].Type == Hz::Kind::Superstorm; });
+	}
 	const AV::DVec3 CamGround = CamDir * GroundRadiusAt(CamDir);
 
 	// Shared shape of each pick (metres; frame-local = planet-relative, since frames are planet-centred).
 	struct FShape
 	{
-		bool bColumn = false, bCryo = false;
+		bool bColumn = false, bCryo = false, bStorm = false;
 		AV::DVec3 Base, Up, Lean;
 		double H = 0.0, FullH = 0.0, VentR = 0.0, Umbrella = 0.0, Env = 0.0;
 	};
@@ -1299,6 +1351,13 @@ void UAVHazardSubsystem::UpdateVolumes(double T, const AV::DVec3& CamLocal)
 			S.Umbrella = (!E.bCryo && Age > S.FullH / 120.0) ? FMath::Min(UmbrellaMax, NeckR + 25.0 * (Age - S.FullH / 120.0)) : 0.0;
 			S.Lean = E.HeadingAt(T, R) * (0.12 * S.H);
 		}
+		else if (E.Type == Hz::Kind::Superstorm)
+		{
+			S.bStorm = true;
+			S.Up = E.CenterAt(T, R);
+			S.Base = S.Up * R;
+			S.H = 0.0;
+		}
 		else
 		{
 			S.Up = E.CenterAt(T, R);
@@ -1313,6 +1372,7 @@ void UAVHazardSubsystem::UpdateVolumes(double T, const AV::DVec3& CamLocal)
 	if (bCloudPass)
 	{
 		const float LavaNits = FMath::Max(0.0f, CVarHazardsLavaNits.GetValueOnGameThread());
+		bool bNeedsGround = false;
 		for (const FPick& Pk : Picks)
 		{
 			if (CloudVolumesDrawn >= MaxCloudVolumes)
@@ -1322,20 +1382,32 @@ void UAVHazardSubsystem::UpdateVolumes(double T, const AV::DVec3& CamLocal)
 			const Hz::Event& E = Events[size_t(Pk.Index)];
 			const FShape S = ShapeOf(E);
 			FLinearColor* V = CloudVolumeParams + CloudVolumesDrawn * 4;
-			const float Kind = S.bColumn ? (S.bCryo ? 2.0f : 1.0f) : 3.0f;
+			const float Kind = S.bStorm ? 4.0f : (S.bColumn ? (S.bCryo ? 2.0f : 1.0f) : 3.0f);
 			V[0] = FLinearColor(float(S.Base.X), float(S.Base.Y), float(S.Base.Z), Kind);
-			if (S.bColumn)
+			bNeedsGround |= !S.bStorm;
+			if (S.bStorm)
 			{
-				// Extinction: fresh ash is opaque within ~150 m; a geyser curtain is a thin veil.
-				const double Sigma = (S.bCryo ? 0.005 : 0.02) * S.Env;
+				// Eye ~10% of the storm radius, the pattern turning once in ~40 min (visible drift
+				// against the deck at x3 jets without strobing in the temporal reprojection).
+				V[1] = FLinearColor(float(0.1 * E.Radius), float(E.Radius), float(AV::TwoPi / 2400.0), float(0.006 * S.Env));
+				V[2] = FLinearColor(0.0f, 0.0f, 0.0f, float(E.Severity * S.Env));
+				V[3] = FLinearColor(0.9f, 0.9f, 0.9f, 0.0f);
+			}
+			else if (S.bColumn)
+			{
+				// Extinction: fresh ash is opaque within ~150 m; a geyser curtain is a veil you can
+				// still see the sky through near its edges (0.005 read too faint on Kanpeki).
+				const double Sigma = (S.bCryo ? 0.012 : 0.02) * S.Env;
 				V[1] = FLinearColor(float(S.H), float(S.VentR), float(S.Umbrella), float(Sigma));
 				// Lava light: fountains pulse on 1-5 s scales.
 				const double Fl = 0.8 + 0.12 * FMath::Sin(T * 1.7 + double(E.Id % 97)) + 0.08 * FMath::Sin(T * 4.3 + double(E.Id % 31));
 				const double Glow = S.bCryo || !CVarHazardsLava.GetValueOnGameThread() ? 0.0 : LavaNits * E.Severity * S.Env * Fl;
 				V[2] = FLinearColor(float(S.Lean.X), float(S.Lean.Y), float(S.Lean.Z), float(Glow));
-				// Single-scattering albedo: fresh tephra is dark grey-brown (it lightens with height in
-				// the material, as steam condenses); a cryo plume is ice crystals.
-				V[3] = S.bCryo ? FLinearColor(0.95f, 0.96f, 0.98f, float(S.FullH)) : FLinearColor(0.30f, 0.28f, 0.26f, float(S.FullH));
+				// Single-scattering albedo. Ash particles scatter most of the light they intercept
+				// (SSA ~0.8-0.9 in the visible); a column looks dark because it is optically thick
+				// and shadows itself, which the renderer does. 0.30 killed the multiple scattering
+				// and rendered a flat grey haze (Kanpeki round 3). Steam lightens it higher up.
+				V[3] = S.bCryo ? FLinearColor(0.95f, 0.96f, 0.98f, float(S.FullH)) : FLinearColor(0.80f, 0.75f, 0.69f, float(S.FullH));
 				CloudVolumeTopM = FMath::Max(CloudVolumeTopM, S.Base.Length() + S.H * 1.05 + S.Lean.Length() * 0.1 - R);
 			}
 			else
@@ -1344,13 +1416,16 @@ void UAVHazardSubsystem::UpdateVolumes(double T, const AV::DVec3& CamLocal)
 				const double Sigma = 0.012 * FMath::Clamp(S.Env * 1.5, 0.0, 1.0);
 				V[1] = FLinearColor(float(S.H), float(E.Radius), 0.0f, float(Sigma));
 				V[2] = FLinearColor(float(S.Lean.X), float(S.Lean.Y), float(S.Lean.Z), 0.0f);
-				const FLinearColor Dust = BodyDustColor;
-				V[3] = FLinearColor(FMath::Min(Dust.R, 0.9f), FMath::Min(Dust.G, 0.9f), FMath::Min(Dust.B, 0.9f), float(E.MoveSpeed));
+				// Kept below 0.72: the sunlit head of the wall clipped at the dust colour's full
+				// albedo (7-10% of the frame blown out, Kanpeki round 3).
+				const FLinearColor Dust = BodyDustColor * 0.85f;
+				V[3] = FLinearColor(FMath::Min(Dust.R, 0.72f), FMath::Min(Dust.G, 0.72f), FMath::Min(Dust.B, 0.72f), float(E.MoveSpeed));
 				CloudVolumeTopM = FMath::Max(CloudVolumeTopM, S.Base.Length() + S.H * 1.35 - R);
 			}
 			++CloudVolumesDrawn;
 		}
-		CloudVolumeTopM = CloudVolumesDrawn > 0 ? FMath::Max(CloudVolumeTopM, 500.0) : 0.0;
+		// Only ground-based volumes stretch the traced layer to the ground (a superstorm lives in the deck).
+		CloudVolumeTopM = bNeedsGround ? FMath::Max(CloudVolumeTopM, 500.0) : 0.0;
 	}
 
 	const double Now = FPlatformTime::Seconds();
@@ -1368,7 +1443,11 @@ void UAVHazardSubsystem::UpdateVolumes(double T, const AV::DVec3& CamLocal)
 		const Hz::Event& E = Events[size_t(Picks[I].Index)];
 		const FShape S = ShapeOf(E);
 		const TCHAR* Via = I < MeshFrom ? TEXT("cloud pass") : TEXT("mesh");
-		if (S.bColumn)
+		if (S.bStorm)
+		{
+			VolumeLines += FString::Printf(TEXT("superstorm bands, eye %.1f km away (%s); "), Picks[I].Dist / 1000.0, Via);
+		}
+		else if (S.bColumn)
 		{
 			VolumeLines += FString::Printf(TEXT("%s %.1f km away, %.1f km high%s (%s); "), S.bCryo ? TEXT("cryo plume") : TEXT("eruption column"),
 				Picks[I].Dist / 1000.0, S.H / 1000.0, S.Umbrella > 0.0 ? *FString::Printf(TEXT(", umbrella %.0f km"), S.Umbrella / 1000.0) : TEXT(""), Via);
@@ -1401,6 +1480,10 @@ void UAVHazardSubsystem::UpdateVolumes(double T, const AV::DVec3& CamLocal)
 	{
 		const Hz::Event& E = Events[size_t(Picks[I].Index)];
 		const FShape S = ShapeOf(E);
+		if (S.bStorm)
+		{
+			continue;
+		}
 		if (S.bColumn)
 		{
 			const double H = S.H;

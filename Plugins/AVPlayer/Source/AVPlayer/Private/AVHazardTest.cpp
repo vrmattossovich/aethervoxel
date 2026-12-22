@@ -8,8 +8,9 @@
 //
 // Stages (in this order; each travels, waits for terrain and collision, sets the time of day, then
 // triggers the disaster with AV.Hazards.Trigger, turns toward it and takes its own screenshots):
-//   eruption   Cinder, afternoon: column 6 km away, umbrella, ash at the camera, ERUPTION alert
-//   lava       Cinder, night: the lava-lit base of a fresh column
+//   eruption   Cinder, afternoon: the whole column and umbrella from 25 km, ERUPTION alert
+//   ashfall    Cinder: 6 km downwind, under the umbrella: ash at the camera
+//   lava       Cinder, night: the lava-lit base of a fresh column 20 km away
 //   quake      Cinder: shaking on the ground, none 600 m up
 //   meteors    Cinder, midnight: streaks overhead
 //   solar      Moon: a meteor shower, then a solar storm that must take the alert, radiation, static
@@ -166,9 +167,13 @@ namespace AVHazardTestPrivate
 					}
 				}
 			};
-			Add({TEXT("eruption"), TEXT("Cinder"), TEXT("Ash"), 15.0, TEXT("eruption 0.9 6 1200"), EAVHazardKind::Eruption, 18.0f, 60.0, 150.0,
-				{{-12.0, TEXT("warning_countdown")}, {8.0, TEXT("blast")}, {45.0, TEXT("column")}, {140.0, TEXT("column_tall")}}});
-			Add({TEXT("lava"), TEXT("Cinder"), nullptr, 22.0, TEXT("eruption 0.9 6 1200"), EAVHazardKind::Eruption, 10.0f, 40.0, 50.0,
+			// A 28 km column is seen whole from ~25 km (from 6 km the view was all umbrella underside and
+			// ash haze, Kanpeki round 3); the ash fall itself is its own stage, under the umbrella.
+			Add({TEXT("eruption"), TEXT("Cinder"), TEXT("Ash"), 15.0, TEXT("eruption 0.9 25 1200"), EAVHazardKind::Eruption, 14.0f, 60.0, 260.0,
+				{{-12.0, TEXT("warning_countdown")}, {8.0, TEXT("blast")}, {70.0, TEXT("column")}, {250.0, TEXT("column_tall")}}});
+			Add({TEXT("ashfall"), TEXT("Cinder"), TEXT("Ash"), 15.0, TEXT("eruption 0.9 6 1200"), EAVHazardKind::Eruption, 25.0f, 60.0, 65.0,
+				{{55.0, TEXT("ash_overhead")}}});
+			Add({TEXT("lava"), TEXT("Cinder"), nullptr, 22.0, TEXT("eruption 0.9 20 1200"), EAVHazardKind::Eruption, 6.0f, 40.0, 50.0,
 				{{25.0, TEXT("lava_glow_night")}, {45.0, TEXT("lava_glow_night_2")}}});
 			Add({TEXT("quake"), TEXT("Cinder"), nullptr, 15.0, TEXT("quake 0.8 5"), EAVHazardKind::Quake, -5.0f, 5.0, 14.0,
 				{{4.0, TEXT("shaking")}}});
@@ -181,8 +186,8 @@ namespace AVHazardTestPrivate
 			Add({TEXT("cryo"), TEXT("Rime"), nullptr, 12.0, TEXT("cryo 0.8 8 900"), EAVHazardKind::Eruption, 15.0f, 60.0, 95.0,
 				{{30.0, TEXT("cryo_plume")}, {90.0, TEXT("cryo_plume_tall")}}});
 			Add({TEXT("haboob"), TEXT("DuneWorld"), TEXT("Sand"), 16.0, TEXT("haboob 0.9 3 900"), EAVHazardKind::Haboob, 6.0f, 60.0, 222.0,
-				{{-12.0, TEXT("warning_countdown")}, {15.0, TEXT("wall_rising")}, {60.0, TEXT("wall_coming")}, {130.0, TEXT("wall_close")}, {212.0, TEXT("inside")}}});
-			Add({TEXT("superstorm"), TEXT("CloudGiant"), nullptr, 12.0, TEXT("superstorm 0.9 0 900"), EAVHazardKind::Superstorm, 0.0f, 130.0, 135.0,
+				{{-8.0, TEXT("warning_countdown")}, {15.0, TEXT("wall_rising")}, {60.0, TEXT("wall_coming")}, {130.0, TEXT("wall_close")}, {212.0, TEXT("inside")}}});
+			Add({TEXT("superstorm"), TEXT("CloudGiant"), nullptr, 12.0, TEXT("superstorm 0.9 0 900"), EAVHazardKind::Superstorm, 5.0f, 130.0, 135.0,
 				{{60.0, TEXT("superstorm")}, {130.0, TEXT("superstorm_2")}}});
 		}
 
@@ -191,7 +196,7 @@ namespace AVHazardTestPrivate
 			Phase = P;
 			PhaseTime = 0.0;
 			bFaced = false;
-			bTriggered = bPreTriggered = bChecked = bTimeSet = false;
+			bTriggered = bPreTriggered = bChecked = bTimeSet = bQuieted = false;
 			ShotsTaken = 0;
 			GroundedFor = 0.0;
 			ShotWaitedFor = 0.0;
@@ -303,7 +308,7 @@ namespace AVHazardTestPrivate
 		struct FShotStats
 		{
 			double Blown = 0.0, Mean = 0.0, Contrast = 0.0, SkyMean = 0.0, Specks = 0.0, Orange = 0.0;
-			int64 Streak = 0;
+			int32 Streaks = 0, StreakLongest = 0;
 		};
 
 		void OnCaptured(int32 W, int32 H, const TArray<FColor>& Colors)
@@ -328,13 +333,15 @@ namespace AVHazardTestPrivate
 			S.Mean = M.Mean;
 			S.Contrast = M.Contrast();
 			S.SkyMean = AV::Shot::Stats(Img, Sky()).Mean;
-			S.Streak = AV::Shot::StreakPixels(Img, Sky());
+			const AV::Shot::StreakResult Sr = AV::Shot::Streaks(Img, Sky());
+			S.Streaks = Sr.Count;
+			S.StreakLongest = Sr.Longest;
 			S.Specks = AV::Shot::DarkSpeckFraction(Img, Scene());
 			S.Orange = AV::Shot::OrangeFraction(Img, Scene());
 			const FString Key = P.StageName + TEXT("/") + P.Tag;
 			Shots.Add(Key, S);
-			UE_LOG(LogAVPlayer, Log, TEXT("AVHazardTest: [%s] image %s %dx%d: blown %.2f%%, mean %.0f, contrast %.2f, sky %.0f, streak px %lld, dark specks %.2f%%, orange %.2f%%"),
-				*Key, bSaved ? TEXT("saved") : TEXT("NOT SAVED"), W, H, 100.0 * S.Blown, S.Mean, S.Contrast, S.SkyMean, S.Streak, 100.0 * S.Specks, 100.0 * S.Orange);
+			UE_LOG(LogAVPlayer, Log, TEXT("AVHazardTest: [%s] image %s %dx%d: blown %.2f%%, mean %.0f, contrast %.2f, sky %.0f, streaks %d (longest %d px), dark specks %.2f%%, orange %.2f%%"),
+				*Key, bSaved ? TEXT("saved") : TEXT("NOT SAVED"), W, H, 100.0 * S.Blown, S.Mean, S.Contrast, S.SkyMean, S.Streaks, S.StreakLongest, 100.0 * S.Specks, 100.0 * S.Orange);
 			ImageChecks(P.StageName, P.Tag, S);
 		}
 
@@ -365,7 +372,30 @@ namespace AVHazardTestPrivate
 			}
 			if (StageName == TEXT("meteors"))
 			{
-				MeteorStreakMax = FMath::Max(MeteorStreakMax, S.Streak);
+				MeteorStreakMax = FMath::Max<int64>(MeteorStreakMax, S.StreakLongest);
+			}
+			auto Changed = [&](const TCHAR* What, double MinChange)
+			{
+				if (!Before)
+				{
+					return;
+				}
+				const double DMean = FMath::Abs(S.SkyMean - Before->SkyMean) / FMath::Max(1.0, Before->SkyMean);
+				const double DContrast = FMath::Abs(S.Contrast - Before->Contrast);
+				Result(Key + What, DMean > MinChange || DContrast > MinChange,
+					FString::Printf(TEXT("sky mean %.0f vs %.0f before, contrast %.2f vs %.2f"), S.SkyMean, Before->SkyMean, S.Contrast, Before->Contrast));
+			};
+			if (StageName == TEXT("superstorm"))
+			{
+				Changed(TEXT(": the storm changes the view"), 0.1);
+			}
+			if (StageName == TEXT("cryo") && Tag == TEXT("cryo_plume_tall"))
+			{
+				Changed(TEXT(": plume visible"), 0.08);
+			}
+			if (StageName == TEXT("haboob") && (Tag == TEXT("wall_coming") || Tag == TEXT("wall_close")))
+			{
+				Result(Key + TEXT(": not blown out"), S.Blown < 0.03, FString::Printf(TEXT("%.2f%% clipped"), 100.0 * S.Blown));
 			}
 			if (StageName == TEXT("blizzard") && Tag == TEXT("blizzard"))
 			{
@@ -447,8 +477,11 @@ namespace AVHazardTestPrivate
 			if (N == TEXT("eruption"))
 			{
 				Result(TEXT("eruption: column drawn"), S.V.Volumes >= 1 && S.V.Description.Contains(TEXT("eruption column")), S.V.Description);
-				Result(TEXT("eruption: ash at the camera 6 km downwind"), S.H.Ash > 0.3f && S.W.Dust > 0.3f, FString::Printf(TEXT("ash %.2f, weather dust %.2f"), S.H.Ash, S.W.Dust));
 				Result(TEXT("eruption: ERUPTION alert"), bLead, AV::Hazard::KindLabel(S.H.LeadKind));
+			}
+			else if (N == TEXT("ashfall"))
+			{
+				Result(TEXT("ashfall: ash at the camera 6 km downwind"), S.H.Ash > 0.3f && S.W.Dust > 0.3f, FString::Printf(TEXT("ash %.2f, weather dust %.2f"), S.H.Ash, S.W.Dust));
 			}
 			else if (N == TEXT("lava"))
 			{
@@ -584,6 +617,14 @@ namespace AVHazardTestPrivate
 			{
 				const FStage& St = Stage();
 				const double Since = PhaseTime - TriggerAt;
+				if (!bQuieted)
+				{
+					// Only what this stage triggers: a natural event (Rime's meteor shower) held the
+					// alert through the cryo stage in round 3.
+					bQuieted = true;
+					Exec(TEXT("AV.Hazards.Clear")); // the previous stage's triggered event (same body)
+					Exec(TEXT("AV.Hazards.Quiet 900"));
+				}
 				if (St.PreTrigger && !bPreTriggered)
 				{
 					bPreTriggered = true;
@@ -645,7 +686,7 @@ namespace AVHazardTestPrivate
 					bQuakeAloft = false;
 				}
 				// The haboob countdown must show during the warning.
-				if (St.Kind == EAVHazardKind::Haboob && !bCountdownChecked && bTriggered && Since > -12.0 && Since < -6.0)
+				if (St.Kind == EAVHazardKind::Haboob && !bCountdownChecked && bTriggered && Since > -10.0 && Since < -4.0)
 				{
 					bCountdownChecked = true;
 					Exec(TEXT("AV.UI.Alerts")); // the banner itself, as the HUD has it
@@ -663,8 +704,8 @@ namespace AVHazardTestPrivate
 				{
 					if (St.Kind == EAVHazardKind::MeteorShower && bShots)
 					{
-						Result(TEXT("meteors: a streak visible in the shots"), MeteorStreakMax >= 20,
-							FString::Printf(TEXT("best frame %lld streak pixels"), MeteorStreakMax));
+						Result(TEXT("meteors: a streak visible in the shots"), MeteorStreakMax >= 18,
+							FString::Printf(TEXT("longest streak %lld px"), MeteorStreakMax));
 					}
 					bCountdownChecked = bInsideChecked = false;
 					++StageIndex;
@@ -685,6 +726,7 @@ namespace AVHazardTestPrivate
 				{
 					UE_LOG(LogAVPlayer, Log, TEXT("AVHazardTest:   %s"), *R);
 				}
+				Exec(TEXT("AV.Hazards.Quiet 0"));
 				Exec(TEXT("AV.Player.GotoGround Grass HomePlanet"));
 				Handle.Reset();
 				Unsubscribe();
@@ -705,7 +747,7 @@ namespace AVHazardTestPrivate
 		double TriggerAt = 0.0;
 		double TimeSetAt = 0.0;
 		bool bFaced = false, bTriggered = false, bPreTriggered = false, bChecked = false, bTimeSet = false;
-		bool bCountdownChecked = false, bInsideChecked = false;
+		bool bCountdownChecked = false, bInsideChecked = false, bQuieted = false;
 		int32 ShotsTaken = 0;
 		int32 ShotIndex = 0;
 		TArray<FString> Results;
@@ -731,7 +773,7 @@ namespace AVHazardTestPrivate
 
 static FAutoConsoleCommandWithWorldAndArgs GAVHazardsSelfTestCmd(
 	TEXT("AV.Hazards.SelfTest"),
-	TEXT("AV.Hazards.SelfTest [Stages=all | eruption,lava,quake,meteors,solar,blizzard,cryo,haboob,superstorm] [Shots=1] | stop — scripted tour of the disasters with screenshots and PASS/FAIL checks (no input needed)."),
+	TEXT("AV.Hazards.SelfTest [Stages=all | eruption,ashfall,lava,quake,meteors,solar,blizzard,cryo,haboob,superstorm] [Shots=1] | stop — scripted tour of the disasters with screenshots and PASS/FAIL checks (no input needed)."),
 	FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& Args, UWorld* World)
 	{
 		using namespace AVHazardTestPrivate;

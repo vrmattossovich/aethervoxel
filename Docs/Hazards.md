@@ -99,15 +99,22 @@ profile.
   * Eruption column: rises from the crater at ~120 m/s to its plume height (Mastin), widening with
     height (half-width ~0.16 z: Morton-Taylor-Turner entrainment plus km-scale billows), with a
     cauliflower outline from lobes about the column's own size, bent downwind, rounded at the
-    overshooting top. Past neutral buoyancy (~0.8 of the height) it spreads into a lumpy umbrella at
-    ~25 m/s that drifts downwind. Fresh tephra albedo 0.30 (grey-brown), paler higher up where
-    steam condenses; extinction 0.02 /m. The lowest few hundred metres are lava-lit
+    overshooting top (two octaves of lobes: half the column radius and ~900 m, boiling upward at
+    15 m/s). Past neutral buoyancy (~0.8 of the height) it spreads into a lumpy umbrella at ~25 m/s
+    that drifts downwind. Single-scattering albedo 0.8 grey-brown (ash scatters most of what it
+    intercepts; the column looks dark because it is optically thick and shadows itself, and 0.3
+    rendered a flat haze), paler higher up where steam condenses; extinction 0.02 /m. The lowest few hundred metres are lava-lit
     (`AV.Hazards.LavaNits`, default 25 cd/m^2, the crater fountain 30x that): barely visible against
     daylit ash, a strong glow at night.
-  * Cryo plume: a thin white veil (extinction 0.005 /m) at 45% of the height, thinning as it rises.
+  * Cryo plume: a white veil (extinction 0.012 /m) at 45% of the height, thinning as it rises.
   * Haboob: the whole outflow disc, with a ragged front whose head stands 1.5 to 3 km high just
     behind the edge, lower farther back and on the flanks, billowing and churning upward as it
-    drifts; extinction 0.012 /m, so visibility inside is a few hundred metres.
+    drifts; extinction 0.012 /m, so visibility inside is a few hundred metres. Albedo is 0.85 of the
+    body's dust colour, at most 0.72, so the sunlit head does not clip.
+  * Superstorm (gas giants): spiral bands and a towering eyewall rising through the deck, with a
+    clear eye (the deck's own cloud thinned to 12%), turning once in ~40 min.
+  * Cost: every test is bounded before a texture is read, and with no live event the material does
+    one uniform branch and the traced layer keeps its normal height, so an idle world pays nothing.
   * Bodies without a cloud layer (airless moons) fall back to lit translucent meshes
     (`M_AVHazardVolume`). `AV.Hazards.CloudVolumes 0` forces the meshes, for A/B.
 * Onsets are fast where nature is: an event reaches full strength in a fraction of its duration,
@@ -135,6 +142,7 @@ profile.
 |---|---|
 | `AV.Hazards.Trigger <quake\|eruption\|cryo\|meteors\|blizzard\|haboob\|solar\|superstorm> [sev] [km] [s]` | start one near the camera after a 20 s warning (quakes 3 s). Eruptions use a real vent only within 25% (or 3 km) of the distance asked. For a haboob, km is the distance to its wall, which comes in at 20 m/s |
 | `AV.Hazards.List` | log the live events, distance, phase and timing |
+| `AV.Hazards.Quiet <s>` / `AV.Hazards.Clear` | hide natural events for s seconds (0 ends it) / end every triggered event; the self-test uses both so each stage shows only its own event |
 | `AV.Hazards.Stats` | one line: volumes drawn, meteor streaks, lava lights, camera shake, the sample at the camera |
 | `AV.Hazards.SelfTest [stages] [shots]` | scripted tour (AVPlayer): eruption, lava at night, quake (and none 600 m up), meteors at midnight, solar storm on the Moon, blizzard and cryo plume on Rime, haboob on DuneWorld, superstorm on CloudGiant; it travels, sets the time of day, triggers, turns toward each event, saves `AVHazardTest_*` screenshots, measures each frame (blown-out share, contrast against a "before" frame, meteor streak pixels, dark flakes, lava-lit pixels) and logs PASS/FAIL. Motion blur is off for the run |
 | `AV.Hazards.Era <0..1>` | force the climate era (-1 follows the cycle) |

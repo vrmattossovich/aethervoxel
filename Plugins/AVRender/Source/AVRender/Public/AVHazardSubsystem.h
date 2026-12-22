@@ -90,6 +90,11 @@ public:
 	static constexpr int32 MaxCloudVolumes = 4;
 	const FLinearColor* GetCloudVolumes(double& OutTopM) const { OutTopM = CloudVolumeTopM; return CloudVolumeParams; }
 
+	/** Debug: hide natural events until universal time T (AV.Hazards.Quiet; < 0 ends it). */
+	void SetQuietUntil(double T) { QuietUntil = T; }
+	/** Debug: end every event started with TriggerNearCamera (AV.Hazards.Clear). */
+	void ClearTriggered() { Forced.clear(); }
+
 	/** Debug: start an event of a kind near the camera now (AV.Hazards.Trigger). */
 	bool TriggerNearCamera(AV::Hazard::Kind Kind, double Severity, double DistanceKm, double DurationS);
 
@@ -184,6 +189,7 @@ private:
 	FLinearColor BodyDustColor = FLinearColor(0.75f, 0.55f, 0.35f);
 	FLinearColor CloudVolumeParams[MaxCloudVolumes * 4];
 	double CloudVolumeTopM = 0.0;
+	double QuietUntil = -1.0;
 	int32 CloudVolumesDrawn = 0;
 
 	FDelegateHandle OverlayHandle;

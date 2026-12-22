@@ -7,7 +7,7 @@
 // blown-out orange cone). These measure the captured frame itself:
 //   BlownFraction     share of clipped pixels (any channel >= 250): blow-outs
 //   MeanLuma / Rms    brightness and RMS contrast of a region: a dust wall or ash veil lowers both
-//   StreakPixels      pixels of thin bright lines on a dark sky (stars, being single pixels, drop out)
+//   Streaks           thin bright lines on a dark sky, as connected components (stars drop out)
 //   DarkSpeckFraction small dark blobs on a brighter field: precipitation drawn dark against the sky
 //   OrangeFraction    lava-lit pixels
 // Pixels are 8-bit BGRA in rows (FColor's memory order on little-endian platforms). Regions are
@@ -119,28 +119,85 @@ namespace AV::Shot
 		return S;
 	}
 
-	/**
-	 * Pixels belonging to bright lines at least 2 px thick: a pixel counts when every pixel of the
-	 * 2x2 block it starts is at least Above over the region's median. Stars (one bright pixel, maybe
-	 * two after AA) fail the 2x2 test; a meteor's core passes along its length.
-	 */
-	inline long long StreakPixels(const Image& I, const Region& R, double Above = 35.0)
+	struct StreakResult
 	{
+		int Count = 0;      // bright components at least MinLength long and thin
+		int Longest = 0;    // extent in pixels of the longest such component
+	};
+
+	/**
+	 * Meteor streaks: connected (8-neighbour) groups of pixels at least Above over the region's
+	 * median whose extent is MinLength px or more and that are thin (pixels <= 6 x extent). Stars,
+	 * even clustered and bloomed, stay a few pixels across. (Counting bright 2x2 blocks instead
+	 * scored thousands on a star field with no meteor in it: Kanpeki round 3.)
+	 */
+	inline StreakResult Streaks(const Image& I, const Region& R, double Above = 30.0, int MinLength = 18)
+	{
+		StreakResult Out;
 		const PixelBox B = Box(I, R);
-		if (!I.Valid() || B.Count() < 4)
+		if (!I.Valid() || B.Empty())
 		{
-			return 0;
+			return Out;
 		}
+		const int W = B.X1 - B.X0, H = B.Y1 - B.Y0;
 		const double Thr = Stats(I, R).Median + Above;
-		long long N = 0;
-		for (int Y = B.Y0; Y + 1 < B.Y1; ++Y)
+		std::vector<uint8_t> M(static_cast<size_t>(W) * static_cast<size_t>(H), 0);
+		auto Idx = [W](int X, int Y) { return static_cast<size_t>(Y) * static_cast<size_t>(W) + static_cast<size_t>(X); };
+		for (int Y = 0; Y < H; ++Y)
 		{
-			for (int X = B.X0; X + 1 < B.X1; ++X)
+			for (int X = 0; X < W; ++X)
 			{
-				N += (I.Luma(X, Y) >= Thr && I.Luma(X + 1, Y) >= Thr && I.Luma(X, Y + 1) >= Thr && I.Luma(X + 1, Y + 1) >= Thr) ? 1 : 0;
+				M[Idx(X, Y)] = I.Luma(B.X0 + X, B.Y0 + Y) >= Thr ? 1 : 0;
 			}
 		}
-		return N;
+		std::vector<int> Stack;
+		for (int Y0 = 0; Y0 < H; ++Y0)
+		{
+			for (int X0 = 0; X0 < W; ++X0)
+			{
+				if (M[Idx(X0, Y0)] != 1)
+				{
+					continue;
+				}
+				int MinX = X0, MaxX = X0, MinY = Y0, MaxY = Y0;
+				long long N = 0;
+				M[Idx(X0, Y0)] = 2;
+				Stack.assign(1, Y0 * W + X0);
+				while (!Stack.empty())
+				{
+					const int K = Stack.back();
+					Stack.pop_back();
+					const int Cx = K % W, Cy = K / W;
+					++N;
+					MinX = std::min(MinX, Cx); MaxX = std::max(MaxX, Cx);
+					MinY = std::min(MinY, Cy); MaxY = std::max(MaxY, Cy);
+					for (int Dy = -1; Dy <= 1; ++Dy)
+					{
+						for (int Dx = -1; Dx <= 1; ++Dx)
+						{
+							const int Nx = Cx + Dx, Ny = Cy + Dy;
+							if (Nx < 0 || Ny < 0 || Nx >= W || Ny >= H)
+							{
+								continue;
+							}
+							uint8_t& V = M[Idx(Nx, Ny)];
+							if (V == 1)
+							{
+								V = 2;
+								Stack.push_back(Ny * W + Nx);
+							}
+						}
+					}
+				}
+				const int Extent = std::max(MaxX - MinX, MaxY - MinY) + 1;
+				if (Extent >= MinLength && N <= 6LL * Extent)
+				{
+					++Out.Count;
+					Out.Longest = std::max(Out.Longest, Extent);
+				}
+			}
+		}
+		return Out;
 	}
 
 	/**
