@@ -12,6 +12,7 @@
 #pragma once
 
 #include "Pure/AVMath.h"
+#include "Pure/AVGeographic.h"
 
 #include <cmath>
 #include <vector>
@@ -182,23 +183,15 @@ namespace AV::UI
 		return Vs < 0.0 ? -D : D;
 	}
 
-	// --- Heading from frame-local vectors (matches AVFlight's ComputeHorizon) ---------------------
+	// --- Heading from frame-local vectors (AV::Geo, shared with AVFlight) ------------------------
 
 	/**
-	 * Heading in degrees [0, 360) of Forward at frame-local Position: north is the frame +Z projected
-	 * on the horizon (frame +X at the poles), east = Up x North.
+	 * Compass heading in degrees [0, 360) of Forward at frame-local Position (AV::Geo convention:
+	 * north = the -Z pole, east = +longitude = the direction of spin, clockwise on screen).
 	 */
 	inline double HeadingDeg(const DVec3& Position, const DVec3& Forward)
 	{
-		const DVec3 Up = Position.Normalized();
-		DVec3 North = DVec3{0.0, 0.0, 1.0} - Up * Up.Z;
-		if (North.LengthSquared() < 1e-10) { North = DVec3{1.0, 0.0, 0.0} - Up * Up.X; }
-		North = North.Normalized();
-		const DVec3 East = Cross(Up, North);
-		const double E = Dot(Forward, East);
-		const double N = Dot(Forward, North);
-		if (std::fabs(E) < 1e-12 && std::fabs(N) < 1e-12) { return 0.0; }
-		return Wrap360(std::atan2(E, N) * RadToDeg);
+		return Wrap360(AV::Geo::HeadingDeg(Position, Forward));
 	}
 
 	/** Pitch of Forward above the local horizon at Position, degrees. */
