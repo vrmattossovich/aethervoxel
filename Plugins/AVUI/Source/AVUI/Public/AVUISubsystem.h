@@ -152,5 +152,6 @@ private:
 	double WheelKeyDownAt = 0.0;
 	float AppliedMasterVolume = -1.0f;
 	double StartSeconds = 0.0;
+	float HazardTimer = 0.0f;
 	bool bSettingsDirty = false;
 };

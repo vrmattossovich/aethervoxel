@@ -126,6 +126,8 @@ namespace AV::Audio
 		Helmet,
 		Cockpit,
 		OpenAir,
+		/** Head below the water surface (suit helmet sealed). */
+		Underwater,
 	};
 
 	struct ListenerInput
@@ -194,6 +196,19 @@ namespace AV::Audio
 			M.RadioHighHz = 4800.0f;
 			M.RadioDrive = 0.3f;
 			break;
+		case Space::Underwater:
+			// The air-water interface reflects almost all airborne sound (impedance ratio ~3600:1,
+			// roughly -30 dB through a flat surface); what leaks in is a dull low thump. The suit
+			// speaker still plays the radio, but bone conduction through the wet helmet narrows it.
+			M.ExternalGain = static_cast<float>(Air * 0.08);
+			M.ExternalLowpassHz = 450.0f;
+			M.InteriorGain = 0.0f;
+			M.RadioLowHz = 260.0f;
+			M.RadioHighHz = 4200.0f;
+			M.RadioDrive = 0.32f;
+			// Sound in water: what Doppler and thunder delay use while the head is under.
+			M.SpeedOfSound = 1482.0f;
+			break;
 		}
 		const double Plasma = std::clamp((In.Heating01 - 0.6) / 0.25, 0.0, 1.0);
 		M.RadioBlackout = In.bRadioBlackout ? 1.0f : static_cast<float>(Plasma);
@@ -230,6 +245,29 @@ namespace AV::Audio
 		P.Gain = static_cast<float>(std::clamp(Spread * Strength * ThinAirGain(Air), 0.0, 1.0));
 		P.LowpassHz = static_cast<float>(std::min(AirAbsorptionCutoffHz(DistanceM, Air), 9000.0));
 		P.Crack = static_cast<float>(bCloudToGround ? std::clamp(1.0 - DistanceM / 2500.0, 0.0, 1.0) : 0.0);
+		return P;
+	}
+
+	/**
+	 * Ground-borne rumble of a quake at the listener. Felt01 is the shaking felt here (0..1, from
+	 * AV::Hazard::FeltShake, already faded out above the ground). The sound comes up through the
+	 * floor or boots by contact, so it is not delayed by air and is heard on airless bodies too:
+	 * the caller lets it past the outside-air gain. Low and long: the spectrum of strong-motion
+	 * shaking audible to people sits under ~100 Hz.
+	 */
+	inline ThunderPlan PlanQuakeRumble(double Felt01, double DurationSeconds)
+	{
+		ThunderPlan P;
+		const double F = std::clamp(Felt01, 0.0, 1.0);
+		if (F < 0.02)
+		{
+			return P; // not felt: nothing to hear
+		}
+		P.DelaySeconds = 0.0;
+		P.DurationSeconds = static_cast<float>(std::clamp(DurationSeconds, 3.0, 14.0));
+		P.Gain = static_cast<float>(0.25 + 0.65 * F);
+		P.LowpassHz = static_cast<float>(90.0 + 160.0 * F); // stronger shaking rattles things: brighter
+		P.Crack = 0.0f;
 		return P;
 	}
 

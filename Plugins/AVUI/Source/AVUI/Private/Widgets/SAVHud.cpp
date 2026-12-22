@@ -141,7 +141,18 @@ void SAVHudCanvas::PaintSuit(const FAVUIPainter& P, const FAVUIModel& M, const F
 		ShadowText(P, Val, FVector2D(X + W, Y), 20.0, Col, EAVTextAlign::Right, EAVFont::Mono);
 		Y += 28.0;
 	};
-	Row(TEXT("GRAVITY"), FString::Printf(TEXT("%.2f g"), S.GravityG), HudWhite);
+	if (S.bSubmerged)
+	{
+		// Under water depth matters more than gravity: depth against the suit's rated limit.
+		const AV::UI::Quantity D = AV::UI::Altitude(S.DepthM, U);
+		const AV::UI::Quantity Lim = AV::UI::Altitude(S.MaxDepthM, U);
+		Row(TEXT("DEPTH"), FString::Printf(TEXT("%s / %.0f"), *AVUIDraw::ToFString(AV::UI::FormatQuantity(D, 1)), Lim.Value),
+			S.bDepthWarning ? Amber : HudWhite);
+	}
+	else
+	{
+		Row(TEXT("GRAVITY"), FString::Printf(TEXT("%.2f g"), S.GravityG), HudWhite);
+	}
 	Row(TEXT("PRESSURE"), AVUIDraw::ToFString(AV::UI::FormatQuantity(AV::UI::Pressure(S.PressureKPa, U), U == AV::UI::Units::Aviation ? 0 : 1)), HudWhite);
 	Row(TEXT("TEMP"), AVUIDraw::ToFString(AV::UI::FormatQuantity(AV::UI::Temperature(S.TemperatureC, U), 0)), S.bTemperatureWarning ? Amber : HudWhite);
 	const FString Air = S.bBreathable ? FString(TEXT("BREATHABLE")) : (S.bHelmetSealed
@@ -222,19 +233,19 @@ void SAVHudCanvas::PaintAlerts(const FAVUIPainter& P, const FAVUIModel& M, const
 		{
 			break;
 		}
-		const bool bBlinkOff = A.Level == AV::UI::AlertLevel::Warning && FMath::Fmod(M.Now, 0.6) >= 0.38;
-		const FLinearColor C = LevelColour(A.Level);
+		// Warnings pulse (dim for 0.22 s of every 0.6 s) instead of blinking off: blanked for a third
+		// of the time, a warning could be missed at a glance and was missing from every cryo screenshot
+		// (Kanpeki round 7), although the alert was up.
+		const float Pulse = A.Level == AV::UI::AlertLevel::Warning && FMath::Fmod(M.Now, 0.6) >= 0.38 ? 0.6f : 1.0f;
+		const FLinearColor C = WithAlpha(LevelColour(A.Level), Pulse);
 		const FString T = AVUIDraw::ToFString(A.Text);
 		const double Size = A.Level == AV::UI::AlertLevel::Warning ? 30.0 : 20.0;
-		if (!bBlinkOff)
+		if (A.Level == AV::UI::AlertLevel::Warning)
 		{
-			if (A.Level == AV::UI::AlertLevel::Warning)
-			{
-				const FVector2D Sz = P.Measure(T, Size, EAVFont::Bold);
-				P.Rect(FVector2D(V.X * 0.5 - Sz.X * 0.5 - 16.0, Y - Sz.Y * 0.5 - 6.0), FVector2D(Sz.X + 32.0, Sz.Y + 12.0), WithAlpha(Black, 0.45f));
-			}
-			ShadowText(P, T, FVector2D(V.X * 0.5, Y), Size, C, EAVTextAlign::Center, EAVFont::Bold);
+			const FVector2D Sz = P.Measure(T, Size, EAVFont::Bold);
+			P.Rect(FVector2D(V.X * 0.5 - Sz.X * 0.5 - 16.0, Y - Sz.Y * 0.5 - 6.0), FVector2D(Sz.X + 32.0, Sz.Y + 12.0), WithAlpha(Black, 0.45f));
 		}
+		ShadowText(P, T, FVector2D(V.X * 0.5, Y), Size, C, EAVTextAlign::Center, EAVFont::Bold);
 		Y += Size + 16.0;
 		++Shown;
 	}

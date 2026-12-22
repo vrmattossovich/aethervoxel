@@ -16,6 +16,18 @@ Existing bindings you edited by hand are kept: a binding is only replaced when i
 empty or was written by this script (tag "auto" in the asset's metadata).
 
 Megascans plants are authored at real size and are Nanite-ready; keep ScaleMultiplier at 1.
+
+Licensed packs (Fab) live under the gitignored /Game/ThirdParty and must never be referenced by a
+committed asset. Bind them with --local: it scans /Game/ThirdParty and writes
+/Game/ThirdParty/AVLocal/DA_AVVegetationLibrary_Local, which AVRender prefers when it exists
+(UAVRenderSettings::LocalVegetationLibrary) and ignores when it is missing.
+    py "D:/AetherVoxel/Tools/Editor/av_bind_vegetation.py" --local [--keywords file.json]
+--keywords names a keyword file (same layout as av_vegetation_keywords.json). With --local it is
+the ONLY spec used, so a pack only replaces the types it lists (no kind fallbacks unless it lists
+"kinds"): a conifer pack must not turn every placeholder tree on the planet into its dead tree.
+Without --local it is merged in front of the shared keywords. Keep pack-specific keyword files
+next to the pack under Content/ThirdParty, not in the repo. A type may also give "scale", "cull"
+(m), "sink" (m) and "shadow" (true/false) for its binding, and the file may give "pack" (FAVPackParameters fields).
 """
 
 import json
@@ -27,6 +39,8 @@ import unreal
 HERE = os.path.dirname(os.path.abspath(__file__))
 LIB_DIR = "/Game/AVRender/Vegetation"
 LIB_NAME = "DA_AVVegetationLibrary"
+LOCAL_LIB_DIR = "/Game/ThirdParty/AVLocal"
+LOCAL_LIB_NAME = "DA_AVVegetationLibrary_Local"
 MAX_VARIANTS = 4
 AUTO_TAG = "AVAutoBound"
 
@@ -57,7 +71,7 @@ def static_meshes(root):
     for a in reg.get_assets(flt):
         name = str(a.asset_name)
         pkg = str(a.package_name)
-        if pkg.startswith("/Game/AVRender"):
+        if pkg.startswith("/Game/AVRender") or pkg.startswith(LOCAL_LIB_DIR):
             continue
         out.append((name.lower(), pkg + "." + name))
     out.sort()
@@ -76,42 +90,76 @@ def matches(meshes, keywords):
     return found
 
 
-def load_or_create_library():
-    full = LIB_DIR + "/" + LIB_NAME
+def load_or_create_library(lib_dir, lib_name):
+    full = lib_dir + "/" + lib_name
     if EAL.does_asset_exist(full):
         return EAL.load_asset(full)
-    if not EAL.does_directory_exist(LIB_DIR):
-        EAL.make_directory(LIB_DIR)
+    if not EAL.does_directory_exist(lib_dir):
+        EAL.make_directory(lib_dir)
     factory = unreal.DataAssetFactory()
     factory.set_editor_property("data_asset_class", unreal.AVVegetationLibrary)
-    return unreal.AssetToolsHelpers.get_asset_tools().create_asset(LIB_NAME, LIB_DIR, unreal.AVVegetationLibrary, factory)
+    return unreal.AssetToolsHelpers.get_asset_tools().create_asset(lib_name, lib_dir, unreal.AVVegetationLibrary, factory)
+
+
+def load_spec(extra, local=False):
+    with open(os.path.join(HERE, "av_vegetation_keywords.json"), "r") as f:
+        spec = json.load(f)
+    if not extra:
+        if local:
+            raise RuntimeError("--local needs --keywords <pack keyword file>")
+        return spec
+    with open(extra, "r") as f:
+        more = json.load(f)
+    if local:
+        more.setdefault("types", [])
+        more.setdefault("kinds", {})
+        return more
+    by_name = {t["name"]: t for t in spec["types"]}
+    for t in more.get("types", []):
+        if t["name"] in by_name:
+            base = by_name[t["name"]]
+            base["keywords"] = t["keywords"] + [k for k in base["keywords"] if k not in t["keywords"]]
+            for key in ("scale", "cull", "sink", "shadow"):
+                if key in t:
+                    base[key] = t[key]
+        else:
+            spec["types"].append(t)
+            by_name[t["name"]] = t
+    for kind, kws in more.get("kinds", {}).items():
+        spec["kinds"][kind] = kws + [k for k in spec["kinds"].get(kind, []) if k not in kws]
+    return spec
 
 
 def kind_enum(kind):
     return getattr(unreal.AVVegetationKind, kind.upper())
 
 
-def make_binding(type_name, kind, paths):
+def make_binding(type_name, kind, paths, extra=None):
+    extra = extra or {}
     b = unreal.AVVegetationBinding()
     b.set_editor_property("type_name", type_name if type_name else "None")
     b.set_editor_property("kind", kind_enum(kind))
     b.set_editor_property("meshes", [unreal.load_asset(p) for p in paths])
-    b.set_editor_property("scale_multiplier", 1.0)
-    b.set_editor_property("cast_shadow", kind not in NO_SHADOW)
+    b.set_editor_property("scale_multiplier", float(extra.get("scale", 1.0)))
+    b.set_editor_property("cull_distance", float(extra.get("cull", 0.0)))
+    b.set_editor_property("cast_shadow", bool(extra.get("shadow", kind not in NO_SHADOW)))
     b.set_editor_property("collision", kind in COLLIDES)
-    b.set_editor_property("sink_depth", 0.25 if kind in ("Tree", "Rock") else 0.05)
+    b.set_editor_property("sink_depth", float(extra.get("sink", 0.25 if kind in ("Tree", "Rock") else 0.05)))
     return b
 
 
 def main():
-    root = arg("--root", "/Game")
+    local = "--local" in sys.argv[1:]
+    root = arg("--root", "/Game/ThirdParty" if local else "/Game")
     dry = "--dry-run" in sys.argv[1:]
-    with open(os.path.join(HERE, "av_vegetation_keywords.json"), "r") as f:
-        spec = json.load(f)
+    spec = load_spec(arg("--keywords"), local)
     meshes = static_meshes(root)
+    if not local:
+        # The shared (committed) library must never point at licensed third-party content.
+        meshes = [m for m in meshes if not m[1].startswith("/Game/ThirdParty/")]
     log("scanning %d static meshes under %s" % (len(meshes), root))
 
-    lib = None if dry else load_or_create_library()
+    lib = None if dry else (load_or_create_library(LOCAL_LIB_DIR, LOCAL_LIB_NAME) if local else load_or_create_library(LIB_DIR, LIB_NAME))
     auto_names = set()
     if lib:
         auto_names = set((EAL.get_metadata_tag(lib, AUTO_TAG) or "").split("|"))
@@ -134,7 +182,7 @@ def main():
         if paths:
             log("%-20s <- %s" % (t["name"], ", ".join(p.split(".")[-1] for p in paths)))
             if not dry:
-                new.append(make_binding(t["name"], t["kind"], paths))
+                new.append(make_binding(t["name"], t["kind"], paths, t))
             written.append(t["name"])
         else:
             unmatched.append(t["name"])
@@ -151,6 +199,17 @@ def main():
         log("dry run: library not changed")
         return
     lib.set_editor_property("bindings", keep + new)
+    pack = spec.get("pack")
+    if pack:
+        pp = unreal.AVPackParameters()
+        for k, v in pack.items():
+            if k.endswith("_collection"):
+                v = unreal.load_asset(v)
+            elif k.endswith("_param"):
+                v = unreal.Name(v)
+            pp.set_editor_property(k, v)
+        lib.set_editor_property("pack_parameters", pp)
+        log("pack parameters set: %s" % ", ".join(sorted(pack)))
     EAL.set_metadata_tag(lib, AUTO_TAG, "|".join(written))
     EAL.save_loaded_asset(lib)
     log("saved %s: %d bindings (%d kept by hand, %d matched)" % (lib.get_path_name(), len(keep) + len(new), len(keep), len(new)))

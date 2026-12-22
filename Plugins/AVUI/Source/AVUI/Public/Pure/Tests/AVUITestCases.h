@@ -211,6 +211,30 @@ namespace AV::Tests::UI
 		R.Near("Pressure 101.325 kPa = 1013.25 hPa", std::fabs(Pressure(101.325, Units::Aviation).Value - 1013.25), 1e-9);
 	}
 
+	inline void HazardAlerts(Reporter& R)
+	{
+		AlertInputs In;
+		In.HazardName = "HABOOB";
+		In.bHazardApproaching = true;
+		In.HazardSeconds = 150.0;
+		std::vector<Alert> L = EvaluateAlerts(In);
+		R.True("Hazard alerts: approaching haboob is a caution with a countdown", HasAlert(L, "HABOOB IN 2 MIN") && L.front().Level == AlertLevel::Caution);
+		In.bHazardApproaching = false;
+		In.HazardSeverity = 0.3;
+		L = EvaluateAlerts(In);
+		R.True("Hazard alerts: mild event in progress is a caution", HasAlert(L, "HABOOB") && !AnyAtLeast(L, AlertLevel::Warning));
+		In.HazardSeverity = 0.8;
+		R.True("Hazard alerts: severe event in progress is a warning", AnyAtLeast(EvaluateAlerts(In), AlertLevel::Warning));
+		In.HazardName.clear();
+		In.RadiationMsvPerHour = 5.0;
+		R.True("Hazard alerts: radiation caution outside", HasAlert(EvaluateAlerts(In), "RADIATION"));
+		In.bShielded = true;
+		R.True("Hazard alerts: a sealed cabin shields it", !HasAlert(EvaluateAlerts(In), "RADIATION"));
+		In.bShielded = false;
+		In.RadiationMsvPerHour = 50.0;
+		R.True("Hazard alerts: storm-level radiation is a warning", AnyAtLeast(EvaluateAlerts(In), AlertLevel::Warning));
+	}
+
 	inline void Alerts(Reporter& R)
 	{
 		AlertInputs In;
@@ -331,6 +355,7 @@ namespace AV::Tests::UI
 		Wheel(R);
 		Formatting(R);
 		Alerts(R);
+		HazardAlerts(R);
 		SettingsRoundTrip(R);
 	}
 }

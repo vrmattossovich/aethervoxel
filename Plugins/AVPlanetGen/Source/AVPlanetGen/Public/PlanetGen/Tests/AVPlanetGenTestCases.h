@@ -16,6 +16,7 @@
 #include "../AVPGPresets.h"
 #include "../AVPGScatter.h"
 #include "../AVPGPreview.h"
+#include "../AVPGHazards.h"
 
 #include <cmath>
 #include <cstdint>
@@ -47,6 +48,9 @@ namespace AV::PlanetGen::Tests
 		{Presets::Id::AirlessMoon, Presets::MoonSeed, 0xa214f43d5da7bca3ull},
 		{Presets::Id::DuneWorld, Presets::HomePlanetSeed, 0x98205e8d41c0ce9dull},
 		{Presets::Id::CloudGiant, Presets::HomePlanetSeed, 0x8b0cfb35ef4138a4ull},
+		// Pinned 2026-12-09 when the volcanic world and the ice moon were added (volcano landmarks).
+		{Presets::Id::VolcanicWorld, Presets::CinderSeed, 0xefd230102be850ddull},
+		{Presets::Id::FrozenMoon, Presets::RimeSeed, 0xbd214277d9e5142aull},
 	};
 	inline constexpr uint64_t GoldenNoiseHash = 0xf6be9fb3e65c078cull;
 
@@ -1256,6 +1260,106 @@ namespace AV::PlanetGen::Tests
 		R.True("Preview: slice renders", Img.Rgb.size() == 32u * 16u * 3u);
 	}
 
+	// --- Climate and disasters (AVPGHazards.h) --------------------------------------------------
+
+	/**
+	 * Every world but home has its own climate class and hazards; eruption vents are the volcano
+	 * cones the terrain really has; the new volcanic world and ice moon are lifeless.
+	 */
+	inline void HazardProfiles(Reporter& R)
+	{
+		std::set<std::string> Classes;
+		for (int P = 0; P < static_cast<int>(Presets::Id::Count); ++P)
+		{
+			const Presets::Id Id = static_cast<Presets::Id>(P);
+			const PlanetGenerator G = MakePlanet(Id, Presets::HomePlanetSeed);
+			const Hazard::BodyProfile B = MakeHazardProfile(G);
+			if (Id == Presets::Id::TemperateHome)
+			{
+				R.True("Hazards: the home planet stays calm (no profile)", B.Empty() && B.ClimateClass.empty());
+				continue;
+			}
+			R.True(("Hazards: " + G.Archetype().Name + " has a climate class and hazards").c_str(), !B.ClimateClass.empty() && !B.Hazards.empty());
+			Classes.insert(B.ClimateClass);
+		}
+		R.True("Hazards: every other world has a different climate class", Classes.size() == static_cast<size_t>(Presets::Id::Count) - 1);
+
+		for (Presets::Id Id : {Presets::Id::VolcanicWorld, Presets::Id::FrozenMoon})
+		{
+			const PlanetGenerator G = MakePlanet(Id, Id == Presets::Id::VolcanicWorld ? Presets::CinderSeed : Presets::RimeSeed);
+			const Hazard::BodyProfile B = MakeHazardProfile(G);
+			const std::string Name = G.Archetype().Name;
+			R.True(("Hazards: " + Name + " has dozens of vents").c_str(), B.Vents.size() >= 40);
+			// Each vent sits on a cone: the summit rim stands well above the apron 1.5 radii out.
+			int OnCone = 0;
+			const size_t Check = B.Vents.size() < 24 ? B.Vents.size() : 24;
+			for (size_t I = 0; I < Check; ++I)
+			{
+				const Hazard::Vent& V = B.Vents[I];
+				DVec3 East, North;
+				Hazard::LocalAxes(V.Dir, East, North);
+				const double Rim = G.QuerySurface((V.Dir + East * (0.16 * V.ConeRadius / G.GetRadius())).Normalized(), 0).Height;
+				const double Apron = G.QuerySurface((V.Dir + East * (1.5 * V.ConeRadius / G.GetRadius())).Normalized(), 0).Height;
+				OnCone += Rim - Apron > 0.5 * V.ConeHeight ? 1 : 0;
+			}
+			R.True(("Hazards: " + Name + " vents sit on volcano cones").c_str(), OnCone >= static_cast<int>(Check) - 1);
+			// The crater: the vent itself is lower than the rim.
+			const Hazard::Vent& V0 = B.Vents[0];
+			DVec3 E0, N0;
+			Hazard::LocalAxes(V0.Dir, E0, N0);
+			const double Floor = G.QuerySurface(V0.Dir, 0).Height;
+			const double Rim0 = G.QuerySurface((V0.Dir + E0 * (0.14 * V0.ConeRadius / G.GetRadius())).Normalized(), 0).Height;
+			R.True(("Hazards: " + Name + " cones have a summit crater").c_str(), Rim0 - Floor > 0.15 * V0.ConeHeight);
+			// Lifeless: nothing but rocks and crystals grows.
+			bool bLifeless = true;
+			for (const BiomeDef& Bi : G.Archetype().Biomes)
+			{
+				for (const VegetationEntry& Ve : Bi.Vegetation)
+				{
+					bLifeless = bLifeless && (Ve.Kind == VegetationKind::Rock || Ve.Kind == VegetationKind::Crystal);
+				}
+			}
+			R.True(("Hazards: " + Name + " is lifeless").c_str(), bLifeless && !G.Archetype().Lakes.bEnabled && !G.Archetype().Atmosphere.bBreathable);
+			// Over two game days something erupts somewhere.
+			std::vector<Hazard::Event> Ev;
+			Hazard::CollectEvents(B, 0.0, 48.0 * 3600.0, Ev);
+			int Eruptions = 0;
+			for (const Hazard::Event& E : Ev)
+			{
+				Eruptions += E.Type == Hazard::Kind::Eruption ? 1 : 0;
+			}
+			R.True(("Hazards: " + Name + " erupts within two game days").c_str(), Eruptions > 5);
+		}
+
+		// Weather hazards follow the air: none on the Moon, haboobs on the dune world.
+		const Hazard::BodyProfile Moon = MakeHazardProfile(MakePlanet(Presets::Id::AirlessMoon, Presets::MoonSeed));
+		R.True("Hazards: the Moon is airless for the hazard model", !Moon.bHasAtmosphere && Moon.AirColumnMass == 0.0);
+		const Hazard::BodyProfile Dune = MakeHazardProfile(MakePlanet(Presets::Id::DuneWorld, Presets::DuneWorldSeed));
+		std::vector<Hazard::Event> DuneEv;
+		Hazard::CollectEvents(Dune, 0.0, 24.0 * 3600.0, DuneEv);
+		bool bHaboob = false, bBand = true;
+		for (const Hazard::Event& E : DuneEv)
+		{
+			if (E.Type == Hazard::Kind::Haboob)
+			{
+				bHaboob = true;
+				const double Lat = std::fabs(std::asin(E.Center.Z)) * 180.0 / Pi;
+				bBand = bBand && Lat >= 5.0 - 1e-9 && Lat <= 50.0 + 1e-9;
+			}
+		}
+		R.True("Hazards: haboobs roll across the dune world every day", bHaboob);
+		R.True("Hazards: haboobs form in their latitude band", bBand);
+		// Vent enumeration is deterministic.
+		const PlanetGenerator Gv = MakePlanet(Presets::Id::VolcanicWorld, Presets::CinderSeed);
+		const Hazard::BodyProfile A1 = MakeHazardProfile(Gv), A2 = MakeHazardProfile(Gv);
+		bool bSame = A1.Vents.size() == A2.Vents.size();
+		for (size_t I = 0; bSame && I < A1.Vents.size(); ++I)
+		{
+			bSame = A1.Vents[I].Dir.X == A2.Vents[I].Dir.X && A1.Vents[I].ConeHeight == A2.Vents[I].ConeHeight;
+		}
+		R.True("Hazards: vents are deterministic", bSame);
+	}
+
 	inline void RunAll(Reporter& R)
 	{
 		NoiseRangeAndDerivatives(R);
@@ -1289,5 +1393,6 @@ namespace AV::PlanetGen::Tests
 		RuinDistanceIsSound(R);
 		VegetationAvoidsRuins(R);
 		PreviewRenders(R);
+		HazardProfiles(R);
 	}
 } // namespace AV::PlanetGen::Tests

@@ -39,6 +39,8 @@ struct FAVLocalWeather
 	float Rain = 0.0f;       // visual intensity 0..1 (0 under cover)
 	float Snow = 0.0f;
 	float Dust = 0.0f;
+	float Ash = 0.0f;        // part of Dust that is volcanic ash (tints the blowing particles grey)
+	float Icing = 0.0f;      // freezing glaze rate 0..1 (ice storms)
 	float Wetness = 0.0f;
 	float SnowCover = 0.0f;
 	float Flash = 0.0f;      // lightning flash 0..1, decays in ~0.3 s
@@ -102,6 +104,10 @@ private:
 	void CollectOverlay(TArray<FString>& Lines) const;
 	void ResolveBaseEnvironment();
 	void UpdateForceZone(const AV::DVec3& CameraDir);
+	/** Pulls live disasters and the climate era from UAVHazardSubsystem into Params. */
+	void SyncHazards(double UniversalTime);
+	/** Disaster wind multiplier at a frame-local direction (1 without a hazard subsystem). */
+	double HazardWindScale(const AV::DVec3& Dir, double UniversalTime) const;
 
 	// Body
 	FName ActiveBody;
@@ -109,6 +115,9 @@ private:
 	bool bBodyDirty = true;
 	FAVAtmosphereInfo Atmosphere;
 	AV::Render::Weather::WorldParams Params;
+	/** Climate era last applied (the atlas is rebuilt early when it moves a lot). */
+	double AppliedEraSeverity = -1.0;
+	int32 AppliedHazardCount = -1;
 	/** Gas giants (no solid surface): layered jets, storms and turbulence from AV::GasGiant replace the
 	 *  surface weather model's wind, for every vehicle that asks IAVEnvironmentQuery. */
 	bool bGasGiant = false;

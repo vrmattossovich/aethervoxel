@@ -759,6 +759,12 @@ namespace AV::Tests
 		R.Near("Geo: the -Z pole is latitude +90", std::fabs(Geo::LatitudeRad({0.0, 0.0, -Rad}) - Pi / 2.0), 1e-12);
 	}
 
+} // namespace AV::Tests
+
+#include "AVHazardTestCases.h"
+
+namespace AV::Tests
+{
 	inline void RunAll(Reporter& R)
 	{
 		UniverseAccumulation(R);
@@ -776,6 +782,7 @@ namespace AV::Tests
 		SolarTime(R);
 		GasGiantDeepAtmosphere(R);
 		GasGiantWinds(R);
+		RunHazardTests(R);
 		GasGiantLook(R);
 		GeographicCompass(R);
 	}

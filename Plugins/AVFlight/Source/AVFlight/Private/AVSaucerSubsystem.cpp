@@ -9,6 +9,7 @@
 #include "Contracts/AVEnvironmentQuery.h"
 #include "Contracts/AVInteractable.h"
 #include "Contracts/AVPlanetSurface.h"
+#include "Contracts/AVWaterQuery.h"
 #include "Debug/AVDebugSubsystem.h"
 #include "Frames/AVFrameSubsystem.h"
 #include "Pure/AVGasGiantAtmosphere.h"
@@ -262,6 +263,11 @@ bool UAVSaucerSubsystem::TestPad(const FVector& Centre, const FVector& Up, doubl
 		Params.AddIgnoredActor(Old);
 	}
 
+	// Never park in the sea or a lake: the ground trace finds the bed through the water surface,
+	// which has no collision, so a flat shallow seabed would otherwise pass as a pad.
+	const UAVServiceRegistry* Registry = UAVServiceRegistry::Get(this);
+	const IAVWaterQuery* Water = Registry ? Registry->Get<IAVWaterQuery>() : nullptr;
+
 	double MinH = 1.0e9, MaxH = -1.0e9;
 	auto Probe = [&](const FVector& At) -> bool
 	{
@@ -275,6 +281,14 @@ bool UAVSaucerSubsystem::TestPad(const FVector& Centre, const FVector& Up, doubl
 		if (FVector::DotProduct(Hit.ImpactNormal, Up) < SaucerPadMinUp)
 		{
 			return false; // steep: a slope, a rock face, a trunk
+		}
+		if (Water)
+		{
+			const FAVWaterSample W = Water->QueryWater(Hit.ImpactPoint + Up * (0.2 * AV::MetresToUU));
+			if (W.bHasWater && W.MeanDepth > -0.3)
+			{
+				return false; // wet: under (or splash-close to) the water surface
+			}
 		}
 		const double H = FVector::DotProduct(Hit.ImpactPoint - Centre, Up) * AV::UUToMetres;
 		MinH = FMath::Min(MinH, H);
@@ -631,7 +645,7 @@ void UAVSaucerSubsystem::StartJumpTour()
 	{
 		Saucer->Repair();
 	}
-	TourBodies = {TEXT("Moon"), TEXT("DuneWorld"), TEXT("CloudGiant"), TEXT("HomePlanet")};
+	TourBodies = {TEXT("Moon"), TEXT("DuneWorld"), TEXT("Cinder"), TEXT("CloudGiant"), TEXT("Rime"), TEXT("HomePlanet")};
 	TourIndex = 0;
 	TourTimer = 0.0f;
 	TourPassed = TourFailed = 0;
