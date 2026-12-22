@@ -175,6 +175,7 @@ private:
 	// Cluster/instancer settings the current clusters were built with (a change re-clusters).
 	int32 AppliedClusterChunks = 4;
 	int32 AppliedClusterGrowLod = -1;
+	int32 AppliedClusterChunksLod0 = -1;
 	int32 AppliedInstancer = 0;
 	uint32 AppliedRenderHash = 0;
 	int32 AppliedTreeFullDensityLod = -1;
@@ -194,6 +195,16 @@ private:
 	TArray<TPair<FString, FString>> SwayGlobals;
 	TArray<FVector3d> SwayResults;
 	TArray<FColor> SwayFrameA;
+	TArray<FColor> SwayCapture;
+	FIntPoint SwayCaptureSize = FIntPoint::ZeroValue;
+	uint64 SwayCaptureFrame = 0;
+	uint64 SwayFrameNumberA = 0;
+	double SwayCaptureSeconds = 0.0;
+	double SwayCaptureSecondsA = 0.0;
+	bool bSwayCapturePending = false;
+	FDelegateHandle SwayCaptureHandle;
+	/** Asks the engine for one screenshot (UI hidden); OnScreenshotCaptured fills SwayCapture. */
+	bool RequestSwayCapture();
 	FIntPoint SwaySize = FIntPoint::ZeroValue;
 	int32 SwayStep = -1;
 	int32 SwayPhase = 0;

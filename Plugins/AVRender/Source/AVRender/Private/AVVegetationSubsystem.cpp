@@ -20,6 +20,7 @@
 #include "Engine/GameViewportClient.h"
 #include "GameFramework/PlayerController.h"
 #include "UnrealClient.h"
+#include "HighResScreenshot.h"
 #include "Engine/StaticMesh.h"
 #include "Engine/World.h"
 #include "GameFramework/Actor.h"
@@ -61,6 +62,9 @@ static TAutoConsoleVariable<int32> CVarVegRayTracing(TEXT("AV.Vegetation.RayTrac
 static TAutoConsoleVariable<int32> CVarVegClusterChunks(TEXT("AV.Vegetation.ClusterChunks"), 4,
 	TEXT("Chunks per side of one vegetation cluster (one instanced component per mesh per cluster). Larger = fewer components ")
 	TEXT("(the render thread's InitViews pays per component) but each streaming change rebuilds more instances."));
+static TAutoConsoleVariable<int32> CVarVegClusterChunksLod0(TEXT("AV.Vegetation.ClusterChunksLod0"), -1,
+	TEXT("Chunks per side of a cluster at chunk LOD 0 only (the ring round the camera). -1 = AV.Vegetation.ClusterChunks. Smaller\n")
+	TEXT("clusters let the shadow sway ring (AV.Vegetation.ShadowCache 2) freeze more of the near forest, for more components."));
 static TAutoConsoleVariable<int32> CVarVegClusterGrowLod(TEXT("AV.Vegetation.ClusterGrowLod"), -1,
 	TEXT("Past this chunk LOD the cluster side doubles per LOD, up to 8x. -1 = never (default). On Kanpeki with a dense pack, 2 cut ")
 	TEXT("components 2404 -> 1766 but saved only ~0.5 ms and its bigger cluster rebuilds raised flight p95 22.8 -> 30.3 ms."));
@@ -104,17 +108,6 @@ namespace
 			return Old;
 		}
 		return FString();
-	}
-
-	bool ReadGameView(TArray<FColor>& Out, FIntPoint& Size)
-	{
-		FViewport* VP = GEngine && GEngine->GameViewport ? GEngine->GameViewport->Viewport : nullptr;
-		if (!VP)
-		{
-			return false;
-		}
-		Size = VP->GetSizeXY();
-		return VP->ReadPixels(Out) && Out.Num() == Size.X * Size.Y;
 	}
 
 	FAutoConsoleCommandWithWorld GVegReportCmd(TEXT("AV.Vegetation.Report"),
@@ -687,6 +680,7 @@ void UAVVegetationSubsystem::Tick(float DeltaTime)
 		return;
 	}
 	if (FMath::Clamp(CVarVegClusterChunks.GetValueOnGameThread(), 1, 64) != AppliedClusterChunks
+		|| CVarVegClusterChunksLod0.GetValueOnGameThread() != AppliedClusterChunksLod0
 		|| CVarVegClusterGrowLod.GetValueOnGameThread() != AppliedClusterGrowLod
 		|| FMath::Clamp(CVarVegInstancer.GetValueOnGameThread(), 0, 2) != AppliedInstancer)
 	{
@@ -805,6 +799,10 @@ void UAVVegetationSubsystem::AdoptResults()
 
 int32 UAVVegetationSubsystem::ClusterSide(int32 Lod) const
 {
+	if (Lod == 0 && AppliedClusterChunksLod0 > 0)
+	{
+		return FMath::Clamp(AppliedClusterChunksLod0, 1, 64);
+	}
 	const int32 Base = FMath::Clamp(AppliedClusterChunks, 1, 64);
 	const int32 Grow = AppliedClusterGrowLod < 0 ? 0 : FMath::Clamp(Lod - AppliedClusterGrowLod, 0, 3);
 	return Base << Grow;
@@ -832,6 +830,7 @@ void UAVVegetationSubsystem::Recluster()
 	const bool bInstancerChanged = NewInstancer != AppliedInstancer;
 	AppliedClusterChunks = FMath::Clamp(CVarVegClusterChunks.GetValueOnGameThread(), 1, 64);
 	AppliedClusterGrowLod = CVarVegClusterGrowLod.GetValueOnGameThread();
+	AppliedClusterChunksLod0 = CVarVegClusterChunksLod0.GetValueOnGameThread();
 	AppliedInstancer = NewInstancer;
 	for (TPair<uint64, FCluster>& C : Clusters)
 	{
@@ -1060,7 +1059,43 @@ void UAVVegetationSubsystem::StartSwayCheck()
 	SwayStep = 0;
 	SwayPhase = 0;
 	SwayResults.Reset();
+	if (GEngine && GEngine->GameViewport && !SwayCaptureHandle.IsValid())
+	{
+		TWeakObjectPtr<UAVVegetationSubsystem> Weak(this);
+		SwayCaptureHandle = GEngine->GameViewport->OnScreenshotCaptured().AddLambda([Weak](int32 W, int32 Hh, const TArray<FColor>& Colors)
+		{
+			if (UAVVegetationSubsystem* Self = Weak.Get(); Self && Self->bSwayCapturePending)
+			{
+				Self->bSwayCapturePending = false;
+				Self->SwayCapture = Colors;
+				Self->SwayCaptureSize = FIntPoint(W, Hh);
+				Self->SwayCaptureFrame = GFrameCounter;
+				Self->SwayCaptureSecondsA = Self->SwayCaptureSeconds;
+				Self->SwayCaptureSeconds = FPlatformTime::Seconds();
+			}
+		});
+	}
+	if (!SwayCaptureHandle.IsValid())
+	{
+		UE_LOG(LogAetherVoxel, Error, TEXT("AV sway FAILED: no game viewport to capture."));
+		SwayStep = -1;
+		return;
+	}
 	UE_LOG(LogAetherVoxel, Display, TEXT("AV sway: check started (storm forced, wind x2), %d steps of ~5 s. Keep the camera still."), SwaySteps.Num());
+}
+
+bool UAVVegetationSubsystem::RequestSwayCapture()
+{
+	if (bSwayCapturePending || FScreenshotRequest::IsScreenshotRequested())
+	{
+		return false;
+	}
+	SwayCapture.Reset();
+	SwayCaptureFrame = 0;
+	bSwayCapturePending = true;
+	// bShowUI false: HUD and widgets are left out. With OnScreenshotCaptured bound, nothing is written to disk.
+	FScreenshotRequest::RequestScreenshot(false);
+	return true;
 }
 
 void UAVVegetationSubsystem::TickSwayCheck()
@@ -1082,21 +1117,49 @@ void UAVVegetationSubsystem::TickSwayCheck()
 		SwayNext = Now + 4.0;
 		SwayPhase = 1;
 		return;
-	case 1:
-		if (Now < SwayNext || !ReadGameView(SwayFrameA, SwaySize))
+	case 1: // first capture, through the engine's screenshot path (the frame after it renders, UI hidden)
+		if (Now < SwayNext || !RequestSwayCapture())
 		{
 			return;
 		}
-		SwayNext = Now + 0.25;
 		SwayPhase = 2;
 		return;
 	case 2:
-	{
-		TArray<FColor> B;
-		FIntPoint Size;
-		if (Now < SwayNext || !ReadGameView(B, Size))
+		if (SwayCaptureFrame == 0)
 		{
 			return;
+		}
+		SwayFrameA = MoveTemp(SwayCapture);
+		SwaySize = SwayCaptureSize;
+		SwayFrameNumberA = SwayCaptureFrame;
+		SwayNext = Now + 0.25;
+		SwayPhase = 3;
+		return;
+	case 3:
+		if (Now < SwayNext || !RequestSwayCapture())
+		{
+			return;
+		}
+		SwayPhase = 4;
+		return;
+	case 4:
+	{
+		if (SwayCaptureFrame == 0)
+		{
+			return;
+		}
+		const TArray<FColor> B = MoveTemp(SwayCapture);
+		const FIntPoint Size = SwayCaptureSize;
+		const uint64 FrameB = SwayCaptureFrame;
+		bool bSame = FrameB == SwayFrameNumberA || Size != SwaySize;
+		if (!bSame)
+		{
+			bSame = FMemory::Memcmp(B.GetData(), SwayFrameA.GetData(), B.Num() * sizeof(FColor)) == 0;
+		}
+		if (bSame)
+		{
+			UE_LOG(LogAetherVoxel, Error, TEXT("AV sway FAILED %s: the two captures are identical (frames %llu and %llu, %dx%d vs %dx%d). Capture is broken; ignore this run."),
+				*Step.Name, SwayFrameNumberA, FrameB, SwaySize.X, SwaySize.Y, Size.X, Size.Y);
 		}
 		// Mean absolute luminance change per screen band (rows from the top), central 80% of columns.
 		static const float Bands[4] = {0.25f, 0.45f, 0.70f, 1.0f}; // far | mid | near
@@ -1125,7 +1188,8 @@ void UAVVegetationSubsystem::TickSwayCheck()
 			}
 		}
 		SwayResults.Add(Mean);
-		UE_LOG(LogAetherVoxel, Display, TEXT("AV sway  %-32s change per pixel (0-255): far %.3f  mid %.3f  near %.3f"), *Step.Name, Mean.X, Mean.Y, Mean.Z);
+		UE_LOG(LogAetherVoxel, Display, TEXT("AV sway  %-32s change per pixel (0-255): far %.3f  mid %.3f  near %.3f   (frames %llu -> %llu, %.2f s)"),
+			*Step.Name, Mean.X, Mean.Y, Mean.Z, SwayFrameNumberA, FrameB, SwayCaptureSeconds - SwayCaptureSecondsA);
 		for (int32 I = Step.Saved.Num() - 1; I >= 0; --I)
 		{
 			SetCVarSaved(*Step.Saved[I].Key, Step.Saved[I].Value);
@@ -1140,7 +1204,16 @@ void UAVVegetationSubsystem::TickSwayCheck()
 			SetCVarSaved(*G.Key, G.Value);
 		}
 		SwayStep = -1;
-		if (SwayResults.Num() == 4)
+		if (SwayCaptureHandle.IsValid() && GEngine && GEngine->GameViewport)
+		{
+			GEngine->GameViewport->OnScreenshotCaptured().Remove(SwayCaptureHandle);
+		}
+		SwayCaptureHandle.Reset();
+		if (SwayResults.Num() == 4 && SwayResults[1].GetMax() < 0.05)
+		{
+			UE_LOG(LogAetherVoxel, Error, TEXT("AV sway FAILED: ShadowCache 0 in a storm shows no motion (max band %.3f). Look at moving foliage in sunlight, camera still, and run again."), SwayResults[1].GetMax());
+		}
+		else if (SwayResults.Num() == 4)
 		{
 			// Shadow share of the change = default - rigid; how much of it the ring keeps per band.
 			const FVector3d Shadow = SwayResults[1] - SwayResults[2];
@@ -1158,7 +1231,7 @@ void UAVVegetationSubsystem::TickSwayCheck()
 
 void UAVVegetationSubsystem::Report() const
 {
-	struct FRow { int32 Slot = 0; int32 Instances = 0; int32 Components = 0; };
+	struct FRow { int32 Slot = 0; int32 Instances = 0; int32 Components = 0; int32 AutoComponents = 0; int32 AutoInstances = 0; };
 	TArray<FRow> Rows;
 	Rows.SetNum(SlotMeshes.Num());
 	for (int32 I = 0; I < Rows.Num(); ++I)
@@ -1182,13 +1255,60 @@ void UAVVegetationSubsystem::Report() const
 			if (Rows.IsValidIndex(P.Key / 2))
 			{
 				Rows[P.Key / 2].Components += 1;
+				if (P.Value && P.Value->ShadowCacheInvalidationBehavior != EShadowCacheInvalidationBehavior::Rigid)
+				{
+					Rows[P.Key / 2].AutoComponents += 1;
+					Rows[P.Key / 2].AutoInstances += P.Value->GetInstanceCount();
+				}
 			}
+		}
+	}
+	// Per chunk LOD: components, how many keep swaying shadows (Auto), their instances, mean bounds width and farthest Auto.
+	{
+		struct FLodRow { int32 Comps = 0, Auto = 0, Instances = 0, AutoInstances = 0; double SumWidthM = 0.0, FarAutoM = 0.0; };
+		TMap<int32, FLodRow> ByLod;
+		for (const TPair<uint64, FCluster>& C : Clusters)
+		{
+			const int32 Lod = int32(C.Key >> 56);
+			FLodRow& L = ByLod.FindOrAdd(Lod);
+			for (const TPair<int32, TObjectPtr<UInstancedStaticMeshComponent>>& P : C.Value.Components)
+			{
+				if (!P.Value)
+				{
+					continue;
+				}
+				const int32 N = P.Value->GetInstanceCount();
+				const FBox B = P.Value->Bounds.GetBox();
+				L.Comps += 1;
+				L.Instances += N;
+				L.SumWidthM += FMath::Max(B.GetSize().X, B.GetSize().Y) / AV::MetresToUU;
+				if (P.Value->ShadowCacheInvalidationBehavior != EShadowCacheInvalidationBehavior::Rigid)
+				{
+					L.Auto += 1;
+					L.AutoInstances += N;
+					if (bHaveRingCamera)
+					{
+						L.FarAutoM = FMath::Max(L.FarAutoM, FMath::Sqrt(B.ComputeSquaredDistanceToPoint(RingCamera)) / AV::MetresToUU);
+					}
+				}
+			}
+		}
+		ByLod.KeySort([](int32 A, int32 B) { return A < B; });
+		UE_LOG(LogAetherVoxel, Display, TEXT("AV veg ring: ShadowCache %d, ShadowSwayDistance %.0f m, ClusterChunks %d, ClusterChunksLod0 %d"),
+			CVarVegShadowCache.GetValueOnGameThread(), CVarVegShadowSwayDistance.GetValueOnGameThread(), AppliedClusterChunks, AppliedClusterChunksLod0);
+		for (const TPair<int32, FLodRow>& L : ByLod)
+		{
+			UE_LOG(LogAetherVoxel, Display, TEXT("AV veg ring  LOD %d: %5d comps (%4d Auto), %7d instances (%6d Auto, %4.1f%%), mean comp width %5.0f m, farthest Auto box %4.0f m"),
+				L.Key, L.Value.Comps, L.Value.Auto, L.Value.Instances, L.Value.AutoInstances,
+				L.Value.Instances ? 100.0 * L.Value.AutoInstances / L.Value.Instances : 0.0,
+				L.Value.Comps ? L.Value.SumWidthM / L.Value.Comps : 0.0, L.Value.FarAutoM);
 		}
 	}
 	Rows.Sort([](const FRow& A, const FRow& B) { return A.Instances > B.Instances; });
 	const TConstArrayView<FAVVegetationType> Types = Surface ? Surface->GetVegetationTypes() : TConstArrayView<FAVVegetationType>();
 	UE_LOG(LogAetherVoxel, Display, TEXT("AV veg report: %d slots, %d instances, %d components"), Rows.Num(), TotalInstances, GetComponentCount());
 	UE_LOG(LogAetherVoxel, Display, TEXT("AV veg  %-22s %-40s %-7s %6s %9s %6s %6s %8s"), TEXT("type"), TEXT("mesh"), TEXT("kind"), TEXT("nanite"), TEXT("instances"), TEXT("comps"), TEXT("shadow"), TEXT("cull m"));
+	UE_LOG(LogAetherVoxel, Display, TEXT("AV veg  (each row ends with: Auto comps / Auto instances = components that keep swaying shadows)"));
 	for (const FRow& R : Rows)
 	{
 		const UStaticMesh* M = SlotMeshes[R.Slot].Key;
@@ -1196,8 +1316,8 @@ void UAVVegetationSubsystem::Report() const
 		const FTypeVisual* V = Visuals.IsValidIndex(T) ? &Visuals[T] : nullptr;
 		const FString TypeName = Types.IsValidIndex(T) ? Types[T].Name.ToString() : FString::FromInt(T);
 		const FString Kind = Types.IsValidIndex(T) ? StaticEnum<EAVVegetationKind>()->GetNameStringByValue(int64(Types[T].Kind)) : TEXT("?");
-		UE_LOG(LogAetherVoxel, Display, TEXT("AV veg  %-22s %-40s %-7s %6s %9d %6d %6s %8.0f"), *TypeName, M ? *M->GetName() : TEXT("(none)"), *Kind,
-			M && M->HasValidNaniteData() ? TEXT("yes") : TEXT("NO"), R.Instances, R.Components, V && V->bCastShadow ? TEXT("yes") : TEXT("no"), V ? V->CullDistance : 0.0f);
+		UE_LOG(LogAetherVoxel, Display, TEXT("AV veg  %-22s %-40s %-7s %6s %9d %6d %6s %8.0f  auto %d / %d"), *TypeName, M ? *M->GetName() : TEXT("(none)"), *Kind,
+			M && M->HasValidNaniteData() ? TEXT("yes") : TEXT("NO"), R.Instances, R.Components, V && V->bCastShadow ? TEXT("yes") : TEXT("no"), V ? V->CullDistance : 0.0f, R.AutoComponents, R.AutoInstances);
 	}
 }
 
