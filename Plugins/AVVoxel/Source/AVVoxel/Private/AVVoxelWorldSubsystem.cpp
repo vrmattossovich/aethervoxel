@@ -1,6 +1,7 @@
 // Copyright AetherVoxel. All rights reserved.
 
 #include "AVVoxelWorldSubsystem.h"
+#include "Misc/App.h"
 
 #include "AVTerrainLayer.h"
 #include "AVTerrainMeshComponent.h"
@@ -614,6 +615,19 @@ void UAVVoxelWorldSubsystem::Tick(float DeltaTime)
 	const double Start = FPlatformTime::Seconds();
 	const double Deadline = Start + CVarGameThreadBudget.GetValueOnGameThread() * 0.001;
 	++FrameCounter;
+
+	// The frame that shows a swap is paid for over the next frames (the render thread runs one
+	// frame behind): log the worst of them, so a swap hitch is measured, not sampled.
+	if (SwapHitchFrames > 0)
+	{
+		SwapHitchMaxMs = FMath::Max(SwapHitchMaxMs, FApp::GetDeltaTime() * 1000.0);
+		if (--SwapHitchFrames == 0 && CVarLogCommits.GetValueOnGameThread())
+		{
+			const IConsoleVariable* Prebuild = IConsoleManager::Get().FindConsoleVariable(TEXT("AV.Voxel.PrebuildGpu"));
+			UE_LOG(LogAetherVoxel, Log, TEXT("AVVoxel: commit %d swap: worst frame %.1f ms over the next 4 (+%d -%d chunks, prebuilt GPU %s)."),
+				SwapHitchCommit, SwapHitchMaxMs, SwapHitchAdded, SwapHitchRemoved, Prebuild && Prebuild->GetBool() ? TEXT("on") : TEXT("off"));
+		}
+	}
 
 	// Free retired contexts once their jobs have drained.
 	for (int32 I = RetiredContexts.Num() - 1; I >= 0; --I)
@@ -1732,6 +1746,11 @@ void UAVVoxelWorldSubsystem::TickLayers(double Deadline)
 				CommitsDone, VoxelLayer->NumChunks(), Diff.Added.Num(), Diff.Removed.Num(), CurrentNewChunkBudget(), LastSelectionNewNodes,
 				bAdoptedLimited ? TEXT(" limited") : TEXT(""), StepSelectMs, StepSelectWorkerMs, (Meshed - StepAdoptTime) * 1000.0, MaxJobs(),
 				(SwapTime - StepCommitTime) * 1000.0, VoxelLayer->LastMergedClusters(), VoxelLayer->LastKeptClusters(), VoxelLayer->CollisionTimeouts());
+			SwapHitchFrames = 4;
+			SwapHitchMaxMs = 0.0;
+			SwapHitchCommit = CommitsDone;
+			SwapHitchAdded = Diff.Added.Num();
+			SwapHitchRemoved = Diff.Removed.Num();
 		}
 		PublishChunkEvent(Diff.Added, Diff.Removed, false);
 		if (Mode == ETerrainMode::Shell)

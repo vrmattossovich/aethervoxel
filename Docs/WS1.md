@@ -225,6 +225,19 @@ WS2's generator costs 1.8–4.8 ms per LOD 0 chunk through the agreed `SampleCol
 the real home planet above the 2 ms worker target until its SIMD work lands. Sample grids are cached
 (RLE), so re-meshing after an edit or neighbour change doesn't resample.
 
+### Spreading the swap frame (`AV.Voxel.PrebuildGpu`)
+
+The layer stages a target's batches hidden, time-sliced over many frames, then shows the whole
+target in one frame (atomic: no cracks, no overlaps). Before, each batch's GPU work (vertex fill,
+buffer creation, BLAS build) ran when its proxy was created, which is in that one frame. Kanpeki
+spawn: 25 fps (render thread 38 ms) at the last big commit. Now `UAVTerrainMeshComponent::SetBatch`
+on a hidden component queues that work at once, as a render command for an `FAVTerrainGpu` that the
+component owns, and the proxy adopts it when the swap shows the component. Showing a target still
+happens in one frame, so seams are unchanged; only the primitive adds remain in it. An unused
+prebuilt (batch replaced, component pooled or destroyed) is released on the render thread, queued
+after its build. `AV.Voxel.PrebuildGpu 0` restores the old path for A/B. Each logged commit is
+followed by `AVVoxel: commit N swap: worst frame X ms over the next 4`.
+
 ## Console
 
 `AV.Voxel.Enable`, `AV.Voxel.PixelError`, `AV.Voxel.Hysteresis`, `AV.Voxel.MaxNewChunks`,
