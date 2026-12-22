@@ -13,7 +13,8 @@
 // look down (caustics on the bed), rise and surface (wet visor), swim to the nearest shore and
 // climb out, then a splash. With Shots=1 a diagnostic pass follows at the beach: it logs what
 // view rays toward the sea hit ("AVWaterTest: probe" lines) and takes A/B screenshots with one
-// render feature off at a time (diag_<feature>), to find the black far field. Each phase logs depth, mode, speed, buoyancy and suit pressure to
+// render feature off at a time (diag_<feature>), to find the black far field. The diag_w_* shots
+// run in the first ~12 s after climbing out, while the far sea is still unlit. Each phase logs depth, mode, speed, buoyancy and suit pressure to
 // LogAVPlayer as "AVWaterTest:" lines, and with Shots=1 saves a screenshot
 // (Saved/Screenshots/.../AVWaterTest_<nn>_<phase>.png).
 
@@ -259,7 +260,23 @@ namespace AVWaterTestPrivate
 		static const TArray<FDiagStep>& DiagSteps()
 		{
 			static const TArray<FDiagStep> Steps = {
-				{TEXT("base"), nullptr, nullptr},
+				{TEXT("base"), nullptr, nullptr, false, 0.5},
+				// PR 29 round 5 (terrain frozen): the far sea stays unlit for ~20 s after climbing
+				// out, then turns teal by itself. Every toggle below base_after_40s ran after that,
+				// so none of them was tested in the dark state. Test the likely causes inside the
+				// window: each toggle is shot, restored, and base is shot again (w_after_*), so a
+				// toggle that "fixes" the sea for good (a cache rebuilt) shows up as a lit w_after.
+				// Least sticky first: reflections, cloud shadows, then shadow maps.
+				{TEXT("w_no_lumen_reflections"), TEXT("r.Lumen.Reflections.Allow"), TEXT("0"), false, 0.8},
+				{TEXT("w_after_lumen_reflections"), nullptr, nullptr, false, 0.6},
+				{TEXT("w_no_slw_reflection"), TEXT("r.Water.SingleLayer.Reflection"), TEXT("0"), false, 0.8},
+				{TEXT("w_after_slw_reflection"), nullptr, nullptr, false, 0.6},
+				{TEXT("w_no_clouds"), TEXT("AV.Clouds.Enable"), TEXT("0"), false, 0.8},
+				{TEXT("w_after_clouds"), nullptr, nullptr, false, 0.6},
+				{TEXT("w_no_vsm"), TEXT("r.Shadow.Virtual.Enable"), TEXT("0"), false, 0.8},
+				{TEXT("w_after_vsm"), nullptr, nullptr, false, 0.6},
+				{TEXT("w_no_underwater_pp"), TEXT("AV.Water.Underwater"), TEXT("0"), false, 0.8},
+				{TEXT("w_after_underwater_pp"), nullptr, nullptr, false, 0.6},
 				// Round 12: the view settled by itself over a minute or two, so later A/B shots were
 				// compared with a different state. Wait and shoot base again before any toggle.
 				{TEXT("base_after_20s"), nullptr, nullptr, false, 20.0},

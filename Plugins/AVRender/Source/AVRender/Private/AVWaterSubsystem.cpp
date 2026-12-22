@@ -885,7 +885,9 @@ void UAVWaterSubsystem::UpdateRipples(float DeltaTime, const AV::DVec3& Cam)
 				delete Regions;
 			});
 	}
-	LastRippleMs = (FPlatformTime::Seconds() - T0) * 1000.0;
+	// Averaged: at 90+ fps a third of the frames run no 60 Hz step and cost ~0 ms, so a single
+	// frame's value read "0.00 ms" in a screenshot while the field was running (PR 29 round 5).
+	LastRippleMs += ((FPlatformTime::Seconds() - T0) * 1000.0 - LastRippleMs) * 0.1;
 }
 
 void UAVWaterSubsystem::UpdatePawns(float DeltaTime)
