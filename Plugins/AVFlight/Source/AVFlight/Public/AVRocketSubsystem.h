@@ -82,6 +82,23 @@ protected:
 private:
 	UClass* ResolveRocketClass() const;
 	bool FindPad(const APawn& Pawn, FVector& OutGround, FVector& OutUp, FVector& OutDorsal) const;
+
+	/** A pad search that can stop and resume: auto-spawn spreads it over frames (AV.Rocket.PadSearchBudgetMs). */
+	struct FPadSearch
+	{
+		bool bActive = false;
+		FVector P = FVector::ZeroVector, Up = FVector::UpVector, E1 = FVector::ForwardVector, E2 = FVector::RightVector;
+		TArray<FVector> Others;
+		double Ring = 0.0;
+		int32 Heading = 0;
+		int32 Rejects[5] = {0, 0, 0, 0, 0};
+		int32 Candidates = 0;
+		int32 Frames = 0;
+		double Seconds = 0.0; // game-thread time spent so far
+	};
+	void BeginPadSearch(const APawn& Pawn, FPadSearch& Search) const;
+	/** Tests candidates until BudgetSeconds have passed. 1 = found, 0 = more to do, -1 = nothing within range. */
+	int32 StepPadSearch(FPadSearch& Search, double BudgetSeconds, FVector& OutGround, FVector& OutUp, FVector& OutDorsal) const;
 	/** OutReason on failure: 0 no ground hit, 1 too steep, 2 too uneven, 3 something overhead. */
 	bool TestPad(const FVector& Centre, const FVector& Up, double& OutGroundHeight, int32& OutReason) const;
 	bool PlaceRocket(const FVector& Ground, const FVector& Up, const FVector& Dorsal, const FString& Why);
@@ -100,6 +117,7 @@ private:
 	float StillSeconds = 0.0f;
 	float RetrySeconds = 0.0f;
 	int32 AutoTries = 0;
+	FPadSearch AutoSearch;
 	FName AutoSpawnBody; // the body the auto-spawn last ran for; a new body gets its own rocket
 
 	// AV.Rocket.BodyTest.
