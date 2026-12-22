@@ -545,7 +545,7 @@ float V = abs(UV.y * 2.0 - 1.0);
 float Head = exp(-pow((1.0 - U) * 9.0, 2.0)) * 3.0;
 float Train = pow(U, 2.2);
 float Across = pow(saturate(1.0 - V), 2.5);
-return Col.rgb * Col.a * (Head + Train) * Across * Brightness;
+return Col.rgb * ColA * (Head + Train) * Across * Brightness;
 """
 
 
@@ -558,7 +558,7 @@ def build_meteor():
     uv = node(mat, unreal.MaterialExpressionTextureCoordinate, -900, -100, coordinate_index=0)
     col = node(mat, unreal.MaterialExpressionVertexColor, -900, 20)
     bright = node(mat, unreal.MaterialExpressionScalarParameter, -900, 200, parameter_name="Brightness", default_value=40.0)
-    c = custom(mat, -450, 0, "AV meteor streak", METEOR_HLSL, ["UV", "Col", "Brightness"], F3)
+    c = custom(mat, -450, 0, "AV meteor streak", METEOR_HLSL, ["UV", "Col", "ColA", "Brightness"], F3)
     link(uv, "", c, "UV")
     link(col, "", c, "Col")
     link(bright, "", c, "Brightness")
