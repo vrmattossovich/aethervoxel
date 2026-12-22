@@ -794,7 +794,7 @@ namespace AV::PlanetGen::Tests
 	{
 		const PlanetGenerator G = MakePlanet(Presets::Id::TemperateHome, Presets::HomePlanetSeed);
 		const VegetationCatalog Cat(G.Archetype());
-		int Shallow = 0, Warm = 0, Cool = 0, ReefSites = 0, KelpSites = 0;
+		int Warm = 0, Cool = 0, ReefSites = 0, KelpSites = 0;
 		int Corals = 0, Kelps = 0, Grass = 0, Boulders = 0;
 		double CoverSum = 0.0;
 		bool bWet = true, bTemp = true, bUnder = true, bSound = true;
@@ -806,7 +806,6 @@ namespace AV::PlanetGen::Tests
 			{
 				continue;
 			}
-			++Shallow;
 			const bool bWarm = S.TemperatureC > 21.5, bCool = S.TemperatureC > 4.0 && S.TemperatureC < 16.5;
 			if ((!bWarm && !bCool) || (bWarm ? Warm : Cool) >= 40)
 			{
