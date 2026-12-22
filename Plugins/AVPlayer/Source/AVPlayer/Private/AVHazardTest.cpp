@@ -19,7 +19,10 @@
 //   superstorm CloudGiant, 20 km above the 1-bar level: the jets strengthen in the storm
 // Every step logs to LogAVPlayer as "AVHazardTest:" lines, with the hazard sample, the weather at
 // the camera and what the visuals draw. With Shots=1 each view is saved as
-// Saved/Screenshots/<platform>/AVHazardTest_<nn>_<stage>_<tag>.png. The last lines are a PASS/FAIL summary.
+// Saved/Screenshots/<platform>/AVHazardTest_<nn>_<stage>_<tag>.png, and the frame itself is measured
+// (AVShotMetrics.h): blown-out share, contrast, meteor streak pixels, dark specks in snow, lava-lit
+// pixels. Image checks join the PASS/FAIL summary, and the HUD alert strip is logged (AV.UI.Alerts)
+// with every shot. Motion blur is off for the run (a turn or a landing smeared shots).
 
 #include "AVPlayerCharacter.h"
 #include "AVGravityMovementComponent.h"
@@ -33,12 +36,16 @@
 #include "Contracts/AVPlanetSurface.h"
 #include "Contracts/AVWeatherQuery.h"
 #include "Engine/Engine.h"
+#include "Engine/GameViewportClient.h"
 #include "Engine/World.h"
 #include "Events/AVEventBus.h"
 #include "Frames/AVFrameSubsystem.h"
 #include "GameFramework/PlayerController.h"
 #include "HAL/IConsoleManager.h"
+#include "ImageCore.h"
+#include "ImageUtils.h"
 #include "Misc/Paths.h"
+#include "Pure/AVShotMetrics.h"
 #include "Services/AVServiceRegistry.h"
 #include "UnrealClient.h"
 
@@ -78,12 +85,23 @@ namespace AVHazardTestPrivate
 			bShots = bInShots;
 			ShotIndex = 0;
 			Results.Reset();
+			Shots.Reset();
+			Pending.Reset();
+			MeteorStreakMax = 0;
 			BuildStages(InStages);
 			StageIndex = 0;
 			Enter(EPhase::WaitReady);
 			if (UAVEventBus* Bus = UAVEventBus::Get(P))
 			{
 				EventHandle = Bus->Subscribe<FAVHazardEvent>([this](const FAVHazardEvent& E) { OnHazard(E); });
+			}
+			// Screenshots come back through the viewport's capture event so the frame can be measured;
+			// with the event bound the engine does not write the file, so OnCaptured does.
+			CaptureHandle = UGameViewportClient::OnScreenshotCaptured().AddLambda([this](int32 W, int32 H, const TArray<FColor>& Px) { OnCaptured(W, H, Px); });
+			if (IConsoleVariable* Blur = IConsoleManager::Get().FindConsoleVariable(TEXT("r.MotionBlurQuality")))
+			{
+				SavedBlurQuality = Blur->GetInt();
+				Blur->Set(0, ECVF_SetByConsole);
 			}
 			Handle = FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateLambda([this](float Dt) { return Tick(Dt); }));
 			UE_LOG(LogAVPlayer, Log, TEXT("AVHazardTest: started, %d stages, screenshots %s."), Stages.Num(), bShots ? TEXT("on") : TEXT("off"));
@@ -103,6 +121,20 @@ namespace AVHazardTestPrivate
 	private:
 		void Unsubscribe()
 		{
+			if (CaptureHandle.IsValid())
+			{
+				UGameViewportClient::OnScreenshotCaptured().Remove(CaptureHandle);
+				CaptureHandle.Reset();
+			}
+			if (SavedBlurQuality >= 0)
+			{
+				if (IConsoleVariable* Blur = IConsoleManager::Get().FindConsoleVariable(TEXT("r.MotionBlurQuality")))
+				{
+					Blur->Set(SavedBlurQuality, ECVF_SetByConsole);
+				}
+				SavedBlurQuality = -1;
+			}
+			Pending.Reset();
 			if (EventHandle.IsValid())
 			{
 				if (UAVEventBus* Bus = Player.IsValid() ? UAVEventBus::Get(Player.Get()) : nullptr)
@@ -140,7 +172,7 @@ namespace AVHazardTestPrivate
 				{{25.0, TEXT("lava_glow_night")}, {45.0, TEXT("lava_glow_night_2")}}});
 			Add({TEXT("quake"), TEXT("Cinder"), nullptr, 15.0, TEXT("quake 0.8 5"), EAVHazardKind::Quake, -5.0f, 5.0, 14.0,
 				{{4.0, TEXT("shaking")}}});
-			Add({TEXT("meteors"), TEXT("Cinder"), nullptr, 0.0, TEXT("meteors 1.0 0 240"), EAVHazardKind::MeteorShower, 60.0f, 40.0, 45.0,
+			Add({TEXT("meteors"), TEXT("Cinder"), nullptr, 0.0, TEXT("meteors 1.0 0 240"), EAVHazardKind::MeteorShower, 60.0f, 40.0, 60.0,
 				{{20.0, TEXT("streaks_overhead")}, {30.0, TEXT("streaks_overhead_2")}, {38.0, TEXT("streaks_overhead_3")}}});
 			Add({TEXT("solar"), TEXT("Moon"), TEXT("Regolith"), 12.0, TEXT("solar 0.9 0 300"), EAVHazardKind::SolarStorm, 0.0f, 70.0, 75.0,
 				{{65.0, TEXT("radiation_alert")}}, TEXT("meteors 0.9 0 600")});
@@ -161,6 +193,8 @@ namespace AVHazardTestPrivate
 			bFaced = false;
 			bTriggered = bPreTriggered = bChecked = bTimeSet = false;
 			ShotsTaken = 0;
+			GroundedFor = 0.0;
+			ShotWaitedFor = 0.0;
 		}
 
 		UWorld* World() const { return Player.IsValid() ? Player->GetWorld() : nullptr; }
@@ -245,10 +279,109 @@ namespace AVHazardTestPrivate
 		void Shot(const TCHAR* Tag)
 		{
 			Report(Tag);
+			Exec(TEXT("AV.UI.Alerts"));
 			if (bShots)
 			{
 				const FString Name = FPaths::Combine(FPaths::ScreenShotDir(), FString::Printf(TEXT("AVHazardTest_%02d_%s_%s.png"), ++ShotIndex, Stage().Name, Tag));
+				Pending.Add({Name, FString(Stage().Name), FString(Tag)});
 				FScreenshotRequest::RequestScreenshot(Name, /*bShowUI*/ true, /*bAddFilenameSuffix*/ false);
+			}
+		}
+
+		// --- Image checks ------------------------------------------------------------------------
+		// Regions leave out the HUD: the compass, banners and engine messages on top, the suit panel
+		// bottom left and the stat readout on the right.
+		static AV::Shot::Region Scene() { return {0.0, 0.25, 0.86, 0.80}; }
+		static AV::Shot::Region Sky() { return {0.05, 0.25, 0.85, 0.62}; }
+		static AV::Shot::Region Middle() { return {0.15, 0.30, 0.85, 0.80}; }
+
+		struct FPendingShot
+		{
+			FString File, StageName, Tag;
+		};
+
+		struct FShotStats
+		{
+			double Blown = 0.0, Mean = 0.0, Contrast = 0.0, SkyMean = 0.0, Specks = 0.0, Orange = 0.0;
+			int64 Streak = 0;
+		};
+
+		void OnCaptured(int32 W, int32 H, const TArray<FColor>& Colors)
+		{
+			if (Pending.Num() == 0 || W <= 0 || H <= 0 || Colors.Num() < W * H)
+			{
+				return;
+			}
+			const FPendingShot P = Pending[0];
+			Pending.RemoveAt(0);
+			TArray<FColor> Px(Colors);
+			for (FColor& C : Px)
+			{
+				C.A = 255;
+			}
+			const bool bSaved = FImageUtils::SaveImageByExtension(*P.File, FImageView(Px.GetData(), W, H));
+			static_assert(sizeof(FColor) == 4, "AVShotMetrics reads 4-byte BGRA pixels");
+			const AV::Shot::Image Img{reinterpret_cast<const uint8_t*>(Px.GetData()), W, H};
+			FShotStats S;
+			S.Blown = AV::Shot::BlownFraction(Img, Scene());
+			const AV::Shot::LumaStats M = AV::Shot::Stats(Img, Middle());
+			S.Mean = M.Mean;
+			S.Contrast = M.Contrast();
+			S.SkyMean = AV::Shot::Stats(Img, Sky()).Mean;
+			S.Streak = AV::Shot::StreakPixels(Img, Sky());
+			S.Specks = AV::Shot::DarkSpeckFraction(Img, Scene());
+			S.Orange = AV::Shot::OrangeFraction(Img, Scene());
+			const FString Key = P.StageName + TEXT("/") + P.Tag;
+			Shots.Add(Key, S);
+			UE_LOG(LogAVPlayer, Log, TEXT("AVHazardTest: [%s] image %s %dx%d: blown %.2f%%, mean %.0f, contrast %.2f, sky %.0f, streak px %lld, dark specks %.2f%%, orange %.2f%%"),
+				*Key, bSaved ? TEXT("saved") : TEXT("NOT SAVED"), W, H, 100.0 * S.Blown, S.Mean, S.Contrast, S.SkyMean, S.Streak, 100.0 * S.Specks, 100.0 * S.Orange);
+			ImageChecks(P.StageName, P.Tag, S);
+		}
+
+		void ImageChecks(const FString& StageName, const FString& Tag, const FShotStats& S)
+		{
+			const FString Key = StageName + TEXT("/") + Tag;
+			if (Tag == TEXT("before"))
+			{
+				return;
+			}
+			const FShotStats* Before = Shots.Find(StageName + TEXT("/before"));
+			if (StageName == TEXT("eruption") && Tag != TEXT("warning_countdown"))
+			{
+				// A daylit ash column is dark grey-brown: no clipped glow (round 2 had a third of the frame).
+				Result(Key + TEXT(": not blown out"), S.Blown < 0.03, FString::Printf(TEXT("%.2f%% clipped"), 100.0 * S.Blown));
+			}
+			if (StageName == TEXT("eruption") && Tag == TEXT("column_tall") && Before)
+			{
+				// The column and its umbrella must change the view toward the vent.
+				const double DMean = FMath::Abs(S.SkyMean - Before->SkyMean) / FMath::Max(1.0, Before->SkyMean);
+				Result(Key + TEXT(": column visible against the sky"), DMean > 0.08 || S.Contrast > Before->Contrast + 0.05,
+					FString::Printf(TEXT("sky mean %.0f vs %.0f before, contrast %.2f vs %.2f"), S.SkyMean, Before->SkyMean, S.Contrast, Before->Contrast));
+			}
+			if (StageName == TEXT("lava"))
+			{
+				Result(Key + TEXT(": lava glow seen"), S.Orange > 0.003, FString::Printf(TEXT("%.2f%% orange"), 100.0 * S.Orange));
+				Result(Key + TEXT(": glow not blown out"), S.Blown < 0.08, FString::Printf(TEXT("%.2f%% clipped"), 100.0 * S.Blown));
+			}
+			if (StageName == TEXT("meteors"))
+			{
+				MeteorStreakMax = FMath::Max(MeteorStreakMax, S.Streak);
+			}
+			if (StageName == TEXT("blizzard") && Tag == TEXT("blizzard"))
+			{
+				// Snow is white or grey against the sky, never black blobs (round 2).
+				Result(Key + TEXT(": no dark flakes"), S.Specks < 0.004, FString::Printf(TEXT("%.2f%% dark specks"), 100.0 * S.Specks));
+			}
+			if (StageName == TEXT("haboob") && Tag == TEXT("inside") && Before)
+			{
+				// Inside the dust the near field washes out.
+				Result(Key + TEXT(": dust veils the view"), S.Contrast < 0.6 * Before->Contrast,
+					FString::Printf(TEXT("contrast %.2f vs %.2f before"), S.Contrast, Before->Contrast));
+			}
+			if (StageName == TEXT("haboob") && Tag == TEXT("wall_close") && Before)
+			{
+				const double DMean = FMath::Abs(S.SkyMean - Before->SkyMean) / FMath::Max(1.0, Before->SkyMean);
+				Result(Key + TEXT(": wall fills the sky"), DMean > 0.08, FString::Printf(TEXT("sky mean %.0f vs %.0f before"), S.SkyMean, Before->SkyMean));
 			}
 		}
 
@@ -417,7 +550,9 @@ namespace AVHazardTestPrivate
 			{
 				const FStage& St = Stage();
 				const bool bAir = St.Material == nullptr && FName(St.Body) == FName(TEXT("CloudGiant"));
-				const bool bReady = bAir ? PhaseTime > 8.0 : (OnGround() && PhaseTime > 2.0);
+				// On the ground for 3 s straight: a landing still in progress smeared shots (round 2).
+				GroundedFor = OnGround() ? GroundedFor + Dt : 0.0;
+				const bool bReady = bAir ? PhaseTime > 8.0 : (GroundedFor > 3.0 && PhaseTime > 2.0);
 				if (bAir && PhaseTime > 1.0 && FMath::Fmod(PhaseTime, 5.0) < Dt)
 				{
 					HoldAltitude();
@@ -438,7 +573,7 @@ namespace AVHazardTestPrivate
 					const FSnapshot S = Sample();
 					WindBefore = S.WindMs;
 					StreaksAtTrigger = S.V.StreaksBorn;
-					Report(TEXT("before"));
+					Shot(TEXT("before")); // the reference frame for the image checks
 					Enter(EPhase::Run);
 					TriggerAt = St.PreTrigger ? 3.0 : 0.0;
 				}
@@ -478,8 +613,20 @@ namespace AVHazardTestPrivate
 				}
 				if (ShotsTaken < St.Shots.Num() && bTriggered && Since >= St.Shots[ShotsTaken].At)
 				{
-					Shot(St.Shots[ShotsTaken].Tag);
-					++ShotsTaken;
+					// Meteors: wait (up to 8 s) for a streak to be alive, so the frame has one to judge.
+					bool bGo = true;
+					if (St.Kind == EAVHazardKind::MeteorShower && ShotWaitedFor < 8.0)
+					{
+						const IAVHazardQuery* Hq = Service<IAVHazardQuery>();
+						bGo = !Hq || Hq->GetHazardVisuals().StreaksAlive > 0;
+						ShotWaitedFor += bGo ? 0.0 : Dt;
+					}
+					if (bGo)
+					{
+						Shot(St.Shots[ShotsTaken].Tag);
+						++ShotsTaken;
+						ShotWaitedFor = 0.0;
+					}
 				}
 				if (bTriggered && !bChecked && Since >= St.CheckAt)
 				{
@@ -501,6 +648,7 @@ namespace AVHazardTestPrivate
 				if (St.Kind == EAVHazardKind::Haboob && !bCountdownChecked && bTriggered && Since > -12.0 && Since < -6.0)
 				{
 					bCountdownChecked = true;
+					Exec(TEXT("AV.UI.Alerts")); // the banner itself, as the HUD has it
 					const FSnapshot S = Sample();
 					Result(TEXT("haboob: countdown during the warning"), S.H.LeadKind == EAVHazardKind::Haboob && S.H.bLeadIsWarning && S.H.LeadSeconds > 1.0f,
 						FString::Printf(TEXT("lead %s, warning %d, %.0f s"), AV::Hazard::KindLabel(S.H.LeadKind), S.H.bLeadIsWarning ? 1 : 0, S.H.LeadSeconds));
@@ -513,6 +661,11 @@ namespace AVHazardTestPrivate
 				}
 				if (bTriggered && Since >= St.EndAt)
 				{
+					if (St.Kind == EAVHazardKind::MeteorShower && bShots)
+					{
+						Result(TEXT("meteors: a streak visible in the shots"), MeteorStreakMax >= 20,
+							FString::Printf(TEXT("best frame %lld streak pixels"), MeteorStreakMax));
+					}
 					bCountdownChecked = bInsideChecked = false;
 					++StageIndex;
 					Enter(StageIndex < Stages.Num() ? EPhase::Travel : EPhase::Done);
@@ -565,6 +718,13 @@ namespace AVHazardTestPrivate
 		double QuakeAloftAt = 0.0;
 		float WindBefore = 0.0f;
 		int32 StreaksAtTrigger = 0;
+		FDelegateHandle CaptureHandle;
+		int32 SavedBlurQuality = -1;
+		TArray<FPendingShot> Pending;
+		TMap<FString, FShotStats> Shots;
+		int64 MeteorStreakMax = 0;
+		double ShotWaitedFor = 0.0;
+		double GroundedFor = 0.0;
 	};
 	FHazardTest GHazardTest;
 }

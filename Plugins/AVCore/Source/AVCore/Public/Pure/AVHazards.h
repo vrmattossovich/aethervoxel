@@ -746,10 +746,51 @@ namespace AV::Hazard
 		double RadiationMsvPerHour = 0.0;
 		double RadioInterference = 0.0; // 0..1 added static
 		double Aurora = 0.0;            // 0..1
-		/** The event that matters most here (warning or active), or -1. */
+		/** The event that matters most here (warning, approaching or active), or -1. */
 		int Lead = -1;
 		double LeadScore = 0.0;
+		/** Seconds until the lead event's footprint reaches this point (moving storms), or -1. */
+		double LeadArrivalSeconds = -1.0;
 	};
+
+	/** How long until a moving footprint (or one about to start) covers the point Dir, in seconds;
+	 *  0 when it already does, -1 when it is not coming (moving away, passing by, or stationary
+	 *  and out of reach). The centre drifts along a great circle at MoveSpeed: the closing speed is
+	 *  the drift's component toward the point, so a storm passing to one side never "arrives". */
+	inline double ArrivalSeconds(const Event& E, const DVec3& Dir, double T, double BodyRadius)
+	{
+		const double T0 = std::fmax(T, E.Start);
+		const DVec3 C = E.CenterAt(T0, BodyRadius);
+		const double Gap = Angle(Dir, C) * BodyRadius - E.Radius;
+		const double Wait = T0 - T;
+		if (Gap <= 0.0)
+		{
+			return Wait;
+		}
+		if (E.MoveSpeed <= 0.0)
+		{
+			return -1.0;
+		}
+		DVec3 Toward = Dir - C * Dot(Dir, C);
+		if (Toward.LengthSquared() < 1e-18)
+		{
+			return Wait;
+		}
+		Toward = Toward.Normalized();
+		const DVec3 H = E.HeadingAt(T0, BodyRadius);
+		const double Cos = Dot(H, Toward);
+		// The point must lie within the swept band: its offset across the track below the radius.
+		const double Across = std::sqrt(std::fmax(0.0, 1.0 - Cos * Cos)) * (Gap + E.Radius);
+		if (Cos <= 0.05 || Across >= E.Radius)
+		{
+			return -1.0;
+		}
+		const double Arrive = Wait + Gap / (E.MoveSpeed * Cos);
+		return Arrive <= E.End() - T ? Arrive : -1.0;
+	}
+
+	/** Moving storms announce themselves this long before they arrive (the HUD countdown). */
+	constexpr double ApproachAlertSeconds = 900.0;
 
 	/** Survivable-but-noticeable dose rate at the peak of a severe solar storm on an airless body. */
 	constexpr double PeakSolarDoseMsvPerHour = 50.0;
@@ -801,9 +842,20 @@ namespace AV::Hazard
 				P.RadioInterference = std::fmax(P.RadioInterference, 0.75 * C.Intensity);
 				P.Aurora = std::fmax(P.Aurora, B.bHasAtmosphere ? C.Intensity * SmoothStep(35.0, 65.0, LatAbs + 25.0 * C.Intensity) : 0.0);
 			}
-			// The lead event: the strongest effect here, or an approaching one within reach.
+			// The lead event: the strongest effect here, or an approaching one within reach. A moving
+			// storm that is active but not here yet is "approaching" until its edge arrives
+			// (Kanpeki round 2: no banner while a haboob wall crossed the last 3 km).
 			double Score = C.Intensity;
-			if (bWarn)
+			double Arrival = -1.0;
+			const bool bMoving = E.MoveSpeed > 0.0 && PlacementOf(E.Type) != Placement::Global;
+			if (bMoving && C.Intensity < 0.05)
+			{
+				Arrival = ArrivalSeconds(E, Dir, T, B.Radius);
+				const bool bComing = Arrival > 0.0 && Arrival < ApproachAlertSeconds;
+				Score = bComing ? std::fmax(Score, 0.3 * E.Severity) : Score;
+				Arrival = bComing ? Arrival : -1.0;
+			}
+			if (Arrival < 0.0 && bWarn)
 			{
 				const double DistM = Angle(Dir, E.CenterAt(E.Start, B.Radius)) * B.Radius;
 				const double Reach = PlacementOf(E.Type) == Placement::Global ? 1.0 : (DistM < E.Radius * 1.2 ? 1.0 : 0.0);
@@ -814,6 +866,7 @@ namespace AV::Hazard
 			{
 				P.LeadScore = Score;
 				P.Lead = static_cast<int>(I);
+				P.LeadArrivalSeconds = Arrival;
 			}
 		}
 		return P;

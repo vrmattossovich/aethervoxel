@@ -1,0 +1,209 @@
+// Copyright AetherVoxel. All rights reserved.
+//
+// AVShotMetrics.h — image checks for scripted self-tests (pure C++, no Unreal).
+//
+// A self-test that only reads simulation state passes while the screen shows nothing (Kanpeki,
+// PR 30 round 2: "44 meteors" logged and one faint dash visible; an eruption column that was a
+// blown-out orange cone). These measure the captured frame itself:
+//   BlownFraction     share of clipped pixels (any channel >= 250): blow-outs
+//   MeanLuma / Rms    brightness and RMS contrast of a region: a dust wall or ash veil lowers both
+//   StreakPixels      pixels of thin bright lines on a dark sky (stars, being single pixels, drop out)
+//   DarkSpeckFraction small dark blobs on a brighter field: precipitation drawn dark against the sky
+//   OrangeFraction    lava-lit pixels
+// Pixels are 8-bit BGRA in rows (FColor's memory order on little-endian platforms). Regions are
+// fractions of the frame, so the HUD bands can be left out whatever the resolution.
+
+#pragma once
+
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <vector>
+
+namespace AV::Shot
+{
+	struct Image
+	{
+		const uint8_t* Bgra = nullptr;
+		int W = 0, H = 0;
+
+		bool Valid() const { return Bgra && W > 0 && H > 0; }
+		const uint8_t* At(int X, int Y) const { return Bgra + (static_cast<size_t>(Y) * static_cast<size_t>(W) + static_cast<size_t>(X)) * 4; }
+		/** Rec. 709 luma of the gamma-encoded values, 0..255 (good enough for relative checks). */
+		double Luma(int X, int Y) const
+		{
+			const uint8_t* P = At(X, Y);
+			return 0.0722 * P[0] + 0.7152 * P[1] + 0.2126 * P[2];
+		}
+	};
+
+	/** A region as fractions of the frame: [X0, X1) x [Y0, Y1), Y down. */
+	struct Region
+	{
+		double X0 = 0.0, Y0 = 0.0, X1 = 1.0, Y1 = 1.0;
+	};
+
+	struct PixelBox
+	{
+		int X0, Y0, X1, Y1;
+		bool Empty() const { return X1 <= X0 || Y1 <= Y0; }
+		long long Count() const { return Empty() ? 0 : static_cast<long long>(X1 - X0) * (Y1 - Y0); }
+	};
+
+	inline PixelBox Box(const Image& I, const Region& R)
+	{
+		auto Cl = [](double V, int N) { return std::max(0, std::min(N, static_cast<int>(std::lround(V * N)))); };
+		return {Cl(R.X0, I.W), Cl(R.Y0, I.H), Cl(R.X1, I.W), Cl(R.Y1, I.H)};
+	}
+
+	/** Share of pixels with any channel at or above Threshold. */
+	inline double BlownFraction(const Image& I, const Region& R, int Threshold = 250)
+	{
+		const PixelBox B = Box(I, R);
+		if (!I.Valid() || B.Empty())
+		{
+			return 0.0;
+		}
+		long long N = 0;
+		for (int Y = B.Y0; Y < B.Y1; ++Y)
+		{
+			for (int X = B.X0; X < B.X1; ++X)
+			{
+				const uint8_t* P = I.At(X, Y);
+				N += (P[0] >= Threshold || P[1] >= Threshold || P[2] >= Threshold) ? 1 : 0;
+			}
+		}
+		return static_cast<double>(N) / static_cast<double>(B.Count());
+	}
+
+	struct LumaStats
+	{
+		double Mean = 0.0, Rms = 0.0, Median = 0.0;
+		/** RMS contrast: standard deviation over the mean (0 for a flat field). */
+		double Contrast() const { return Mean > 1e-6 ? Rms / Mean : 0.0; }
+	};
+
+	inline LumaStats Stats(const Image& I, const Region& R)
+	{
+		LumaStats S;
+		const PixelBox B = Box(I, R);
+		if (!I.Valid() || B.Empty())
+		{
+			return S;
+		}
+		long long Hist[256] = {};
+		double Sum = 0.0, Sum2 = 0.0;
+		for (int Y = B.Y0; Y < B.Y1; ++Y)
+		{
+			for (int X = B.X0; X < B.X1; ++X)
+			{
+				const double L = I.Luma(X, Y);
+				Sum += L;
+				Sum2 += L * L;
+				++Hist[std::min(255, static_cast<int>(L))];
+			}
+		}
+		const double N = static_cast<double>(B.Count());
+		S.Mean = Sum / N;
+		S.Rms = std::sqrt(std::max(0.0, Sum2 / N - S.Mean * S.Mean));
+		long long Acc = 0;
+		for (int K = 0; K < 256; ++K)
+		{
+			Acc += Hist[K];
+			if (2 * Acc >= B.Count())
+			{
+				S.Median = K;
+				break;
+			}
+		}
+		return S;
+	}
+
+	/**
+	 * Pixels belonging to bright lines at least 2 px thick: a pixel counts when every pixel of the
+	 * 2x2 block it starts is at least Above over the region's median. Stars (one bright pixel, maybe
+	 * two after AA) fail the 2x2 test; a meteor's core passes along its length.
+	 */
+	inline long long StreakPixels(const Image& I, const Region& R, double Above = 35.0)
+	{
+		const PixelBox B = Box(I, R);
+		if (!I.Valid() || B.Count() < 4)
+		{
+			return 0;
+		}
+		const double Thr = Stats(I, R).Median + Above;
+		long long N = 0;
+		for (int Y = B.Y0; Y + 1 < B.Y1; ++Y)
+		{
+			for (int X = B.X0; X + 1 < B.X1; ++X)
+			{
+				N += (I.Luma(X, Y) >= Thr && I.Luma(X + 1, Y) >= Thr && I.Luma(X, Y + 1) >= Thr && I.Luma(X + 1, Y + 1) >= Thr) ? 1 : 0;
+			}
+		}
+		return N;
+	}
+
+	/**
+	 * Share of pixels darker than Ratio x the mean of the (2 Radius + 1)^2 box around them, where
+	 * that box is bright enough to judge (mean >= MinMean). Snowflakes drawn black on a grey sky
+	 * score percent-level; real flakes (lighter than or close to the sky) score near zero.
+	 */
+	inline double DarkSpeckFraction(const Image& I, const Region& R, int Radius = 4, double Ratio = 0.6, double MinMean = 40.0)
+	{
+		const PixelBox B = Box(I, R);
+		if (!I.Valid() || B.Empty())
+		{
+			return 0.0;
+		}
+		const int W = B.X1 - B.X0, H = B.Y1 - B.Y0;
+		std::vector<double> Sat(static_cast<size_t>(W + 1) * static_cast<size_t>(H + 1), 0.0);
+		auto S = [&](int X, int Y) -> double& { return Sat[static_cast<size_t>(Y) * static_cast<size_t>(W + 1) + static_cast<size_t>(X)]; };
+		for (int Y = 0; Y < H; ++Y)
+		{
+			double Row = 0.0;
+			for (int X = 0; X < W; ++X)
+			{
+				Row += I.Luma(B.X0 + X, B.Y0 + Y);
+				S(X + 1, Y + 1) = S(X + 1, Y) + Row;
+			}
+		}
+		long long N = 0, Judged = 0;
+		for (int Y = 0; Y < H; ++Y)
+		{
+			for (int X = 0; X < W; ++X)
+			{
+				const int Xa = std::max(0, X - Radius), Xb = std::min(W, X + Radius + 1);
+				const int Ya = std::max(0, Y - Radius), Yb = std::min(H, Y + Radius + 1);
+				const double Mean = (S(Xb, Yb) - S(Xa, Yb) - S(Xb, Ya) + S(Xa, Ya)) / static_cast<double>((Xb - Xa) * (Yb - Ya));
+				if (Mean < MinMean)
+				{
+					continue;
+				}
+				++Judged;
+				N += I.Luma(B.X0 + X, B.Y0 + Y) < Ratio * Mean ? 1 : 0;
+			}
+		}
+		return Judged > 0 ? static_cast<double>(N) / static_cast<double>(B.Count()) : 0.0;
+	}
+
+	/** Share of lava-lit pixels: red well above green, green above blue, not dark. */
+	inline double OrangeFraction(const Image& I, const Region& R)
+	{
+		const PixelBox B = Box(I, R);
+		if (!I.Valid() || B.Empty())
+		{
+			return 0.0;
+		}
+		long long N = 0;
+		for (int Y = B.Y0; Y < B.Y1; ++Y)
+		{
+			for (int X = B.X0; X < B.X1; ++X)
+			{
+				const uint8_t* P = I.At(X, Y);
+				const int Bc = P[0], G = P[1], Rc = P[2];
+				N += (Rc >= 60 && Rc >= G * 3 / 2 && G >= Bc && Rc - Bc >= 40) ? 1 : 0;
+			}
+		}
+		return static_cast<double>(N) / static_cast<double>(B.Count());
+	}
+} // namespace AV::Shot

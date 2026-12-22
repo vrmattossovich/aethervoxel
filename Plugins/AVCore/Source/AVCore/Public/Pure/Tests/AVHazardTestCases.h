@@ -388,6 +388,41 @@ namespace AV::Tests
 		Both[1].Id = 2;
 		const PointState P = Evaluate(B, Both, DVec3{0, 0, 1}, 1800.0);
 		R.True("Lead: solar storm outranks a meteor shower", P.Lead == 1);
+
+		// Approach: a haboob whose wall is 3 km away, coming at 20 m/s, counts down to its arrival
+		// (~150 s after onset) during the warning and while it crosses the gap; one passing to the
+		// side or moving away never arrives.
+		{
+			const double Rb = B.Radius;
+			const DVec3 Here{1, 0, 0};
+			Event H;
+			H.Type = Kind::Haboob;
+			H.Id = 7;
+			H.Radius = 40000.0;
+			H.MoveSpeed = 20.0;
+			H.Start = 20.0;
+			H.Duration = 900.0;
+			H.Severity = 0.9;
+			H.WarningLead = 20.0;
+			H.Center = RotateAbout(Here, DVec3{0, 0, 1}, (3000.0 + H.Radius) / Rb).Normalized();
+			H.Heading = (Here - H.Center * Dot(Here, H.Center)).Normalized();
+			const double A0 = ArrivalSeconds(H, Here, 8.0, Rb);
+			R.True("Approach: arrival = wait + gap / speed", std::fabs(A0 - (12.0 + 150.0)) < 3.0);
+			const std::vector<Event> One{H};
+			const PointState Warn = Evaluate(B, One, Here, 8.0);
+			R.True("Approach: the warning leads with the arrival countdown", Warn.Lead == 0 && std::fabs(Warn.LeadArrivalSeconds - A0) < 1e-6);
+			const PointState Mid = Evaluate(B, One, Here, 100.0);
+			R.True("Approach: still counting down while the wall crosses the gap", Mid.Lead == 0 && Mid.LeadArrivalSeconds > 60.0 && Mid.LeadArrivalSeconds < 100.0);
+			const PointState In = Evaluate(B, One, Here, 260.0);
+			R.True("Approach: inside, the storm itself leads (no countdown)", In.Lead == 0 && In.LeadArrivalSeconds < 0.0);
+			Event Away = H;
+			Away.Heading = Away.Heading * -1.0;
+			R.True("Approach: a storm moving away never arrives", ArrivalSeconds(Away, Here, 100.0, Rb) < 0.0);
+			Event Past = H;
+			Past.Center = RotateAbout(Here, DVec3{0, 0, 1}, (60000.0 + H.Radius) / Rb).Normalized();
+			Past.Heading = DVec3{0, 0, 1}; // northward, across the line of sight
+			R.True("Approach: a storm passing 60 km to the side never arrives", ArrivalSeconds(Past, Here, 100.0, Rb) < 0.0);
+		}
 	}
 
 	inline void RunHazardTests(Reporter& R)

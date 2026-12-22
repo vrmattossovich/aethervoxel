@@ -10,10 +10,12 @@
 #pragma once
 
 #include "Pure/AVPlayerMath.h"
+#include "Pure/AVShotMetrics.h"
 #include "Pure/AVEnvironmentModel.h"
 #include "Pure/Tests/AVCoreTestCases.h" // AV::Tests::Reporter
 
 #include <cmath>
+#include <vector>
 
 namespace AV::Tests::Player
 {
@@ -301,6 +303,72 @@ namespace AV::Tests::Player
 		R.True("Ladder: below bottom", SegmentParameter(Bottom, Top, DVec3{0, 0, -1}) < 0.0);
 	}
 
+	/** Image checks used by the disaster self-test on its screenshots (synthetic frames). */
+	inline void ShotMetricsCases(Reporter& R)
+	{
+		const int W = 320, H = 180;
+		std::vector<uint8_t> Px(static_cast<size_t>(W * H * 4));
+		auto Fill = [&](uint8_t B, uint8_t G, uint8_t Rr)
+		{
+			for (size_t I = 0; I < Px.size(); I += 4)
+			{
+				Px[I] = B; Px[I + 1] = G; Px[I + 2] = Rr; Px[I + 3] = 255;
+			}
+		};
+		auto Put = [&](int X, int Y, uint8_t B, uint8_t G, uint8_t Rr)
+		{
+			if (X < 0 || Y < 0 || X >= W || Y >= H) { return; }
+			uint8_t* P = &Px[(static_cast<size_t>(Y) * W + static_cast<size_t>(X)) * 4];
+			P[0] = B; P[1] = G; P[2] = Rr;
+		};
+		const Shot::Image Img{Px.data(), W, H};
+		const Shot::Region All;
+
+		// Night sky: 60 single-pixel stars, then one 3 px wide streak 80 px long.
+		Fill(6, 5, 5);
+		for (int K = 0; K < 60; ++K) { Put((K * 37) % W, (K * 53) % H, 220, 220, 220); }
+		R.True("Shot: single-pixel stars are not streaks", Shot::StreakPixels(Img, All) == 0);
+		for (int T = 0; T < 80; ++T)
+		{
+			for (int Wd = 0; Wd < 3; ++Wd) { Put(100 + T, 40 + T / 2 + Wd, 200, 230, 210); }
+		}
+		R.True("Shot: a 3 px meteor streak is found", Shot::StreakPixels(Img, All) >= 80);
+
+		// Blow-out: a fifth of the frame clipped.
+		Fill(90, 110, 130);
+		for (int Y = 0; Y < H; ++Y) { for (int X = 0; X < W / 5; ++X) { Put(X, Y, 255, 255, 255); } }
+		R.Near("Shot: blown fraction", std::fabs(Shot::BlownFraction(Img, All) - 0.2), 1e-9);
+		R.True("Shot: a region away from the clipped band has none", Shot::BlownFraction(Img, Shot::Region{0.5, 0.0, 1.0, 1.0}) == 0.0);
+
+		// Snow: dark blobs on a grey sky score; light ones do not.
+		Fill(120, 120, 120);
+		R.True("Shot: a flat sky has no specks", Shot::DarkSpeckFraction(Img, All) == 0.0);
+		for (int K = 0; K < 200; ++K)
+		{
+			const int Cx = (K * 41) % W, Cy = (K * 23) % H;
+			for (int Dy = -1; Dy <= 1; ++Dy) { for (int Dx = -1; Dx <= 1; ++Dx) { Put(Cx + Dx, Cy + Dy, 25, 25, 25); } }
+		}
+		const double Dark = Shot::DarkSpeckFraction(Img, All);
+		Fill(120, 120, 120);
+		for (int K = 0; K < 200; ++K)
+		{
+			const int Cx = (K * 41) % W, Cy = (K * 23) % H;
+			for (int Dy = -1; Dy <= 1; ++Dy) { for (int Dx = -1; Dx <= 1; ++Dx) { Put(Cx + Dx, Cy + Dy, 235, 235, 235); } }
+		}
+		R.True("Shot: dark flakes on a grey sky are specks, white flakes are not", Dark > 0.02 && Shot::DarkSpeckFraction(Img, All) == 0.0);
+
+		// Contrast: a striped field loses most of it under a uniform veil (dust wall).
+		for (int Y = 0; Y < H; ++Y) { for (int X = 0; X < W; ++X) { const uint8_t V = (X / 8) % 2 ? 200 : 60; Put(X, Y, V, V, V); } }
+		const double Clear = Shot::Stats(Img, All).Contrast();
+		for (int Y = 0; Y < H; ++Y) { for (int X = 0; X < W; ++X) { const uint8_t V = (X / 8) % 2 ? 150 : 129; Put(X, Y, V, V, V); } }
+		R.True("Shot: a veil cuts RMS contrast", Clear > 0.5 && Shot::Stats(Img, All).Contrast() < 0.2 * Clear);
+
+		// Lava: orange pixels counted, grey and blue sky not.
+		Fill(150, 140, 130);
+		for (int Y = 0; Y < H / 10; ++Y) { for (int X = 0; X < W; ++X) { Put(X, H - 1 - Y, 20, 90, 230); } }
+		R.True("Shot: lava-lit band is orange", std::fabs(Shot::OrangeFraction(Img, All) - 0.1) < 0.01);
+	}
+
 	inline void RunAll(Reporter& R)
 	{
 		MinimalRotationCases(R);
@@ -313,5 +381,6 @@ namespace AV::Tests::Player
 		MoveStateCases(R);
 		SuitCases(R);
 		LadderMath(R);
+		ShotMetricsCases(R);
 	}
 } // namespace AV::Tests::Player

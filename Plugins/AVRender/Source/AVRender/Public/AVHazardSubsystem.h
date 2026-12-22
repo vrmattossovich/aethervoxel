@@ -83,6 +83,13 @@ public:
 	double WindScaleAt(const AV::DVec3& Dir, double T) const;
 	const FAVHazardSample& GetCameraSample() const { return CameraSample; }
 
+	/** Disaster volumes the cloud material raymarches with the clouds (eruption columns and their
+	 *  umbrellas, cryovolcanic plumes, haboob walls): MaxCloudVolumes x 4 vectors in the layout of
+	 *  M_AVClouds' HzVol inputs, refreshed every frame. OutTopM is the highest top above the ground
+	 *  (0 = none), so the sky can stretch the traced layer down to the ground and up to it. */
+	static constexpr int32 MaxCloudVolumes = 4;
+	const FLinearColor* GetCloudVolumes(double& OutTopM) const { OutTopM = CloudVolumeTopM; return CloudVolumeParams; }
+
 	/** Debug: start an event of a kind near the camera now (AV.Hazards.Trigger). */
 	bool TriggerNearCamera(AV::Hazard::Kind Kind, double Severity, double DistanceKm, double DurationS);
 
@@ -98,7 +105,8 @@ private:
 	void UpdateShake(const AV::Hazard::PointState& P, const AV::DVec3& CamLocal, float RealDt);
 	void UpdateMeteors(const AV::Hazard::PointState& P, const AV::DVec3& CamLocal, const FVector& CamEngine, float RealDt);
 	void UpdateLavaGlow(double T, const AV::DVec3& CamLocal);
-	/** Eruption columns and umbrella clouds, cryo plumes and haboob walls as billowing meshes. */
+	/** Eruption columns and umbrella clouds, cryo plumes and haboob walls: raymarched in the cloud
+	 *  pass when the cloud layer is drawn, billowing meshes otherwise (airless bodies). */
 	void UpdateVolumes(double T, const AV::DVec3& CamLocal);
 	void EnsureVolumeActor();
 	void EnsureVisualActor();
@@ -174,6 +182,9 @@ private:
 	int32 VolumesDrawn = 0;
 	FString VolumeLines;
 	FLinearColor BodyDustColor = FLinearColor(0.75f, 0.55f, 0.35f);
+	FLinearColor CloudVolumeParams[MaxCloudVolumes * 4];
+	double CloudVolumeTopM = 0.0;
+	int32 CloudVolumesDrawn = 0;
 
 	FDelegateHandle OverlayHandle;
 	FAVEventHandle HandoffHandle;

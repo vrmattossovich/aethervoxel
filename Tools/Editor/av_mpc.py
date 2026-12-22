@@ -54,6 +54,8 @@ VECTORS = {
     "GasLook": (0.0, 1.0, 0.45, 0.0),
 }
 VECTORS.update(av_trails.MPC_VECTORS)
+# Disaster volumes raymarched by M_AVClouds: 4 volumes x 4 vectors (UAVHazardSubsystem::GetCloudVolumes).
+VECTORS.update({"HzVol%d" % i: (0.0, 0.0, 0.0, 0.0) for i in range(16)})
 SCALARS = {
     "Lightning": 0.0,
     "RainGlow": 0.0,

@@ -91,13 +91,25 @@ profile.
   impulse events. It owns the camera shake (`UAVHazardCameraModifier`, faded out between 30 and
   300 m above the ground), meteor streaks (additive `M_AVMeteor`), impact flashes and up to four lava
   glow lights within 400 km.
-* Volumes (`M_AVHazardVolume`, lit translucent with churning noise lobes, soft silhouettes and a
-  300 m depth fade): an eruption column rises from the crater at ~120 m/s to its plume height, leans
-  downwind, and spreads into an umbrella at ~25 m/s. Its base is lava-lit (`AV.Hazards.LavaNits`,
-  default 20,000 cd/m^2, so it shows in daylight). Cryovolcanoes get a white curtain plume at 45% of
-  the height and no glow. A haboob gets a curved front wall 1.5 to 3 km high across 140 degrees of
-  its leading edge, with a taller, thinner layer behind. Up to six volumes within 400 km are drawn,
-  rebuilt at 4 Hz.
+* Volumes ride in the volumetric cloud pass. `UAVHazardSubsystem::GetCloudVolumes` hands up to
+  four of them to `M_AVClouds` (MPC_AVSky `HzVol0..15`), which raymarches them with the clouds, so
+  the renderer self-shadows and multiple-scatters them, they cast shadows on the ground and meet the
+  terrain at its depth. While one is live the sky stretches the traced layer down to the ground and
+  up past its top (in 2 km steps).
+  * Eruption column: rises from the crater at ~120 m/s to its plume height (Mastin), widening with
+    height (half-width ~0.16 z: Morton-Taylor-Turner entrainment plus km-scale billows), with a
+    cauliflower outline from lobes about the column's own size, bent downwind, rounded at the
+    overshooting top. Past neutral buoyancy (~0.8 of the height) it spreads into a lumpy umbrella at
+    ~25 m/s that drifts downwind. Fresh tephra albedo 0.30 (grey-brown), paler higher up where
+    steam condenses; extinction 0.02 /m. The lowest few hundred metres are lava-lit
+    (`AV.Hazards.LavaNits`, default 25 cd/m^2, the crater fountain 30x that): barely visible against
+    daylit ash, a strong glow at night.
+  * Cryo plume: a thin white veil (extinction 0.005 /m) at 45% of the height, thinning as it rises.
+  * Haboob: the whole outflow disc, with a ragged front whose head stands 1.5 to 3 km high just
+    behind the edge, lower farther back and on the flanks, billowing and churning upward as it
+    drifts; extinction 0.012 /m, so visibility inside is a few hundred metres.
+  * Bodies without a cloud layer (airless moons) fall back to lit translucent meshes
+    (`M_AVHazardVolume`). `AV.Hazards.CloudVolumes 0` forces the meshes, for A/B.
 * Onsets are fast where nature is: an event reaches full strength in a fraction of its duration,
   capped at 20 s for eruptions, 40 s for a haboob's wall, 90 s for ice storms and 120 s for superstorms.
 * The alert picks the event that matters most here: strength times a weight (meteor shower 0.4,
@@ -111,6 +123,11 @@ profile.
   vacuum), and solar storms add radio static.
 * AVUI: the alert strip shows the lead disaster (`HABOOB IN 2 MIN`, then `HABOOB`; a warning at
   severity 0.6 or more) and `RADIATION` (caution 1 mSv/h, warning 20 mSv/h, x0.1 in a sealed cabin).
+  A moving storm counts down to when its edge reaches the camera (during its warning and while it
+  crosses the gap), not to its onset somewhere else; one passing to the side never alerts.
+  `AV.UI.Alerts` logs what the strip holds (warnings blink, so a screenshot can miss them).
+* Snow, rain and blowing dust are lit by the sky as well as by the translucency lighting volume
+  (`AmbientScale` x `RainGlow`), so flakes stay white under a storm deck.
 
 ## Console
 
@@ -119,9 +136,9 @@ profile.
 | `AV.Hazards.Trigger <quake\|eruption\|cryo\|meteors\|blizzard\|haboob\|solar\|superstorm> [sev] [km] [s]` | start one near the camera after a 20 s warning (quakes 3 s). Eruptions use a real vent only within 25% (or 3 km) of the distance asked. For a haboob, km is the distance to its wall, which comes in at 20 m/s |
 | `AV.Hazards.List` | log the live events, distance, phase and timing |
 | `AV.Hazards.Stats` | one line: volumes drawn, meteor streaks, lava lights, camera shake, the sample at the camera |
-| `AV.Hazards.SelfTest [stages] [shots]` | scripted tour (AVPlayer): eruption, lava at night, quake (and none 600 m up), meteors at midnight, solar storm on the Moon, blizzard and cryo plume on Rime, haboob on DuneWorld, superstorm on CloudGiant; it travels, sets the time of day, triggers, turns toward each event, saves `AVHazardTest_*` screenshots and logs PASS/FAIL |
+| `AV.Hazards.SelfTest [stages] [shots]` | scripted tour (AVPlayer): eruption, lava at night, quake (and none 600 m up), meteors at midnight, solar storm on the Moon, blizzard and cryo plume on Rime, haboob on DuneWorld, superstorm on CloudGiant; it travels, sets the time of day, triggers, turns toward each event, saves `AVHazardTest_*` screenshots, measures each frame (blown-out share, contrast against a "before" frame, meteor streak pixels, dark flakes, lava-lit pixels) and logs PASS/FAIL. Motion blur is off for the run |
 | `AV.Hazards.Era <0..1>` | force the climate era (-1 follows the cycle) |
-| `AV.Hazards.Enable`, `Shake`, `Meteors`, `LavaGlow`, `Volumes`, `LavaNits`, `RefreshSeconds` | switches |
+| `AV.Hazards.Enable`, `Shake`, `Meteors`, `LavaGlow`, `Volumes`, `CloudVolumes`, `LavaNits`, `RefreshSeconds` | switches |
 | `AV.Debug.Overlay` | `hazards` lines (era, events, PGA, ash, radiation, lead event) and a `weather hazards` line |
 
 ## Known limits
@@ -131,7 +148,7 @@ profile.
 * Superstorms on a gas giant change the winds and the overlay. The gas giant's own cloud deck has no
   storm shape for them yet.
 * Ash and blowing dust share the precipitation cylinders; there is no Niagara ash fall or lava
-  fountain mesh yet. Lava glow is point light only.
+  fountain mesh yet. Lava on the ground is lit by point lights; the fountain is the column's emissive.
 * Quakes shake the camera but do not move terrain or props; no landslides.
 * The home planet has no profile yet: its disasters need a decision on how often play should be
   interrupted there.

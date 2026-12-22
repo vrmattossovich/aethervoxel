@@ -196,6 +196,147 @@ float3 Dir = Pp / max(R, 1.0);
 float Hr = (R - Centre.w * 0.01 - Layer.x) / max(Layer.y, 1.0);
 float H = saturate(Hr);
 
+// --- Disaster volumes (AVRender UAVHazardSubsystem::GetCloudVolumes) ---------------------------
+// Up to 4 volumes, 4 vectors each: [0] base (planet-relative m) + kind (1 ash column, 2 cryo plume,
+// 3 haboob); column: [1] top, vent radius, umbrella radius, extinction /m; [2] lean at the top (m) +
+// lava luminance; [3] albedo + final height. Haboob: [1] wall height, storm radius, -, extinction;
+// [2] heading; [3] albedo + drift speed. They are clouds like any other: the renderer shadows and
+// multiple-scatters them, so they get real self-shadowing and no silhouette.
+float4 HV[16] = {Hz0, Hz1, Hz2, Hz3, Hz4, Hz5, Hz6, Hz7, Hz8, Hz9, Hz10, Hz11, Hz12, Hz13, Hz14, Hz15};
+float HzExt = 0.0;
+float3 HzAlb = 0.0;
+float3 HzEmi = 0.0;
+[loop] for (int Hi = 0; Hi < 4; ++Hi)
+{
+    float4 HA = HV[Hi * 4], HB = HV[Hi * 4 + 1], HC = HV[Hi * 4 + 2], HD = HV[Hi * 4 + 3];
+    if (HA.w < 0.5)
+    {
+        continue;
+    }
+    float BaseR = length(HA.xyz);
+    float3 Up = HA.xyz / max(BaseR, 1.0);
+    float Hgt = R - BaseR; // metres above the vent (columns) or the ground at the camera (haboob)
+    float Dens = 0.0;
+    float Glow = 0.0;
+    float3 Alb = HD.rgb;
+    if (HA.w < 2.5)
+    {
+        // Eruption column / cryo plume.
+        float Top = HB.x;
+        if (Hgt < -300.0 || Hgt > Top + 300.0)
+        {
+            continue;
+        }
+        bool Cryo = HA.w > 1.5;
+        float Full = max(HD.a, Top);
+        float T01 = saturate(Hgt / max(Full, 1.0));
+        // The axis bends downwind with height (lean grows with the square of the height).
+        float3 Axis = Up * R + HC.xyz * (saturate(Hgt / max(Top, 1.0)) * saturate(Hgt / max(Top, 1.0)));
+        float3 Off = Pp - Axis;
+        Off -= Up * dot(Off, Up);
+        float Dl = length(Off);
+        // Entrainment widens a buoyant plume with height (half-width ~0.16 z here: real columns carry
+        // km-scale billows on top of the Morton-Taylor-Turner ~0.12 z); the top rounds off into the
+        // overshooting dome over its last ~12%.
+        float Rc = HB.y + (Cryo ? 0.08 : 0.16) * max(Hgt, 0.0);
+        Rc *= sqrt(saturate((Top - Hgt) / max(0.12 * Top, 200.0)));
+        // Churn: the noise frame rises with the column (~45 m/s).
+        float3 Qh = Pp - Up * (45.0 * HzTime) + float(Hi) * 731.0;
+        // Cauliflower outline: the surface is pushed in and out by lobes about the column's own size.
+        float N1 = Fn.Pv(ShapeTex, ShapeTexSampler, Qh / (0.9 * Rc + 800.0), 128.0, 16.0, 8.0).r;
+        float Col = 1.0 - smoothstep(0.5 * Rc, Rc, Dl + (0.5 - N1) * 0.8 * Rc);
+        // Umbrella: above neutral buoyancy (~0.8 of the final height) the column spreads sideways as a
+        // lumpy lens that thins outward and drifts downwind.
+        float Umb = 0.0;
+        if (HB.z > 0.0)
+        {
+            float3 Ou = Pp - (Up * R + HC.xyz * 1.2);
+            Ou -= Up * dot(Ou, Up);
+            float N2 = Fn.Pv(ShapeTex, ShapeTexSampler, Qh / (0.25 * HB.z) + 0.31, 128.0, 16.0, 8.0).r;
+            float Du = length(Ou) + (0.5 - N2) * 0.45 * HB.z;
+            float Hc = 0.8 * Full;
+            float Th = 0.14 * Full * (1.0 - 0.65 * saturate(Du / HB.z)) * (0.7 + 0.6 * N2);
+            Umb = (1.0 - smoothstep(0.6 * HB.z, HB.z, Du)) * (1.0 - smoothstep(0.3 * Th, Th, abs(Hgt - Hc)));
+        }
+        float S0 = max(Col, Umb);
+        if (S0 <= 0.001)
+        {
+            continue;
+        }
+        float Bil = saturate((S0 - 0.12) / 0.5);
+        if (Bil <= 0.0)
+        {
+            continue;
+        }
+        float3 Dt = Fn.Pv(DetailTex, DetailTexSampler, Qh / 520.0, 32.0, 8.0, 4.0).rgb;
+        float Fb = Dt.r * 0.625 + Dt.g * 0.25 + Dt.b * 0.125;
+        Dens = saturate((Bil - Fb * 0.35) / 0.65);
+        if (Cryo)
+        {
+            Dens *= lerp(1.0, 0.3, T01); // the veil thins as it rises and spreads
+        }
+        else
+        {
+            Alb *= lerp(1.0, 1.7, T01); // grey-brown tephra below, paler with condensed steam above
+        }
+        // Lava light: the underside of the column glows dull orange over its lowest few hundred
+        // metres; the fountain in the crater (inside the vent radius) is ~30x brighter.
+        float Hp = max(Hgt, 0.0);
+        Glow = HC.w * (exp(-Hp / 350.0) + 30.0 * exp(-Hp / 70.0) * (1.0 - smoothstep(0.0, HB.y, Dl)));
+    }
+    else
+    {
+        // Haboob: the dust wall at the leading edge of an outflow disc, drifting along its heading.
+        float Hh = HB.x;
+        if (Hgt > Hh * 1.4)
+        {
+            continue;
+        }
+        float Dist = acos(clamp(dot(Dir, Up), -1.0, 1.0)) * BaseR;
+        if (Dist > HB.y + 2000.0)
+        {
+            continue;
+        }
+        float3 Away = Dir - Up * dot(Dir, Up);
+        float Ahead = dot(Away / max(length(Away), 1e-6), HC.xyz);
+        // The noise rides with the storm and churns upward in the head.
+        float3 Lu = Dir;
+        float3 Qw = Pp - HC.xyz * (HD.a * HzTime) - Lu * (14.0 * HzTime) + float(Hi) * 517.0;
+        // Ragged front: lobes a few km across push ahead or lag behind.
+        float Edge = Fn.Pv(ShapeTex, ShapeTexSampler, Qw / 7000.0 + 0.41, 128.0, 16.0, 8.0).r;
+        float X = HB.y - Dist + (Edge - 0.5) * 3000.0; // metres behind the front
+        if (X < -300.0)
+        {
+            continue;
+        }
+        float Front = smoothstep(-300.0, 250.0, X);
+        // The trailing half thins toward the back (as the pure model's 0.4 R fade).
+        float Body = 1.0 - saturate(-Ahead) * smoothstep(0.4 * HB.y, HB.y, Dist);
+        // The gust-front head is tallest just behind the edge, lower farther back and on the flanks.
+        float Head = lerp(0.45, 1.0, smoothstep(-0.3, 0.7, Ahead)) * lerp(1.0, 0.4, smoothstep(2000.0, 14000.0, X));
+        float Hl = Hh * Head * (0.7 + 0.6 * Fn.Pv(ShapeTex, ShapeTexSampler, Qw / 2500.0 + 0.77, 128.0, 16.0, 8.0).r);
+        float Vert = 1.0 - smoothstep(0.5 * Hl, Hl, Hgt);
+        float S0 = Front * Body * Vert * lerp(1.0, 0.55, saturate(Hgt / max(Hl, 1.0)));
+        if (S0 <= 0.001)
+        {
+            continue;
+        }
+        float Big = Fn.Pv(ShapeTex, ShapeTexSampler, Qw / 1700.0 + 0.13, 128.0, 16.0, 8.0).r;
+        float Bil = saturate((S0 * (0.5 + 0.5 * Big) - 0.18) / 0.55);
+        if (Bil <= 0.0)
+        {
+            continue;
+        }
+        float3 Dt = Fn.Pv(DetailTex, DetailTexSampler, Qw / 430.0, 32.0, 8.0, 4.0).rgb;
+        float Fb = Dt.r * 0.625 + Dt.g * 0.25 + Dt.b * 0.125;
+        Dens = saturate((Bil - Fb * 0.3) / 0.7);
+    }
+    float Ex = Dens * HB.w;
+    HzExt += Ex;
+    HzAlb += Ex * saturate(Alb);
+    HzEmi += Ex * Glow * float3(1.0, 0.36, 0.09);
+}
+
 // Weather atlas by direction: mirror of AV::Render::Weather::Atlas (FaceSize 128, gutter 1).
 static const float3 FN[6] = {float3(1, 0, 0), float3(-1, 0, 0), float3(0, 1, 0), float3(0, -1, 0), float3(0, 0, 1), float3(0, 0, -1)};
 static const float3 FA[6] = {float3(0, 1, 0), float3(0, -1, 0), float3(-1, 0, 0), float3(1, 0, 0), float3(0, 1, 0), float3(0, 1, 0)};
@@ -217,90 +358,108 @@ if (GasLook.x > 0.0)
     BandC = lerp(BandL.xxx, BandC, GasLook.z);
     TintG.rgb = lerp(Tint.rgb, BandC, GasLook.x);
 }
-float3 Ad = abs(Dir);
-int F = (Ad.x >= Ad.y && Ad.x >= Ad.z) ? (Dir.x >= 0.0 ? 0 : 1) : ((Ad.y >= Ad.z) ? (Dir.y >= 0.0 ? 2 : 3) : (Dir.z >= 0.0 ? 4 : 5));
-float Inv = 1.0 / dot(Dir, FN[F]);
-float Wc = atan(dot(Dir, FA[F]) * Inv) * (4.0 / 3.14159265);
-float Vc = atan(dot(Dir, FB[F]) * Inv) * (4.0 / 3.14159265);
-const float FS = 128.0;
-const float ST = 130.0;
-float2 Px = float2(float(F % 3) * ST + 1.0 + (Wc + 1.0) * 0.5 * FS, float(F / 3) * ST + 1.0 + (Vc + 1.0) * 0.5 * FS);
-float4 Wx = WeatherTex.SampleLevel(WeatherTexSampler, Px / float2(3.0 * ST, 2.0 * ST), 0);
-float Cover = saturate(Wx.r + Layer.z);
-// A gas giant's deck is unbroken from above (gaps showed as dark blotches against the impostor).
-Cover = max(Cover, GasLook.x);
-float Conv = Wx.g;
-float Rain = Wx.b;
-
-// Vertical profile: flat low stratus (Conv 0) to full-height cumulonimbus with an anvil (Conv 1).
-float Top = lerp(0.18, 1.0, Conv);
-float Bottom = 0.02 * Conv;
-float Profile = saturate((H - Bottom) / 0.07) * saturate((Top - H) / (0.35 * Top));
-float Anvil = saturate((Conv - 0.75) * 4.0) * smoothstep(Top - 0.25, Top - 0.06, H) * saturate((Top - H) / 0.05);
-Profile = saturate(Profile + Anvil * 0.6);
-
-float3 Q = Pp + Wind.xyz;
+float3 CloudAlb = TintG.rgb;
 Extinction = 0;
 Emissive = 0;
+[loop] for (int Once = 0; Once < 1; ++Once)
+{
+    float3 Ad = abs(Dir);
+    int F = (Ad.x >= Ad.y && Ad.x >= Ad.z) ? (Dir.x >= 0.0 ? 0 : 1) : ((Ad.y >= Ad.z) ? (Dir.y >= 0.0 ? 2 : 3) : (Dir.z >= 0.0 ? 4 : 5));
+    float Inv = 1.0 / dot(Dir, FN[F]);
+    float Wc = atan(dot(Dir, FA[F]) * Inv) * (4.0 / 3.14159265);
+    float Vc = atan(dot(Dir, FB[F]) * Inv) * (4.0 / 3.14159265);
+    const float FS = 128.0;
+    const float ST = 130.0;
+    float2 Px = float2(float(F % 3) * ST + 1.0 + (Wc + 1.0) * 0.5 * FS, float(F / 3) * ST + 1.0 + (Vc + 1.0) * 0.5 * FS);
+    float4 Wx = WeatherTex.SampleLevel(WeatherTexSampler, Px / float2(3.0 * ST, 2.0 * ST), 0);
+    float Cover = saturate(Wx.r + Layer.z);
+    // A gas giant's deck is unbroken from above (gaps showed as dark blotches against the impostor).
+    Cover = max(Cover, GasLook.x);
+    float Conv = Wx.g;
+    float Rain = Wx.b;
 
-// Below the cloud base (the traced layer reaches sea level on worlds that rain): grey rain shafts
-// under raining cells, streaked along local up and thinning toward the ground.
-if (Hr < 0.0)
-{
-    float ShaftAmt = smoothstep(0.08, 0.35, Rain) * smoothstep(0.55, 0.75, Cover);
-    if (ShaftAmt <= 0.0)
+    // Vertical profile: flat low stratus (Conv 0) to full-height cumulonimbus with an anvil (Conv 1).
+    float Top = lerp(0.18, 1.0, Conv);
+    float Bottom = 0.02 * Conv;
+    float Profile = saturate((H - Bottom) / 0.07) * saturate((Top - H) / (0.35 * Top));
+    float Anvil = saturate((Conv - 0.75) * 4.0) * smoothstep(Top - 0.25, Top - 0.06, H) * saturate((Top - H) / 0.05);
+    Profile = saturate(Profile + Anvil * 0.6);
+
+    float3 Q = Pp + Wind.xyz;
+    Extinction = 0;
+    Emissive = 0;
+
+    // Below the cloud base (the traced layer reaches sea level on worlds that rain): grey rain shafts
+    // under raining cells, streaked along local up and thinning toward the ground.
+    if (Hr < 0.0)
     {
-        return TintG.rgb;
+        float ShaftAmt = smoothstep(0.08, 0.35, Rain) * smoothstep(0.55, 0.75, Cover);
+        if (ShaftAmt <= 0.0)
+        {
+            CloudAlb = TintG.rgb;
+            break;
+        }
+        float Below = -Hr * Layer.y;
+        // Curtains: a few rain cores per storm, each 1-2 km wide. Looking across a 20 km storm the
+        // line of sight crosses many cores, so they must be sparse (~5% of the raining area) or they
+        // merge into one grey band (Kanpeki, rounds 4-5). A coarse cell mask picks the cores, a finer
+        // field gives each one ragged edges, both stretched ~10x along local up.
+        float3 Qs = Q - Dir * dot(Q, Dir) * 0.9;
+        float Cell = Fn.Pv(ShapeTex, ShapeTexSampler, Qs / 9000.0 + 0.23, 128.0, 16.0, 8.0).r;
+        float Rag = Fn.Pv(ShapeTex, ShapeTexSampler, Qs / 2400.0 + 0.61, 128.0, 16.0, 8.0).r;
+        // Soft edges: wide ramps on both fields (narrow ramps cut rectangular slabs, Kanpeki round 8).
+        float Curtain = smoothstep(0.52, 0.86, Cell) * smoothstep(0.2, 0.7, Rag);
+        Curtain *= Curtain;                                      // thin, wispy margins; dense cores
+        float Fade = lerp(1.0, 0.5, saturate(Below / max(Layer.x, 1.0)));
+        // Top: the curtain grows out of the base over ~500 m instead of starting at a flat line.
+        float Top = smoothstep(0.0, 500.0, Below + 250.0 * (Rag - 0.5));
+        Extinction = ShaftAmt * Curtain * 0.3 * Fade * (0.35 + 0.65 * Top) * Layer.w;
+        // Under the deck the sun is shadowed by the cloud above; rain scatters the diffuse daylight.
+        // RainGlow is that luminance, emitted in proportion to extinction and faded in below the base,
+        // kept to mid grey so curtains stay darker than the cloud base (round 8 read near-white).
+        Emissive = Extinction * RainGlow * Top * float3(0.5, 0.52, 0.56);
+        CloudAlb = float3(0.55, 0.57, 0.6) * TintG.rgb;
+        break;
     }
-    float Below = -Hr * Layer.y;
-    // Curtains: a few rain cores per storm, each 1-2 km wide. Looking across a 20 km storm the
-    // line of sight crosses many cores, so they must be sparse (~5% of the raining area) or they
-    // merge into one grey band (Kanpeki, rounds 4-5). A coarse cell mask picks the cores, a finer
-    // field gives each one ragged edges, both stretched ~10x along local up.
-    float3 Qs = Q - Dir * dot(Q, Dir) * 0.9;
-    float Cell = Fn.Pv(ShapeTex, ShapeTexSampler, Qs / 9000.0 + 0.23, 128.0, 16.0, 8.0).r;
-    float Rag = Fn.Pv(ShapeTex, ShapeTexSampler, Qs / 2400.0 + 0.61, 128.0, 16.0, 8.0).r;
-    // Soft edges: wide ramps on both fields (narrow ramps cut rectangular slabs, Kanpeki round 8).
-    float Curtain = smoothstep(0.52, 0.86, Cell) * smoothstep(0.2, 0.7, Rag);
-    Curtain *= Curtain;                                      // thin, wispy margins; dense cores
-    float Fade = lerp(1.0, 0.5, saturate(Below / max(Layer.x, 1.0)));
-    // Top: the curtain grows out of the base over ~500 m instead of starting at a flat line.
-    float Top = smoothstep(0.0, 500.0, Below + 250.0 * (Rag - 0.5));
-    Extinction = ShaftAmt * Curtain * 0.3 * Fade * (0.35 + 0.65 * Top) * Layer.w;
-    // Under the deck the sun is shadowed by the cloud above; rain scatters the diffuse daylight.
-    // RainGlow is that luminance, emitted in proportion to extinction and faded in below the base,
-    // kept to mid grey so curtains stay darker than the cloud base (round 8 read near-white).
-    Emissive = Extinction * RainGlow * Top * float3(0.5, 0.52, 0.56);
-    return float3(0.55, 0.57, 0.6) * TintG.rgb;
+    // Far field: a 12.8 km tile repeated across a planet reads as a grid of dots from orbit
+    // (Kanpeki, 487 km). Past ~30 km the shape blends toward a 51.2 km octave, detail erosion fades
+    // out, and the coverage edge softens, so distant cloud fields are broad soft shapes.
+    float Dist = length(WP - Cam) * 0.01;
+    float Far = saturate((Dist - 30000.0) / 150000.0);
+    float Shape = Fn.Pv(ShapeTex, ShapeTexSampler, Q / 12800.0, 128.0, 16.0, 8.0).r;
+    float ShapeFar = Fn.Pv(ShapeTex, ShapeTexSampler, Q / 51200.0 + 0.37, 128.0, 16.0, 8.0).r;
+    Shape = lerp(Shape, ShapeFar * 0.7 + Shape * 0.3, Far);
+    float Soft = lerp(1.0, 1.6, Far);
+    float Base = saturate((Shape * Profile - (1.0 - Cover)) / max(Cover * Soft, 0.05));
+    if (Base <= 0.0)
+    {
+        CloudAlb = TintG.rgb;
+        break;
+    }
+    float3 Dn = Fn.Pv(DetailTex, DetailTexSampler, Q / 1600.0 + float3(0.0, 0.0, H * 0.37), 32.0, 8.0, 4.0).rgb;
+    float Fbm = Dn.r * 0.625 + Dn.g * 0.25 + Dn.b * 0.125;
+    float Ero = lerp(Fbm, 1.0 - Fbm, saturate(H * 4.0)) * 0.35 * (1.0 - Far); // wispy bases, billowy tops
+    float D = saturate((Base - Ero) / (1.0 - Ero));
+    D *= lerp(0.8, 1.2, Conv) * (1.0 + 0.2 * Rain); // rain clouds are denser, so darker underneath
+    // A full overcast deck is many kilometres deep; at full density it went near-black at noon on
+    // Kanpeki. Real overcast still passes ~10-30% of daylight, so thin solid decks.
+    D *= lerp(1.0, 0.45, smoothstep(0.8, 1.0, Cover));
+    Extinction = D * Layer.w;
+    // Flash is a luminance (AVRender: a fraction of the sun's illuminance). Emission scales with the
+    // extinction, so a thick cloud glows at about that luminance; without it emission integrated over
+    // kilometres of cloud and lit the whole scene like day through the real-time sky light (Kanpeki).
+    Emissive = Flash * D * Layer.w * smoothstep(0.3, 0.7, Conv) * float3(0.8, 0.85, 1.0);
+    CloudAlb = TintG.rgb * lerp(0.97, 0.85, Rain);
 }
-// Far field: a 12.8 km tile repeated across a planet reads as a grid of dots from orbit
-// (Kanpeki, 487 km). Past ~30 km the shape blends toward a 51.2 km octave, detail erosion fades
-// out, and the coverage edge softens, so distant cloud fields are broad soft shapes.
-float Dist = length(WP - Cam) * 0.01;
-float Far = saturate((Dist - 30000.0) / 150000.0);
-float Shape = Fn.Pv(ShapeTex, ShapeTexSampler, Q / 12800.0, 128.0, 16.0, 8.0).r;
-float ShapeFar = Fn.Pv(ShapeTex, ShapeTexSampler, Q / 51200.0 + 0.37, 128.0, 16.0, 8.0).r;
-Shape = lerp(Shape, ShapeFar * 0.7 + Shape * 0.3, Far);
-float Soft = lerp(1.0, 1.6, Far);
-float Base = saturate((Shape * Profile - (1.0 - Cover)) / max(Cover * Soft, 0.05));
-if (Base <= 0.0)
+// Clouds and disaster volumes share the sample: extinctions add, albedo is extinction-weighted.
+if (HzExt > 0.0)
 {
-    return TintG.rgb;
+    float CloudE = Extinction.x;
+    CloudAlb = (CloudAlb * CloudE + HzAlb) / max(CloudE + HzExt, 1e-6);
+    Extinction += HzExt;
+    Emissive += HzEmi;
 }
-float3 Dn = Fn.Pv(DetailTex, DetailTexSampler, Q / 1600.0 + float3(0.0, 0.0, H * 0.37), 32.0, 8.0, 4.0).rgb;
-float Fbm = Dn.r * 0.625 + Dn.g * 0.25 + Dn.b * 0.125;
-float Ero = lerp(Fbm, 1.0 - Fbm, saturate(H * 4.0)) * 0.35 * (1.0 - Far); // wispy bases, billowy tops
-float D = saturate((Base - Ero) / (1.0 - Ero));
-D *= lerp(0.8, 1.2, Conv) * (1.0 + 0.2 * Rain); // rain clouds are denser, so darker underneath
-// A full overcast deck is many kilometres deep; at full density it went near-black at noon on
-// Kanpeki. Real overcast still passes ~10-30% of daylight, so thin solid decks.
-D *= lerp(1.0, 0.45, smoothstep(0.8, 1.0, Cover));
-Extinction = D * Layer.w;
-// Flash is a luminance (AVRender: a fraction of the sun's illuminance). Emission scales with the
-// extinction, so a thick cloud glows at about that luminance; without it emission integrated over
-// kilometres of cloud and lit the whole scene like day through the real-time sky light (Kanpeki).
-Emissive = Flash * D * Layer.w * smoothstep(0.3, 0.7, Conv) * float3(0.8, 0.85, 1.0);
-return TintG.rgb * lerp(0.97, 0.85, Rain);
+return CloudAlb;
 """
 
 
@@ -333,11 +492,18 @@ def build_clouds(mpc, shape, detail, default_weather):
     det = node(mat, unreal.MaterialExpressionTextureObject, -1500, 1000, texture=detail,
                sampler_type=unreal.MaterialSamplerType.SAMPLERTYPE_LINEAR_COLOR)
 
-    c = custom(mat, -900, 200, "AV clouds on a sphere (weather atlas + Perlin-Worley)", CLOUD_HLSL,
-               ["WP", "Cam", "Centre", "Layer", "Wind", "Tint", "Flash", "RainGlow", "WeatherTex", "ShapeTex", "DetailTex", "GasLook", "GasMap"], F3,
+    # Disaster volumes (eruption columns, cryo plumes, haboob walls) from AVRender, and time for their churn.
+    time = node(mat, unreal.MaterialExpressionTime, -1500, 1450)
+    hz = [av_mpc.collection_param(MEL, mat, mpc, "HzVol%d" % i, -1800, -600 + 75 * i) for i in range(16)]
+    hz_names = ["Hz%d" % i for i in range(16)]
+    c = custom(mat, -900, 200, "AV clouds on a sphere (weather atlas + Perlin-Worley) + disaster volumes", CLOUD_HLSL,
+               ["WP", "Cam", "Centre", "Layer", "Wind", "Tint", "Flash", "RainGlow", "WeatherTex", "ShapeTex", "DetailTex", "GasLook", "GasMap", "HzTime"]
+               + hz_names, F3,
                [("Extinction", F3), ("Emissive", F3)])
     for n, src in (("WP", wp), ("Cam", cam), ("Centre", centre), ("Layer", layer), ("Wind", wind), ("Tint", tint), ("Flash", flash), ("RainGlow", glow),
-                   ("WeatherTex", weather), ("ShapeTex", shp), ("DetailTex", det), ("GasLook", gaslook), ("GasMap", gasmap)):
+                   ("WeatherTex", weather), ("ShapeTex", shp), ("DetailTex", det), ("GasLook", gaslook), ("GasMap", gasmap), ("HzTime", time)):
+        link(src, "", c, n)
+    for n, src in zip(hz_names, hz):
         link(src, "", c, n)
     to_prop(c, "", unreal.MaterialProperty.MP_BASE_COLOR)
     to_prop(c, "Extinction", unreal.MaterialProperty.MP_SUBSURFACE_COLOR)
@@ -502,12 +668,19 @@ float DustA = Dust * saturate(0.25 + 0.75 * N) * 0.55;
 
 Opacity = saturate(RainA + SnowA + DustA) * EndFade;
 float Wt = max(RainA + SnowA + DustA, 1e-4);
+float3 Alb = (float3(0.36, 0.38, 0.41) * RainA + float3(0.95, 0.96, 0.98) * SnowA + DustC.rgb * DustA) / Wt;
+// Skylight: the translucency lighting volume misses most of the sky's light near the camera, so
+// under a storm deck snow read as black blobs against a grey sky (Kanpeki, round 2). A particle is
+// lit from the whole sky like the ground is: albedo x sky illuminance / pi, with the sky's diffuse
+// illuminance taken as AmbientScale x RainGlow (RainGlow = 3% of the sun's illuminance / pi, so 4x
+// is ~12%, an overcast or clear sky's diffuse share). Black at night, as it should be.
+Emissive = Alb * RainGlow * AmbientScale;
 // Translucency lighting ignores cloud shadows, so AVRender passes Shade (dimmer under overcast).
-return Shade * (float3(0.36, 0.38, 0.41) * RainA + float3(0.95, 0.96, 0.98) * SnowA + DustC.rgb * DustA) / Wt;
+return Shade * Alb;
 """
 
 
-def build_precipitation():
+def build_precipitation(mpc):
     mat = fresh_material("M_AVPrecipitation")
     mat.set_editor_property("blend_mode", unreal.BlendMode.BLEND_TRANSLUCENT)
     mat.set_editor_property("two_sided", True)
@@ -524,13 +697,16 @@ def build_precipitation():
         y += 100
     ins["DustC"] = node(mat, unreal.MaterialExpressionVectorParameter, -1300, y, parameter_name="DustColor",
                         default_value=unreal.LinearColor(0.75, 0.55, 0.35, 1.0))
-    c = custom(mat, -700, 100, "AV rain / snow / dust", PRECIP_HLSL, list(ins.keys()), F3, [("Opacity", F1)])
+    ins["RainGlow"] = av_mpc.collection_param(MEL, mat, mpc, "RainGlow", -1300, y + 120)
+    ins["AmbientScale"] = node(mat, unreal.MaterialExpressionScalarParameter, -1300, y + 220, parameter_name="AmbientScale", default_value=4.0)
+    c = custom(mat, -700, 100, "AV rain / snow / dust", PRECIP_HLSL, list(ins.keys()), F3, [("Opacity", F1), ("Emissive", F3)])
     for n, src in ins.items():
         link(src, "", c, n)
     fade = node(mat, unreal.MaterialExpressionDepthFade, -300, 300)
     link(c, "Opacity", fade, "Opacity")
     try_set(fade, "fade_distance_default", 60.0)
     to_prop(c, "", unreal.MaterialProperty.MP_BASE_COLOR)
+    to_prop(c, "Emissive", unreal.MaterialProperty.MP_EMISSIVE_COLOR)
     to_prop(fade, "", unreal.MaterialProperty.MP_OPACITY)
     rough = node(mat, unreal.MaterialExpressionConstant, -300, 450, r=0.4)
     to_prop(rough, "", unreal.MaterialProperty.MP_ROUGHNESS)
@@ -554,6 +730,10 @@ def build_meteor():
     mat.set_editor_property("blend_mode", unreal.BlendMode.BLEND_ADDITIVE)
     mat.set_editor_property("shading_model", unreal.MaterialShadingModel.MSM_UNLIT)
     mat.set_editor_property("two_sided", True)
+    # A streak crosses many pixels per frame with no velocity of its own: TSR treated it as noise and
+    # faded it to a faint dash (Kanpeki round 2). Responsive AA keeps it out of the history.
+    try_set(mat, "enable_responsive_aa", True)
+    try_set(mat, "output_translucent_velocity", True)
     try_set(mat, "use_translucency_vertex_fog", True)
     uv = node(mat, unreal.MaterialExpressionTextureCoordinate, -900, -100, coordinate_index=0)
     col = node(mat, unreal.MaterialExpressionVertexColor, -900, 20)
@@ -605,8 +785,10 @@ float Facing = abs(dot(normalize(N), normalize(V)));
 float Edge = smoothstep(0.05, 0.55, Facing);
 Opacity = saturate(ColA * Edge * (0.35 + 0.65 * Lobes) * 1.15);
 // Lava light on the column's underside: strongest at the vent, flickering with the churn.
-float Glow = UV1.y * exp(-H01 * 22.0) * (0.55 + 0.45 * Fn.Noise(Q * 3.0 + T * 0.6));
-Emissive = Glow * LavaNits * float3(1.0, 0.33, 0.07);
+// Confined to the lowest ~300 m (an absolute height: the old 1/22 of the column lit a kilometre of a
+// 20 km column and blew it out on Kanpeki), dimmed where the column is thin.
+float Glow = UV1.y * exp(-UV0.y / 300.0) * (0.55 + 0.45 * Fn.Noise(Q * 3.0 + T * 0.6)) * Lobes;
+Emissive = Glow * LavaNits * float3(1.0, 0.36, 0.09);
 // Denser lobes are a little darker inside (self-shadowing the volumetric lighting cannot do).
 return Col.rgb * (0.75 + 0.35 * Lobes);
 """
@@ -624,7 +806,7 @@ def build_hazard_volume():
     t = node(mat, unreal.MaterialExpressionTime, -1300, 110)
     nrm = node(mat, unreal.MaterialExpressionVertexNormalWS, -1300, 200)
     cam = node(mat, unreal.MaterialExpressionCameraVectorWS, -1300, 290)
-    nits = node(mat, unreal.MaterialExpressionScalarParameter, -1300, 380, parameter_name="LavaNits", default_value=20000.0)
+    nits = node(mat, unreal.MaterialExpressionScalarParameter, -1300, 380, parameter_name="LavaNits", default_value=25.0)
     c = custom(mat, -700, 50, "AV hazard volume", HAZARD_VOLUME_HLSL,
                ["UV0", "UV1", "Col", "ColA", "T", "N", "V", "LavaNits"], F3, [("Opacity", F1), ("Emissive", F3)])
     link(uv0, "", c, "UV0")
@@ -658,7 +840,7 @@ def main(argv):
     else:
         warn("cloud textures missing: M_AVClouds not built")
     build_stars(mpc)
-    build_precipitation()
+    build_precipitation(mpc)
     build_meteor()
     build_hazard_volume()
     log("sky assets ready. Re-run Tools/Editor/av_setup_environment.py so the terrain gets wetness and snow cover.")

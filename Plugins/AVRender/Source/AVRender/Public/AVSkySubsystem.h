@@ -67,6 +67,8 @@ public:
 
 	float GetSunElevationDeg() const { return SunElevationDeg; }
 	float GetLocalSolarHours() const { return LocalHours; }
+	/** True while the volumetric cloud layer is drawn (the hazard volumes then ride in it). */
+	bool AreCloudsDrawn() const { return CloudQuality > 0.0f; }
 
 protected:
 	virtual bool DoesSupportWorldType(const EWorldType::Type WorldType) const override;
@@ -126,6 +128,7 @@ private:
 	float MotionBlurHoldSeconds = 0.0f;
 	FName NightBody;
 	float CloudQuality = 0.0f;
+	double AppliedHazardTopKm = 0.0;
 	double CloudBottomKm = 0.0;
 	double CloudHeightKm = 0.0;
 

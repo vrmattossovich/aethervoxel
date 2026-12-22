@@ -75,6 +75,24 @@ namespace
 				S.EditSettings([bOn](AV::UI::Settings& X) { X.bHud = bOn; });
 			});
 		}));
+	// Logs what the HUD alert strip holds right now (self-tests print it next to their screenshots,
+	// since a warning blinks and a screenshot can land in the off phase).
+	FAutoConsoleCommandWithWorldAndArgs CmdAlerts(TEXT("AV.UI.Alerts"), TEXT("Log the alerts the HUD and cockpit show now."),
+		FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>&, UWorld* World) {
+			WithSubsystem(World, [](UAVUISubsystem& S) {
+				const TSharedRef<const FAVUIModel> Mp = S.GetModel();
+				const FAVUIModel& M = *Mp;
+				FString Alerts;
+				for (const AV::UI::Alert& A : M.Alerts)
+				{
+					const TCHAR* L = A.Level == AV::UI::AlertLevel::Warning ? TEXT("W") : (A.Level == AV::UI::AlertLevel::Caution ? TEXT("C") : TEXT("A"));
+					Alerts += FString::Printf(TEXT("%s%s:%s"), Alerts.IsEmpty() ? TEXT("") : TEXT(", "), L, UTF8_TO_TCHAR(A.Text.c_str()));
+				}
+				UE_LOG(LogAVUI, Log, TEXT("AV.UI.Alerts: hud %d, %s, hazard lead %s%s %.0f s | [%s]"), M.Settings.bHud ? 1 : 0,
+					M.bPiloting ? TEXT("piloting") : TEXT("on foot"), AV::Hazard::KindLabel(M.Hazard.LeadKind),
+					M.Hazard.bLeadIsWarning ? TEXT(" (approaching)") : TEXT(""), M.Hazard.LeadSeconds, *Alerts);
+			});
+		}));
 	FAutoConsoleCommandWithWorldAndArgs CmdMenu(TEXT("AV.UI.Menu"), TEXT("Open or close the pause menu."),
 		FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>&, UWorld* World) {
 			WithSubsystem(World, [](UAVUISubsystem& S) { S.IsMenuOpen() ? S.ClosePauseMenu() : S.OpenPauseMenu(); });
