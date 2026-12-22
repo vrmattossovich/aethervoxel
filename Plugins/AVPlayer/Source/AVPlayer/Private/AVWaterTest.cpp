@@ -72,8 +72,8 @@ namespace AVWaterTestPrivate
 		TEXT("Wake-look pass (PR 34): one dive cycle, then the frame after climbing out is held (world slowed to 2 %) and shot with one ")
 		TEXT("suspect hidden each (visor drops, waterline, underwater view, spray, ripple shading, local lights, bloom, lens flare); then the ")
 		TEXT("player wades in and is shot mid-wake at a walk, a sprint, a walk with the old single-speed ripples and a waist-deep walk ")
-		TEXT("(held stopped frames: ripple caustics off, gain 1 and gain 4; default 2). The look_down and surfaced frames are also held and ")
-		TEXT("shot with the old view-edge lookup (the bottom-edge glows). 0 = the five dark-sea cycles."));
+		TEXT("(held stopped frames: caustics debug view, off, gain 4 through each path). The look_down and surfaced frames are also held and ")
+		TEXT("shot with the player frozen: engine lens flares back on, plus bloom off or spray hidden, and the old view-edge lookup (the bottom-edge glows). 0 = the five dark-sea cycles."));
 	static TAutoConsoleVariable<FString> CVarWaterTestSite(TEXT("AV.Player.WaterTestSite"), TEXT("15.4267 -179.5135"),
 		TEXT("\"<lat> <lon>\" degrees: AV.Player.WaterTest starts in the nearest water MinDepth deep (with a shore within 600 m) to this point. Empty: search the planet for the sunniest site, as before."));
 
@@ -604,39 +604,84 @@ namespace AVWaterTestPrivate
 		}
 
 		/**
-		 * The red-orange glows along the frame's bottom edge (PR 34 rounds 1-6, look_down and surfaced):
-		 * the underwater view's refracted lookups (visor drops, Snell's window) read one texel past the
-		 * view's edge. Fixed by AV.Water.ViewEdgeClamp. From At, with the world held at 2 %: the old
-		 * lookup (glows should come back), the old lookup without visor drops (they go again if the
-		 * drops were the path), then the fixed one again. Returns true once done (At + 1.9 s).
+		 * The glows along the frame's bottom edge (PR 34 rounds 1-6) and the coloured discs across
+		 * look_down (PR 40 round 1). Suspects: the engine's lens flare ghosts (mirrored about the
+		 * centre from bright highlights, drawn in the bloom pass: round 2's bloom_off removed them),
+		 * spray near the lens (round 1's spray_off cycle had none), and the underwater view's edge
+		 * lookup. PR 40 round 1 could not judge: the camera dipped under between shots. So the player
+		 * is frozen in place (movement off, velocity zero) and the world held at 2 % for the whole
+		 * check, and each step changes one thing from the defaults (lens flare now off):
+		 * ref, flare_engine (the engine's flares back: the glows should return), flare_engine with
+		 * bloom off, flare_engine with spray hidden, edge_old (the old edge lookup only), ref_again.
+		 * Returns true once done.
 		 */
+		struct FGlowStep { const TCHAR* Label; const TCHAR* CVar1; const TCHAR* Value1; const TCHAR* CVar2; const TCHAR* Value2; };
+		static constexpr double GlowStepSeconds = 0.5;
+		static const TArray<FGlowStep>& GlowSteps()
+		{
+			static const TArray<FGlowStep> List = {
+				{TEXT("ref"), nullptr, nullptr, nullptr, nullptr},
+				{TEXT("flare_engine"), TEXT("AV.Sky.LensFlare"), TEXT("-1"), nullptr, nullptr},
+				{TEXT("flare_engine_bloom_off"), TEXT("AV.Sky.LensFlare"), TEXT("-1"), TEXT("r.BloomQuality"), TEXT("0")},
+				{TEXT("flare_engine_spray_off"), TEXT("AV.Sky.LensFlare"), TEXT("-1"), TEXT("AV.Water.SprayDraw"), TEXT("0")},
+				{TEXT("edge_old"), TEXT("AV.Water.ViewEdgeClamp"), TEXT("0"), nullptr, nullptr},
+				{TEXT("ref_again"), nullptr, nullptr, nullptr, nullptr},
+			};
+			return List;
+		}
+
+		void FreezePlayer(bool bFreeze)
+		{
+			AAVPlayerCharacter* P = Player.Get();
+			UAVGravityMovementComponent* M = P ? P->GetGravityMovement() : nullptr;
+			if (M)
+			{
+				if (bFreeze)
+				{
+					M->Velocity = FVector::ZeroVector;
+				}
+				M->SetComponentTickEnabled(!bFreeze);
+				UE_LOG(LogAVPlayer, Log, TEXT("AVWaterTest: player %s."), bFreeze ? TEXT("frozen in place") : TEXT("released"));
+			}
+		}
+
 		bool GlowCheck(const TCHAR* Base, double At, float Dt)
 		{
 			auto Cross = [&](double T) { return PhaseTime > T && PhaseTime - Dt <= T; };
+			const int32 Num = GlowSteps().Num();
 			if (Cross(At))
 			{
+				FreezePlayer(true);
 				SetWorldSlow(true);
-				SetGlowCVar(TEXT("AV.Water.ViewEdgeClamp"), TEXT("0"));
 			}
-			if (Cross(At + 0.4))
+			for (int32 Gi = 0; Gi < Num; ++Gi)
 			{
-				bShotTaken = false;
-				Shot(*FString::Printf(TEXT("%s_edge_old"), Base));
-				SetGlowCVar(TEXT("AV.Water.WetVisorDraw"), TEXT("0"));
+				const FGlowStep& G = GlowSteps()[Gi];
+				const double T0 = At + 0.2 + GlowStepSeconds * Gi;
+				if (Cross(T0))
+				{
+					if (G.CVar1) { SetGlowCVar(G.CVar1, G.Value1); }
+					if (G.CVar2) { SetGlowCVar(G.CVar2, G.Value2); }
+				}
+				if (Cross(T0 + 0.35))
+				{
+					const FString L = FString::Printf(TEXT("%s_glow_%s"), Base, G.Label);
+					bShotTaken = false;
+					LogState(*L);
+					Shot(*L);
+				}
+				if (Cross(T0 + 0.45))
+				{
+					RestoreGlowCVars();
+				}
 			}
-			if (Cross(At + 0.9))
+			const double End = At + 0.2 + GlowStepSeconds * Num;
+			if (Cross(End))
 			{
-				bShotTaken = false;
-				Shot(*FString::Printf(TEXT("%s_edge_old_no_visor"), Base));
-				RestoreGlowCVars();
-			}
-			if (Cross(At + 1.4))
-			{
-				bShotTaken = false;
-				Shot(*FString::Printf(TEXT("%s_edge_fixed_again"), Base));
 				SetWorldSlow(false);
+				FreezePlayer(false);
 			}
-			return PhaseTime > At + 1.9;
+			return PhaseTime > End + 0.1;
 		}
 
 		/** Foam and ripples around the player now: logged with each wake shot; no foam = nothing to judge. */
@@ -1409,7 +1454,7 @@ namespace AVWaterTestPrivate
 				// other foam modes.
 				// Rings (PR 34 follow-up): step 2 walks again with the old single-speed ripples
 				// (AV.Water.RippleModel 0) against step 0's dispersive ones; the held stopped frame is
-				// shot without the ripple caustics, at gain 1 (thin lens on the resolved field) and 4.
+				// shot as the caustics debug view, without caustics and at gain 4 through each path.
 				static const TCHAR* Names[] = {TEXT("walk"), TEXT("sprint"), TEXT("walk_model_0"), TEXT("walk_waist")};
 				static constexpr int32 NumWadeSteps = 4;
 				const bool bSprintStep = WadeStep == 1;
@@ -1496,38 +1541,46 @@ namespace AVWaterTestPrivate
 				}
 				if (WadeStopShotAt >= 0.0)
 				{
-					// Held frame: 0.4 s after the shot slow the world, then three variants 0.5 s apart.
-					static const TCHAR* VarLabel[] = {TEXT("caustics_off"), TEXT("caustics_1"), TEXT("caustics_4")};
-					static const TCHAR* VarCVar[] = {TEXT("AV.Water.RippleCaustics"), TEXT("AV.Water.RippleCaustics"), TEXT("AV.Water.RippleCaustics")};
-					static const TCHAR* VarValue[] = {TEXT("0"), TEXT("1"), TEXT("4")};
+					// Held frame: 0.2 s after the shot slow the world, then four variants 0.5 s apart.
+					// Caustics (PR 40 round 1: gains 0-4 through Color Scale Behind Water looked the
+					// same): the pattern unlit (does it reach the pixels?), off, and gain 4 through each
+					// path alone (Color Scale Behind Water, emissive).
+					struct FVar { const TCHAR* Label; const TCHAR* C1; const TCHAR* V1; const TCHAR* C2; const TCHAR* V2; };
+					static const FVar Vars[] = {
+						{TEXT("debug_caustics"), TEXT("AV.Water.DebugCaustics"), TEXT("1"), nullptr, nullptr},
+						{TEXT("caustics_off"), TEXT("AV.Water.RippleCaustics"), TEXT("0"), nullptr, nullptr},
+						{TEXT("scale_only_x4"), TEXT("AV.Water.RippleCaustics"), TEXT("4"), TEXT("AV.Water.CausticPath"), TEXT("0")},
+						{TEXT("emissive_only_x4"), TEXT("AV.Water.RippleCaustics"), TEXT("4"), TEXT("AV.Water.CausticPath"), TEXT("1")},
+					};
 					const double S0 = WadeStopShotAt;
 					if (PhaseTime > S0 + 0.2 && PhaseTime - Dt <= S0 + 0.2)
 					{
 						SetWorldSlow(true);
 					}
-					for (int32 Vi = 0; Vi < 3; ++Vi)
+					for (int32 Vi = 0; Vi < 4; ++Vi)
 					{
 						const double T0 = S0 + 0.4 + 0.5 * Vi;
 						if (PhaseTime > T0 && PhaseTime - Dt <= T0)
 						{
-							SetDiagCVar(VarCVar[Vi], VarValue[Vi]);
+							if (Vars[Vi].C1) { SetGlowCVar(Vars[Vi].C1, Vars[Vi].V1); }
+							if (Vars[Vi].C2) { SetGlowCVar(Vars[Vi].C2, Vars[Vi].V2); }
 						}
 						if (PhaseTime > T0 + 0.3 && PhaseTime - Dt <= T0 + 0.3)
 						{
-							const FString L = FString::Printf(TEXT("wade_%s_stopped_%s"), Names[WadeStep], VarLabel[Vi]);
+							const FString L = FString::Printf(TEXT("wade_%s_stopped_%s"), Names[WadeStep], Vars[Vi].Label);
 							bShotTaken = false;
 							Shot(*L);
 						}
 						if (PhaseTime > T0 + 0.45 && PhaseTime - Dt <= T0 + 0.45)
 						{
-							RestoreDiagCVar(VarCVar[Vi]);
+							RestoreGlowCVars();
 						}
 					}
-					if (PhaseTime > S0 + 2.0 && PhaseTime - Dt <= S0 + 2.0)
+					if (PhaseTime > S0 + 2.5 && PhaseTime - Dt <= S0 + 2.5)
 					{
 						SetWorldSlow(false);
 					}
-					if (PhaseTime > S0 + 5.0)
+					if (PhaseTime > S0 + 5.5)
 					{
 						// ~3 s of world time after the stopped shot (1.8 s of the wait was held).
 						const FString Later = FString::Printf(TEXT("wade_%s_stopped_3s"), Names[WadeStep]);

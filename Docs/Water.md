@@ -385,3 +385,29 @@ are held and shot again with the old edge lookup (`*_edge_old`: the glows should
 old lookup without visor drops (`*_edge_old_no_visor`) and the fix again. The wade steps are a walk,
 a sprint, a walk with the old ripples (`walk_model_0`) and a waist-deep walk, and each held stopped
 frame is shot with the caustics off, at gain 1 and at gain 4.
+
+### Round 1 on Kanpeki (d678e9d) and round 2
+
+Round 1 built and ran clean but missed both goals:
+
+- **Glows**: the `surfaced` shot still had two yellow-green blobs on the bottom edge, and `look_down`
+  had orange and cream discs across the frame. The edge A/B could not be judged, because the camera
+  dipped under the water between shots. The colours (orange, cream, yellow-green), the round discs and
+  their spread across the frame look like the engine's **lens flare ghosts**. These are mirrored about
+  the frame's centre from every bright highlight (here, the sun's glints on the water) and drawn in the
+  bloom pass. That fits round 2's finding that the glows went only with bloom off, and round 1's
+  spray_off cycle, which had no glints near the eye. Nothing in the project set lens flares, so they
+  ran at the engine default. `AV.Sky.LensFlare` (default 0 = off, -1 = engine setting) now sets the
+  global post-process. The edge clamp stays in, because it is right either way.
+- **Rings**: not visible by eye, and caustic gains 0-4 looked identical, even though the trace logged a
+  contrast of 0.27-0.48. So the pattern was computed but did not reach the bed through Color Scale
+  Behind Water. `AV.Water.CausticPath` adds an emissive path: the bright bands' extra sunlight on a
+  sandy bed (irradiance / pi x 0.45), dimmed by absorption over twice the bed depth. 0 = scale only,
+  1 = emissive only, 2 = both (default until a run picks). `AV.Water.DebugCaustics 1` draws the
+  pattern unlit (red brighter, blue darker, grey none).
+- **Cost**: the ripple step measured 0.8-1.35 ms on Kanpeki (1.87 ms in the diagnostics).
+
+Round 2 test: the glow check freezes the player in place (movement off) and holds the world for
+`*_glow_ref`, `_flare_engine` (glows should return), `_flare_engine_bloom_off`,
+`_flare_engine_spray_off`, `_edge_old` and `_ref_again`, at `look_down` and `surfaced`. Each held
+stopped wade frame is shot as `debug_caustics`, `caustics_off`, `scale_only_x4` and `emissive_only_x4`.

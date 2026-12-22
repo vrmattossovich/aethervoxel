@@ -41,7 +41,7 @@ def main() -> int:
     under = av_water_hlsl.underwater_hlsl()
     if under.count("SceneTextureLookup(") != 1 or "clamp(Uv, Lo, 1.0 - Lo)" not in under:
         errors.append("underwater view: scene lookups must all go through SceneAt's clamp to the view")
-    if "CausticOut = lerp(1.0, clamp(Focus" not in shade:
+    if "float Cs = lerp(1.0, clamp(Focus" not in shade:
         errors.append("ripple caustics step missing from the water HLSL")
     for e in errors:
         print("ERROR:", e)

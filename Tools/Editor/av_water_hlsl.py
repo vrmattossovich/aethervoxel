@@ -121,6 +121,8 @@ G -= dot(G, Nv) * Nv;
 float3 Nw = normalize(Nv - G);
 float Foam = 0;
 CausticOut = 1;
+float3 CausticEmissive = 0;
+float CausticDebug = 0;
 if (RipOn > 0.5)
 {
     float3 R = WP - RipC;
@@ -147,7 +149,18 @@ if (RipOn > 0.5)
                   / max(2.0 * RipTexel / max(RipInv * 100.0, 1e-6), 1e-3);
         float Focus = 1.0 / max(0.35, 1.0 + BedDepth * 0.25 * Lap * RipCaus);
         float Fade = Edge * saturate(1.0 - Dist / 30.0) * saturate(CausticSun);
-        CausticOut = lerp(1.0, clamp(Focus, 0.5, 2.2), Fade);
+        float Cs = lerp(1.0, clamp(Focus, 0.5, 2.2), Fade);
+        // CausticPath (AV.Water.CausticPath): 0 = Color Scale Behind Water only, 1 = emissive only,
+        // 2 = both. Kanpeki PR 40 round 1: gains 0-4 looked identical through Color Scale Behind
+        // Water, so the emissive path adds the bright bands directly: the extra sunlight a
+        // focused band puts on the bed (irradiance / pi x a sandy albedo of 0.45), dimmed by the
+        // water it crosses down and back up (absorption over twice the bed depth).
+        CausticOut = CausticPath > 0.5 && CausticPath < 1.5 ? 1.0 : Cs;
+        if (CausticPath > 0.5)
+        {
+            CausticEmissive = max(Cs - 1.0, 0.0) * FoamLight * 0.45 * exp(-AbsC * 2.0 * BedDepth);
+        }
+        CausticDebug = Cs - 1.0;
     }
 }
 Foam = saturate(Foam + smoothstep(0.55, 0.95, H / max(Hmax, 1e-3)) * saturate(Chop - 0.9) * 0.7);
@@ -247,6 +260,8 @@ if (!isfinite(CausticOut) || DebugFoam > 0.0 || DebugFlat > 0.0)
     CausticOut = 1;
 }
 EmissiveOut = saturate(Foam) * FoamAlbedo * FoamLight * (FoamMode > 1.5 ? 1.0 : 0.0);
+// Ripple caustics' bright bands (CausticPath 1 or 2), under any froth covering them.
+EmissiveOut += CausticEmissive * (1.0 - saturate(Foam));
 if (!all(isfinite(BaseOut)) || !all(isfinite(EmissiveOut)))
 {
     BaseOut = 0;
@@ -265,6 +280,17 @@ if (DebugFoam > 0.0)
     OpacityOut = 1;
     SpecOut = 0; // no reflections over the debug colours (round 5: the sun's glint showed through)
     EmissiveOut = float3(saturate(RawFoam), saturate(Foam), 0.12) * ExpInv * saturate(DebugFoam);
+}
+// Debug (AV.Water.DebugCaustics): the caustic pattern the bed should get, unlit and exposure-free:
+// red = brighter than the sun alone, blue = darker, grey = 1 (none). Shows whether the pattern
+// reaches the pixels at all (Kanpeki PR 40 round 1: every gain looked the same).
+if (DebugCaus > 0.0)
+{
+    BaseOut = 0;
+    OpacityOut = 1;
+    SpecOut = 0;
+    CausticOut = 1;
+    EmissiveOut = (float3(0.25, 0.25, 0.25) + float3(max(CausticDebug, 0.0), 0.0, max(-CausticDebug, 0.0)) * 2.0 * DebugCaus) * ExpInv;
 }
 // Debug (AV.Water.DebugFlat): the surface as a flat glowing magenta, to see where the mesh is.
 if (DebugFlat > 0.0)

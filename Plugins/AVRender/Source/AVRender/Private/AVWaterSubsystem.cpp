@@ -65,6 +65,10 @@ static TAutoConsoleVariable<int32> CVarRippleModel(TEXT("AV.Water.RippleModel"),
 static TAutoConsoleVariable<float> CVarRippleCaustics(TEXT("AV.Water.RippleCaustics"), 2.0f,
 	TEXT("Gain of the ripple caustics on the bed seen through the water (crests gather the sun into bright bands, troughs spread it): how rings show in clear shallows. ")
 	TEXT("1 = the thin-lens estimate on the simulated field; the default 2 stands in for the curvature of ripples shorter than the 25 cm cells, which the field cannot hold. 0 = off."));
+static TAutoConsoleVariable<int32> CVarCausticPath(TEXT("AV.Water.CausticPath"), 2,
+	TEXT("How the ripple caustics reach the bed: 0 = Single Layer Water's Color Scale Behind Water, 1 = emissive bright bands, 2 = both."));
+static TAutoConsoleVariable<float> CVarDebugCaustics(TEXT("AV.Water.DebugCaustics"), 0.0f,
+	TEXT("Draw the ripple caustic pattern unlit over the water: red = brighter bed, blue = darker, grey = none (scale)."));
 static TAutoConsoleVariable<float> CVarRippleFoam(TEXT("AV.Water.RippleFoam"), 1.0f, TEXT("Scale of the ripple texture's foam on the water (0 = off)."));
 static TAutoConsoleVariable<float> CVarFoamOpacity(TEXT("AV.Water.FoamOpacity"), 0.0f,
 	TEXT("A/B only: scale of the old foam -> Single Layer Water opacity term (1 = as before PR 28's fix). Opacity shuts the water volume off, so wake foam made the beach sea unlit; foam now whitens through scattering."));
@@ -1424,6 +1428,7 @@ void UAVWaterSubsystem::UpdateMaterialParameters()
 			FoamLight = (SunE * SunUp + SkyE) * (1.0f / PI);
 			const float Direct = (SunE * SunUp).GetLuminance();
 			CausticSun = Direct / FMath::Max(Direct + SkyE.GetLuminance(), 1e-3f);
+			LastCausticSun = CausticSun;
 			FoamLight.A = 0.0f;
 		}
 	}
@@ -1463,6 +1468,8 @@ void UAVWaterSubsystem::UpdateMaterialParameters()
 		// fade by 30 m); clamped so a deep column does not turn the estimate into a focus.
 		M->SetScalarParameterValue(TEXT("BedDepth"), float(FMath::Clamp(RippleBedDepth, 0.05, 3.0)));
 		M->SetScalarParameterValue(TEXT("CausticSun"), CausticSun);
+		M->SetScalarParameterValue(TEXT("CausticPath"), float(FMath::Clamp(CVarCausticPath.GetValueOnGameThread(), 0, 2)));
+		M->SetScalarParameterValue(TEXT("DebugCaustics"), FMath::Max(0.0f, CVarDebugCaustics.GetValueOnGameThread()));
 		M->SetScalarParameterValue(TEXT("MinReflectUp"), FMath::Sin(FMath::DegreesToRadians(FMath::Clamp(CVarMinReflectDeg.GetValueOnGameThread(), 0.0f, 30.0f))));
 	};
 	Apply(OceanMID, OceanChop);
@@ -1669,8 +1676,9 @@ void UAVWaterSubsystem::TraceState(const FString& Label) const
 		const double Curv = Ripples.MaxCurvature();
 		const double Gain = CVarRippleCaustics.GetValueOnGameThread();
 		UE_LOG(LogAetherVoxel, Log,
-			TEXT("AVWater trace [%s] rings: model %d, curvature max %.2f /m, bed %.2f m, caustics gain %.2f -> contrast %.2f, ripple step %.3f ms (avg), view edge clamp %d"),
-			*Label, Ripples.Model, Curv, RippleBedDepth, Gain, 0.25 * FMath::Clamp(RippleBedDepth, 0.05, 3.0) * Curv * Gain, LastRippleMs,
+			TEXT("AVWater trace [%s] rings: model %d, curvature max %.2f /m, bed %.2f m, caustics gain %.2f path %d sun share %.2f -> contrast %.2f, ripple step %.3f ms (avg), view edge clamp %d"),
+			*Label, Ripples.Model, Curv, RippleBedDepth, Gain, CVarCausticPath.GetValueOnGameThread(), LastCausticSun,
+			0.25 * FMath::Clamp(RippleBedDepth, 0.05, 3.0) * Curv * Gain, LastRippleMs,
 			CVarViewEdgeClamp.GetValueOnGameThread() > 0.5f ? 1 : 0);
 	}
 	const FAVWaterSample W = QueryWater(CamE);

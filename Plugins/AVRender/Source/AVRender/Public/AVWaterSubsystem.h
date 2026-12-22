@@ -190,6 +190,8 @@ private:
 	bool bRippleDirty = false;
 	/** Water depth under the eye (m), for the ripple caustics' lens estimate. */
 	double RippleBedDepth = 1.0;
+	/** Direct sun's share of the light on the water at the last material update (trace line). */
+	float LastCausticSun = 0.0f;
 	UPROPERTY() TObjectPtr<UTexture2D> RippleTexture;
 	TArray<FFloat16Color> RippleTexels;
 
