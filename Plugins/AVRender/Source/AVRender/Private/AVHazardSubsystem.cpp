@@ -51,6 +51,8 @@ static TAutoConsoleVariable<bool> CVarHazardsCloudVolumes(TEXT("AV.Hazards.Cloud
 	TEXT("Raymarch eruption columns, cryo plumes and haboob walls in the volumetric cloud pass (0 = billowing meshes, for A/B)."));
 static TAutoConsoleVariable<bool> CVarHazardsDebugPaint(TEXT("AV.Hazards.DebugPaint"), false,
 	TEXT("Debug: paint every disaster volume and meteor a flat, opaque magenta, so a screenshot shows exactly which pixels they cover."));
+static TAutoConsoleVariable<bool> CVarHazardsCryoCloud(TEXT("AV.Hazards.CryoCloud"), false,
+	TEXT("Raymarch cryovolcanic plumes in the cloud pass too (default: meshes; the volume did not show on Rime, Kanpeki round 6)."));
 static TAutoConsoleVariable<float> CVarHazardsRefresh(TEXT("AV.Hazards.RefreshSeconds"), 2.0f,
 	TEXT("Real seconds between event collections (a worker job)."));
 
@@ -180,7 +182,7 @@ namespace
 			UE_LOG(LogAetherVoxel, Log,
 				TEXT("AV.Hazards.Stats: volumes %d [%s] streaks alive %d born %d, lava lights %d, shake %.3f g (on ground %.2f) | sample: lead %s%s %.0f s sev %.2f, PGA %.3f g, ash %.2f plume %.2f icing %.2f wind x%.2f, meteors %.0f/min, rad %.2f mSv/h, static %.2f, era %.2f %s"),
 				V.Volumes, *V.Description, V.StreaksAlive, V.StreaksBorn, V.LavaLightsOn, V.ShakePgaG, V.OnGround,
-				AV::Hazard::KindLabel(H.LeadKind), H.bLeadIsWarning ? TEXT(" (warning)") : TEXT(""), H.LeadSeconds, H.LeadSeverity, H.QuakePgaG, H.Ash, H.Plume,
+				AV::Hazard::LeadLabel(H), H.bLeadIsWarning ? TEXT(" (warning)") : TEXT(""), H.LeadSeconds, H.LeadSeverity, H.QuakePgaG, H.Ash, H.Plume,
 				H.Icing, H.WindScale, H.MeteorsPerMinute, H.RadiationMsvPerHour, H.RadioInterference, H.EraSeverity, *H.EraName);
 		}));
 }
@@ -549,6 +551,7 @@ FAVHazardSample UAVHazardSubsystem::MakeSample(const Hz::PointState& P, const AV
 	{
 		const Hz::Event& E = Events[size_t(P.Lead)];
 		S.LeadKind = ToKind(E.Type);
+		S.bLeadIsCryo = E.Type == Hz::Kind::Eruption && E.bCryo;
 		// A moving storm counts down to when its edge gets here, not to its onset somewhere else.
 		S.bLeadIsWarning = E.Warning(T) || P.LeadArrivalSeconds > 0.0;
 		S.LeadSeconds = float(P.LeadArrivalSeconds > 0.0 ? P.LeadArrivalSeconds : (S.bLeadIsWarning ? E.Start - T : E.End() - T));
@@ -1374,18 +1377,29 @@ void UAVHazardSubsystem::UpdateVolumes(double T, const AV::DVec3& CamLocal)
 		return S;
 	};
 
+	// Which picks the cloud pass carries; the rest are meshes. Cryo plumes are meshes by default:
+	// on Rime the raymarched plume did not show at all (Kanpeki round 6, 0% painted), while the
+	// mesh read as a soft white column (AV.Hazards.CryoCloud 1 for the volume, to investigate).
+	TArray<bool, TInlineAllocator<16>> InCloud;
+	InCloud.Init(false, Picks.Num());
 	if (bCloudPass)
 	{
 		const float LavaNits = FMath::Max(0.0f, CVarHazardsLavaNits.GetValueOnGameThread());
+		const bool bCryoCloud = CVarHazardsCryoCloud.GetValueOnGameThread();
 		bool bNeedsGround = false;
-		for (const FPick& Pk : Picks)
+		for (int32 PickI = 0; PickI < Picks.Num(); ++PickI)
 		{
 			if (CloudVolumesDrawn >= MaxCloudVolumes)
 			{
 				break;
 			}
-			const Hz::Event& E = Events[size_t(Pk.Index)];
+			const Hz::Event& E = Events[size_t(Picks[PickI].Index)];
 			const FShape S = ShapeOf(E);
+			if (S.bCryo && !bCryoCloud)
+			{
+				continue;
+			}
+			InCloud[PickI] = true;
 			FLinearColor* V = CloudVolumeParams + CloudVolumesDrawn * 4;
 			const float Kind = S.bStorm ? 4.0f : (S.bColumn ? (S.bCryo ? 2.0f : 1.0f) : 3.0f);
 			V[0] = FLinearColor(float(S.Base.X), float(S.Base.Y), float(S.Base.Z), Kind);
@@ -1438,7 +1452,7 @@ void UAVHazardSubsystem::UpdateVolumes(double T, const AV::DVec3& CamLocal)
 	{
 		const Hz::Event& E = Events[size_t(Picks[I].Index)];
 		const FShape S = ShapeOf(E);
-		const bool bViaCloud = bCloudPass && I < CloudVolumesDrawn;
+		const bool bViaCloud = InCloud[I];
 		auto Mark = [&](const TCHAR* Label, const AV::DVec3& Base, const AV::DVec3& Top, double RadiusM)
 		{
 			FAVHazardMarker M;
@@ -1452,8 +1466,9 @@ void UAVHazardSubsystem::UpdateVolumes(double T, const AV::DVec3& CamLocal)
 		};
 		if (S.bStorm)
 		{
-			// The deck spans the 1-bar level to ~20 km; the eye is ~10% of the storm radius.
-			Mark(TEXT("storm eye"), S.Up * R, S.Up * (R + 20000.0), 0.1 * E.Radius);
+			// The deck spans the 1-bar level to ~20 km; the eye is ~10% of the storm radius, the
+			// eyewall peaks at 1.35x that.
+			Mark(TEXT("storm eye"), S.Up * R, S.Up * (R + 20000.0), 0.18 * E.Radius); // the eye and its eyewall
 			Mark(TEXT("storm"), S.Up * R, S.Up * (R + 20000.0), E.Radius);
 		}
 		else if (S.bColumn)
@@ -1486,12 +1501,16 @@ void UAVHazardSubsystem::UpdateVolumes(double T, const AV::DVec3& CamLocal)
 
 	// Description (all picks) and the mesh fallback (the picks the cloud pass does not carry).
 	VolumeLines.Reset();
-	const int32 MeshFrom = bCloudPass ? CloudVolumesDrawn : 0;
+	int32 MeshPicks = 0;
+	for (const bool bIn : InCloud)
+	{
+		MeshPicks += bIn ? 0 : 1;
+	}
 	for (int32 I = 0; I < Picks.Num(); ++I)
 	{
 		const Hz::Event& E = Events[size_t(Picks[I].Index)];
 		const FShape S = ShapeOf(E);
-		const TCHAR* Via = I < MeshFrom ? TEXT("cloud pass") : TEXT("mesh");
+		const TCHAR* Via = InCloud[I] ? TEXT("cloud pass") : TEXT("mesh");
 		if (S.bStorm)
 		{
 			VolumeLines += FString::Printf(TEXT("superstorm bands, eye %.1f km away (%s); "), Picks[I].Dist / 1000.0, Via);
@@ -1506,7 +1525,7 @@ void UAVHazardSubsystem::UpdateVolumes(double T, const AV::DVec3& CamLocal)
 			VolumeLines += FString::Printf(TEXT("haboob wall %.1f km away, %.1f km high (%s); "), FMath::Max(0.0, (Picks[I].Dist - E.Radius) / 1000.0), S.H / 1000.0, Via);
 		}
 	}
-	if (Picks.Num() <= MeshFrom)
+	if (MeshPicks == 0)
 	{
 		if (VolumeMesh && VolumeMesh->GetNumSections() > 0)
 		{
@@ -1518,15 +1537,19 @@ void UAVHazardSubsystem::UpdateVolumes(double T, const AV::DVec3& CamLocal)
 	EnsureVolumeActor();
 	if (!VolumeMesh)
 	{
-		VolumesDrawn = MeshFrom;
+		VolumesDrawn = Picks.Num() - MeshPicks;
 		return;
 	}
 	// Anchor at the ground under the camera: vertex offsets stay within a few hundred km (cm floats).
 	VolumeAnchor = CamDir * R;
 	FHzVolumeBuffers B;
 	auto Ground = [this](const AV::DVec3& D) { return GroundRadiusAt(D); };
-	for (int32 I = MeshFrom; I < Picks.Num(); ++I)
+	for (int32 I = 0; I < Picks.Num(); ++I)
 	{
+		if (InCloud[I])
+		{
+			continue;
+		}
 		const Hz::Event& E = Events[size_t(Picks[I].Index)];
 		const FShape S = ShapeOf(E);
 		if (S.bStorm)
@@ -1645,7 +1668,7 @@ void UAVHazardSubsystem::CollectOverlay(TArray<FString>& Lines) const
 		S.RadioInterference, S.Aurora));
 	if (S.LeadKind != EAVHazardKind::None)
 	{
-		Lines.Add(FString::Printf(TEXT("hazards   lead: %s %s sev %.2f, %.1f km, %s %.0f s  (published %d, impacts %d)"), AV::Hazard::KindLabel(S.LeadKind),
+		Lines.Add(FString::Printf(TEXT("hazards   lead: %s %s sev %.2f, %.1f km, %s %.0f s  (published %d, impacts %d)"), AV::Hazard::LeadLabel(S),
 			S.bLeadIsWarning ? TEXT("WARNING") : TEXT("ACTIVE"), S.LeadSeverity, S.LeadDistanceM / 1000.0f, S.bLeadIsWarning ? TEXT("in") : TEXT("ends in"),
 			S.LeadSeconds, EventsPublished, ImpactsSeen));
 	}

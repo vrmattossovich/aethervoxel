@@ -89,7 +89,7 @@ namespace
 					Alerts += FString::Printf(TEXT("%s%s:%s"), Alerts.IsEmpty() ? TEXT("") : TEXT(", "), L, UTF8_TO_TCHAR(A.Text.c_str()));
 				}
 				UE_LOG(LogAVUI, Log, TEXT("AV.UI.Alerts: hud %d, %s, hazard lead %s%s %.0f s | [%s]"), M.Settings.bHud ? 1 : 0,
-					M.bPiloting ? TEXT("piloting") : TEXT("on foot"), AV::Hazard::KindLabel(M.Hazard.LeadKind),
+					M.bPiloting ? TEXT("piloting") : TEXT("on foot"), AV::Hazard::LeadLabel(M.Hazard),
 					M.Hazard.bLeadIsWarning ? TEXT(" (approaching)") : TEXT(""), M.Hazard.LeadSeconds, *Alerts);
 			});
 		}));
@@ -480,7 +480,7 @@ void UAVUISubsystem::UpdateModel(float DeltaTime)
 			const FAVHazardSample& H = M.Hazard;
 			if (H.LeadKind != EAVHazardKind::None)
 			{
-				In.HazardName = TCHAR_TO_UTF8(AV::Hazard::KindLabel(H.LeadKind));
+				In.HazardName = TCHAR_TO_UTF8(AV::Hazard::LeadLabel(H));
 				In.bHazardApproaching = H.bLeadIsWarning;
 				In.HazardSeconds = H.LeadSeconds;
 				In.HazardSeverity = H.LeadSeverity;

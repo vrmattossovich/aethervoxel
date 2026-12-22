@@ -87,6 +87,8 @@ struct AVCORE_API FAVHazardSample
 	/** The event that matters most here (None when all is quiet). */
 	UPROPERTY(BlueprintReadOnly, Category = "AetherVoxel|Hazards") EAVHazardKind LeadKind = EAVHazardKind::None;
 	UPROPERTY(BlueprintReadOnly, Category = "AetherVoxel|Hazards") bool bLeadIsWarning = false;
+	/** The lead is a cryovolcanic eruption (ice and gas, no lava): alerts say so. */
+	UPROPERTY(BlueprintReadOnly, Category = "AetherVoxel|Hazards") bool bLeadIsCryo = false;
 	/** Seconds until onset (warning) or until it ends (active). */
 	UPROPERTY(BlueprintReadOnly, Category = "AetherVoxel|Hazards") float LeadSeconds = 0.0f;
 	UPROPERTY(BlueprintReadOnly, Category = "AetherVoxel|Hazards") float LeadSeverity = 0.0f;
@@ -200,5 +202,11 @@ namespace AV::Hazard
 		case EAVHazardKind::Superstorm: return TEXT("SUPERSTORM");
 		default: return TEXT("");
 		}
+	}
+
+	/** The alert text for the lead event: KindLabel, except a cryovolcanic eruption (Kanpeki round 6). */
+	inline const TCHAR* LeadLabel(const FAVHazardSample& S)
+	{
+		return S.LeadKind == EAVHazardKind::Eruption && S.bLeadIsCryo ? TEXT("CRYOVOLCANO") : KindLabel(S.LeadKind);
 	}
 }

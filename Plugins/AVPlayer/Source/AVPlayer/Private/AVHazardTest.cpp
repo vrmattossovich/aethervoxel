@@ -604,13 +604,15 @@ namespace AVHazardTestPrivate
 			Exec(TEXT("AV.UI.Alerts"));
 			const FAVHazardVisuals V = Visuals();
 			FAVHazardMarker Meteor;
-			const FBox Box = LogMarkers(Tag, V, Subject(V), &Meteor);
+			const TArray<FAVHazardMarker> Subj = Subject(V);
+			const FBox Box = LogMarkers(Tag, V, Subj, &Meteor);
 			if (bShots)
 			{
 				const FString Name = FPaths::Combine(FPaths::ScreenShotDir(), FString::Printf(TEXT("AVHazardTest_%02d_%s_%s.png"), ++ShotIndex, Stage().Name, Tag));
 				FPendingShot Ps{Name, FString(Stage().Name), FString(Tag)};
 				Ps.Variant = Variant;
 				Ps.Box = Box;
+				Ps.bSubjectCloud = Subj.Num() == 0 || Subj[0].bCloudPass;
 				if (!Meteor.Label.IsEmpty())
 				{
 					// The streak to judge, padded ~1.5% (it moves for a frame before the capture).
@@ -643,6 +645,7 @@ namespace AVHazardTestPrivate
 			EShotVariant Variant = EShotVariant::Normal;
 			FBox Box;                  // the subject (or the meteor) on screen, when known
 			double MeteorLenPx = 0.0;  // the judged meteor's projected length
+			bool bSubjectCloud = true; // the subject is drawn by the cloud pass (paint applies), not as a mesh
 		};
 
 		struct FShotStats
@@ -710,7 +713,10 @@ namespace AVHazardTestPrivate
 					Result(Key + TEXT(": a live meteor in the frame at the shot"), false, TEXT("none in frame; see the marker lines"));
 					return;
 				}
-				const AV::Shot::StreakResult Sr = AV::Shot::Streaks(Img, Box, 24.0, 6);
+				// Inside its own small box any bright component counts: a streak with a bloomed head is
+				// a short fat dash, which the elongation test (meant for the whole star field) dropped
+				// (0 px on three plainly visible streaks, Kanpeki round 6; checked on those frames).
+				const AV::Shot::StreakResult Sr = AV::Shot::Streaks(Img, Box, 24.0, 4, false);
 				const double Need = FMath::Min(18.0, 0.6 * P.MeteorLenPx);
 				MeteorStreakMax = FMath::Max<int64>(MeteorStreakMax, Sr.Longest);
 				Result(Key + TEXT(": the meteor shows where it is drawn"), Sr.Longest >= Need,
@@ -719,6 +725,23 @@ namespace AVHazardTestPrivate
 			}
 			if (!P.Box.bValid)
 			{
+				return;
+			}
+			const double BoxPx = (P.Box.X1 - P.Box.X0) * Img.W * (P.Box.Y1 - P.Box.Y0) * Img.H;
+			if (BoxPx < 1600.0)
+			{
+				UE_LOG(LogAVPlayer, Log, TEXT("AVHazardTest: [%s] subject box only %.0f px: too small to judge (no check)"), *Key, BoxPx);
+				return;
+			}
+			if (!P.bSubjectCloud)
+			{
+				// A mesh subject (cryo plumes by default) is not painted: judge its box against the ring.
+				if (P.Variant == EShotVariant::Normal)
+				{
+					const AV::Shot::SplitResult Mb = AV::Shot::SplitBoxRing(Img, Box, Around);
+					Result(Key + TEXT(": visible in its box (mesh)"), Mb.Difference() >= 0.08,
+						FString::Printf(TEXT("mean luma %.0f in the box vs %.0f around it (%.0f%% apart)"), Mb.MeanIn, Mb.MeanOut, 100.0 * Mb.Difference()));
+				}
 				return;
 			}
 			if (P.Variant == EShotVariant::Paint)
@@ -828,7 +851,7 @@ namespace AVHazardTestPrivate
 			const FSnapshot S = Sample();
 			UE_LOG(LogAVPlayer, Log,
 				TEXT("AVHazardTest: [%s/%s] t%+.0f s on %s | lead %s%s %.0f s sev %.2f | PGA %.3f g ash %.2f plume %.2f icing %.2f wind x%.2f meteors %.0f/min rad %.2f mSv/h static %.2f | weather cover %.2f precip %.2f %s dust %.2f vis %.0f m wind %.1f m/s | visuals: %d volumes [%s] streaks %d (born %d) lava lights %d shake %.3f g ground %.2f"),
-				Stage().Name, Tag, PhaseTime - TriggerAt, *ActiveBody().ToString(), AV::Hazard::KindLabel(S.H.LeadKind), S.H.bLeadIsWarning ? TEXT(" (warning)") : TEXT(""),
+				Stage().Name, Tag, PhaseTime - TriggerAt, *ActiveBody().ToString(), AV::Hazard::LeadLabel(S.H), S.H.bLeadIsWarning ? TEXT(" (warning)") : TEXT(""),
 				S.H.LeadSeconds, S.H.LeadSeverity, S.H.QuakePgaG, S.H.Ash, S.H.Plume, S.H.Icing, S.H.WindScale, S.H.MeteorsPerMinute, S.H.RadiationMsvPerHour,
 				S.H.RadioInterference, S.W.CloudCover, S.W.Precipitation, S.W.PrecipitationType == EAVPrecipitation::Snow ? TEXT("snow") : (S.W.PrecipitationType == EAVPrecipitation::Rain ? TEXT("rain") : TEXT("none")),
 				S.W.Dust, S.W.VisibilityM, S.WindMs, S.V.Volumes, *S.V.Description, S.V.StreaksAlive, S.V.StreaksBorn, S.V.LavaLightsOn, S.V.ShakePgaG, S.V.OnGround);
@@ -901,6 +924,7 @@ namespace AVHazardTestPrivate
 			else if (N == TEXT("cryo"))
 			{
 				Result(TEXT("cryo: white plume drawn, no lava"), S.V.Description.Contains(TEXT("cryo plume")) && S.V.LavaLightsOn == 0, S.V.Description);
+				Result(TEXT("cryo: CRYOVOLCANO alert, not ERUPTION"), bLead && S.H.bLeadIsCryo, AV::Hazard::LeadLabel(S.H));
 			}
 			else if (N == TEXT("haboob"))
 			{
@@ -929,6 +953,11 @@ namespace AVHazardTestPrivate
 			if (!bColumn && N != TEXT("superstorm") && N != TEXT("meteors"))
 			{
 				return;
+			}
+			const TArray<FAVHazardMarker> Subj = Subject(Visuals());
+			if (Subj.Num() > 0 && !Subj[0].bCloudPass)
+			{
+				return; // drawn as a mesh already (cryo plumes): nothing to paint or swap
 			}
 			bDebugDirty = true;
 			// The cloud pass reprojects over several frames: give the paint 1.5 s to settle.

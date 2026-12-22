@@ -212,6 +212,7 @@ float3 HzAlb = 0.0;
 float3 HzEmi = 0.0;
 float HzClear = 1.0; // multiplies the cloud's own extinction (a superstorm's eye)
 float3 HzDeck = 1.0; // multiplies the deck's own albedo (a superstorm's bands seen from above)
+float HzStormExt = 0.0; // superstorm towers: they take the deck's own colour (grey towers greyed the whole disc)
 if (Hz0.w > 0.5)
 {
     float4 HV[16] = {Hz0, Hz1, Hz2, Hz3, Hz4, Hz5, Hz6, Hz7, Hz8, Hz9, Hz10, Hz11, Hz12, Hz13, Hz14, Hz15};
@@ -377,8 +378,10 @@ if (Hz0.w > 0.5)
             float3 E2 = cross(Up, E1);
             float3 Away = Dir - Up * dot(Dir, Up);
             float Theta = atan2(dot(Away, E2), dot(Away, E1));
-            float Phase = 2.0 * (Theta - HB.z * HzTime) + 5.0 * log(max(Rn, 0.02));
-            float Arms = smoothstep(0.15, 0.85, 0.5 + 0.5 * cos(Phase)) * (1.0 - smoothstep(0.75, 1.05, Rn)) * smoothstep(0.08, 0.2, Rn);
+            // Three log-spiral rain bands, narrow and bright between wide dark moats (two broad
+            // half-and-half arms blended into a uniform grey disc, Kanpeki round 6; previewed offline).
+            float Phase = 3.0 * (Theta - HB.z * HzTime) + 7.0 * log(max(Rn, 0.02));
+            float Arms = smoothstep(0.35, 0.9, 0.5 + 0.5 * cos(Phase)) * (1.0 - smoothstep(0.75, 1.05, Rn)) * smoothstep(0.08, 0.2, Rn);
             float Wall = exp(-pow((Dist - 1.35 * HB.x) / (0.45 * HB.x), 2.0));
             float Tower = max(0.75 * Arms, Wall) * HC.w;
             // Between the arms subsidence clears the upper deck (as the moats between a hurricane's
@@ -391,8 +394,8 @@ if (Hz0.w > 0.5)
             // storms: fresh ammonia ice in the arms and eyewall bright, the subsiding moats and the
             // deep eye dark. It tints the deck itself, so it shows as far as the deck is drawn.
             float In = (1.0 - smoothstep(0.8, 1.05, Rn)) * HC.w;
-            float3 Band = lerp(float3(0.6, 0.56, 0.52), float3(1.12, 1.12, 1.14), max(Arms, Wall));
-            HzDeck *= lerp(1.0.xxx, Band * lerp(1.0, 0.3, Eye), In);
+            float3 Band = lerp(float3(0.5, 0.44, 0.38), float3(1.15, 1.15, 1.17), max(Arms, Wall));
+            HzDeck *= lerp(1.0.xxx, Band * lerp(1.0, 0.25, Eye), In);
             // Towers reach the top of the deck layer; bands between them stay lower.
             float TopH = lerp(0.45, 1.0, Tower);
             float Vert = (1.0 - smoothstep(TopH - 0.12, TopH, H)) * smoothstep(0.0, 0.08, H);
@@ -405,7 +408,14 @@ if (Hz0.w > 0.5)
         }
         float Ex = Dens * HB.w;
         HzExt += Ex;
-        HzAlb += Ex * saturate(Alb);
+        if (HA.w > 3.5)
+        {
+            HzStormExt += Ex;
+        }
+        else
+        {
+            HzAlb += Ex * saturate(Alb);
+        }
         HzEmi += Ex * Glow * float3(1.0, 0.36, 0.09);
     }
 }
@@ -530,7 +540,7 @@ Emissive *= HzClear;
 if (HzExt > 0.0)
 {
     float CloudE = Extinction.x;
-    CloudAlb = (CloudAlb * CloudE + HzAlb) / max(CloudE + HzExt, 1e-6);
+    CloudAlb = (CloudAlb * CloudE + HzAlb + HzStormExt * saturate(TintG.rgb * 1.15)) / max(CloudE + HzExt, 1e-6);
     Extinction += HzExt;
     Emissive += HzEmi;
     // AV.Hazards.DebugPaint: the volumes opaque and flat magenta (no scattering), so a screenshot

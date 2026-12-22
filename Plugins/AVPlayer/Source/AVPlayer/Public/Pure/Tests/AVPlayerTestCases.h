@@ -355,6 +355,12 @@ namespace AV::Tests::Player
 		for (int T = 5; T < 45; ++T) { Put(250 - T, 120 - T / 3, 200, 205, 200); }
 		const Shot::StreakResult Sh = Shot::Streaks(Img, All);
 		R.True("Shot: a streak with a bloomed head counts", Sh.Count == 1 && Sh.Longest >= 40);
+		// Inside its own box, a short fat dash counts without the elongation test.
+		Fill(5, 5, 5);
+		for (int Dy = -4; Dy <= 4; ++Dy) { for (int Dx = -8; Dx <= 8; ++Dx) { Put(160 + Dx, 90 + Dy, 255, 255, 255); } }
+		const Shot::Region Dash{140.0 / W, 75.0 / H, 180.0 / W, 105.0 / H};
+		R.True("Shot: a fat dash fails the elongation test but counts in its box",
+			Shot::Streaks(Img, Dash).Count == 0 && Shot::Streaks(Img, Dash, 24.0, 4, false).Longest == 17);
 
 		// Blow-out: a fifth of the frame clipped.
 		Fill(90, 110, 130);
@@ -399,6 +405,9 @@ namespace AV::Tests::Player
 			for (int Y = 40; Y < 140; ++Y) { for (int X = 150; X < 170; ++X) { uint8_t* Q = &Mk[(static_cast<size_t>(Y) * W + static_cast<size_t>(X)) * 4]; Q[0] = 245; Q[1] = 70; Q[2] = 250; } }
 			const uint8_t White[4] = {250, 250, 250, 255}, Pink[4] = {200, 160, 230, 255};
 			R.True("Shot: white and a pale pink sky are not paint", !Shot::IsPaint(White) && !Shot::IsPaint(Pink));
+			// Paint the tonemapper paled (round 6: a filled column read 1.3%, a visible ring 0%).
+			const uint8_t PalePaint[4] = {255, 200, 255, 255}, DimPaint[4] = {120, 30, 125, 255}, RedBanner[4] = {60, 70, 230, 255};
+			R.True("Shot: pale and dim paint count, a red banner does not", Shot::IsPaint(PalePaint) && Shot::IsPaint(DimPaint) && !Shot::IsPaint(RedBanner));
 			const Shot::Region ColBox{150.0 / W, 40.0 / H, 170.0 / W, 140.0 / H};
 			R.Near("Shot: painted box is all paint", std::fabs(Shot::PaintFraction(Mask, ColBox) - 1.0), 1e-9);
 			R.True("Shot: no paint elsewhere", Shot::PaintFraction(Mask, Shot::Region{0.0, 0.0, 0.4, 1.0}) == 0.0);

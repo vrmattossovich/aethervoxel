@@ -19,6 +19,7 @@
 #pragma once
 
 #include <algorithm>
+#include <cstdlib>
 #include <cmath>
 #include <cstdint>
 #include <vector>
@@ -136,7 +137,7 @@ namespace AV::Shot
 	 * a star field with no meteor in it, Kanpeki round 3; a pixel-count thinness test then dropped
 	 * a real streak whose bloomed head was wide, round 4.)
 	 */
-	inline StreakResult Streaks(const Image& I, const Region& R, double Above = 24.0, int MinLength = 18)
+	inline StreakResult Streaks(const Image& I, const Region& R, double Above = 24.0, int MinLength = 18, bool bElongated = true)
 	{
 		StreakResult Out;
 		const PixelBox B = Box(I, R);
@@ -209,7 +210,7 @@ namespace AV::Shot
 				const double Cxx = Sxx / Nd - Mx * Mx, Cyy = Syy / Nd - My * My, Cxy = Sxy / Nd - Mx * My;
 				const double Tr = 0.5 * (Cxx + Cyy), Dd = std::sqrt(std::max(0.0, 0.25 * (Cxx - Cyy) * (Cxx - Cyy) + Cxy * Cxy));
 				const double L1 = Tr + Dd, L2 = std::max(Tr - Dd, 1.0 / 12.0); // a 1 px wide line has 1/12 across
-				if (L1 >= 9.0 * L2)
+				if (!bElongated || L1 >= 9.0 * L2)
 				{
 					++Out.Count;
 					Out.Longest = std::max(Out.Longest, Extent);
@@ -286,8 +287,12 @@ namespace AV::Shot
 	/** The flat magenta of AV.Hazards.DebugPaint (tonemapped): red and blue high, green well below both. */
 	inline bool IsPaint(const uint8_t* P)
 	{
+		// Magenta hue at any brightness the tonemapper leaves it: red and blue close together and
+		// clearly above green. A fixed "green < 55% of red and blue" missed the paint wherever it
+		// went pale (1.3% of a filled column, 0% of a visible storm ring: Kanpeki round 6).
 		const int Bc = P[0], G = P[1], Rc = P[2];
-		return Rc >= 150 && Bc >= 150 && G * 100 <= 55 * std::min(Rc, Bc);
+		const int Mn = std::min(Rc, Bc), Mx = std::max(Rc, Bc);
+		return Mx >= 110 && Mn - G >= 30 && (Mn - G) * 5 >= Mx && std::abs(Rc - Bc) * 3 <= Mx;
 	}
 
 	/** Share of a region's pixels that are debug paint. */

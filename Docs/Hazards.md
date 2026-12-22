@@ -107,7 +107,8 @@ profile.
     rendered a flat haze), paler higher up where steam condenses; extinction 0.02 /m. The lowest
     1-2 km are lit from below (`AV.Hazards.LavaNits`, default 25 cd/m^2; the crater fountain's lowest
     ~100 m 30x that): barely visible against daylit ash, a glow standing over the horizon at night.
-  * Cryo plume: a narrow white jet of ice (vent 150-400 m, half-width 0.07 z, extinction 0.03 /m
+  * Cryo plume: drawn as the lit translucent mesh by default (the raymarched plume did not show on
+    Rime in round 6; `AV.Hazards.CryoCloud 1` brings it back for investigation). A narrow white jet of ice (vent 150-400 m, half-width 0.07 z, extinction 0.03 /m
     thinning to 55% at the top) at 45% of the height, barely bent by the thin wind. 0.012 /m with a
     wide spread read as a grey overcast sheet.
   * Haboob: the whole outflow disc, with a ragged front whose head stands 1.5 to 3 km high just
@@ -116,7 +117,9 @@ profile.
     body's dust colour, at most 0.72, so the sunlit head does not clip.
   * Superstorm (gas giants): the cloud-top albedo of the deck is tinted with the storm (bright
     arms and eyewall, darker moats, a dark eye), which is what reads from above and as far as the
-    deck is drawn (density inside an already opaque deck showed only a flat grey oval); and spiral
+    deck is drawn (density inside an already opaque deck showed only a flat grey oval): three narrow
+    log-spiral bands (phase 3 theta + 7 ln r) between wide dark moats, and the towers take the
+    deck's own colour (grey towers greyed the whole disc); and spiral
     bands and a towering eyewall rising through the deck, with a
     clear eye (the deck's own cloud thinned to 12%), turning once in ~40 min. Between the arms the
     upper deck is cleared (to 15% above half its height, as the moats between rain bands), so from
@@ -128,7 +131,7 @@ profile.
 * Onsets are fast where nature is: an event reaches full strength in a fraction of its duration,
   capped at 20 s for eruptions, 40 s for a haboob's wall, 90 s for ice storms and 120 s for superstorms.
 * The alert picks the event that matters most here: strength times a weight (meteor shower 0.4,
-  solar storm 0.9, others 1). A going eruption within 1.2x its reach keeps the alert up even where
+  solar storm 0.9, others 1). A cryovolcanic eruption is announced as CRYOVOLCANO (`bLeadIsCryo`). A going eruption within 1.2x its reach keeps the alert up even where
   its ash does not fall (upwind of a column in plain view).
 * `UAVWeatherSubsystem`: copies the live events into `WorldParams.Hazards` every frame and rebuilds
   the cloud atlas early when the event list or era changes. Ash goes into the dust channel and
