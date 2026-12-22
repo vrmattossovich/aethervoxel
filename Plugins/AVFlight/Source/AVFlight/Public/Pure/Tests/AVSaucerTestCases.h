@@ -619,6 +619,28 @@ namespace AV::Tests::Saucer
 		R.True("Vector: with protection off, Mach 9 at 2 km wrecks the hull", B.Hull.Integrity < 0.5 || B.Phase == SaucerPhase::Destroyed);
 	}
 
+	/**
+	 * The console's HDG is ComputeHorizon's heading (AVSaucer::UpdateConsole): facing the -Z pole
+	 * reads 0 (AV::Geo north), and full right yaw raises the heading (clockwise on screen).
+	 */
+	inline void ConsoleHeadingFollowsYaw(Reporter& R)
+	{
+		const SaucerSpec S = MakeGasGiantSaucerSpec();
+		const SaucerWorld W = Home();
+		SaucerState St = MakeHovering(S, W, 300.0);
+		St.Orientation = AV::Flight::LevelOrientation(St.Position, {0.0, 0.0, -1.0});
+		const double H0 = AV::Flight::ComputeHorizon(St.Position, St.Orientation).Heading;
+		R.Near("Saucer console: facing the -Z pole reads HDG 000", std::fmin(H0, TwoPi - H0), 1e-9);
+		SaucerControls C;
+		C.Yaw = 1.0;
+		Run(S, W, C, St, 2.0);
+		double D = AV::Flight::ComputeHorizon(St.Position, St.Orientation).Heading - H0;
+		D = D > Pi ? D - TwoPi : (D < -Pi ? D + TwoPi : D);
+		char Name[120];
+		std::snprintf(Name, sizeof(Name), "Saucer console: 2 s of right yaw raises HDG (turned %+.0f deg)", D / DegToRad);
+		R.True(Name, D > 5.0 * DegToRad && D < Pi);
+	}
+
 	inline void RunAll(Reporter& R)
 	{
 		DiscAerodynamics(R);
@@ -635,5 +657,6 @@ namespace AV::Tests::Saucer
 		VectorThirtyThousand(R);
 		VectorSlowAndHover(R);
 		VectorHoldInJetAndProtection(R);
+		ConsoleHeadingFollowsYaw(R);
 	}
 } // namespace AV::Tests::Saucer

@@ -17,6 +17,7 @@
 #include "../AVDensity.h"
 #include "../AVHash.h"
 #include "../AVSolar.h"
+#include "../AVGeographic.h"
 #include "../AVGasGiantAtmosphere.h"
 #include "../AVGasGiantLook.h"
 
@@ -677,6 +678,87 @@ namespace AV::Tests
 		R.True("GasGiantLook: hand-off opacity rises smoothly", bMono);
 	}
 
+	// --- Compass (AV::Geo) ------------------------------------------------------------------
+
+	/**
+	 * East is +longitude (the spin direction, where the sun rises) at every latitude, north is the
+	 * -Z pole, and east is the right hand of someone facing north in Unreal's axes, so a compass
+	 * reads clockwise on screen. Kanpeki water tests (2026-12) caught the HUD reading 360 - heading.
+	 */
+	inline void GeographicCompass(Reporter& R)
+	{
+		const double Rad = 6.0e5;
+		const double Lats[] = {-80.0, -45.0, -10.0, 0.0, 10.0, 45.0, 80.0};
+		const double Lons[] = {0.0, 75.0, -140.0, 179.0};
+		const BodySpin Spin{3600.0, 0.0, DQuat::Identity()};
+		double WorstRoundTrip = 0.0, WorstEast = 0.0, WorstNorth = 0.0, WorstRight = 0.0, WorstSpin = 0.0;
+		bool bEastIncreasesLon = true, bNorthIncreasesLat = true, bEastKeepsLat = true;
+		for (double LatD : Lats)
+		{
+			for (double LonD : Lons)
+			{
+				const double Lat = LatD * Pi / 180.0, Lon = LonD * Pi / 180.0;
+				const DVec3 P{Rad * std::cos(Lat) * std::cos(Lon), Rad * std::cos(Lat) * std::sin(Lon), -Rad * std::sin(Lat)};
+				WorstRoundTrip = std::fmax(WorstRoundTrip, std::fabs(Geo::LatitudeRad(P) - Lat) + std::fabs(std::remainder(Geo::LongitudeRad(P) - Lon, TwoPi)));
+				const Geo::LocalBasis B = Geo::BasisAt(P);
+				// A metre east: longitude grows, latitude stays; a metre north: latitude grows.
+				const double DLon = std::remainder(Geo::LongitudeRad(P + B.East) - Lon, TwoPi);
+				bEastIncreasesLon = bEastIncreasesLon && DLon > 0.0;
+				bEastKeepsLat = bEastKeepsLat && std::fabs(Geo::LatitudeRad(P + B.East) - Lat) < 1e-11;
+				bNorthIncreasesLat = bNorthIncreasesLat && Geo::LatitudeRad(P + B.North) > Lat;
+				// Analytic d(position)/d(longitude) reads heading 90, d/d(latitude) reads 0.
+				const DVec3 TowardLon{-std::sin(Lon), std::cos(Lon), 0.0};
+				const DVec3 TowardLat{-std::sin(Lat) * std::cos(Lon), -std::sin(Lat) * std::sin(Lon), -std::cos(Lat)};
+				WorstEast = std::fmax(WorstEast, std::fabs(Geo::HeadingDeg(P, TowardLon) - 90.0));
+				const double HN = Geo::HeadingDeg(P, TowardLat);
+				WorstNorth = std::fmax(WorstNorth, std::fmin(HN, 360.0 - HN));
+				// Unreal: right = Up x Forward (body Y = Z x X). Facing north, the right hand is east.
+				WorstRight = std::fmax(WorstRight, (Cross(B.Up, B.North) - B.East).Length());
+				// The ground turns towards the east: spin velocity at P is along East.
+				const DVec3 V = Cross(Spin.AngularVelocity(), P).Normalized();
+				WorstSpin = std::fmax(WorstSpin, (V - B.East).Length());
+			}
+		}
+		R.Near("Geo: latitude/longitude round trip (rad)", WorstRoundTrip, 1e-12);
+		R.True("Geo: a step east increases longitude at every latitude", bEastIncreasesLon);
+		R.True("Geo: a step east keeps the latitude", bEastKeepsLat);
+		R.True("Geo: a step north increases latitude", bNorthIncreasesLat);
+		R.Near("Geo: +longitude reads heading 90 at every latitude (deg)", WorstEast, 1e-9);
+		R.Near("Geo: +latitude reads heading 0 at every latitude (deg)", WorstNorth, 1e-9);
+		R.Near("Geo: facing north, the right hand (Up x North) is east", WorstRight, 1e-12);
+		R.Near("Geo: east is the direction the ground turns (spin about +Z)", WorstSpin, 1e-12);
+
+		// Turning right increases the heading (clockwise on screen).
+		{
+			const DVec3 P{Rad * 0.5, Rad * 0.5, -Rad * 0.70710678};
+			const Geo::LocalBasis B = Geo::BasisAt(P);
+			const DVec3 F = (B.North * std::cos(0.4) + B.East * std::sin(0.4));
+			const DVec3 Right = Cross(B.Up, F);
+			R.Near("Geo: the right hand reads 90 deg more than the nose", std::fabs(Geo::HeadingDeg(P, Right) - Geo::HeadingDeg(P, F) - 90.0), 1e-9);
+			R.Near("Geo: DirectionForHeading round trip", std::fabs(Geo::HeadingDeg(P, Geo::DirectionForHeading(P, 2.0)) * Pi / 180.0 - 2.0), 1e-12);
+			R.Near("Geo: bearing to a point 10 m east = 90", std::fabs(Geo::BearingDeg(P, P + B.East * 10.0) - 90.0), 1e-6);
+		}
+
+		// The sun rises in the east: a quarter turn after midnight it is on the horizon at 90.
+		{
+			const double Period = 12.0 * 3600.0;
+			const BodySpin DaySpin{Period, 0.0, DQuat::Identity()};
+			const KinematicState Parked{{1.495978707e11, 0.0, 0.0}, {}};
+			const double Lat = 40.0 * Pi / 180.0;
+			for (const DVec3& P : {DVec3{Rad, 0.0, 0.0}, DVec3{Rad * std::cos(Lat), 0.0, -Rad * std::sin(Lat)}, DVec3{Rad * std::cos(Lat), 0.0, Rad * std::sin(Lat)}})
+			{
+				const FrameState Dawn = MakeBodyFrame(Parked, DaySpin, Period / 4.0);
+				const double Az = Geo::HeadingDeg(P, Solar::StarDirectionLocal(Dawn, P));
+				R.Near("Geo: sunrise azimuth is 90 (east) at 0, 40 N and 40 S", std::fabs(Az - 90.0), 1e-3);
+			}
+		}
+
+		// Poles stay finite.
+		R.True("Geo: heading finite at both poles",
+			std::isfinite(Geo::HeadingDeg({0.0, 0.0, Rad}, {1.0, 0.2, 0.0})) && std::isfinite(Geo::HeadingDeg({0.0, 0.0, -Rad}, {1.0, 0.2, 0.0})));
+		R.Near("Geo: the -Z pole is latitude +90", std::fabs(Geo::LatitudeRad({0.0, 0.0, -Rad}) - Pi / 2.0), 1e-12);
+	}
+
 } // namespace AV::Tests
 
 #include "AVHazardTestCases.h"
@@ -702,5 +784,6 @@ namespace AV::Tests
 		GasGiantWinds(R);
 		RunHazardTests(R);
 		GasGiantLook(R);
+		GeographicCompass(R);
 	}
 } // namespace AV::Tests

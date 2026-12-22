@@ -162,6 +162,54 @@ order, so every LOD shows a crater, and the terrain is a pure function of (seed,
 server can replicate. The log is saved to `Saved/AetherVoxel/Deltas/<Body>.avdelta`, grouped by
 (face, octree path) of each op's home bucket. 96 bytes per op.
 
+## Settling after arrival, and the shore (Kanpeki PR 28 round 13)
+
+At a beach after a teleport, the sea past the sand looked near-black for ~20 s and a dry sand
+strip lay over what were really 1 m shallows. Two causes:
+
+1. **Convergence speed.** Each selection may ask for only `AV.Voxel.MaxNewChunks` (48) new
+   chunks, and a selection is adopted once per commit. A split costs up to 8, so each commit
+   refined only ~6 nodes; the far field needed ~100 commits (20-70 s). Between two commits the
+   upload layer was briefly free, so the overlay said `idle` although the target was not reached.
+   - **Settling burst:** when the adopted selection ran out of budget, something is displayed and
+     the focus is slower than `AV.Voxel.BurstMaxSpeed` (100 m/s), the budget doubles per commit up
+     to `AV.Voxel.MaxNewChunksBurst` (768). The first commit after spawn or a teleport stays at 48,
+     so the ground still shows in ~5 s. A teleport (focus moving `AV.Voxel.JumpMetres` (150 m) more than its
+     velocity explains in one frame) resets the budget. Fast flight keeps the old small commits.
+   - **Stale selections dropped:** a selection started before the last swap is discarded and rerun
+     (it only re-asked for the leaves that had just gone on screen: one wasted round per step).
+   - **Shore priority:** nodes whose radial range contains sea level are ordered as if their error
+     were `AV.Voxel.ShorePriority` (2) times larger. Order only: the settled leaf set is unchanged
+     (pure test "Shore priority").
+   - **Honest state:** the overlay shows `layer <phase>, settled` or `converging N s (budget B, last
+     asked K, limited)`. `IsStreamingSettled()` exposes it. One log line per arrival / teleport /
+     restream: `AVVoxel: settled X s after <why> (N commits, M chunks, peak budget B, ...)`.
+   - **Round 2 (Kanpeki: 30 commits, ~2.5 s each, 6.9 ms schedule GT mid-burst):** the job
+     scheduler stops walking the pending list at the first leaf without a free slot (it walked
+     all ~11k every frame); selections started during a commit run against the committing tree,
+     so they are valid at the swap instead of being rerun; Balance/BuildRing try the neighbour's
+     LOD +-1 first and Bounds needs 10 tan() instead of 100 (pure bench, 107k leaves: select
+     1061 -> 416 ms, rings 1095 -> 459 ms, same leaves and rings bit for bit); the overlay's LOD
+     histogram is built per swap, not per frame. `AV.Voxel.LogCommits` logs select / meshing /
+     layer ms per commit until settled.
+   - **Round 3 (Kanpeki: 59 s between the first two commits, 13k leaves pending at the beach):**
+     a new selection was adopted whenever the upload layer was free, i.e. also while the target
+     was still meshing. Each replacement re-rang its neighbours and moved the goal, so pending
+     never reached zero. Now one target at a time: the next selection starts when the target
+     is committing (against the committing tree) or shown, after a teleport, or once a target
+     has been meshing for `AV.Voxel.RetargetSeconds` (3 s). Teleport detection uses the slower
+     of this and last frame's focus speed (a focus that derives velocity from displacement
+     reported the 322 m beach move as speed). A settled view that needs new chunks again starts
+     a "movement" epoch; its commits and settle line are logged only past 3 s.
+2. **Coarse vertices above the sea.** Surface Nets averages a cell's crossings; over a concave
+   beach (flat bed, then rising land), and with the generator's smoother coarse field, a coarse
+   vertex sits up to a voxel above the true ground. **Shore clamp** (`AV.Voxel.ShoreBandVoxels` 1,
+   `AV.Voxel.ShoreMinOffset` 0.3 m): a vertex within one voxel (of its cell's LOD) of sea level is
+   checked against the LOD 0 field at sea level straight below/above it and moved to the true side
+   of the sea surface, by at most the band. Pure function of the cell, so seams stay bit-identical
+   (pure tests: closed uniform and mixed LOD planets, with a pit dug at the waterline). Cells an
+   edit can reach and slopes steeper than 60 degrees are left alone. Overlay line `voxel shore:`.
+
 ## Budgets (measured)
 
 | Item | Target | Now |

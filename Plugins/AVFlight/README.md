@@ -150,7 +150,7 @@ the aircraft's up.
 
 `FAVCockpitState` is filled every fixed step and published as `FAVCockpitStateEvent`: TAS, ground
 speed, ASL (sea level from `IAVPlanetSurface`), AGL (ground probe minus resting height), vertical
-speed, attitude relative to the local horizon (pitch, heading from the spin axis, roll right wing
+speed, attitude relative to the local horizon (pitch, compass heading per `AV::Geo` in AVCore `Pure/AVGeographic.h`: north = the -Z pole, east = +longitude; roll right wing
 down +), AoA, felt g, throttle, fuel, gear, stall warning (`StallWarning`: airborne and α within
 2° of the stall, as an AoA vane drives it; never on the wheels, never from speed alone), cabin seal (canopy) and heating. The aircraft is registered as `IAVCockpitBus` while
 piloted. The panel shows it on text gauges with an attitude bar until AVUI (WS8) replaces them.

@@ -42,6 +42,7 @@
 #pragma once
 
 #include "Pure/AVMath.h"
+#include "Pure/AVGeographic.h"
 
 #include <cmath>
 #include <cstdint>
@@ -535,24 +536,20 @@ namespace AV::Flight
 	{
 		double Pitch = 0.0;    // rad, nose above the horizon +
 		double Roll = 0.0;     // rad, right wing down +
-		double Heading = 0.0;  // rad, 0 = north (towards the spin axis +Z), clockwise seen from above
+		double Heading = 0.0;  // rad, AV::Geo compass: 0 = north (-Z pole), 90 deg = east (+longitude)
 	};
 
 	/**
-	 * Up is away from the body centre; north is the frame's +Z (spin axis) projected on the local
-	 * horizon. At the poles north is undefined; the frame's +X stands in so headings stay finite.
+	 * Up is away from the body centre; north and east come from AV::Geo::BasisAt (north = the -Z
+	 * pole, east = +longitude, which is also the pilot's right when facing north).
 	 */
 	inline HorizonAttitude ComputeHorizon(const DVec3& Position, const DQuat& Orientation)
 	{
 		HorizonAttitude H;
-		const DVec3 Up = Position.Normalized();
-		DVec3 North = DVec3{0.0, 0.0, 1.0} - Up * Up.Z;
-		if (North.LengthSquared() < 1e-10)
-		{
-			North = DVec3{1.0, 0.0, 0.0} - Up * Up.X;
-		}
-		North = North.Normalized();
-		const DVec3 East = Cross(Up, North); // body algebra: X forward, Y right, Z up => Y = Z x X
+		const AV::Geo::LocalBasis Basis = AV::Geo::BasisAt(Position);
+		const DVec3 Up = Basis.Up;
+		const DVec3 North = Basis.North;
+		const DVec3 East = Basis.East; // = Cross(Up, North): body algebra X forward, Y right, Z up => Y = Z x X
 		const DVec3 F = Orientation.Rotate({1.0, 0.0, 0.0});
 		const DVec3 R = Orientation.Rotate({0.0, 1.0, 0.0});
 		const DVec3 U = Orientation.Rotate({0.0, 0.0, 1.0});
@@ -776,11 +773,9 @@ namespace AV::Flight
 		}
 		// Cross-track: how far right of the captured line the aircraft is (same north/east as
 		// ComputeHorizon), turned into a heading correction towards a point ahead on the line.
-		const DVec3 Up = St.Position.Normalized();
-		DVec3 North = DVec3{0.0, 0.0, 1.0} - Up * Up.Z;
-		if (North.LengthSquared() < 1e-10) { North = DVec3{1.0, 0.0, 0.0} - Up * Up.X; }
-		North = North.Normalized();
-		const DVec3 East = Cross(Up, North);
+		const AV::Geo::LocalBasis Basis = AV::Geo::BasisAt(St.Position);
+		const DVec3 North = Basis.North;
+		const DVec3 East = Basis.East;
 		const DVec3 Right = East * std::cos(St.GroundHeadingRef) - North * std::sin(St.GroundHeadingRef);
 		const double CrossTrack = Dot(St.Position - St.GroundTrackOrigin, Right);
 		const double Lookahead = std::fmax(20.0, GroundSpeed * F.GroundTrackLookahead);
