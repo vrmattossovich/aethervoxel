@@ -110,6 +110,12 @@ public:
 	int32 GetPendingMeshCount() const { return PendingMeshes; }
 	/** True while the heightfield shell, not the voxel terrain, is what is drawn. */
 	bool IsShellVisible() const { return Mode == ETerrainMode::Shell; }
+	/**
+	 * True once the voxel terrain on screen is the converged leaf set for the current view:
+	 * nothing pending, nothing uploading, and the last selection did not run out of budget.
+	 * (The overlay's "idle" used to say only that the upload layer was free.)
+	 */
+	bool IsStreamingSettled() const { return bSettled; }
 	const AV::Voxel::CubeSphereLattice* GetLattice() const;
 
 protected:
@@ -161,6 +167,10 @@ private:
 	void GatherFoci(std::vector<AV::Voxel::StreamingFocus>& Out, double& OutViewScale);
 	void CollectOverlay(TArray<FString>& Lines) const;
 	int32 MaxJobs() const;
+	int32 CurrentNewChunkBudget() const;
+	void StartSettleEpoch(double Now, const TCHAR* Why);
+	void TrackFocusJumps(float DeltaTime, double Now);
+	void UpdateSettled(double Now);
 	double ShellAltitude() const;
 
 	UMaterialInterface* GetTerrainMaterial();
@@ -193,9 +203,34 @@ private:
 	TSharedPtr<const AV::Voxel::VoxelOctree> CommittingTree;
 	TFuture<TSharedPtr<FAVVoxelSelectionResult>> SelectionFuture;
 	bool bSelectionInFlight = false;
+	int32 SelectionCommitStamp = 0; // CommitsDone when the in-flight selection started
 	double LastSelectionTime = -1e9;
 	bool bSelectSoon = true;
 	float PixelErrorScale = 1.0f; // GPU budget governor
+
+	// Settling: adaptive new-chunk budget and the honest "settled" state.
+	int32 NewChunkBudget = 0;        // current budget (AV.Voxel.MaxNewChunks .. MaxNewChunksBurst)
+	int32 PeakNewChunkBudget = 0;
+	int32 LastSelectionNewNodes = 0;
+	bool bAdoptedLimited = false;    // the adopted selection ran out of budget
+	bool bTargetShown = false;       // the adopted target is what is displayed
+	bool bSettled = false;
+	bool bSettleLogged = false;
+	double SettleEpochStart = -1.0;  // FPlatformTime seconds of the last arrival / teleport / restream
+	FString SettleEpochReason;
+	int32 SettleEpochCommits = 0;
+	AV::DVec3 LastFocusPosition;
+	bool bHasLastFocus = false;
+	double FocusSpeed = 0.0;         // m/s, first focus
+	bool bForceSelect = false;       // select now even if the target is still meshing (teleport)
+	// Per-step timing for the commit log (FPlatformTime seconds / ms).
+	double SelectionStartTime = 0.0;
+	double StepAdoptTime = 0.0;
+	double StepMeshedTime = -1.0;
+	double StepCommitTime = 0.0;
+	double StepSelectMs = 0.0;
+	double StepSelectWorkerMs = 0.0;
+	FString CommittedLodHistogram;   // " lod:count ..." of Committed, rebuilt per swap
 
 	// Voxel meshes
 	TMap<uint64, FCachedMesh> MeshCache;
@@ -244,6 +279,15 @@ private:
 	FAVEventHandle ServiceHandle;
 	bool bResetRequested = false;
 	bool bRestreamRequested = false;
+	/** Swap hitch measurement: worst frame time over the frames after a swap. */
+	int32 SwapHitchFrames = 0;
+	double SwapHitchMaxMs = 0.0;
+	int32 SwapHitchCommit = 0;
+	int32 SwapHitchAdded = 0;
+	int32 SwapHitchRemoved = 0;
+	/** AV.Voxel.ChurnSeconds stress test state. */
+	double ChurnLast = 0.0;
+	int32 ChurnDone = 0;
 
 	// Game-thread time per Tick section (smoothed ms), for the overlay.
 	enum ESection : uint8 { SecFrame, SecFoci, SecDrain, SecSelect, SecSchedule, SecCommit, SecLayers, SecEvict, SecCount };

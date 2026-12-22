@@ -6,6 +6,7 @@
 #include "AVPlanetGenSettings.h"
 #include "AVPlanetGenModule.h"
 #include "PlanetGen/AVPGPreview.h"
+#include "Pure/AVGeographic.h"
 #include "Services/AVServiceRegistry.h"
 #include "Frames/AVFrameSubsystem.h"
 #include "Frames/AVFrameAnchorComponent.h"
@@ -226,18 +227,8 @@ void UAVPlanetGenSubsystem::CollectOverlayLines(TArray<FString>& Lines)
 
 double UAVPlanetGenSubsystem::BearingDegrees(const FVector3d& From, const FVector3d& To)
 {
-	// Compass bearing on the body: 0 = towards the +Z spin pole, 90 = east.
-	const FVector3d Up = From.GetSafeNormal();
-	FVector3d East = FVector3d::CrossProduct(FVector3d::UnitZ(), Up);
-	if (East.SizeSquared() < 1e-12)
-	{
-		East = FVector3d::UnitX();
-	}
-	East.Normalize();
-	const FVector3d North = FVector3d::CrossProduct(Up, East);
-	const FVector3d D = To - From;
-	double Deg = FMath::RadiansToDegrees(FMath::Atan2(FVector3d::DotProduct(D, East), FVector3d::DotProduct(D, North)));
-	return Deg < 0.0 ? Deg + 360.0 : Deg;
+	// Compass bearing on the body (AV::Geo): 0 = north (the -Z pole), 90 = east (+longitude).
+	return AV::Geo::BearingDeg(AV::DVec3(From.X, From.Y, From.Z), AV::DVec3(To.X, To.Y, To.Z));
 }
 
 void UAVPlanetGenSubsystem::ListPointsOfInterest(const TArray<FString>& Args)

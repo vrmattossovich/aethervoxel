@@ -1782,9 +1782,13 @@ void AAVSaucer::Tick(float DeltaSeconds)
 		CollectiveInput = bEnded ? 0.0f : ScriptedCollective;
 		if (!bEnded && ScriptedHoverM > 0.0)
 		{
-			// Station: collective is a climb-rate demand, so a proportional loop on height settles.
+			// Station: collective is a climb-rate demand (full = MaxClimb). Ask for 0.5 m/s per metre of
+			// height error: the vertical loop (Kvz 1.6/s, 9 m/s^2) follows that without overshoot. The old
+			// 0.35 per metre of collective was 14 m/s per metre, far faster than the loop: 80 m overshot to
+			// ~150 m and the reversal dived at -28 m/s into the ground.
 			const double Agl = GetGroundDistance();
-			CollectiveInput = Agl < 1.0e8 ? float(FMath::Clamp((ScriptedHoverM - Agl) * 0.35, -1.0, 1.0)) : -0.3f;
+			const double MaxClimb = FMath::Max(1.0, SaucerMovement->GetPureSpec().Fbw.MaxClimb);
+			CollectiveInput = Agl < 1.0e8 ? float(FMath::Clamp(0.5 * (ScriptedHoverM - Agl) / MaxClimb, -1.0, 1.0)) : -0.3f;
 		}
 		if (bEnded)
 		{

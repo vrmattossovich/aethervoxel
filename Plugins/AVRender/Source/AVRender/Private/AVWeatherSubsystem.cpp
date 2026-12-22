@@ -10,6 +10,7 @@
 #include "Debug/AVStats.h"
 #include "Events/AVCoreEvents.h"
 #include "Frames/AVFrameSubsystem.h"
+#include "Pure/AVGeographic.h"
 #include "Pure/AVSolar.h"
 #include "Services/AVServiceRegistry.h"
 #include "Time/AVUniversalClockSubsystem.h"
@@ -877,13 +878,11 @@ void UAVWeatherSubsystem::CollectOverlay(TArray<FString>& Lines) const
 			{
 				// Where the forced zone is, so it can be found and watched from outside.
 				const AV::DVec3 Dir = CamLocal.Normalized();
-				const AV::DVec3 East = AV::Cross(AV::DVec3{0, 0, 1}, Dir).Normalized();
-				const AV::DVec3 North = AV::Cross(Dir, East);
 				const AV::DVec3 To = Params.Force.Dir - Dir * AV::Dot(Params.Force.Dir, Dir);
 				const double DistKm = FMath::Acos(FMath::Clamp(AV::Dot(Dir, Params.Force.Dir), -1.0, 1.0)) * Params.Radius / 1000.0;
-				const double Bearing = FMath::RadiansToDegrees(FMath::Atan2(AV::Dot(To, East), AV::Dot(To, North)));
+				const double Bearing = AV::Geo::HeadingDeg(Dir, To); // AV::Geo compass, same as the HUD
 				Lines.Add(FString::Printf(TEXT("weather   forced zone: centre %.1f km away, bearing %03.0f deg, radius %.0f km"),
-					DistKm, Bearing < 0.0 ? Bearing + 360.0 : Bearing, Params.Force.RadiusM / 1000.0));
+					DistKm, Bearing, Params.Force.RadiusM / 1000.0));
 			}
 		}
 	}

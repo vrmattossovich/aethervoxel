@@ -19,6 +19,7 @@
 #include "Time/AVUniversalClockSubsystem.h"
 #include "Render/AVGasGiantLookSubsystem.h"
 #include "Pure/AVGasGiantLook.h"
+#include "Pure/AVGeographic.h"
 
 #include "Camera/PlayerCameraManager.h"
 #include "Components/DirectionalLightComponent.h"
@@ -365,7 +366,7 @@ void UAVOrbitalSubsystem::RegisterFrames()
 	}
 	if (Frames->GetActiveFrameId() == AV::SystemFrameId)
 	{
-		// Nobody placed the world yet (WS0 test system off): engine origin at the home north pole.
+		// Nobody placed the world yet (WS0 test system off): engine origin at the home +Z pole (AV::Geo south pole).
 		Frames->SetActiveFrameImmediate(BodyName(0), {0.0, 0.0, System->Body(0).Env.Radius});
 	}
 	UE_LOG(LogAVOrbital, Log, TEXT("Registered %d Kepler frames; active frame %s."), System->NumBodies(), *Frames->GetActiveFrameId().ToString());
@@ -1059,7 +1060,7 @@ void UAVOrbitalSubsystem::UpdateReadout(double T)
 	}
 	const double Mu = System->MuOf(F.Body);
 	const double Radius = System->RadiusOf(F.Body);
-	const AV::Orbital::OrbitDescription O = AV::Orbital::DescribeOrbit(F.Bci, Mu);
+	const AV::Orbital::OrbitDescription O = AV::Orbital::DescribeOrbitForReadout(F.Bci, Mu); // bound always reads closed (near-radial at rest on the Moon)
 	Readout.BodyId = BodyName(F.Body);
 	Readout.Altitude = O.Radius - Radius;
 	Readout.OrbitalSpeed = O.Speed;
@@ -1247,11 +1248,10 @@ void UAVOrbitalSubsystem::LogGasStorms(bool bGoto)
 	// The active frame is the body's own rotating frame: frame-local directions are planet-fixed.
 	const AV::DVec3 Cam = Frames->EngineToFrameLocal(PC->PlayerCameraManager->GetCameraLocation());
 	const AV::DVec3 Up = Cam.Normalized();
-	AV::DVec3 Unused, East, North;
-	AV::GasGiant::LocalAxes(Cam, Unused, East, North);
 	const double R = Look->Haze.DeckRadius;
+	// Latitudes, longitudes and bearings in the AV::Geo compass (north = the -Z pole), like the HUD.
 	UE_LOG(LogAVOrbital, Display, TEXT("AV.Orbital.GasStorms: below you lat %.1f lon %.1f, altitude %.0f km."),
-		FMath::RadiansToDegrees(FMath::Asin(Up.Z)), FMath::RadiansToDegrees(FMath::Atan2(Up.Y, Up.X)), (Cam.Length() - R) / 1000.0);
+		FMath::RadiansToDegrees(AV::Geo::LatitudeRad(Cam)), FMath::RadiansToDegrees(AV::Geo::LongitudeRad(Cam)), (Cam.Length() - R) / 1000.0);
 	for (const AV::GasGiant::Vortex& V : Look->Vortices)
 	{
 		if (V.Kind == AV::GasGiant::VortexKind::Eddy || V.Kind == AV::GasGiant::VortexKind::PolarCyclone)
@@ -1260,11 +1260,11 @@ void UAVOrbitalSubsystem::LogGasStorms(bool bGoto)
 		}
 		const double Arc = FMath::Acos(FMath::Clamp(AV::Dot(Up, V.Centre), -1.0, 1.0));
 		const AV::DVec3 T = V.Centre - Up * AV::Dot(Up, V.Centre);
-		const double Bearing = FMath::RadiansToDegrees(FMath::Atan2(AV::Dot(T, East), AV::Dot(T, North)));
+		const double Bearing = AV::Geo::HeadingDeg(Up, T);
 		const TCHAR* Kind = V.Kind == AV::GasGiant::VortexKind::GreatOval ? TEXT("great oval") : (V.Kind == AV::GasGiant::VortexKind::WhiteOval ? TEXT("white oval") : TEXT("barge"));
 		UE_LOG(LogAVOrbital, Display, TEXT("  %-10s lat %6.1f lon %7.1f  %5.0f km across  bearing %03.0f  %6.0f km away%s"), Kind,
-			FMath::RadiansToDegrees(V.Lat), FMath::RadiansToDegrees(V.Lon), 2.0 * V.HalfLon * R / 1000.0,
-			Bearing < 0.0 ? Bearing + 360.0 : Bearing, Arc * R / 1000.0, Arc < 1.0 ? TEXT("  (on the visible face)") : TEXT(""));
+			FMath::RadiansToDegrees(AV::Geo::LatitudeFromSpinAxisRad(V.Lat)), FMath::RadiansToDegrees(V.Lon), 2.0 * V.HalfLon * R / 1000.0,
+			Bearing, Arc * R / 1000.0, Arc < 1.0 ? TEXT("  (on the visible face)") : TEXT(""));
 	}
 
 	if (!bGoto)

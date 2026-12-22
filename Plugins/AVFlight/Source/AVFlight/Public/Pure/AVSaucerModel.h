@@ -158,12 +158,29 @@ namespace AV::Saucer
 		double DriftAltitudeFactor = 0.1;      // Drift: altitude hold this much softer (rides updrafts)
 		double TouchdownSink = 1.2;            // m/s: descent limit at the ground (radar altitude flare)
 		double FlareGain = 0.45;               // 1/s: descent limit grows by this per metre of height
+		double FlareBrakeFraction = 0.5;       // of MaxVertAccel: the flare never asks for more braking than this
 		double AttKp = 9.0, AttKd = 5.0;       // attitude loop (rad/s^2 per rad, per rad/s); aero moment fed forward
 		double MaxRollPitchRate = 45.0 * DegToRad; // Direct mode
 		double MaxYawRate = 40.0 * DegToRad;
 		double YawKd = 3.0;
 		double HeadingKp = 2.0;
 	};
+
+	/**
+	 * Radar-altitude flare: the fastest descent allowed at Agl metres above the ground (m/s, > 0).
+	 * Linear near the ground (TouchdownSink + FlareGain * Agl: an exponential approach), but never
+	 * faster than a stop within the height left at FlareBrakeFraction of the vertical acceleration.
+	 * Following the linear floor alone needs FlareGain * |Vz| of braking: 18 m/s^2 at full collective
+	 * down (40 m/s), twice what the loop can give, so the saucer reached the ground at ~20 m/s.
+	 */
+	inline double FlareSinkLimit(const FbwSpec& F, double Agl)
+	{
+		const double H = Agl > 0.0 ? Agl : 0.0;
+		const double Linear = F.TouchdownSink + F.FlareGain * H;
+		const double Brake = F.FlareBrakeFraction * F.MaxVertAccel;
+		const double Stop = std::sqrt(F.TouchdownSink * F.TouchdownSink + 2.0 * Brake * H);
+		return Linear < Stop ? Linear : Stop;
+	}
 
 	/** Vector mode and the inertial field drive (see header). */
 	struct VectorSpec
@@ -781,7 +798,7 @@ namespace AV::Saucer
 		if (Env.GroundDistance < 1.0e8)
 		{
 			const double Agl = Env.GroundDistance > 0.0 ? Env.GroundDistance : 0.0;
-			double Floor = -(F.TouchdownSink + F.FlareGain * Agl);
+			double Floor = -FlareSinkLimit(F, Agl);
 			if (Speed > 0.0 && Agl < V.MinClearance)
 			{
 				Floor = V.ClearanceGain * (V.MinClearance - Agl);
@@ -917,7 +934,7 @@ namespace AV::Saucer
 		// collective down lands the saucer gently instead of flying it into the ground.
 		if (Env.GroundDistance < 1.0e8)
 		{
-			const double Floor = -(F.TouchdownSink + F.FlareGain * (Env.GroundDistance > 0.0 ? Env.GroundDistance : 0.0));
+			const double Floor = -FlareSinkLimit(F, Env.GroundDistance);
 			VzCmd = VzCmd < Floor ? Floor : VzCmd;
 		}
 

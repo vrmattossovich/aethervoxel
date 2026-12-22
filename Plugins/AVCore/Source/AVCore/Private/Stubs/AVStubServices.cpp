@@ -100,7 +100,7 @@ void UAVTestSystemSubsystem::OnWorldBeginPlay(UWorld& InWorld)
 
 	Frames->RegisterFrame(HomePlanetId, Home);
 	Frames->RegisterFrame(MoonId, Moon);
-	// Engine origin at the home planet's north pole surface: PlayerStart at (0,0,0) stands on it.
+	// Engine origin at the home planet's +Z pole surface (the south pole in the AV::Geo compass): PlayerStart at (0,0,0) stands on it.
 	Frames->SetActiveFrameImmediate(HomePlanetId, {0.0, 0.0, HomeEnv.Radius});
 
 	Environment = NewObject<UAVEnvironmentStub>(this);
