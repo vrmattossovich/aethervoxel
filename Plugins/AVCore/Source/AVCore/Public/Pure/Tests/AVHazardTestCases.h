@@ -354,8 +354,45 @@ namespace AV::Tests
 		R.True("Eruption: cryovolcanoes snow instead of ash", Cryo.Snow > 0.3 && Cryo.Ash == 0.0);
 	}
 
+	inline void HazardOnsetAndLead(Reporter& R)
+	{
+		using namespace Hazard;
+		BodyProfile B = HazardDetail::TestBody(true);
+		Event E;
+		E.Type = Kind::Eruption;
+		E.Center = DVec3{1, 0, 0};
+		E.Heading = DVec3{0, 1, 0};
+		E.Start = 100.0;
+		E.Duration = 1800.0;
+		E.Radius = 60000.0;
+		E.Severity = 0.9;
+		R.True("Onset: an eruption is at full blast within 30 s", Contribute(B, E, DVec3{1, 0, 0}, 130.0).Plume > 0.95);
+		E.Type = Kind::IceStorm;
+		E.Radius = 40000.0;
+		R.True("Onset: an ice storm snows hard within 2 minutes", Contribute(B, E, DVec3{1, 0, 0}, 220.0).Snow > 0.8);
+		E.Type = Kind::Quake;
+		R.True("Onset: quakes keep their sharp 3% rise", E.Envelope(100.0 + 0.03 * 1800.0) > 0.99);
+
+		// Lead: a solar storm outranks a meteor shower of the same strength.
+		std::vector<Event> Both(2);
+		Both[0].Type = Kind::MeteorShower;
+		Both[1].Type = Kind::SolarStorm;
+		for (Event& X : Both)
+		{
+			X.Start = 0.0;
+			X.Duration = 3600.0;
+			X.Severity = 0.8;
+			X.Radius = 4.0 * B.Radius;
+		}
+		Both[0].Id = 1;
+		Both[1].Id = 2;
+		const PointState P = Evaluate(B, Both, DVec3{0, 0, 1}, 1800.0);
+		R.True("Lead: solar storm outranks a meteor shower", P.Lead == 1);
+	}
+
 	inline void RunHazardTests(Reporter& R)
 	{
+		HazardOnsetAndLead(R);
 		HazardRecurrence(R);
 		HazardGlobalAndVents(R);
 		HazardClimateCycle(R);

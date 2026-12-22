@@ -567,6 +567,85 @@ def build_meteor():
     finish(mat)
 
 
+HAZARD_VOLUME_HLSL = r"""
+struct AVVolFns
+{
+    uint Hash(int3 C)
+    {
+        uint3 U = uint3(C + 1048576);
+        uint H = U.x * 73856093u ^ U.y * 19349663u ^ U.z * 83492791u;
+        H = H * 747796405u + 2891336453u;
+        H = ((H >> ((H >> 28u) + 4u)) ^ H) * 277803737u;
+        return (H >> 22u) ^ H;
+    }
+    float Unit(uint H) { return float(H & 0xFFFFu) / 65535.0; }
+    float Noise(float3 P)
+    {
+        float3 I = floor(P), F = frac(P);
+        float3 U = F * F * (3.0 - 2.0 * F);
+        int3 B = int3(I);
+        float N000 = Unit(Hash(B)), N100 = Unit(Hash(B + int3(1, 0, 0)));
+        float N010 = Unit(Hash(B + int3(0, 1, 0))), N110 = Unit(Hash(B + int3(1, 1, 0)));
+        float N001 = Unit(Hash(B + int3(0, 0, 1))), N101 = Unit(Hash(B + int3(1, 0, 1)));
+        float N011 = Unit(Hash(B + int3(0, 1, 1))), N111 = Unit(Hash(B + int3(1, 1, 1)));
+        return lerp(lerp(lerp(N000, N100, U.x), lerp(N010, N110, U.x), U.y),
+                    lerp(lerp(N001, N101, U.x), lerp(N011, N111, U.x), U.y), U.z);
+    }
+};
+AVVolFns Fn;
+
+// UV0 = metres around / along and metres of height; UV1.x = height fraction, UV1.y = lava glow.
+// Vertex colour: rgb = albedo, a = density. Billows are cauliflower lobes (3 octaves) that churn
+// upward; the silhouette is softened by the view angle so the lathe never reads as a cylinder.
+float H01 = saturate(UV1.x);
+float3 Q = float3(UV0.x / 900.0, UV0.y / 900.0 - T * 0.012, T * 0.004);
+float B = Fn.Noise(Q) * 0.55 + Fn.Noise(Q * 2.3 + 7.1) * 0.3 + Fn.Noise(Q * 5.1 + 3.7) * 0.15;
+float Lobes = smoothstep(0.25, 0.75, B);
+float Facing = abs(dot(normalize(N), normalize(V)));
+float Edge = smoothstep(0.05, 0.55, Facing);
+Opacity = saturate(ColA * Edge * (0.35 + 0.65 * Lobes) * 1.15);
+// Lava light on the column's underside: strongest at the vent, flickering with the churn.
+float Glow = UV1.y * exp(-H01 * 22.0) * (0.55 + 0.45 * Fn.Noise(Q * 3.0 + T * 0.6));
+Emissive = Glow * LavaNits * float3(1.0, 0.33, 0.07);
+// Denser lobes are a little darker inside (self-shadowing the volumetric lighting cannot do).
+return Col.rgb * (0.75 + 0.35 * Lobes);
+"""
+
+
+def build_hazard_volume():
+    mat = fresh_material("M_AVHazardVolume")
+    mat.set_editor_property("blend_mode", unreal.BlendMode.BLEND_TRANSLUCENT)
+    mat.set_editor_property("two_sided", True)
+    try_set(mat, "translucency_lighting_mode", unreal.TranslucencyLightingMode.TLM_VOLUMETRIC_NON_DIRECTIONAL)
+    try_set(mat, "use_translucency_vertex_fog", True)
+    uv0 = node(mat, unreal.MaterialExpressionTextureCoordinate, -1300, -250, coordinate_index=0)
+    uv1 = node(mat, unreal.MaterialExpressionTextureCoordinate, -1300, -130, coordinate_index=1)
+    col = node(mat, unreal.MaterialExpressionVertexColor, -1300, -10)
+    t = node(mat, unreal.MaterialExpressionTime, -1300, 110)
+    nrm = node(mat, unreal.MaterialExpressionVertexNormalWS, -1300, 200)
+    cam = node(mat, unreal.MaterialExpressionCameraVectorWS, -1300, 290)
+    nits = node(mat, unreal.MaterialExpressionScalarParameter, -1300, 380, parameter_name="LavaNits", default_value=20000.0)
+    c = custom(mat, -700, 50, "AV hazard volume", HAZARD_VOLUME_HLSL,
+               ["UV0", "UV1", "Col", "ColA", "T", "N", "V", "LavaNits"], F3, [("Opacity", F1), ("Emissive", F3)])
+    link(uv0, "", c, "UV0")
+    link(uv1, "", c, "UV1")
+    link(col, "", c, "Col")
+    link(col, "A", c, "ColA")  # VertexColor's default output is RGB only
+    link(t, "", c, "T")
+    link(nrm, "", c, "N")
+    link(cam, "", c, "V")
+    link(nits, "", c, "LavaNits")
+    fade = node(mat, unreal.MaterialExpressionDepthFade, -300, 300)
+    link(c, "Opacity", fade, "Opacity")
+    try_set(fade, "fade_distance_default", 30000.0)  # 300 m: no hard line where the column meets the ground
+    to_prop(c, "", unreal.MaterialProperty.MP_BASE_COLOR)
+    to_prop(c, "Emissive", unreal.MaterialProperty.MP_EMISSIVE_COLOR)
+    to_prop(fade, "", unreal.MaterialProperty.MP_OPACITY)
+    rough = node(mat, unreal.MaterialExpressionConstant, -300, 450, r=1.0)
+    to_prop(rough, "", unreal.MaterialProperty.MP_ROUGHNESS)
+    finish(mat)
+
+
 def main(argv):
     if not EAL.does_directory_exist(MAT_DIR):
         EAL.make_directory(MAT_DIR)
@@ -581,6 +660,7 @@ def main(argv):
     build_stars(mpc)
     build_precipitation()
     build_meteor()
+    build_hazard_volume()
     log("sky assets ready. Re-run Tools/Editor/av_setup_environment.py so the terrain gets wetness and snow cover.")
 
 

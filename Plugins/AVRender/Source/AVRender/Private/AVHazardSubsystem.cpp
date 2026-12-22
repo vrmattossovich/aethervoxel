@@ -41,6 +41,10 @@ static TAutoConsoleVariable<float> CVarHazardsEra(TEXT("AV.Hazards.Era"), -1.0f,
 	TEXT("Debug: force the climate era severity 0 (calm) .. 1 (extreme); -1 = follow the body's cycle. Rates, temperature and weather follow."));
 static TAutoConsoleVariable<bool> CVarHazardsMeteors(TEXT("AV.Hazards.Meteors"), true, TEXT("Draw meteor streaks and impact flashes."));
 static TAutoConsoleVariable<bool> CVarHazardsLava(TEXT("AV.Hazards.LavaGlow"), true, TEXT("Lava glow lights at erupting vents."));
+static TAutoConsoleVariable<bool> CVarHazardsVolumes(TEXT("AV.Hazards.Volumes"), true,
+	TEXT("Draw eruption columns, cryovolcanic plumes and haboob walls as volumes."));
+static TAutoConsoleVariable<float> CVarHazardsLavaNits(TEXT("AV.Hazards.LavaNits"), 20000.0f,
+	TEXT("Luminance (cd/m^2) of the lava-lit base of an eruption column at full strength (molten basalt ~1e4-1e5)."));
 static TAutoConsoleVariable<float> CVarHazardsRefresh(TEXT("AV.Hazards.RefreshSeconds"), 2.0f,
 	TEXT("Real seconds between event collections (a worker job)."));
 
@@ -128,6 +132,25 @@ namespace
 				UE_LOG(LogAetherVoxel, Log, TEXT("  %-14hs %-7s sev %.2f  %7.1f km  r %6.1f km  %s %6.0f s"), Hz::KindName(E.Type), Phase,
 					E.Severity, Km, E.Radius / 1000.0, E.Active(T) ? TEXT("ends in") : TEXT("starts in"), E.Active(T) ? E.End() - T : E.Start - T);
 			}
+		}));
+
+	FAutoConsoleCommandWithWorld CmdHazardStats(TEXT("AV.Hazards.Stats"),
+		TEXT("Log one line of what the disaster visuals are doing now (volumes, meteor streaks, lava lights, shake) and the hazard sample at the camera."),
+		FConsoleCommandWithWorldDelegate::CreateLambda([](UWorld* World)
+		{
+			const UAVHazardSubsystem* S = HazardsOf(World);
+			if (!S)
+			{
+				UE_LOG(LogAetherVoxel, Warning, TEXT("AV.Hazards.Stats: no hazard subsystem."));
+				return;
+			}
+			const FAVHazardVisuals V = S->GetHazardVisuals();
+			const FAVHazardSample& H = S->GetCameraSample();
+			UE_LOG(LogAetherVoxel, Log,
+				TEXT("AV.Hazards.Stats: volumes %d [%s] streaks alive %d born %d, lava lights %d, shake %.3f g (on ground %.2f) | sample: lead %s%s %.0f s sev %.2f, PGA %.3f g, ash %.2f plume %.2f icing %.2f wind x%.2f, meteors %.0f/min, rad %.2f mSv/h, static %.2f, era %.2f %s"),
+				V.Volumes, *V.Description, V.StreaksAlive, V.StreaksBorn, V.LavaLightsOn, V.ShakePgaG, V.OnGround,
+				AV::Hazard::KindLabel(H.LeadKind), H.bLeadIsWarning ? TEXT(" (warning)") : TEXT(""), H.LeadSeconds, H.LeadSeverity, H.QuakePgaG, H.Ash, H.Plume,
+				H.Icing, H.WindScale, H.MeteorsPerMinute, H.RadiationMsvPerHour, H.RadioInterference, H.EraSeverity, *H.EraName);
 		}));
 }
 
@@ -271,6 +294,14 @@ void UAVHazardSubsystem::ResetBody()
 	CameraState = Hz::PointState();
 	LastUniversalTime = -1.0;
 	Streaks.Reset();
+	StreaksBorn = 0;
+	VolumesDrawn = 0;
+	VolumeLines.Reset();
+	NextVolumeBuildSeconds = 0.0;
+	if (VolumeMesh)
+	{
+		VolumeMesh->ClearAllMeshSections();
+	}
 
 	const IAVPlanetDescription* Desc = Registry ? Registry->Get<IAVPlanetDescription>(ActiveBody) : nullptr;
 	if (Desc && Desc->GetPlanetDescription().HazardProfile.IsValid())
@@ -288,6 +319,14 @@ void UAVHazardSubsystem::ResetBody()
 		Calm->bHasAtmosphere = S->GetAtmosphere(Air) && Air.SeaLevelDensity > 0.0;
 		Calm->AirColumnMass = Calm->bHasAtmosphere ? 10300.0 * Air.SeaLevelDensity / 1.225 : 0.0;
 		Profile = Calm;
+	}
+	if (const IAVPlanetSurface* S = Cast<IAVPlanetSurface>(SurfaceObject.Get()))
+	{
+		FAVAtmosphereInfo Air;
+		if (S->GetAtmosphere(Air))
+		{
+			BodyDustColor = Air.DustColor;
+		}
 	}
 	if (Profile.IsValid() && !Profile->Empty())
 	{
@@ -362,20 +401,24 @@ bool UAVHazardSubsystem::TriggerNearCamera(Hz::Kind Kind, double Severity, doubl
 	E.Type = Kind;
 	E.Id = AV::Mix64(0xF0F0F0ull ^ ++ForcedCounter);
 	E.Severity = FMath::Clamp(Severity, 0.0, 1.0);
-	E.WarningLead = 8.0;
+	// 20 s of warning: long enough to read the countdown and turn toward it.
+	E.WarningLead = 20.0;
 	E.Start = T + E.WarningLead;
 	const double Theta = FMath::Max(0.0, DistanceKm) * 1000.0 / R;
 	E.Center = Hz::RotateAbout(Dir, North, Theta).Normalized(); // DistanceKm due east
 	if (Kind == Hz::Kind::Eruption)
 	{
-		// The nearest real vent within reach beats a made-up one (lava comes out of a cone).
-		double Best = (FMath::Max(DistanceKm, 10.0) * 1000.0 + 50000.0) / R;
+		// A real vent at about the distance asked (within 25% or 3 km) beats a made-up one, because
+		// lava comes out of a cone; otherwise erupt where asked (Kanpeki: 5 km asked snapped to a
+		// vent 24 km away).
+		const double Want = FMath::Max(0.0, DistanceKm) * 1000.0;
+		double BestErr = FMath::Max(3000.0, 0.25 * Want);
 		for (int32 I = 0; I < int32(Profile->Vents.size()); ++I)
 		{
-			const double A = Hz::Angle(Dir, Profile->Vents[size_t(I)].Dir);
-			if (A < Best)
+			const double Err = FMath::Abs(Hz::Angle(Dir, Profile->Vents[size_t(I)].Dir) * R - Want);
+			if (Err < BestErr)
 			{
-				Best = A;
+				BestErr = Err;
 				E.Center = Profile->Vents[size_t(I)].Dir;
 				E.VentIndex = I;
 			}
@@ -395,7 +438,15 @@ bool UAVHazardSubsystem::TriggerNearCamera(Hz::Kind Kind, double Severity, doubl
 		break;
 	case Hz::Kind::Eruption: E.Radius = 30000.0 + 60000.0 * E.Severity; E.Duration = DurationS > 0.0 ? DurationS : 1800.0; break;
 	case Hz::Kind::IceStorm: E.Radius = 40000.0; E.MoveSpeed = 0.0; E.Duration = DurationS > 0.0 ? DurationS : 1800.0; break;
-	case Hz::Kind::Haboob: E.Radius = 40000.0; E.MoveSpeed = 15.0; E.Duration = DurationS > 0.0 ? DurationS : 1800.0; break;
+	case Hz::Kind::Haboob:
+		// DistanceKm is to the wall (the leading edge), not to the storm's centre, so the wall is
+		// seen coming and arrives after DistanceKm / 20 m/s.
+		E.Radius = 40000.0;
+		E.MoveSpeed = 20.0;
+		E.Center = Hz::RotateAbout(Dir, North, (FMath::Max(0.0, DistanceKm) * 1000.0 + E.Radius) / R).Normalized();
+		E.Heading = (Dir - E.Center * AV::Dot(Dir, E.Center)).Normalized();
+		E.Duration = DurationS > 0.0 ? DurationS : 1800.0;
+		break;
 	case Hz::Kind::Superstorm: E.Radius = 300000.0; E.MoveSpeed = 0.0; E.Duration = DurationS > 0.0 ? DurationS : 3600.0; break;
 	default: E.Radius = 4.0 * R; E.Center = AV::DVec3{0, 0, 1}; E.Duration = DurationS > 0.0 ? DurationS : 1800.0; break;
 	}
@@ -581,6 +632,7 @@ void UAVHazardSubsystem::UpdateCamera(double T, double GameDt, float RealDt)
 	UpdateShake(CameraState, Cam, RealDt);
 	UpdateMeteors(CameraState, Cam, CamEngine, RealDt);
 	UpdateLavaGlow(T, Cam);
+	UpdateVolumes(T, Cam);
 }
 
 void UAVHazardSubsystem::PublishTransitions(double T, const AV::DVec3& CamDir, const AV::DVec3& CamLocal, const FVector& CamEngine)
@@ -883,6 +935,7 @@ void UAVHazardSubsystem::UpdateMeteors(const Hz::PointState& P, const AV::DVec3&
 		S.Brightness = FMath::Pow(VisualRng.FRand(), 3.0f) * 3.0f + 0.3f; // mostly faint, a few fireballs
 		S.LengthUU = float(Speed * 0.12 * AV::MetresToUU); // the glowing train trails ~0.12 s
 		Streaks.Add(S);
+		++StreaksBorn;
 	}
 	TArray<FVector> V, N;
 	TArray<int32> Tri;
@@ -979,6 +1032,299 @@ void UAVHazardSubsystem::UpdateLavaGlow(double T, const AV::DVec3& CamLocal)
 		Light->SetIntensity(float(Cd));
 		Light->SetVisibility(Cd > 1.0);
 	}
+}
+
+// --- Volumes: eruption columns, cryo plumes, haboob walls --------------------------------------
+//
+// The cloud atlas carries the regional effect (ash cloud, dust, cover) at ~10 km texels; these
+// meshes carry what is seen from the ground: a column a few km wide rising to its plume height
+// and spreading into an umbrella, a lava-lit base, a white geyser plume on icy moons, and the wall
+// of a haboob. All are lathe or ribbon meshes in frame-local metres around an anchor (re-placed
+// on origin rebases), shaded by M_AVHazardVolume (billowing noise, soft silhouettes, depth fade).
+
+namespace
+{
+	struct FHzVolumeBuffers
+	{
+		TArray<FVector> V, N;
+		TArray<int32> Tri;
+		TArray<FVector2D> UV0, UV1;
+		TArray<FLinearColor> Col;
+	};
+
+	struct FHzRing { double H, R, Alpha; };
+
+	/** Lathe a profile of rings around Up at Base (frame-local), vertices relative to Anchor (cm). */
+	void HzLathe(FHzVolumeBuffers& B, const AV::DVec3& Anchor, const AV::DVec3& Base, const AV::DVec3& Up, const AV::DVec3& Lean,
+		const TArray<FHzRing>& Profile, const FLinearColor& Albedo, float Glow)
+	{
+		constexpr int32 Seg = 40;
+		AV::DVec3 East, North;
+		Hz::LocalAxes(Up, East, North);
+		const double Top = FMath::Max(1.0, Profile.Last().H);
+		const int32 First = B.V.Num();
+		for (int32 I = 0; I < Profile.Num(); ++I)
+		{
+			const FHzRing& Rg = Profile[I];
+			const FHzRing& Pv = Profile[FMath::Max(0, I - 1)];
+			const FHzRing& Nx = Profile[FMath::Min(Profile.Num() - 1, I + 1)];
+			const double H01 = FMath::Clamp(Rg.H / Top, 0.0, 1.0);
+			const AV::DVec3 Centre = Base + Up * Rg.H + Lean * (H01 * H01);
+			for (int32 J = 0; J <= Seg; ++J)
+			{
+				const double A = double(J) / Seg * AV::TwoPi;
+				const AV::DVec3 Radial = East * FMath::Cos(A) + North * FMath::Sin(A);
+				const AV::DVec3 P = Centre + Radial * Rg.R;
+				AV::DVec3 Nn = Radial * (Nx.H - Pv.H) - Up * (Nx.R - Pv.R);
+				Nn = Nn.LengthSquared() > 1e-12 ? Nn.Normalized() : Up;
+				B.V.Add(HzToF(P - Anchor) * AV::MetresToUU);
+				B.N.Add(HzToF(Nn));
+				B.UV0.Add(FVector2D(A * FMath::Max(Rg.R, 1.0), Rg.H));
+				B.UV1.Add(FVector2D(H01, Glow));
+				B.Col.Add(FLinearColor(Albedo.R, Albedo.G, Albedo.B, float(FMath::Clamp(Rg.Alpha, 0.0, 1.0))));
+			}
+		}
+		for (int32 I = 0; I + 1 < Profile.Num(); ++I)
+		{
+			for (int32 J = 0; J < Seg; ++J)
+			{
+				const int32 A0 = First + I * (Seg + 1) + J, A1 = A0 + 1, B0 = A0 + Seg + 1, B1 = B0 + 1;
+				B.Tri.Append({A0, B0, A1, A1, B0, B1});
+			}
+		}
+	}
+
+	/** A curved wall along the leading edge of a moving storm disc, plus a deeper, taller layer behind. */
+	void HzWall(FHzVolumeBuffers& B, const AV::DVec3& Anchor, const AV::DVec3& Ctr, const AV::DVec3& Heading, double DiscRadiusM,
+		double BodyR, TFunctionRef<double(const AV::DVec3&)> GroundR, double HeightM, double Alpha, const FLinearColor& Albedo)
+	{
+		constexpr int32 Seg = 32;
+		const AV::DVec3 Side = AV::Cross(Ctr, Heading).Normalized();
+		for (int32 Layer = 0; Layer < 2; ++Layer)
+		{
+			const double Back = Layer == 0 ? 0.0 : 2500.0;
+			const double Hl = HeightM * (Layer == 0 ? 1.0 : 1.35);
+			const double Al = Alpha * (Layer == 0 ? 1.0 : 0.65);
+			const double Rows[4] = {-60.0, 0.35, 0.75, 1.0};
+			const double RowAlpha[4] = {1.0, 0.95, 0.6, 0.0};
+			const int32 First = B.V.Num();
+			for (int32 Row = 0; Row < 4; ++Row)
+			{
+				for (int32 J = 0; J <= Seg; ++J)
+				{
+					const double Phi = FMath::DegreesToRadians(-70.0 + 140.0 * double(J) / Seg);
+					const AV::DVec3 D = (Heading * FMath::Cos(Phi) + Side * FMath::Sin(Phi)).Normalized();
+					const AV::DVec3 EdgeDir = Hz::RotateAbout(Ctr, AV::Cross(Ctr, D).Normalized(), (DiscRadiusM - Back) / BodyR).Normalized();
+					const double Hm = Row == 0 ? Rows[0] : Rows[Row] * Hl;
+					// Taller in the middle of the front, lower toward the flanks; leans back at the top.
+					const double Shape = 0.55 + 0.45 * FMath::Cos(Phi * 1.1);
+					const AV::DVec3 Out = EdgeDir * (GroundR(EdgeDir) + Hm * (Row == 0 ? 1.0 : Shape)) - D * (0.25 * FMath::Max(0.0, Hm) * Shape);
+					B.V.Add(HzToF(Out - Anchor) * AV::MetresToUU);
+					B.N.Add(HzToF(D));
+					B.UV0.Add(FVector2D(Phi * DiscRadiusM, FMath::Max(0.0, Hm)));
+					B.UV1.Add(FVector2D(Row == 0 ? 0.0 : Rows[Row], 0.0));
+					B.Col.Add(FLinearColor(Albedo.R, Albedo.G, Albedo.B, float(FMath::Clamp(Al * RowAlpha[Row], 0.0, 1.0))));
+				}
+			}
+			for (int32 Row = 0; Row < 3; ++Row)
+			{
+				for (int32 J = 0; J < Seg; ++J)
+				{
+					const int32 A0 = First + Row * (Seg + 1) + J, A1 = A0 + 1, B0 = A0 + Seg + 1, B1 = B0 + 1;
+					B.Tri.Append({A0, B0, A1, A1, B0, B1});
+				}
+			}
+		}
+	}
+} // namespace
+
+void UAVHazardSubsystem::EnsureVolumeActor()
+{
+	if (VolumeActor)
+	{
+		return;
+	}
+	UWorld* World = GetWorld();
+	if (!World)
+	{
+		return;
+	}
+	FActorSpawnParameters SP;
+	SP.Name = TEXT("AV_HazardVolumes");
+	SP.ObjectFlags |= RF_Transient;
+	VolumeActor = World->SpawnActor<AActor>(AActor::StaticClass(), FTransform::Identity, SP);
+	if (!VolumeActor)
+	{
+		return;
+	}
+	VolumeMesh = NewObject<UProceduralMeshComponent>(VolumeActor, TEXT("Volumes"));
+	VolumeActor->SetRootComponent(VolumeMesh);
+	VolumeMesh->SetMobility(EComponentMobility::Movable);
+	VolumeMesh->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+	VolumeMesh->SetCastShadow(false);
+	VolumeMesh->bVisibleInRayTracing = false;
+	VolumeMesh->bAffectDistanceFieldLighting = false;
+	VolumeMesh->RegisterComponent();
+	const UAVRenderSettings* Settings = GetDefault<UAVRenderSettings>();
+	if (UMaterialInterface* M = Settings->HazardVolumeMaterial.LoadSynchronous())
+	{
+		VolumeMID = UMaterialInstanceDynamic::Create(M, this);
+	}
+	else
+	{
+		UE_LOG(LogAetherVoxel, Warning, TEXT("AVRender: no hazard volume material (%s). Run Tools/Editor/av_setup_sky.py."),
+			*Settings->HazardVolumeMaterial.ToString());
+	}
+}
+
+void UAVHazardSubsystem::UpdateVolumes(double T, const AV::DVec3& CamLocal)
+{
+	const UAVFrameSubsystem* Frames = UAVFrameSubsystem::Get(this);
+	if (!Profile.IsValid() || !Frames)
+	{
+		return;
+	}
+	// Keep the anchor on its frame-local spot through origin rebases (cheap, every frame).
+	if (VolumeActor && VolumesDrawn > 0)
+	{
+		const FVector Want = Frames->FrameLocalToEngine(VolumeAnchor);
+		if (!VolumeActor->GetActorLocation().Equals(Want, 1.0))
+		{
+			VolumeActor->SetActorLocation(Want);
+		}
+	}
+	const double Now = FPlatformTime::Seconds();
+	if (Now < NextVolumeBuildSeconds)
+	{
+		return;
+	}
+	NextVolumeBuildSeconds = Now + 0.25;
+
+	const double R = Profile->Radius;
+	const AV::DVec3 CamDir = CamLocal.Normalized();
+	constexpr double DrawRangeM = 400000.0;
+	constexpr int32 MaxVolumes = 6;
+	struct FPick { int32 Index; double Dist; };
+	TArray<FPick, TInlineAllocator<16>> Picks;
+	for (int32 I = 0; CVarHazardsVolumes.GetValueOnGameThread() && I < int32(Events.size()); ++I)
+	{
+		const Hz::Event& E = Events[size_t(I)];
+		if (!E.Active(T) || (E.Type != Hz::Kind::Eruption && E.Type != Hz::Kind::Haboob))
+		{
+			continue;
+		}
+		const double D = Hz::Angle(CamDir, E.CenterAt(T, R)) * R;
+		if (D < DrawRangeM + E.Radius)
+		{
+			Picks.Add({I, D});
+		}
+	}
+	Picks.Sort([](const FPick& A, const FPick& B) { return A.Dist < B.Dist; });
+	if (Picks.Num() > MaxVolumes)
+	{
+		Picks.SetNum(MaxVolumes);
+	}
+	if (Picks.Num() == 0)
+	{
+		if (VolumeMesh && VolumesDrawn > 0)
+		{
+			VolumeMesh->ClearAllMeshSections();
+		}
+		VolumesDrawn = 0;
+		VolumeLines.Reset();
+		return;
+	}
+	EnsureVolumeActor();
+	if (!VolumeMesh)
+	{
+		return;
+	}
+	// Anchor at the ground under the camera: vertex offsets stay within a few hundred km (cm floats).
+	VolumeAnchor = CamDir * R;
+	FHzVolumeBuffers B;
+	VolumeLines.Reset();
+	auto Ground = [this](const AV::DVec3& D) { return GroundRadiusAt(D); };
+	for (const FPick& Pk : Picks)
+	{
+		const Hz::Event& E = Events[size_t(Pk.Index)];
+		const double Env = E.Envelope(T);
+		const double Age = T - E.Start;
+		if (E.Type == Hz::Kind::Eruption)
+		{
+			const AV::DVec3 Up = E.Center;
+			const double Cone = E.VentIndex >= 0 && E.VentIndex < int32(Profile->Vents.size()) ? Profile->Vents[size_t(E.VentIndex)].ConeHeight : 0.0;
+			// The vent is a summit crater ~30% of the cone below the rim; start just under the floor.
+			const AV::DVec3 Base = Up * (GroundRadiusAt(Up) - 0.3 * Cone - 40.0);
+			const double ColumnR = 1500.0 + 6000.0 * E.Severity;
+			double FullH = Hz::PlumeHeightM(E.Severity);
+			if (E.bCryo)
+			{
+				FullH *= 0.45; // a geyser curtain: no buoyant convective column in thin, cold air
+			}
+			// Explosive columns rise at ~120 m/s, then spread into the umbrella at ~25 m/s.
+			const double H = FMath::Max(800.0, FMath::Min(FullH, 120.0 * Age));
+			const double UmbrellaR = 6000.0 + 20000.0 * E.Severity;
+			const double U = FMath::Clamp(ColumnR + 25.0 * (Age - FullH / 120.0), ColumnR, UmbrellaR);
+			const double A = 0.9 * Env;
+			const AV::DVec3 Lean = E.HeadingAt(T, R) * (0.12 * H);
+			TArray<FHzRing> Prof;
+			if (E.bCryo)
+			{
+				Prof = {{0.0, 0.25 * ColumnR, A * 0.7}, {0.3 * H, 0.35 * ColumnR, A * 0.6}, {0.7 * H, 0.6 * ColumnR, A * 0.4},
+					{0.92 * H, 0.75 * ColumnR, A * 0.2}, {H, 0.5 * ColumnR, 0.0}};
+				HzLathe(B, VolumeAnchor, Base, Up, Lean, Prof, FLinearColor(0.9f, 0.93f, 0.97f), 0.0f);
+			}
+			else
+			{
+				const bool bUmbrella = Age > FullH / 120.0;
+				Prof = {{0.0, 0.35 * ColumnR, A}, {0.12 * H, 0.42 * ColumnR, A}, {0.4 * H, 0.58 * ColumnR, A},
+					{0.65 * H, 0.72 * ColumnR, A * 0.95}, {0.78 * H, 0.85 * ColumnR, A * 0.9}};
+				if (bUmbrella)
+				{
+					Prof.Append({{0.84 * H, FMath::Max(ColumnR, 0.6 * U), A * 0.85}, {0.92 * H, U, A * 0.7}, {0.98 * H, 0.85 * U, A * 0.4}, {H, 0.35 * U, 0.0}});
+				}
+				else
+				{
+					Prof.Append({{0.92 * H, 0.95 * ColumnR, A * 0.6}, {H, 0.5 * ColumnR, 0.0}});
+				}
+				// Fresh tephra is dark grey-brown; the glow fraction lights the base from the vent.
+				HzLathe(B, VolumeAnchor, Base, Up, Lean, Prof, FLinearColor(0.11f, 0.10f, 0.095f), float(Env));
+			}
+			VolumeLines += FString::Printf(TEXT("%s %.1f km away, %.1f km high%s; "), E.bCryo ? TEXT("cryo plume") : TEXT("eruption column"),
+				Pk.Dist / 1000.0, H / 1000.0, (!E.bCryo && Age > FullH / 120.0) ? *FString::Printf(TEXT(", umbrella %.0f km"), U / 1000.0) : TEXT(""));
+		}
+		else // haboob
+		{
+			const double H = (1500.0 + 1500.0 * E.Severity) * FMath::Clamp(Env * 1.5, 0.0, 1.0);
+			HzWall(B, VolumeAnchor, E.CenterAt(T, R), E.HeadingAt(T, R), E.Radius, R, Ground, FMath::Max(200.0, H), 0.92 * FMath::Min(1.0, Env * 1.5), BodyDustColor);
+			const double WallKm = (Pk.Dist - E.Radius) / 1000.0;
+			VolumeLines += FString::Printf(TEXT("haboob wall %.1f km away, %.1f km high; "), FMath::Max(0.0, WallKm), H / 1000.0);
+		}
+	}
+	VolumeActor->SetActorLocation(Frames->FrameLocalToEngine(VolumeAnchor));
+	VolumeMesh->CreateMeshSection_LinearColor(0, B.V, B.Tri, B.N, B.UV0, B.UV1, {}, {}, B.Col, {}, false);
+	if (VolumeMID)
+	{
+		VolumeMID->SetScalarParameterValue(TEXT("LavaNits"), FMath::Max(0.0f, CVarHazardsLavaNits.GetValueOnGameThread()));
+		VolumeMesh->SetMaterial(0, VolumeMID);
+	}
+	VolumesDrawn = Picks.Num();
+}
+
+FAVHazardVisuals UAVHazardSubsystem::GetHazardVisuals() const
+{
+	FAVHazardVisuals S;
+	S.Volumes = VolumesDrawn;
+	S.StreaksAlive = Streaks.Num();
+	S.StreaksBorn = StreaksBorn;
+	for (const UPointLightComponent* L : LavaLights)
+	{
+		S.LavaLightsOn += (L && L->IsVisible()) ? 1 : 0;
+	}
+	S.ShakePgaG = ShakeModifier ? ShakeModifier->PgaG : 0.0f;
+	S.OnGround = OnGround01;
+	S.Description = VolumeLines;
+	return S;
 }
 
 void UAVHazardSubsystem::CollectOverlay(TArray<FString>& Lines) const

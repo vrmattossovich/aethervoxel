@@ -279,6 +279,41 @@ namespace AV::Hazard
 
 	// --- Events ---------------------------------------------------------------------------------
 
+	/**
+	 * How fast an event reaches full strength: a fraction of its duration, capped in seconds by how
+	 * the phenomenon really starts. An explosive eruption is at full blast in seconds, a haboob's
+	 * wall arrives in about a minute, an ice storm sets in over minutes (Kanpeki: a fixed 15% of a
+	 * 30-minute eruption meant 4.5 minutes of nothing much).
+	 */
+	inline double RiseFraction(Kind K) { return K == Kind::Quake ? 0.03 : (K == Kind::Haboob ? 0.08 : 0.15); }
+	inline double RiseSecondsCap(Kind K)
+	{
+		switch (K)
+		{
+		case Kind::Eruption: return 20.0;
+		case Kind::Haboob: return 40.0;
+		case Kind::IceStorm: return 90.0;
+		case Kind::Superstorm: return 120.0;
+		default: return 1.0e30;
+		}
+	}
+
+	/**
+	 * How much an event of this kind matters to someone standing in it, for choosing the one alert to
+	 * show. A meteor shower is mostly a spectacle (impacts are rare); a solar storm is a radiation
+	 * hazard, so it outranks a shower of the same strength (Kanpeki: the banner kept saying METEOR
+	 * SHOWER during a solar storm).
+	 */
+	inline double LeadWeight(Kind K)
+	{
+		switch (K)
+		{
+		case Kind::MeteorShower: return 0.4;
+		case Kind::SolarStorm: return 0.9;
+		default: return 1.0;
+		}
+	}
+
 	struct Event
 	{
 		Kind Type = Kind::Quake;
@@ -328,9 +363,9 @@ namespace AV::Hazard
 				return 0.0;
 			}
 			const double Tau = (T - Start) / Duration;
-			const double Rise = Type == Kind::Quake ? 0.03 : (Type == Kind::Haboob ? 0.08 : 0.15);
 			const double Decay = Type == Kind::Quake ? 0.7 : 0.35;
-			return SmoothStep(0.0, Rise, Tau) * (1.0 - SmoothStep(1.0 - Decay, 1.0, Tau));
+			const double RiseS = std::fmin(RiseFraction(Type) * Duration, RiseSecondsCap(Type));
+			return SmoothStep(0.0, RiseS, T - Start) * (1.0 - SmoothStep(1.0 - Decay, 1.0, Tau));
 		}
 	};
 
@@ -670,7 +705,8 @@ namespace AV::Hazard
 			const DVec3 H = E.HeadingAt(T, BodyRadius);
 			const DVec3 Off = Dir - Ctr * Dot(Dir, Ctr);
 			const double Along = Dot(Off, H) * BodyRadius;
-			const double Edge = Along > 0.0 ? 1.0 - SmoothStep(0.82 * E.Radius, E.Radius, DistM) : 1.0 - SmoothStep(0.4 * E.Radius, E.Radius, DistM);
+			// The front is a wall ~2 km deep (Kanpeki: a 7 km ramp read as brown haze, not a wall).
+			const double Edge = Along > 0.0 ? 1.0 - SmoothStep(0.95 * E.Radius, E.Radius, DistM) : 1.0 - SmoothStep(0.4 * E.Radius, E.Radius, DistM);
 			const double S = Env * Edge;
 			C.Dust = S * Sev;
 			C.WindScale = 1.0 + 2.5 * S * Sev;
@@ -773,6 +809,7 @@ namespace AV::Hazard
 				const double Reach = PlacementOf(E.Type) == Placement::Global ? 1.0 : (DistM < E.Radius * 1.2 ? 1.0 : 0.0);
 				Score = 0.3 * E.Severity * Reach;
 			}
+			Score *= LeadWeight(E.Type);
 			if (Score > P.LeadScore + 1e-9)
 			{
 				P.LeadScore = Score;

@@ -123,6 +123,25 @@ struct AVCORE_API FAVHazardEvent
 	UPROPERTY(BlueprintReadOnly, Category = "AetherVoxel|Hazards") double UniversalTime = 0.0;
 };
 
+/** What the disaster visuals are drawing now (for overlays and scripted tests). */
+USTRUCT(BlueprintType)
+struct AVCORE_API FAVHazardVisuals
+{
+	GENERATED_BODY()
+
+	/** Eruption columns, cryo plumes and haboob walls drawn. */
+	UPROPERTY(BlueprintReadOnly, Category = "AetherVoxel|Hazards") int32 Volumes = 0;
+	UPROPERTY(BlueprintReadOnly, Category = "AetherVoxel|Hazards") int32 StreaksAlive = 0;
+	/** Meteor streaks drawn since arriving on this body. */
+	UPROPERTY(BlueprintReadOnly, Category = "AetherVoxel|Hazards") int32 StreaksBorn = 0;
+	UPROPERTY(BlueprintReadOnly, Category = "AetherVoxel|Hazards") int32 LavaLightsOn = 0;
+	/** Shaking the camera modifier applies (g, after the fade above the ground) and that fade (1 on the ground). */
+	UPROPERTY(BlueprintReadOnly, Category = "AetherVoxel|Hazards") float ShakePgaG = 0.0f;
+	UPROPERTY(BlueprintReadOnly, Category = "AetherVoxel|Hazards") float OnGround = 1.0f;
+	/** One clause per volume: kind, distance, height. */
+	UPROPERTY(BlueprintReadOnly, Category = "AetherVoxel|Hazards") FString Description;
+};
+
 UINTERFACE(MinimalAPI, meta = (CannotImplementInterfaceInBlueprint))
 class UAVHazardQuery : public UInterface
 {
@@ -135,6 +154,8 @@ class AVCORE_API IAVHazardQuery
 
 public:
 	virtual FAVHazardSample QueryHazards(const FVector& EnginePosition) const = 0;
+	/** What the visuals are doing now (nothing by default, for providers without visuals). */
+	virtual FAVHazardVisuals GetHazardVisuals() const { return FAVHazardVisuals(); }
 };
 
 namespace AV::Hazard

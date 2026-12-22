@@ -71,6 +71,7 @@ public:
 
 	// IAVHazardQuery
 	virtual FAVHazardSample QueryHazards(const FVector& EnginePosition) const override;
+	virtual FAVHazardVisuals GetHazardVisuals() const override;
 
 	/** Live events (collected plus debug-triggered), for the weather model. Game thread. */
 	const std::vector<AV::Hazard::Event>& GetEvents() const { return Events; }
@@ -97,6 +98,9 @@ private:
 	void UpdateShake(const AV::Hazard::PointState& P, const AV::DVec3& CamLocal, float RealDt);
 	void UpdateMeteors(const AV::Hazard::PointState& P, const AV::DVec3& CamLocal, const FVector& CamEngine, float RealDt);
 	void UpdateLavaGlow(double T, const AV::DVec3& CamLocal);
+	/** Eruption columns and umbrella clouds, cryo plumes and haboob walls as billowing meshes. */
+	void UpdateVolumes(double T, const AV::DVec3& CamLocal);
+	void EnsureVolumeActor();
 	void EnsureVisualActor();
 	FAVHazardSample MakeSample(const AV::Hazard::PointState& P, const AV::DVec3& Dir, double T) const;
 	FVector EventEnginePosition(const AV::Hazard::Event& E, double T) const;
@@ -159,6 +163,17 @@ private:
 	float FlashLeft = 0.0f;
 	float FlashPeak = 0.0f;
 	FRandomStream VisualRng{0x3E7E0};
+	int32 StreaksBorn = 0;
+
+	// Volumes (their own actor: the meteor actor follows the camera every frame)
+	UPROPERTY(Transient) TObjectPtr<AActor> VolumeActor = nullptr;
+	UPROPERTY(Transient) TObjectPtr<UProceduralMeshComponent> VolumeMesh = nullptr;
+	UPROPERTY(Transient) TObjectPtr<UMaterialInstanceDynamic> VolumeMID = nullptr;
+	AV::DVec3 VolumeAnchor{0, 0, 0};   // frame-local origin of the volume vertices
+	double NextVolumeBuildSeconds = 0.0;
+	int32 VolumesDrawn = 0;
+	FString VolumeLines;
+	FLinearColor BodyDustColor = FLinearColor(0.75f, 0.55f, 0.35f);
 
 	FDelegateHandle OverlayHandle;
 	FAVEventHandle HandoffHandle;
