@@ -214,6 +214,33 @@ the new MPC parameter). `AV.Saucer.Jump CloudGiant` shows the giant from 1,440 k
 `Giant` line gives the map size, bake time, opacity and sun illuminance. `AV.Orbital.GasRim 0`
 turns the rim off for comparison.
 
+## 2e. Parked vehicles stay on their own body
+
+Before this, every frame handoff re-expressed every anchor that was not carried into the new frame. A saucer
+or aircraft left parked at home was put at the same frame-local spot around the Moon, usually inside the
+ground or in empty space, and it fell or drifted away: the player came back to nothing.
+
+Now a vehicle belongs to the body it stands on (`UAVFrameAnchorComponent::bStaysOnBody`, set by the saucer
+and the aircraft). AVCore's handoff asks `AV::BodyResidency` (`Pure/AVFrames.h`) what to do with each anchor:
+
+| Case | Move |
+|---|---|
+| the focus, or attached to it (the vehicle the player rides, a seated pilot) | Travel, and it takes the new body as its own |
+| not bound to a body | Travel (as before) |
+| parked on the body being left | Leave: hidden, no collision, no tick, its body-local pose kept |
+| away, and the new frame is its body | Return: put back where it stood, then shown |
+| away, and the new frame is a third body | StayAway: nothing changes |
+
+The ride case covers the wormhole jump: the piloted saucer is the focus, so it travels and now belongs to
+the target body. A vehicle that is away cannot be found, boarded or picked as the nearest one, the movement
+components skip their step, and Place* never reuses one. The log names each vehicle that stays or comes back,
+and the handoff line counts them.
+
+In game, `AV.Saucer.ParkTest [Body=Moon]` (on foot, near a parked saucer and aircraft) goes to Body on foot,
+checks both wait at home, comes back and checks they stand where they did, then boards the saucer, jumps to
+Body and home again, and checks the ridden saucer travelled while the aircraft stayed. It logs
+`Park test: PASS/FAIL ...` per check and `Park test: PASSED|FAILED` at the end.
+
 ## 3. Unreal side
 
 * `AAVSaucer` (pawn): hull generated from `Pure/AVSaucerHullMesh.h` — the same profile the flight

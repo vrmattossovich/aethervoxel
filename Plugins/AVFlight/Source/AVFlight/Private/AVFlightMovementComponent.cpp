@@ -9,6 +9,7 @@
 #include "Contracts/AVEnvironmentQuery.h"
 #include "Contracts/AVPlanetSurface.h"
 #include "Events/AVCoreEvents.h"
+#include "Frames/AVFrameAnchorComponent.h"
 #include "Frames/AVFrameSubsystem.h"
 #include "Services/AVServiceRegistry.h"
 #include "Time/AVUniversalClockSubsystem.h"
@@ -303,9 +304,9 @@ void UAVFlightMovementComponent::OnFixedStep(double UniversalTime, double StepSe
 	AV_SCOPE_CYCLE(STAT_AV_FlightStep, AetherVoxel_FlightStep);
 
 	const UAVFrameSubsystem* Frames = UAVFrameSubsystem::Get(this);
-	if (!Frames || !bInitialised)
+	if (!Frames || !bInitialised || IsLeftOnAnotherBody())
 	{
-		return;
+		return; // left behind on its own body: frozen until the player is back there
 	}
 	PrevSim = Sim;
 	if (Sim.Phase == AV::Flight::FlightPhase::Parked)
@@ -444,10 +445,17 @@ void UAVFlightMovementComponent::PlaceActor(float Alpha)
 	UpdateComponentVelocity();
 }
 
+bool UAVFlightMovementComponent::IsLeftOnAnotherBody() const
+{
+	const AActor* Owner = GetOwner();
+	const UAVFrameAnchorComponent* Anchor = Owner ? Owner->FindComponentByClass<UAVFrameAnchorComponent>() : nullptr;
+	return Anchor && Anchor->IsAway();
+}
+
 void UAVFlightMovementComponent::TickComponent(float DeltaTime, ELevelTick TickType, FActorComponentTickFunction* ThisTickFunction)
 {
 	Super::TickComponent(DeltaTime, TickType, ThisTickFunction);
-	if (!bInitialised)
+	if (!bInitialised || IsLeftOnAnotherBody())
 	{
 		return;
 	}

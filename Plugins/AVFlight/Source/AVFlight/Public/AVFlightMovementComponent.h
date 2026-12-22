@@ -50,6 +50,8 @@ public:
 	virtual void BeginPlay() override;
 	virtual void EndPlay(const EEndPlayReason::Type Reason) override;
 	virtual void TickComponent(float DeltaTime, ELevelTick TickType, FActorComponentTickFunction* ThisTickFunction) override;
+	/** Parked on another body while the player is away (its frame anchor says so): no step, no placement. */
+	bool IsLeftOnAnotherBody() const;
 
 	/** Rebuild the pure spec (after changing Spec at runtime). */
 	void ApplySpec(const UAVAircraftSpec* InSpec);

@@ -16,7 +16,37 @@ void UAVFrameAnchorComponent::BeginPlay()
 	Super::BeginPlay();
 	if (UAVFrameSubsystem* Frames = GetWorld()->GetSubsystem<UAVFrameSubsystem>())
 	{
+		BodyId = Frames->GetActiveFrameId();
 		Frames->RegisterAnchor(this);
+	}
+}
+
+void UAVFrameAnchorComponent::Leave(const AV::DVec3& InBodyLocalPosition, const AV::DQuat& InBodyLocalRotation)
+{
+	BodyLocalPosition = InBodyLocalPosition;
+	BodyLocalRotation = InBodyLocalRotation;
+	bAway = true;
+	if (AActor* Owner = GetOwner())
+	{
+		Owner->SetActorHiddenInGame(true);
+		Owner->SetActorEnableCollision(false);
+		Owner->SetActorTickEnabled(false);
+		if (UMovementComponent* Move = Owner->FindComponentByClass<UMovementComponent>())
+		{
+			Move->Velocity = FVector::ZeroVector;
+		}
+	}
+}
+
+void UAVFrameAnchorComponent::Return(const FVector& EnginePosition, const FQuat& EngineRotation)
+{
+	bAway = false;
+	if (AActor* Owner = GetOwner())
+	{
+		ApplyEngineState(EnginePosition, EngineRotation, FVector::ZeroVector, FVector::ZeroVector);
+		Owner->SetActorHiddenInGame(false);
+		Owner->SetActorEnableCollision(true);
+		Owner->SetActorTickEnabled(true);
 	}
 }
 

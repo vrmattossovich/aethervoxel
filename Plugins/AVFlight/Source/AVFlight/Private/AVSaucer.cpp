@@ -167,6 +167,7 @@ AAVSaucer::AAVSaucer(const FObjectInitializer& ObjectInitializer)
 	RootComponent = HullMesh;
 
 	FrameAnchor = CreateDefaultSubobject<UAVFrameAnchorComponent>(TEXT("FrameAnchor"));
+	FrameAnchor->bStaysOnBody = true; // parked, it waits on its own body while the player is elsewhere
 
 	// Boarding zone: rim to ground, 3.5 m wider than the disc all round. Visibility only, so it never
 	// blocks movement, physics or ground probes (those use object types and other channels).
@@ -1000,7 +1001,7 @@ bool AAVSaucer::IsWrecked() const
 bool AAVSaucer::CanInteract_Implementation(AActor* Interactor) const
 {
 	const IAVSeatOccupant* Occ = Cast<IAVSeatOccupant>(Interactor);
-	if (Occupant.IsValid() || !Occ || Interactor == this)
+	if (Occupant.IsValid() || !Occ || Interactor == this || FrameAnchor->IsAway())
 	{
 		return false;
 	}
