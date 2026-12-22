@@ -423,6 +423,26 @@ namespace AV::Tests
 			Past.Heading = DVec3{0, 0, 1}; // northward, across the line of sight
 			R.True("Approach: a storm passing 60 km to the side never arrives", ArrivalSeconds(Past, Here, 100.0, Rb) < 0.0);
 		}
+
+		// Eruption in reach: 25 km upwind of a going 0.9 eruption no ash falls, but the alert stays
+		// up (Kanpeki round 4: no ERUPTION alert while the column stood in view); 150 km away none.
+		{
+			Event V;
+			V.Type = Kind::Eruption;
+			V.Id = 9;
+			V.Center = DVec3{1, 0, 0};
+			V.Heading = DVec3{0, 1, 0};
+			V.Start = 0.0;
+			V.Duration = 1200.0;
+			V.Radius = 84000.0;
+			V.Severity = 0.9;
+			const std::vector<Event> One{V};
+			const DVec3 Upwind = RotateAbout(V.Center, DVec3{0, 0, 1}, -25000.0 / B.Radius).Normalized();
+			const PointState Near = Evaluate(B, One, Upwind, 60.0);
+			R.True("Lead: an eruption 25 km upwind is the alert", Near.Lead == 0 && Near.Ash < 0.05);
+			const DVec3 Far = RotateAbout(V.Center, DVec3{0, 0, 1}, -150000.0 / B.Radius).Normalized();
+			R.True("Lead: 150 km away it is not", Evaluate(B, One, Far, 60.0).Lead < 0);
+		}
 	}
 
 	inline void RunHazardTests(Reporter& R)

@@ -340,6 +340,22 @@ namespace AV::Tests::Player
 		const Shot::StreakResult Sr = Shot::Streaks(Img, All);
 		R.True("Shot: a 3 px meteor streak is one streak, 80 px long", Sr.Count == 1 && Sr.Longest >= 78);
 
+		// A meteor seen by day-lit haze (Kanpeki round 4): a bloomed 9x9 head and a 1 px tail 40 px
+		// long on a grey sky; the old pixel-count thinness test dropped it. A dense star field of
+		// touching pairs and a ring (HUD dial) stay out.
+		Fill(130, 128, 125);
+		for (int K = 0; K < 400; ++K) { Put((K * 37) % W, (K * 53) % H, 200, 200, 200); Put((K * 37) % W + 1, (K * 53) % H, 200, 200, 200); }
+		for (int K = 0; K < 360; K += 2)
+		{
+			const double A = K * 3.14159265358979 / 180.0;
+			Put(60 + static_cast<int>(std::lround(20.0 * std::cos(A))), 90 + static_cast<int>(std::lround(20.0 * std::sin(A))), 230, 230, 230);
+		}
+		R.True("Shot: a dense star field and a ring are not streaks", Shot::Streaks(Img, All).Count == 0);
+		for (int Dy = -4; Dy <= 4; ++Dy) { for (int Dx = -4; Dx <= 4; ++Dx) { Put(250 + Dx, 120 + Dy, 255, 255, 255); } }
+		for (int T = 5; T < 45; ++T) { Put(250 - T, 120 - T / 3, 200, 205, 200); }
+		const Shot::StreakResult Sh = Shot::Streaks(Img, All);
+		R.True("Shot: a streak with a bloomed head counts", Sh.Count == 1 && Sh.Longest >= 40);
+
 		// Blow-out: a fifth of the frame clipped.
 		Fill(90, 110, 130);
 		for (int Y = 0; Y < H; ++Y) { for (int X = 0; X < W / 5; ++X) { Put(X, Y, 255, 255, 255); } }

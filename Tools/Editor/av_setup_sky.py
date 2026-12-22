@@ -243,9 +243,10 @@ if (Hz0.w > 0.5)
             float3 Off = Pp - (Up * R + HC.xyz * (Lh * Lh));
             Off -= Up * dot(Off, Up);
             float Dl = length(Off);
-            // Entrainment widens a buoyant plume with height (half-width ~0.16 z: Morton-Taylor-Turner
-            // ~0.12 z plus km-scale billows); the top rounds off into the overshooting dome.
-            float Rc = HB.y + (Cryo ? 0.08 : 0.16) * max(Hgt, 0.0);
+            // Entrainment widens a buoyant plume with height (half-width ~0.1 z, Morton-Taylor-Turner;
+            // the lobes below add the rest); the top rounds off into the overshooting dome. 0.16 made
+            // a 9 km-wide mass that read as a storm cloud bank (Kanpeki round 4). Geysers stay narrow.
+            float Rc = HB.y + (Cryo ? 0.07 : 0.10) * max(Hgt, 0.0);
             Rc *= sqrt(saturate((Top - Hgt) / max(0.12 * Top, 200.0)));
             // Umbrella: a lumpy lens above neutral buoyancy (~0.8 of the final height), drifting downwind.
             float Hc = 0.8 * Full;
@@ -288,16 +289,17 @@ if (Hz0.w > 0.5)
             }
             if (Cryo)
             {
-                Dens *= lerp(1.0, 0.45, T01); // the veil thins as it rises and spreads
+                Dens *= lerp(1.0, 0.55, T01); // the jet thins as it rises and spreads
             }
             else
             {
                 Alb = lerp(Alb, float3(0.88, 0.88, 0.88), 0.6 * T01); // steam condenses higher up
             }
-            // Lava light: the underside glows over its lowest few hundred metres; the crater fountain
-            // (inside the vent radius) is ~30x brighter.
+            // Lava light: the underside of the column is lit from below over its lowest ~1-2 km (as in
+            // night photographs: it is what is seen over the horizon); the crater fountain (inside
+            // the vent radius, lowest ~100 m) is ~30x brighter.
             float Hp = max(Hgt, 0.0);
-            Glow = HC.w * (exp(-Hp / 350.0) + 30.0 * exp(-Hp / 70.0) * (1.0 - smoothstep(0.0, HB.y, Dl)));
+            Glow = HC.w * (0.6 * exp(-Hp / 1200.0) + 30.0 * exp(-Hp / 90.0) * (1.0 - smoothstep(0.0, HB.y, Dl)));
         }
         else if (HA.w < 3.5)
         {
@@ -378,6 +380,11 @@ if (Hz0.w > 0.5)
             float Arms = smoothstep(0.15, 0.85, 0.5 + 0.5 * cos(Phase)) * (1.0 - smoothstep(0.75, 1.05, Rn)) * smoothstep(0.08, 0.2, Rn);
             float Wall = exp(-pow((Dist - 1.35 * HB.x) / (0.45 * HB.x), 2.0));
             float Tower = max(0.75 * Arms, Wall) * HC.w;
+            // Between the arms subsidence clears the upper deck (as the moats between a hurricane's
+            // rain bands): seen from above the arms then stand as bright ridges over a darker, lower
+            // floor. Round 4 had the whole deck at full height, so the towers merged into it.
+            float Gap = (1.0 - max(Arms, Wall)) * smoothstep(0.1, 0.25, Rn) * (1.0 - smoothstep(0.8, 1.05, Rn));
+            HzClear *= lerp(1.0, 0.15, Gap * HC.w * smoothstep(0.3, 0.5, H));
             // Towers reach the top of the deck layer; bands between them stay lower.
             float TopH = lerp(0.45, 1.0, Tower);
             float Vert = (1.0 - smoothstep(TopH - 0.12, TopH, H)) * smoothstep(0.0, 0.08, H);

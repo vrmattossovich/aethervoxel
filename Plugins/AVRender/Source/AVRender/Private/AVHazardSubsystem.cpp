@@ -1344,12 +1344,12 @@ void UAVHazardSubsystem::UpdateVolumes(double T, const AV::DVec3& CamLocal)
 			// Explosive columns rise at ~120 m/s, then spread into the umbrella at ~25 m/s.
 			S.H = FMath::Max(800.0, FMath::Min(S.FullH, 120.0 * Age));
 			// Vent: a crater several hundred metres across; the plume then widens with height (half-
-			// width ~0.16 z: Morton-Taylor-Turner entrainment plus km-scale billows, as M_AVClouds).
-			S.VentR = E.bCryo ? 60.0 + 120.0 * E.Severity : 300.0 + 500.0 * E.Severity;
-			const double NeckR = S.VentR + (E.bCryo ? 0.08 : 0.16) * 0.8 * S.FullH;
+			// width ~0.1 z, Morton-Taylor-Turner entrainment, as M_AVClouds).
+			S.VentR = E.bCryo ? 150.0 + 250.0 * E.Severity : 300.0 + 500.0 * E.Severity;
+			const double NeckR = S.VentR + (E.bCryo ? 0.07 : 0.10) * 0.8 * S.FullH;
 			const double UmbrellaMax = 6000.0 + 20000.0 * E.Severity;
 			S.Umbrella = (!E.bCryo && Age > S.FullH / 120.0) ? FMath::Min(UmbrellaMax, NeckR + 25.0 * (Age - S.FullH / 120.0)) : 0.0;
-			S.Lean = E.HeadingAt(T, R) * (0.12 * S.H);
+			S.Lean = E.HeadingAt(T, R) * ((E.bCryo ? 0.03 : 0.12) * S.H); // geysers in thin air barely bend
 		}
 		else if (E.Type == Hz::Kind::Superstorm)
 		{
@@ -1395,9 +1395,9 @@ void UAVHazardSubsystem::UpdateVolumes(double T, const AV::DVec3& CamLocal)
 			}
 			else if (S.bColumn)
 			{
-				// Extinction: fresh ash is opaque within ~150 m; a geyser curtain is a veil you can
-				// still see the sky through near its edges (0.005 read too faint on Kanpeki).
-				const double Sigma = (S.bCryo ? 0.012 : 0.02) * S.Env;
+				// Extinction: fresh ash is opaque within ~150 m; a cryo jet is dense ice near the vent
+				// (0.005 and 0.012 read as faint overcast on Kanpeki), thinning as it rises.
+				const double Sigma = (S.bCryo ? 0.03 : 0.02) * S.Env;
 				V[1] = FLinearColor(float(S.H), float(S.VentR), float(S.Umbrella), float(Sigma));
 				// Lava light: fountains pulse on 1-5 s scales.
 				const double Fl = 0.8 + 0.12 * FMath::Sin(T * 1.7 + double(E.Id % 97)) + 0.08 * FMath::Sin(T * 4.3 + double(E.Id % 31));
@@ -1489,7 +1489,7 @@ void UAVHazardSubsystem::UpdateVolumes(double T, const AV::DVec3& CamLocal)
 			const double H = S.H;
 			const double A = 0.9 * S.Env;
 			// Radius at height z: the vent widening by entrainment, rounded off at the overshooting top.
-			auto Rz = [&](double Z) { return S.VentR + (S.bCryo ? 0.08 : 0.16) * Z; };
+			auto Rz = [&](double Z) { return S.VentR + (S.bCryo ? 0.07 : 0.10) * Z; };
 			TArray<FHzRing> Prof;
 			if (S.bCryo)
 			{

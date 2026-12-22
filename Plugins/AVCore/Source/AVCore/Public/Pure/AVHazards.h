@@ -855,11 +855,13 @@ namespace AV::Hazard
 				Score = bComing ? std::fmax(Score, 0.3 * E.Severity) : Score;
 				Arrival = bComing ? Arrival : -1.0;
 			}
-			if (Arrival < 0.0 && bWarn)
+			// Warned of, or an eruption going on within reach whose ash has not come here (upwind or
+			// crosswind of a 28 km column 25 km away: Kanpeki round 4 showed no alert at all).
+			if (Arrival < 0.0 && (bWarn || E.Type == Kind::Eruption))
 			{
 				const double DistM = Angle(Dir, E.CenterAt(E.Start, B.Radius)) * B.Radius;
 				const double Reach = PlacementOf(E.Type) == Placement::Global ? 1.0 : (DistM < E.Radius * 1.2 ? 1.0 : 0.0);
-				Score = 0.3 * E.Severity * Reach;
+				Score = std::fmax(Score, 0.3 * E.Severity * Reach);
 			}
 			Score *= LeadWeight(E.Type);
 			if (Score > P.LeadScore + 1e-9)

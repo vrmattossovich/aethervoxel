@@ -8,16 +8,16 @@
 //
 // Stages (in this order; each travels, waits for terrain and collision, sets the time of day, then
 // triggers the disaster with AV.Hazards.Trigger, turns toward it and takes its own screenshots):
-//   eruption   Cinder, afternoon: the whole column and umbrella from 25 km, ERUPTION alert
+//   eruption   Cinder, afternoon: the whole column and umbrella from 40 km, ERUPTION alert
 //   ashfall    Cinder: 6 km downwind, under the umbrella: ash at the camera
-//   lava       Cinder, night: the lava-lit base of a fresh column 20 km away
+//   lava       Cinder, night: the lava-lit underside of a fresh column 10 km away
 //   quake      Cinder: shaking on the ground, none 600 m up
 //   meteors    Cinder, midnight: streaks overhead
 //   solar      Moon: a meteor shower, then a solar storm that must take the alert, radiation, static
 //   blizzard   Rime, noon: snowfall and icing at the camera
-//   cryo       Rime: the white plume of a cryovolcano 8 km away
+//   cryo       Rime: the white column of a cryovolcano 12 km away
 //   haboob     DuneWorld, afternoon: the countdown, the wall 3 km out coming in at 20 m/s, then dust and low visibility
-//   superstorm CloudGiant, 20 km above the 1-bar level: the jets strengthen in the storm
+//   superstorm CloudGiant, 60 km above the 1-bar level, 150 km out: bands and eye; the jets strengthen
 // Every step logs to LogAVPlayer as "AVHazardTest:" lines, with the hazard sample, the weather at
 // the camera and what the visuals draw. With Shots=1 each view is saved as
 // Saved/Screenshots/<platform>/AVHazardTest_<nn>_<stage>_<tag>.png, and the frame itself is measured
@@ -72,6 +72,7 @@ namespace AVHazardTestPrivate
 		double EndAt;            // seconds after the trigger to move on
 		TArray<FShotAt> Shots;
 		const TCHAR* PreTrigger = nullptr; // optional AV.Hazards.Trigger arguments fired 3 s before
+		double AirAltM = 20000.0;          // air stages: height above the gas giant's 1-bar level
 	};
 
 	class FHazardTest
@@ -169,26 +170,35 @@ namespace AVHazardTestPrivate
 			};
 			// A 28 km column is seen whole from ~25 km (from 6 km the view was all umbrella underside and
 			// ash haze, Kanpeki round 3); the ash fall itself is its own stage, under the umbrella.
-			Add({TEXT("eruption"), TEXT("Cinder"), TEXT("Ash"), 15.0, TEXT("eruption 0.9 25 1200"), EAVHazardKind::Eruption, 14.0f, 60.0, 260.0,
-				{{-12.0, TEXT("warning_countdown")}, {8.0, TEXT("blast")}, {70.0, TEXT("column")}, {250.0, TEXT("column_tall")}}});
+			// Round 5: from 40 km the 27 km column (top 34 degrees up) and its umbrella, which spreads
+			// once the column tops out (~4 min), fit the frame whole; from 25 km the umbrella ran off
+			// the top and the view read as a cloud bank.
+			Add({TEXT("eruption"), TEXT("Cinder"), TEXT("Ash"), 15.0, TEXT("eruption 0.9 40 1200"), EAVHazardKind::Eruption, 14.0f, 60.0, 410.0,
+				{{-12.0, TEXT("warning_countdown")}, {8.0, TEXT("blast")}, {120.0, TEXT("column")}, {400.0, TEXT("column_tall")}}});
 			Add({TEXT("ashfall"), TEXT("Cinder"), TEXT("Ash"), 15.0, TEXT("eruption 0.9 6 1200"), EAVHazardKind::Eruption, 25.0f, 60.0, 65.0,
 				{{55.0, TEXT("ash_overhead")}}});
-			Add({TEXT("lava"), TEXT("Cinder"), nullptr, 22.0, TEXT("eruption 0.9 20 1200"), EAVHazardKind::Eruption, 6.0f, 40.0, 50.0,
+			// Every ground stage names a ground material: without one a stage run alone (or first on a
+			// body) stayed at the 20 km arrival height and never touched down (Kanpeki round 4).
+			// Lava at night from 10 km: the lit underside of the column stands over the horizon.
+			Add({TEXT("lava"), TEXT("Cinder"), TEXT("Ash"), 22.0, TEXT("eruption 0.9 10 1200"), EAVHazardKind::Eruption, 8.0f, 40.0, 50.0,
 				{{25.0, TEXT("lava_glow_night")}, {45.0, TEXT("lava_glow_night_2")}}});
-			Add({TEXT("quake"), TEXT("Cinder"), nullptr, 15.0, TEXT("quake 0.8 5"), EAVHazardKind::Quake, -5.0f, 5.0, 14.0,
+			Add({TEXT("quake"), TEXT("Cinder"), TEXT("Ash"), 15.0, TEXT("quake 0.8 5"), EAVHazardKind::Quake, -5.0f, 5.0, 14.0,
 				{{4.0, TEXT("shaking")}}});
-			Add({TEXT("meteors"), TEXT("Cinder"), nullptr, 0.0, TEXT("meteors 1.0 0 240"), EAVHazardKind::MeteorShower, 60.0f, 40.0, 60.0,
+			Add({TEXT("meteors"), TEXT("Cinder"), TEXT("Ash"), 0.0, TEXT("meteors 1.0 0 240"), EAVHazardKind::MeteorShower, 60.0f, 40.0, 60.0,
 				{{20.0, TEXT("streaks_overhead")}, {30.0, TEXT("streaks_overhead_2")}, {38.0, TEXT("streaks_overhead_3")}}});
 			Add({TEXT("solar"), TEXT("Moon"), TEXT("Regolith"), 12.0, TEXT("solar 0.9 0 300"), EAVHazardKind::SolarStorm, 0.0f, 70.0, 75.0,
 				{{65.0, TEXT("radiation_alert")}}, TEXT("meteors 0.9 0 600")});
 			Add({TEXT("blizzard"), TEXT("Rime"), TEXT("Snow"), 12.0, TEXT("blizzard 0.8 0 900"), EAVHazardKind::IceStorm, 5.0f, 110.0, 115.0,
 				{{30.0, TEXT("snow_starting")}, {105.0, TEXT("blizzard")}}});
-			Add({TEXT("cryo"), TEXT("Rime"), nullptr, 12.0, TEXT("cryo 0.8 8 900"), EAVHazardKind::Eruption, 15.0f, 60.0, 95.0,
+			// A ~11 km geyser column fits the frame whole from 12 km.
+			Add({TEXT("cryo"), TEXT("Rime"), TEXT("Snow"), 12.0, TEXT("cryo 0.8 12 900"), EAVHazardKind::Eruption, 18.0f, 60.0, 95.0,
 				{{30.0, TEXT("cryo_plume")}, {90.0, TEXT("cryo_plume_tall")}}});
 			Add({TEXT("haboob"), TEXT("DuneWorld"), TEXT("Sand"), 16.0, TEXT("haboob 0.9 3 900"), EAVHazardKind::Haboob, 6.0f, 60.0, 222.0,
 				{{-8.0, TEXT("warning_countdown")}, {15.0, TEXT("wall_rising")}, {60.0, TEXT("wall_coming")}, {130.0, TEXT("wall_close")}, {212.0, TEXT("inside")}}});
-			Add({TEXT("superstorm"), TEXT("CloudGiant"), nullptr, 12.0, TEXT("superstorm 0.9 0 900"), EAVHazardKind::Superstorm, 5.0f, 130.0, 135.0,
-				{{60.0, TEXT("superstorm")}, {130.0, TEXT("superstorm_2")}}});
+			// The storm is 600 km across with a 60 km eye: from inside the 20 km deck it was one dark
+			// band (round 4). Seen from 60 km up and 150 km out, looking down 18 degrees at the eye.
+			Add({TEXT("superstorm"), TEXT("CloudGiant"), nullptr, 12.0, TEXT("superstorm 0.9 150 900"), EAVHazardKind::Superstorm, -18.0f, 130.0, 135.0,
+				{{60.0, TEXT("superstorm")}, {130.0, TEXT("superstorm_2")}}, nullptr, 60000.0});
 		}
 
 		void Enter(EPhase P)
@@ -333,9 +343,13 @@ namespace AVHazardTestPrivate
 			S.Mean = M.Mean;
 			S.Contrast = M.Contrast();
 			S.SkyMean = AV::Shot::Stats(Img, Sky()).Mean;
-			const AV::Shot::StreakResult Sr = AV::Shot::Streaks(Img, Sky());
-			S.Streaks = Sr.Count;
-			S.StreakLongest = Sr.Longest;
+			// Streaks anywhere in the sky part of the frame, around the HUD: the one visible streak in
+			// round 4 was low in the frame, outside Sky(). Bottom band left of the vitals dial
+			// excluded (its ring and text), as is the stats column on the right.
+			const AV::Shot::StreakResult Sr = AV::Shot::Streaks(Img, {0.02, 0.24, 0.87, 0.80});
+			const AV::Shot::StreakResult Sb = AV::Shot::Streaks(Img, {0.24, 0.80, 0.87, 0.97});
+			S.Streaks = Sr.Count + Sb.Count;
+			S.StreakLongest = FMath::Max(Sr.Longest, Sb.Longest);
 			S.Specks = AV::Shot::DarkSpeckFraction(Img, Scene());
 			S.Orange = AV::Shot::OrangeFraction(Img, Scene());
 			const FString Key = P.StageName + TEXT("/") + P.Tag;
@@ -566,11 +580,11 @@ namespace AVHazardTestPrivate
 				}
 				else if (ActiveBody() != FName(St.Body))
 				{
-					// Air stage (gas giant): 20 km above the 1-bar level, on the day side's equator.
+					// Air stage (gas giant): AirAltM above the 1-bar level, on the day side's equator.
 					const UAVServiceRegistry* Registry = UAVServiceRegistry::Get(P);
 					const IAVPlanetSurface* Surface = Registry ? Registry->Get<IAVPlanetSurface>(FName(St.Body)) : nullptr;
 					const double R = Surface ? Surface->GetMeanRadius() : 0.0;
-					HoldAt = AV::DVec3{1, 0, 0} * (R + 20000.0);
+					HoldAt = AV::DVec3{1, 0, 0} * (R + St.AirAltM);
 					UAVFrameSubsystem* Frames = UAVFrameSubsystem::Get(P);
 					const bool bOk = R > 0.0 && Frames && Frames->TeleportFocus(FName(St.Body), HoldAt);
 					Result(FString::Printf(TEXT("%s: go to %s"), St.Name, St.Body), bOk, FString::Printf(TEXT("radius %.0f km"), R / 1000.0));

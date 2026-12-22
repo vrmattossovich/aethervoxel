@@ -121,17 +121,19 @@ namespace AV::Shot
 
 	struct StreakResult
 	{
-		int Count = 0;      // bright components at least MinLength long and thin
+		int Count = 0;      // bright components at least MinLength long and elongated
 		int Longest = 0;    // extent in pixels of the longest such component
 	};
 
 	/**
 	 * Meteor streaks: connected (8-neighbour) groups of pixels at least Above over the region's
-	 * median whose extent is MinLength px or more and that are thin (pixels <= 6 x extent). Stars,
-	 * even clustered and bloomed, stay a few pixels across. (Counting bright 2x2 blocks instead
-	 * scored thousands on a star field with no meteor in it: Kanpeki round 3.)
+	 * median whose extent is MinLength px or more and that are elongated: the long axis of the
+	 * pixel distribution (second moments) at least 3x the short one. Stars, even clustered and
+	 * bloomed, stay a few pixels across and round. (Counting bright 2x2 blocks scored thousands on
+	 * a star field with no meteor in it, Kanpeki round 3; a pixel-count thinness test then dropped
+	 * a real streak whose bloomed head was wide, round 4.)
 	 */
-	inline StreakResult Streaks(const Image& I, const Region& R, double Above = 30.0, int MinLength = 18)
+	inline StreakResult Streaks(const Image& I, const Region& R, double Above = 24.0, int MinLength = 18)
 	{
 		StreakResult Out;
 		const PixelBox B = Box(I, R);
@@ -161,6 +163,7 @@ namespace AV::Shot
 				}
 				int MinX = X0, MaxX = X0, MinY = Y0, MaxY = Y0;
 				long long N = 0;
+				double Sx = 0.0, Sy = 0.0, Sxx = 0.0, Syy = 0.0, Sxy = 0.0;
 				M[Idx(X0, Y0)] = 2;
 				Stack.assign(1, Y0 * W + X0);
 				while (!Stack.empty())
@@ -169,6 +172,8 @@ namespace AV::Shot
 					Stack.pop_back();
 					const int Cx = K % W, Cy = K / W;
 					++N;
+					Sx += Cx; Sy += Cy;
+					Sxx += static_cast<double>(Cx) * Cx; Syy += static_cast<double>(Cy) * Cy; Sxy += static_cast<double>(Cx) * Cy;
 					MinX = std::min(MinX, Cx); MaxX = std::max(MaxX, Cx);
 					MinY = std::min(MinY, Cy); MaxY = std::max(MaxY, Cy);
 					for (int Dy = -1; Dy <= 1; ++Dy)
@@ -190,7 +195,18 @@ namespace AV::Shot
 					}
 				}
 				const int Extent = std::max(MaxX - MinX, MaxY - MinY) + 1;
-				if (Extent >= MinLength && N <= 6LL * Extent)
+				if (Extent < MinLength)
+				{
+					continue;
+				}
+				// Covariance eigenvalues; a line of length L has variance L^2 / 12 along it and the
+				// square of its half-width across it.
+				const double Nd = static_cast<double>(N);
+				const double Mx = Sx / Nd, My = Sy / Nd;
+				const double Cxx = Sxx / Nd - Mx * Mx, Cyy = Syy / Nd - My * My, Cxy = Sxy / Nd - Mx * My;
+				const double Tr = 0.5 * (Cxx + Cyy), Dd = std::sqrt(std::max(0.0, 0.25 * (Cxx - Cyy) * (Cxx - Cyy) + Cxy * Cxy));
+				const double L1 = Tr + Dd, L2 = std::max(Tr - Dd, 1.0 / 12.0); // a 1 px wide line has 1/12 across
+				if (L1 >= 9.0 * L2)
 				{
 					++Out.Count;
 					Out.Longest = std::max(Out.Longest, Extent);
