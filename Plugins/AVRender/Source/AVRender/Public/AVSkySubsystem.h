@@ -81,7 +81,7 @@ private:
 	void UpdateClouds(const FVector& CamEngine, double AltitudeM, double BottomRadiusM);
 	void UpdateCloudShadowReach(double AltitudeM, double LayerTopM, double BottomRadiusM);
 	void UpdateStars(const FVector& CamEngine, double Daylight);
-	void UpdateSkyLight(const FVector& CamEngine, double BottomR);
+	void UpdateSkyLight(const FVector& CamEngine);
 	void UpdatePostProcess(double Daylight);
 	void UpdateParameters(const FVector& CamEngine, double BottomRadiusM);
 	void TickBenchmark(float DeltaTime);

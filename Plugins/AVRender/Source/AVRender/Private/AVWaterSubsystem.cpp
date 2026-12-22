@@ -644,6 +644,7 @@ void UAVWaterSubsystem::UpdateOcean(const AV::DVec3& Cam)
 	OceanBuiltSpacing = P.InnerSpacing;
 	OceanOrigin = Mesh.Origin;
 	bOceanBuilt = true;
+	++OceanBuilds;
 	LastOceanBuildMs = (FPlatformTime::Seconds() - T0) * 1000.0;
 }
 
@@ -1431,6 +1432,7 @@ void UAVWaterSubsystem::UpdateUnderwater(float DeltaTime)
 	const AV::DVec3 CamL = Frames->EngineToFrameLocal(CamE);
 	const AV::DVec3 Up = CamL.Normalized();
 	const double MeanDepth = W.bHasWater ? W.MeanDepth : -10.0;
+	LastMeanDepth = MeanDepth;
 	const double Chop = W.bHasWater ? W.Chop : OceanChop;
 
 	FVector SunDir = FVector(0.3, 0.2, 0.93).GetSafeNormal();
@@ -1447,6 +1449,9 @@ void UAVWaterSubsystem::UpdateUnderwater(float DeltaTime)
 	}
 	// Sky light on the water: a fraction of the clear-day sun, fading at night.
 	const FLinearColor SkyE = FLinearColor(0.55f, 0.75f, 1.0f) * (0.18f * FMath::Max(SunE.GetLuminance(), 1.0f) + 0.6f) * FMath::Max(Daylight, 0.002f);
+	LastSunLum = SunE.GetLuminance();
+	LastSkyLum = SkyE.GetLuminance();
+	LastDaylight = Daylight;
 	// Sunlight refracts into the water: steeper below the surface (Snell).
 	AV::DVec3 SunW = -Up;
 	AV::Water::Refract(-AV::ToDVec(SunDir), Up, 1.0, AV::Water::RefractiveIndex, SunW);
@@ -1479,6 +1484,56 @@ void UAVWaterSubsystem::UpdateUnderwater(float DeltaTime)
 	M->SetScalarParameterValue(TEXT("RippleInvSize"), float(1.0 / (Ripples.N * Ripples.Cell * 100.0)));
 	M->SetScalarParameterValue(TEXT("RippleStrength"), bRippleAnchored ? 1.0f : 0.0f);
 }
+
+void UAVWaterSubsystem::TraceState(const FString& Label) const
+{
+	const UAVFrameSubsystem* Frames = UAVFrameSubsystem::Get(this);
+	const UWorld* World = GetWorld();
+	const APlayerController* PC = World ? World->GetFirstPlayerController() : nullptr;
+	if (!Frames || !PC || !PC->PlayerCameraManager)
+	{
+		return;
+	}
+	const FVector CamE = PC->PlayerCameraManager->GetCameraLocation();
+	// Ripple field: strongest height, slope-free foam and how far its centre trails the camera.
+	float MaxH = 0.0f, MaxFoam = 0.0f;
+	for (int32 J = 0; J < Ripples.N && Ripples.IsInitialised(); ++J)
+	{
+		for (int32 I = 0; I < Ripples.N; ++I)
+		{
+			MaxH = FMath::Max(MaxH, FMath::Abs(Ripples.HeightAtCell(I, J)));
+			MaxFoam = FMath::Max(MaxFoam, Ripples.FoamAtCell(I, J));
+		}
+	}
+	const double OceanOff = bOceanBuilt ? (Frames->EngineToFrameLocal(CamE).Normalized() * SeaRadius - OceanBuiltAt).Length() : -1.0;
+	int32 LakesVisible = 0;
+	for (const auto& It : Lakes)
+	{
+		LakesVisible += (It.Value.Component && It.Value.Component->IsVisible()) ? 1 : 0;
+	}
+	const FAVWaterSample W = QueryWater(CamE);
+	UE_LOG(LogAetherVoxel, Log,
+		TEXT("AVWater trace [%s] cam depth %+.3f mean %+.3f wave %+.3f | underwater pp %s weight %.2f wet visor %.2f | chop ocean %.3f lake %.3f wind %.2f | sun %.1f sky %.2f daylight %.2f | ocean %s visible %d built %d off %.1f m spacing %.1f | lakes %d (%d visible, %d trims) | ripples %s max h %.3f foam %.2f | min reflect %.3f | hidden water %d lakes %d"),
+		*Label, CameraDepth, LastMeanDepth, W.bHasWater ? W.Depth - W.MeanDepth : 0.0,
+		CVarUnderwater.GetValueOnGameThread() ? TEXT("on") : TEXT("off"), UnderwaterVolume ? UnderwaterVolume->BlendWeight : -1.0f, WetVisor,
+		OceanChop, LakeChop, WindAtCamera, LastSunLum, LastSkyLum, LastDaylight,
+		bOceanBuilt ? TEXT("built") : TEXT("none"), (Ocean && Ocean->IsVisible()) ? 1 : 0, OceanBuilds, OceanOff, OceanBuiltSpacing,
+		Lakes.Num(), LakesVisible, LakeTrims.Num(),
+		bRippleAnchored ? TEXT("anchored") : TEXT("off"), MaxH, MaxFoam,
+		FMath::Sin(FMath::DegreesToRadians(FMath::Clamp(CVarMinReflectDeg.GetValueOnGameThread(), 0.0f, 30.0f))),
+		bWaterHidden ? 1 : 0, bLakesHidden ? 1 : 0);
+}
+
+static FAutoConsoleCommandWithWorldAndArgs GAVWaterTraceCmd(
+	TEXT("AV.Water.TraceNow"),
+	TEXT("AV.Water.TraceNow [label] — log one line with every time-dependent input of the water's look."),
+	FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& Args, UWorld* World)
+	{
+		if (const UAVWaterSubsystem* Water = UAVWaterSubsystem::Get(World))
+		{
+			Water->TraceState(Args.Num() > 0 ? Args[0] : FString(TEXT("-")));
+		}
+	}));
 
 void UAVWaterSubsystem::CollectOverlay(TArray<FString>& Lines) const
 {

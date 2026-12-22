@@ -55,6 +55,8 @@ namespace AVWaterTestPrivate
 	// sun +0.3 deg) and never showed the dark sea, so the test pins this one.
 	static TAutoConsoleVariable<bool> CVarWaterTestControl(TEXT("AV.Player.WaterTestControl"), false,
 		TEXT("AV.Player.WaterTest diagnostics: 1 = no toggles in the first 25 s after climbing out, one shot (and state line) a second instead, to see the natural switch-over."));
+	static TAutoConsoleVariable<bool> CVarWaterTestCycles(TEXT("AV.Player.WaterTestCycles"), true,
+		TEXT("AV.Player.WaterTest diagnostics: after the beach shots, go back into the sea, dive 2.5 s and climb out again once per suspect, with that suspect held off from before the dive to the end of the watch (cycle_<n>_<suspect>_tNN shots). A suspect whose cycle stays bright from t01 is the cause."));
 	static TAutoConsoleVariable<FString> CVarWaterTestSite(TEXT("AV.Player.WaterTestSite"), TEXT("15.4267 -179.5135"),
 		TEXT("\"<lat> <lon>\" degrees: AV.Player.WaterTest starts in the nearest water MinDepth deep (with a shore within 600 m) to this point. Empty: search the planet for the sunniest site, as before."));
 
@@ -118,7 +120,7 @@ namespace AVWaterTestPrivate
 	public:
 		enum class EPhase : uint8
 		{
-			Arrive, Float, LookDown, Swim, Sprint, Dive, HoldDeep, LookUp, LookBed, Ascend, Surfaced, ToShore, Splash, Diag, SplashNoDraw, SplashWarm, Done
+			Arrive, Float, LookDown, Swim, Sprint, Dive, HoldDeep, LookUp, LookBed, Ascend, Surfaced, ToShore, Splash, Diag, CycleOut, CycleDive, CycleBack, CycleWatch, SplashNoDraw, SplashWarm, Done
 		};
 
 		void Start(AAVPlayerCharacter* P, double InMinDepth, bool bInShots)
@@ -167,6 +169,10 @@ namespace AVWaterTestPrivate
 			{
 				RestoreDiagCVar(TEXT("AV.Water.SprayDraw"));
 			}
+			else if (Phase >= EPhase::CycleOut && Phase <= EPhase::CycleWatch && CycleIndex < Cycles().Num())
+			{
+				RestoreDiagCVar(Cycles()[CycleIndex].CVar);
+			}
 			Phase = EPhase::Done;
 			Release();
 		}
@@ -175,7 +181,7 @@ namespace AVWaterTestPrivate
 		static const TCHAR* PhaseName(EPhase P)
 		{
 			static const TCHAR* Names[] = {TEXT("arrive"), TEXT("float"), TEXT("look_down"), TEXT("swim"), TEXT("sprint"), TEXT("dive"),
-				TEXT("hold_deep"), TEXT("look_up"), TEXT("look_bed"), TEXT("ascend"), TEXT("surfaced"), TEXT("to_shore"), TEXT("splash"), TEXT("diag"), TEXT("splash_no_draw"), TEXT("splash_warm"), TEXT("done")};
+				TEXT("hold_deep"), TEXT("look_up"), TEXT("look_bed"), TEXT("ascend"), TEXT("surfaced"), TEXT("to_shore"), TEXT("splash"), TEXT("diag"), TEXT("cycle_out"), TEXT("cycle_dive"), TEXT("cycle_back"), TEXT("cycle_watch"), TEXT("splash_no_draw"), TEXT("splash_warm"), TEXT("done")};
 			return Names[static_cast<int32>(P)];
 		}
 
@@ -270,6 +276,32 @@ namespace AVWaterTestPrivate
 		// --- Diagnostics: the black far field seen from the beach (Kanpeki rounds 3 and 4) -----
 
 		struct FDiagStep { const TCHAR* Label; const TCHAR* CVar; const TCHAR* Value; bool bCameraCut = false; double ShotAt = 1.5; };
+
+		// Dark-sea hunt, PR 28/29 rounds E/F: the far sea fades from near-black to teal over 8-10 s
+		// after climbing out, and toggling a feature inside that window cannot be told from the
+		// fade itself. Each cycle re-creates the window instead (back in, dive, climb out) with one
+		// suspect held off from before the dive to the end of the watch: the cycle whose t01 is
+		// already as bright as its t10 names the cause. "control" holds nothing and shows whether
+		// a dive alone brings the dark back. Suspects: everything on the sea's look that changes
+		// over seconds (underwater post-process and wet visor, auto exposure, Lumen reflections and
+		// their history, the sky light's real-time capture, sea chop easing, the ripple field).
+		struct FCycle { const TCHAR* Label; const TCHAR* CVar; const TCHAR* Value; };
+		static const TArray<FCycle>& Cycles()
+		{
+			static const TArray<FCycle> List = {
+				{TEXT("control"), nullptr, nullptr},
+				{TEXT("no_underwater_pp"), TEXT("AV.Water.Underwater"), TEXT("0")},
+				{TEXT("no_auto_exposure"), TEXT("r.EyeAdaptationQuality"), TEXT("0")},
+				{TEXT("no_lumen_reflections"), TEXT("r.Lumen.Reflections.Allow"), TEXT("0")},
+				{TEXT("no_realtime_sky_capture"), TEXT("r.SkyLight.RealTimeReflectionCapture"), TEXT("0")},
+				{TEXT("fixed_chop"), TEXT("AV.Water.ForceChop"), TEXT("0.27")},
+				{TEXT("no_ripples"), TEXT("AV.Water.Ripples"), TEXT("0")},
+				{TEXT("control_again"), nullptr, nullptr},
+			};
+			return List;
+		}
+		static constexpr int32 NumCycleShots = 4;
+		static constexpr double CycleShotTimes[NumCycleShots] = {1.0, 3.0, 6.0, 10.0};
 		static const TArray<FDiagStep>& DiagSteps()
 		{
 			if (CVarWaterTestControl.GetValueOnGameThread())
@@ -537,6 +569,10 @@ namespace AVWaterTestPrivate
 					SkyDist = FVector::Dist(It->GetActorLocation(), CamE) * 0.01;
 					break;
 				}
+			}
+			if (GEngine)
+			{
+				GEngine->Exec(P->GetWorld(), *FString::Printf(TEXT("AV.Water.TraceNow %s"), Label));
 			}
 			UE_LOG(LogAVPlayer, Log, TEXT("AVWaterTest: state [%s] site %.4f %.4f | view heading %.0f deg pitch %+.0f (geographic: east = +longitude) | sun %+.1f deg azimuth %.0f, local %.2f h | shore heading %.0f deg | camera %+.2f m, sky light %+.2f m above sea level, %.1f m away"),
 				Label, Lat, Lon, Compass(Fwd), Pitch, SunEl, Compass(Sun), Hours, Compass(ShoreL), CamAlt, SkyAlt, SkyDist);
@@ -920,7 +956,8 @@ namespace AVWaterTestPrivate
 				const TArray<FDiagStep>& Steps = DiagSteps();
 				if (DiagIndex >= Steps.Num())
 				{
-					Enter(EPhase::SplashNoDraw);
+					CycleIndex = 0;
+					Enter(CVarWaterTestCycles.GetValueOnGameThread() ? EPhase::CycleOut : EPhase::SplashNoDraw);
 					break;
 				}
 				const FDiagStep& Step = Steps[DiagIndex];
@@ -960,6 +997,69 @@ namespace AVWaterTestPrivate
 				}
 				break;
 			}
+			case EPhase::CycleOut:
+			{
+				if (CycleIndex >= Cycles().Num())
+				{
+					Enter(EPhase::SplashNoDraw);
+					break;
+				}
+				if (PhaseTime - Dt <= 0.0)
+				{
+					UE_LOG(LogAVPlayer, Log, TEXT("AVWaterTest: cycle %d (%s): back into the sea."), CycleIndex, Cycles()[CycleIndex].Label);
+					SetDiagCVar(Cycles()[CycleIndex].CVar, Cycles()[CycleIndex].Value);
+				}
+				P->FaceDirection(-ShoreDir);
+				P->SetViewPitchDegrees(0.0f);
+				Input(FVector2D(0.0, 1.0), 0.0f, true);
+				if ((bSwimming && PhaseTime > 1.0) || PhaseTime > 40.0)
+				{
+					Report(bSwimming ? TEXT("cycle: swimming") : TEXT("cycle: FAILED to reach swimming depth in 40 s"));
+					Enter(EPhase::CycleDive);
+				}
+				break;
+			}
+			case EPhase::CycleDive:
+				Input(FVector2D::ZeroVector, -1.0f, false);
+				if (PhaseTime > 2.5)
+				{
+					Report(Depth > 0.0 ? TEXT("cycle: dived, camera under") : TEXT("cycle: dive did not take the camera under"));
+					Enter(EPhase::CycleBack);
+				}
+				break;
+			case EPhase::CycleBack:
+				P->FaceDirection(ShoreDir);
+				P->SetViewPitchDegrees(0.0f);
+				Input(FVector2D(0.0, 1.0), PhaseTime < 3.0 ? 1.0f : 0.0f, true);
+				if ((P->GetMoveState() == EAVPlayerMoveState::Grounded && PhaseTime > 1.0) || PhaseTime > 60.0)
+				{
+					Report(PhaseTime > 60.0 ? TEXT("cycle: FAILED to climb back out in 60 s") : TEXT("cycle: out of the water"));
+					Input(FVector2D::ZeroVector, 0.0f, false);
+					P->FaceDirection(-ShoreDir);
+					CycleShot = 0;
+					Enter(EPhase::CycleWatch);
+				}
+				break;
+			case EPhase::CycleWatch:
+			{
+				Input(FVector2D::ZeroVector, 0.0f, false);
+				P->SetViewPitchDegrees(-12.0f);
+				if (CycleShot < NumCycleShots && PhaseTime > CycleShotTimes[CycleShot])
+				{
+					const FString Label = FString::Printf(TEXT("cycle_%d_%s_t%02d"), CycleIndex, Cycles()[CycleIndex].Label, int32(CycleShotTimes[CycleShot]));
+					bShotTaken = false;
+					LogState(*Label);
+					Shot(*Label);
+					++CycleShot;
+				}
+				if (CycleShot >= NumCycleShots && PhaseTime > CycleShotTimes[NumCycleShots - 1] + 0.4)
+				{
+					RestoreDiagCVar(Cycles()[CycleIndex].CVar);
+					++CycleIndex;
+					Enter(EPhase::CycleOut);
+				}
+				break;
+			}
 			case EPhase::Done:
 				UE_LOG(LogAVPlayer, Log, TEXT("AVWaterTest: finished, deepest %.1f m, %d screenshots."), PeakDepth, ShotIndex);
 				Release();
@@ -979,6 +1079,8 @@ namespace AVWaterTestPrivate
 		bool bShotTaken = false;
 		int32 ShotIndex = 0;
 		int32 DiagIndex = 0;
+		int32 CycleIndex = 0;
+		int32 CycleShot = 0;
 		int32 SplashFrames = 0;
 		double SplashSeconds = 0.0;
 		double SplashFrameMs[3] = {0.0, 0.0, 0.0};

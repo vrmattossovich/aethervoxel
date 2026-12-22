@@ -98,6 +98,10 @@ private:
 
 	bool CameraFrameLocal(AV::DVec3& Out) const;
 	void ResetBody();
+public:
+	/** One log line with every time-dependent input of the water's look (AV.Water.TraceNow). */
+	void TraceState(const FString& Label) const;
+private:
 	void UpdateOcean(const AV::DVec3& Cam);
 	void UpdateLakes(const AV::DVec3& Cam);
 	void UpdateSeaState(float DeltaTime);
@@ -215,6 +219,12 @@ private:
 	float WetVisor = 0.0f;
 	bool bCameraWasUnder = false;
 	double CameraDepth = -1.0e9;
+	// Kept for AV.Water.TraceNow (the dark-sea hunt): last underwater post-process inputs.
+	double LastMeanDepth = -1.0e9;
+	float LastSunLum = 0.0f;
+	float LastSkyLum = 0.0f;
+	float LastDaylight = 0.0f;
+	int32 OceanBuilds = 0;
 
 	FDelegateHandle OverlayHandle;
 	FAVEventHandle HandoffHandle;

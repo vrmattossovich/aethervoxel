@@ -162,7 +162,7 @@ and a roar of entrained air below. Bubbles ring at their Minnaert frequency,
   player suit-underwater cases, `AV::AudioTests::WaterSounds`.
 * `Plugins/AVAudio/Tests --render <dir>` writes `water_swim_splash_dive.wav`.
 * Scripted, no input needed (works from `-ExecCmds`): `AV.Player.WaterTest [MinDepthM=12] [Shots=1]`
-  starts at the pinned dark-sea beach (`AV.Player.WaterTestSite`, nearest MinDepth-deep water with a shore within 600 m), logs `AVWaterTest: state` lines (site, view heading, sun, camera and sky light height above sea level) at the site and at every diagnostic shot, `AV.Player.WaterTestControl 1` replaces the in-window toggles with a shot a second for 25 s,
+  starts at the pinned dark-sea beach (`AV.Player.WaterTestSite`, nearest MinDepth-deep water with a shore within 600 m), logs `AVWaterTest: state` lines (site, view heading, sun, camera and sky light height above sea level) at the site and at every diagnostic shot, `AV.Player.WaterTestControl 1` replaces the in-window toggles with a shot a second for 25 s, then (`AV.Player.WaterTestCycles 1`) it goes back into the sea, dives 2.5 s and climbs out once per suspect (control, underwater post-process, auto exposure, Lumen reflections, real-time sky capture, fixed chop, ripples, control again), holding that suspect off from before the dive to the end of a 10 s watch (`cycle_<n>_<suspect>_tNN` shots at 1, 3, 6, 10 s); every shot also logs an `AVWater trace` line (camera and mean depth, post-process weight, wet visor, chop, light inputs, ocean rebuilds, lakes, ripple field),
   sets the local time to `AV.Player.WaterTestTime` (12.1 h; negative leaves the clock) so every run sees the same sun,
   picks a sunlit site (sun above 20 degrees) at least MinDepth deep with a shore within 500 m,
   then floats, looks down at the surface, swims, sprints, dives to 20 m, holds still, looks up
@@ -183,7 +183,3 @@ and a roar of entrained air below. Bubbles ring at their Minnaert frequency,
   `AV.Water.Underwater`, `AV.Water.ForceChop`. Run `Tools/Editor/av_setup_environment.py` once to
   build `M_AVWater`, `M_AVUnderwater` and `M_AVSpray`.
 
-
-## The sky light stays above the sea
-
-The sea's reflection outside Lumen hits is the sky light's real-time capture, which is taken at the sky light actor. `UAVSkySubsystem` keeps that actor with the camera (it moves every 10 m), but never lower than `AV.Sky.SkyLightMinAltitude` (10 m) above sea level, the atmosphere's bottom. Following the camera down a dive and along a swim left it under the surface, where the capture sees the atmosphere's dark ground all round; the suspected cause of the dark far sea from the beach (Kanpeki, PR 28). `-1` restores the old behaviour for A/B runs.
