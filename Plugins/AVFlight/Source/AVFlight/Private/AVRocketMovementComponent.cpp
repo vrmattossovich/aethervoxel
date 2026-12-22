@@ -72,9 +72,10 @@ namespace AVRocketMovementLocal
 	// Landing-site search.
 	constexpr double RocketSiteSearchRadius = 120.0; // m around the predicted touchdown
 	constexpr double RocketSiteStep = 8.0;           // m between candidates
-	constexpr double RocketSiteClearance = 6.0;      // m from an obstacle's footprint to the stack's axis (legs reach ~4 m)
-	constexpr double RocketSiteMaxSlope = 8.0;       // deg
-	constexpr double RocketSiteMaxSpread = 1.0;      // m of height over the legs' 10 m circle
+	constexpr double RocketSiteClearance = 7.0;      // m from an obstacle's footprint to the stack's axis (pads 4 m out)
+	constexpr double RocketSiteMaxSlope = 4.0;       // deg: the legs hold 6 deg landing upright (Rocket/Legs tests)
+	constexpr double RocketSiteMaxSpread = 0.6;      // m of height over the pads' circle
+	constexpr double RocketSitePadRadius = 4.5;      // m: just outside the pads (4.0 m out)
 	constexpr double RocketSiteWideClear = 30.0;     // m: clearance beyond this earns nothing more
 	constexpr double RocketSiteDistanceCost = 0.15;  // clearance metres given up per metre of divert
 	constexpr double RocketSiteScatterMargin = 40.0; // m of scatter beyond the search ring, to measure clearance there
@@ -531,7 +532,7 @@ bool AVRocketMovementLocal::RocketPickLandingSite(const IAVPlanetSurface* Surfac
 			double Lo = P.Height, Hi = P.Height;
 			for (int32 L = 0; L < 4 && Hi - Lo <= RocketSiteMaxSpread; ++L)
 			{
-				const double LA = 5.0 * FMath::Cos(L * 0.5 * PI), LB = 5.0 * FMath::Sin(L * 0.5 * PI);
+				const double LA = RocketSitePadRadius * FMath::Cos(L * 0.5 * PI), LB = RocketSitePadRadius * FMath::Sin(L * 0.5 * PI);
 				const AV::DVec3 LD = DirAt(A + LA, B + LB);
 				const FAVSurfacePoint LP = Surface->QuerySurface(FVector3d(LD.X, LD.Y, LD.Z), 0);
 				Lo = FMath::Min(Lo, LP.Height);

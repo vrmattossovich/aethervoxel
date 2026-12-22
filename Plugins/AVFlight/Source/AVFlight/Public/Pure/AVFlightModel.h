@@ -408,6 +408,7 @@ namespace AV::Flight
 		double Compression = 0.0;   // m
 		double Force = 0.0;         // N, normal load
 		double SteerAngle = 0.0;    // rad
+		double GroundShift = 0.0;   // m: a sudden jump of the ground under a resting point, still being eased in (see GroundJump)
 	};
 
 	/** Derived each step for instruments, audio and tests. */
@@ -803,6 +804,17 @@ namespace AV::Flight
 		double MaxSteerAngle = 0.0;   // rad at taxi speed
 		double MaxSteerTurnRate = 0.0; // rad/s cap on the yaw rate full steering gives (0 = none)
 		double Mass = 1.0;            // kg
+		/** > 0: a compression change of more than this in one step, beyond what the point's own
+		 *  speed explains, is the ground itself jumping (streamed terrain swapping a coarser mesh
+		 *  for a finer one under a parked vehicle), not an impact. It is eased in at GroundJumpRate
+		 *  instead of kicking the vehicle with a spring force. 0 = off. */
+		double GroundJump = 0.0;      // m per step
+		double GroundJumpRate = 0.3;  // m/s
+		/** Body-axis inverse inertia (1/kg m²). Non-zero: friction is also limited so it cannot reverse a
+		 *  point's slip through the body's rotation within a step. A slender ship on wide-set feet has a
+		 *  small roll inertia, and the plain linear limit let the feet's friction overshoot and spin it up
+		 *  (explicit damping past its stability limit). Zero: the linear limit only (aircraft, saucer). */
+		DVec3 InvInertia;
 	};
 
 	struct ContactResult
@@ -881,6 +893,7 @@ namespace AV::Flight
 					CSt.bInContact = false;
 					CSt.Compression = 0.0;
 					CSt.Force = 0.0;
+					CSt.GroundShift = 0.0;
 					continue;
 				}
 				const DVec3 Start = Position + Q.Rotate(CS.Attach);
@@ -891,7 +904,27 @@ namespace AV::Flight
 				const DVec3 Arm = Point - Position;
 				const DVec3 VPoint = Velocity + Cross(OmegaFrame, Arm);
 				const double Vn = Dot(VPoint, N); // < 0: closing on the ground
-				const double X = CS.Length - H.Distance;
+				double X = CS.Length - H.Distance;
+				if (In.GroundJump > 0.0)
+				{
+					if (bWasInContact)
+					{
+						// The point's own motion explains about -Vn·Dt of compression change; more than
+						// GroundJump beyond that within one step is the ground moving under it.
+						const double Jump = (X - CSt.GroundShift - CSt.Compression) + Vn * Dt;
+						if (std::fabs(Jump) > In.GroundJump)
+						{
+							CSt.GroundShift += Jump;
+						}
+					}
+					else
+					{
+						CSt.GroundShift = 0.0;
+					}
+					const double Ease = In.GroundJumpRate * Dt;
+					CSt.GroundShift = CSt.GroundShift > Ease ? CSt.GroundShift - Ease : (CSt.GroundShift < -Ease ? CSt.GroundShift + Ease : 0.0);
+					X -= CSt.GroundShift;
+				}
 
 				if (!bWasInContact && -Vn > MaxImpact)
 				{
@@ -919,7 +952,15 @@ namespace AV::Flight
 
 				DVec3 F = N * Normal;
 				const DVec3 Vt = VPoint - N * Vn;
-				const double MaxFriction = MassShare * Vt.Length() / Dt; // never reverse within a step
+				double MaxFriction = MassShare * Vt.Length() / Dt; // never reverse within a step
+				if (In.InvInertia.X > 0.0 && Vt.LengthSquared() > 1e-12)
+				{
+					// Effective mass at the point along the slip, with every touching point pushing the
+					// same way (conservative): 1/m_eff = 1/m_share + n (r x t)·I⁻¹(r x t).
+					const DVec3 C = Cross(Q.Unrotate(Arm), Q.Unrotate(Vt.Normalized()));
+					const double KAng = C.X * C.X * In.InvInertia.X + C.Y * C.Y * In.InvInertia.Y + C.Z * C.Z * In.InvInertia.Z;
+					MaxFriction = Vt.Length() / (Dt * (1.0 / MassShare + InContact * KAng));
+				}
 				if (CS.Kind == ContactKind::Gear)
 				{
 					const DVec3 WheelFwdBody = DVec3{std::cos(CSt.SteerAngle), std::sin(CSt.SteerAngle), 0.0};

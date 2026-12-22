@@ -370,9 +370,6 @@ namespace AV::Rocket::Mesh
 	inline Section LegStrut(const DVec3& Attach, const DVec3& Dir, double Length, double Radius, int Segments, bool bRightHanded)
 	{
 		Section S = HM::Cylinder("Leg", Leg, Radius, Length, 0.3 * Radius, Segments, bRightHanded);
-		Section Pad = HM::Cylinder("Pad", Leg, 3.2 * Radius, 0.08, 0.03, Segments, bRightHanded);
-		Transform(Pad, DQuat(), {0.0, 0.0, -Length + 0.08});
-		Append(S, Pad);
 		ToAxisX(S); // the strut now runs down -X from the origin
 		const DVec3 D = Dir.Normalized();
 		const DVec3 Down{-1.0, 0.0, 0.0};
@@ -381,6 +378,13 @@ namespace AV::Rocket::Mesh
 		const double Ang = std::atan2(SinA, Dot(Down, D));
 		const DQuat Q = SinA > 1e-9 ? DQuat::FromAxisAngle(Axis / SinA, Ang) : (Ang > 1.0 ? DQuat::FromAxisAngle({0.0, 0.0, 1.0}, Pi) : DQuat());
 		Transform(S, Q, Attach);
+		// The pad lies flat (its axis along the vehicle's), whatever the strut's splay, so its sole is
+		// the contact foot.
+		Section Pad = HM::Cylinder("Pad", Leg, 3.2 * Radius, 0.08, 0.03, Segments, bRightHanded);
+		Transform(Pad, DQuat(), {0.0, 0.0, 0.08}); // sole at z = 0
+		ToAxisX(Pad);
+		Transform(Pad, DQuat(), Attach + D * Length);
+		Append(S, Pad);
 		SetChannel(S, &Vertex::A, 0.0f);
 		return S;
 	}

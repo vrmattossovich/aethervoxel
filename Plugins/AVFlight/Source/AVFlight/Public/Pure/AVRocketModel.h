@@ -423,16 +423,22 @@ namespace AV::Rocket
 		Sh.IgnitionDelay = 0.0;          // hot staging: the shuttle lights as the booster lets go
 		Sh.QAlphaLimit = 40000.0;        // built to fly sideways through the air
 		{
+			// Stance. Coming down upright on a slope, the uphill pair touches first and the ship pivots on
+			// it until the downhill pair lands; the swing it picks up carries on over the downhill edge if
+			// the stance is narrow. The first legs (pads 2.15 m out, edge 1.5 m from the axis, 0.12 m sag)
+			// fell over on 3.4 deg (Kanpeki round 7; Rocket/Legs tests). Splayed at 45 deg the pads stand
+			// 4.1 m out (edge 2.9 m) on legs with half the sag: they hold 6 deg, and the site search
+			// takes 4 deg at most. The drop below the hull, and so the standing height, is unchanged.
 			const double Landing = 9400.0;
-			const double K = SpringForLoad(Landing * DesignGravity / 4.0, 0.12);
+			const double K = SpringForLoad(Landing * DesignGravity / 4.0, 0.06);
 			const double C = DampingFor(K, Landing / 4.0, 0.6);
 			int N = 0;
 			const DVec3 Diag[4] = {{0, Root2, Root2}, {0, -Root2, Root2}, {0, -Root2, -Root2}, {0, Root2, -Root2}};
 			for (const DVec3& D : Diag)
 			{
 				const DVec3 Attach = DVec3{1.0, 0.0, 0.0} + D * (Sh.Radius + 0.05);
-				const DVec3 Dir = DVec3{-1.0, 0.0, 0.0} + D * 0.25;
-				Sh.Contacts[N++] = MakeFoot(Attach, Dir, 2.6, K, C, 0.45, 8.0);
+				const DVec3 Dir = DVec3{-1.0, 0.0, 0.0} + D;
+				Sh.Contacts[N++] = MakeFoot(Attach, Dir, 2.522 / Root2, K, C, 0.45, 8.0);
 			}
 			Sh.Contacts[N++] = MakeHullPoint({Sh.Engine.ExitX, 0.0, 0.0}, {-1.0, 0.0, 0.0}, 3.0);
 			Sh.Contacts[N++] = MakeHullPoint({Sh.TopX, 0.0, 0.0}, {1.0, 0.0, 0.0}, 3.0);
@@ -1938,6 +1944,8 @@ namespace AV::Rocket
 		CI.GearExtension = 1.0;
 		CI.Brake = 1.0;
 		CI.Mass = Mass;
+		CI.GroundJump = 0.08; // streamed terrain refining under a parked ship eases in (AVFlightModel ContactInputs)
+		CI.InvInertia = DVec3{1.0 / MP.Inertia.X, 1.0 / MP.Inertia.Y, 1.0 / MP.Inertia.Z};
 		const bool bClamped = St.Phase == RocketPhase::Clamped;
 		AV::Flight::ContactResult Contact;
 		if (!bClamped && !bParked)

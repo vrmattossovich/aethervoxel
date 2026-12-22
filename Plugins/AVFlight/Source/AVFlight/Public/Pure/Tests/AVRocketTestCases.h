@@ -581,6 +581,104 @@ namespace AV::Tests::Rocket
 		}
 	}
 
+	/** A tilted plane through Origin (normal N), with an optional step: points with Dot(p - Origin, StepDir) > 0
+	 *  sit StepHeight higher (streamed terrain swapping a finer mesh in under half the pads). */
+	struct SlopeGround final : AV::Flight::IGroundQuery
+	{
+		DVec3 Origin, N, StepDir;
+		double StepHeight = 0.0;
+		bool Raycast(const DVec3& Start, const DVec3& D, double Length, AV::Flight::GroundHit& Out) const override
+		{
+			const DVec3 Q = Origin + N * (Dot(Start - Origin, StepDir) > 0.0 ? StepHeight : 0.0);
+			const double S0 = Dot(Start - Q, N);
+			if (S0 <= 0.0)
+			{
+				Out.Distance = 0.0;
+				Out.Normal = N;
+				return true;
+			}
+			const double Dn = Dot(D, N);
+			if (Dn >= 0.0)
+			{
+				return false;
+			}
+			const double T = -S0 / Dn;
+			if (T > Length)
+			{
+				return false;
+			}
+			Out.Distance = T;
+			Out.Normal = N;
+			return true;
+		}
+	};
+
+	/** Standing on slopes. A full landing comes down upright on ground tilted Slope deg (the uphill pads touch
+	 *  first and the ship pivots onto the rest), then rests 60 s; with Step, half the pads' ground jumps by
+	 *  that much 8 s after touchdown. The first legs fell over on 3.4 deg (Kanpeki round 7). */
+	inline void LegsOnSlopes(Reporter& R)
+	{
+		const RocketSpec S = MakeKestrelSpec();
+		const RocketWorld W = RocketWorld::Home();
+		const MissionResult M = AscentToOrbit(S, W, {0.0, 1.0, 0.0}, 0, 160000.0);
+		RocketControls C;
+		C.Guidance = RocketGuidance::Land;
+		C.bEngineOn = true;
+		// Where it comes down on the bare sphere: the slopes are laid through that point.
+		RocketState Probe = M.State;
+		Fly(S, C, W, Probe, 3000.0, [](const RocketState& X) { return X.Gd.Phase == GuidancePhase::Touchdown; });
+		const DVec3 Site = Probe.Position.Normalized() * W.Model.Radius;
+		const DVec3 Up = Site.Normalized();
+		const DVec3 Axis = Cross(Up, DVec3{0.0, 0.0, 1.0}).Normalized();
+
+		struct FCase { double Slope; double Step; const char* Name; };
+		const FCase Cases[] = {{0.0, 0.0, "flat"}, {3.4, 0.0, "3.4 deg (where round 7 fell)"}, {4.0, 0.0, "4 deg (the site limit)"},
+			{6.0, 0.0, "6 deg"}, {3.4, 0.3, "3.4 deg, ground jumps 0.3 m under half the pads"}, {3.4, -0.3, "3.4 deg, ground drops 0.3 m under half the pads"}};
+		for (const FCase& K : Cases)
+		{
+			SlopeGround G;
+			G.Origin = Site;
+			G.N = DQuat::FromAxisAngle(Axis, K.Slope * DegToRad).Rotate(Up);
+			G.StepDir = Cross(Axis, Up).Normalized();
+			RocketState St = M.State;
+			double SinceTouch = -1.0;
+			double MaxTilt = 0.0, TouchSpeed = 0.0;
+			bool bStill = false;
+			const int Steps = static_cast<int>(3100.0 / Dt);
+			for (int I = 0; I < Steps && St.Phase != RocketPhase::Destroyed; ++I)
+			{
+				const RocketEnvironment E = W.At(S, St);
+				const bool bNear = (St.Position - Site).Length() < 3000.0;
+				Step(S, C, E, bNear ? static_cast<const AV::Flight::IGroundQuery*>(&G) : W.GroundQuery(), Dt, St);
+				if (SinceTouch < 0.0 && St.Gd.Phase == GuidancePhase::Touchdown)
+				{
+					SinceTouch = 0.0;
+					TouchSpeed = St.Velocity.Length();
+				}
+				else if (SinceTouch >= 0.0)
+				{
+					SinceTouch += Dt;
+					MaxTilt = std::fmax(MaxTilt, TiltDeg(St));
+					if (SinceTouch > 8.0)
+					{
+						G.StepHeight = K.Step;
+					}
+					if (SinceTouch > 62.0)
+					{
+						bStill = IsAtRest(St, 0.02, 0.002);
+						break;
+					}
+				}
+			}
+			const std::string N = std::string("Rocket/Legs ") + K.Name + ": ";
+			R.True((N + "stands for 60 s after touchdown").c_str(), SinceTouch > 62.0 && St.Phase != RocketPhase::Destroyed && St.Failure == RocketFailure::None);
+			// The swing onto the downhill pads leans it a few degrees past the slope; it must stay well short
+			// of the ~17 deg at which the centre of mass passes over the pads' edge.
+			R.True((N + "never leans past 14 deg, and ends still").c_str(), MaxTilt < 14.0 && bStill);
+			std::printf("    legs %s: touchdown %.2f m/s, max tilt %.1f deg, end tilt %.1f deg\n", K.Name, TouchSpeed, MaxTilt, TiltDeg(St));
+		}
+	}
+
 	/** The full stack turned 25 deg off the flow at 9 km and Mach 1.3: a structural breakup. */
 	inline void QAlphaBreakup(Reporter& R)
 	{
@@ -684,6 +782,7 @@ namespace AV::Tests::Rocket
 		DeorbitPlanning(R);
 		SeparationAndDebris(R);
 		HardLandingAndTipOver(R);
+		LegsOnSlopes(R);
 		QAlphaBreakup(R);
 		FastEntryHeating(R);
 		Deterministic(R);

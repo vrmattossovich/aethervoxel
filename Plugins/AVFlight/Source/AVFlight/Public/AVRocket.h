@@ -168,6 +168,8 @@ public:
 	/** Seconds until a planned deorbit burn (StartLanding over a world with oceans waits for a burn
 	 *  time whose touchdown is on land), or -1 when none is pending. */
 	double GetDeorbitWaitSeconds() const;
+	/** Where the last deorbit plan expected the touchdown (unit direction, frame-local); false if none. */
+	bool GetPlannedTouchdown(FVector3d& OutDirection) const { OutDirection = PlannedTouchdown; return bPlannedTouchdown; }
 
 	/** Drop the bottom stage now (false when only the shuttle is left). */
 	bool StageNow();
@@ -320,6 +322,8 @@ private:
 	float StageArmedSeconds = 0.0f;
 	bool bDeorbitPending = false;
 	double DeorbitAtSimTime = 0.0;
+	bool bPlannedTouchdown = false;
+	FVector3d PlannedTouchdown = FVector3d::ZeroVector;
 	/** Plans the deorbit burn time (see AVRocketPlanner.h). False: burn now. */
 	bool PlanDeorbit(double& OutDelaySeconds);
 	TWeakObjectPtr<UPrimitiveComponent> FocusedControl;

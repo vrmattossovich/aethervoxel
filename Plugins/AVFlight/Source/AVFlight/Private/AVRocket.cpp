@@ -1219,7 +1219,7 @@ bool AAVRocket::IsWrecked() const
 bool AAVRocket::CanInteract_Implementation(AActor* Interactor) const
 {
 	const IAVSeatOccupant* Occ = Cast<IAVSeatOccupant>(Interactor);
-	if (Occupant.IsValid() || !Occ || Interactor == this || IsWrecked())
+	if (Occupant.IsValid() || !Occ || Interactor == this || IsWrecked() || RocketMovement->IsAway())
 	{
 		return false;
 	}
@@ -1486,6 +1486,7 @@ double AAVRocket::GetDeorbitWaitSeconds() const
 bool AAVRocket::PlanDeorbit(double& OutDelaySeconds)
 {
 	OutDelaySeconds = 0.0;
+	bPlannedTouchdown = false;
 	const UAVFrameSubsystem* Frames = UAVFrameSubsystem::Get(this);
 	const UAVServiceRegistry* Registry = UAVServiceRegistry::Get(this);
 	const AV::BodyEnvironmentModel* Model = Frames ? Frames->GetActiveEnvironmentModel() : nullptr;
@@ -1594,10 +1595,13 @@ bool AAVRocket::PlanDeorbit(double& OutDelaySeconds)
 		if (Sc == 1 && FirstDry < 0.0)
 		{
 			FirstDry = Delay;
+			PlannedTouchdown = FVector3d(Td.X, Td.Y, Td.Z);
 		}
 		if (Sc == 2)
 		{
 			OutDelaySeconds = Delay;
+			bPlannedTouchdown = true;
+			PlannedTouchdown = FVector3d(Td.X, Td.Y, Td.Z);
 			const FAVSurfacePoint Pt = Surface->QuerySurface(FVector3d(Td.X, Td.Y, Td.Z), 3);
 			const FString Edge = Pt.SecondBiomeWeight > 0.02 ? FString::Printf(TEXT(" edging %s %.0f%%"), *Pt.SecondBiome.ToString(), Pt.SecondBiomeWeight * 100.0) : FString();
 			UE_LOG(LogAVFlight, Log, TEXT("Rocket deorbit plan: burn in %.0f s, touchdown %.0f km downrange on open land (%s%s, %.0f m; %.0f s descent, %d burn times tried, %.0f ms)."),
@@ -1609,6 +1613,7 @@ bool AAVRocket::PlanDeorbit(double& OutDelaySeconds)
 	if (FirstDry >= 0.0)
 	{
 		OutDelaySeconds = FirstDry;
+		bPlannedTouchdown = true;
 		UE_LOG(LogAVFlight, Log, TEXT("Rocket deorbit plan: no open ground in reach; burn in %.0f s for dry land among trees (%d tried, %.0f ms)."),
 			FirstDry, Tried, (FPlatformTime::Seconds() - Start) * 1000.0);
 		return true;

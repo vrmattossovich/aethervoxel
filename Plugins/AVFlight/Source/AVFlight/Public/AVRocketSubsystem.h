@@ -70,6 +70,10 @@ public:
 	/** Part: "full", "ascent" or "land". */
 	void StartMission(const FString& Part);
 
+	/** AV.Rocket.BodyTest <Body>: leave a rocket here, travel to Body, check it stays behind and Body gets
+	 *  its own, come back and check the first one is where it stood. Logs PASS/FAIL per check. */
+	void StartBodyTest(FName OtherBody);
+
 	static UAVRocketSubsystem* Get(const UObject* WorldContext);
 
 protected:
@@ -85,6 +89,9 @@ private:
 	void MissionResult(bool bPass, const FString& What);
 	void EndMission();
 	void LogPhaseChanges();
+	void LogTouchdownGround(const AAVRocket& Rocket) const;
+	void TickBodyTest(float DeltaTime);
+	void BodyCheck(bool bPass, const FString& What);
 	void CollectOverlay(TArray<FString>& Lines) const;
 
 	TWeakObjectPtr<AAVRocket> Spawned;
@@ -94,6 +101,14 @@ private:
 	float RetrySeconds = 0.0f;
 	int32 AutoTries = 0;
 	FName AutoSpawnBody; // the body the auto-spawn last ran for; a new body gets its own rocket
+
+	// AV.Rocket.BodyTest.
+	int32 BodyTestStage = 0; // 0 off
+	float BodyTestTimer = 0.0f;
+	FName BodyTestHome, BodyTestOther;
+	TWeakObjectPtr<AAVRocket> BodyTestFirst, BodyTestSecond;
+	FVector3d BodyTestFirstPos = FVector3d::ZeroVector; // body-local, metres
+	int32 BodyTestFails = 0;
 
 	// Phase log.
 	TWeakObjectPtr<AAVRocket> Watched;

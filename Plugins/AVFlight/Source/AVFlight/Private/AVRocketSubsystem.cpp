@@ -7,7 +7,9 @@
 #include "AVRocketMovementComponent.h"
 #include "AVSaucer.h"
 #include "AVCoreConversions.h"
+#include "Contracts/AVPlanetSurface.h"
 #include "Debug/AVDebugSubsystem.h"
+#include "Services/AVServiceRegistry.h"
 #include "Frames/AVFrameAnchorComponent.h"
 #include "Frames/AVFrameSubsystem.h"
 
@@ -109,6 +111,16 @@ static FAutoConsoleCommandWithWorldAndArgs GAVRocketMissionCmd(TEXT("AV.Rocket.M
 		if (UAVRocketSubsystem* S = AVRocketSubsystemFor(World))
 		{
 			S->StartMission(Args.Num() > 0 ? Args[0].ToLower() : FString(TEXT("full")));
+		}
+	}));
+
+static FAutoConsoleCommandWithWorldAndArgs GAVRocketBodyTestCmd(TEXT("AV.Rocket.BodyTest"),
+	TEXT("AV.Rocket.BodyTest [Body=Moon]: a rocket left on this body stays here while the player visits Body, Body gets its own, and the first is back on return. Logs PASS/FAIL."),
+	FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& Args, UWorld* World)
+	{
+		if (UAVRocketSubsystem* S = AVRocketSubsystemFor(World))
+		{
+			S->StartBodyTest(Args.Num() > 0 ? FName(*Args[0]) : FName(TEXT("Moon")));
 		}
 	}));
 
@@ -350,6 +362,10 @@ bool UAVRocketSubsystem::PlaceRocket(const FVector& Ground, const FVector& Up, c
 		return false;
 	}
 	AAVRocket* Rocket = Spawned.Get();
+	if (Rocket && Rocket->GetRocketMovement()->IsAway())
+	{
+		Rocket = nullptr; // the last one stands on another body and stays there: this world gets its own
+	}
 	if (Rocket && Rocket->IsOccupied())
 	{
 		UE_LOG(LogAVFlight, Warning, TEXT("AV.Rocket.Spawn: the rocket is being flown."));
@@ -642,12 +658,13 @@ void UAVRocketSubsystem::TickMission(float DeltaTime)
 		MaxTouchdownSpeed = FMath::Max(MaxTouchdownSpeed, Move->GetLastDiagnostics().MaxImpactSpeed);
 		const bool bStill = !bDestroyed && St.LegsOnGround >= 3 && St.Velocity.Length() < 0.2 && St.AngularVelocity.Length() < 0.05;
 		RestSeconds = bStill ? RestSeconds + DeltaTime : 0.0f;
-		if (bDestroyed || RestSeconds > 3.0f || StageTimer > 60.0f)
+		// Still for 15 s, not 3: a ship that is slowly leaning over is caught here, not after the verdict.
+		if (bDestroyed || RestSeconds > 15.0f || StageTimer > 90.0f)
 		{
 			const double Tilt = RocketTiltDeg(St);
-			// Tilt is against the local vertical, so it includes the slope the legs stand on: 12 deg leaves
-			// room for uneven ground while staying far from the legs' tip-over angle (~35 deg).
-			const bool bPass = !bDestroyed && RestSeconds > 3.0f && Tilt < 12.0 && MaxTouchdownSpeed < 3.0;
+			// Tilt is against the local vertical, so it includes the slope the legs stand on (sites take
+			// 4 deg at most): 10 deg leaves room for uneven ground, short of the legs' ~17 deg tip-over edge.
+			const bool bPass = !bDestroyed && RestSeconds > 15.0f && Tilt < 10.0 && MaxTouchdownSpeed < 3.0;
 			MissionResult(bPass, FString::Printf(TEXT("landing: touchdown %.2f m/s, tilt %.1f deg, %s, integrity %.0f%%, propellant %.0f kg, RCS %.0f kg, peak belly %.0f K"),
 				MaxTouchdownSpeed, Tilt, bDestroyed ? UTF8_TO_TCHAR(AV::Rocket::FailureName(St.Failure)) : TEXT("standing"), St.Integrity * 100.0,
 				St.Propellant[St.FirstStage], St.RcsPropellant, St.Belly.Peak));
@@ -698,9 +715,164 @@ void UAVRocketSubsystem::LogPhaseChanges()
 			Vp != LastVehiclePhase ? *FString::Printf(TEXT(" [vehicle %d]"), Vp) : TEXT(""), Air.AltitudeMean / 1000.0, *AglText,
 			St.Velocity.Length(), Air.Orbit.Speed, Air.Orbit.ApoapsisAltitude / 1000.0, Air.Orbit.PeriapsisAltitude / 1000.0,
 			Air.Qbar / 1000.0, St.Propellant[St.FirstStage], St.Time);
+		if (St.Gd.Phase == AV::Rocket::GuidancePhase::Touchdown && Gp != LastGuidancePhase)
+		{
+			LogTouchdownGround(*Rocket);
+		}
 	}
 	LastGuidancePhase = Gp;
 	LastVehiclePhase = Vp;
+}
+
+void UAVRocketSubsystem::LogTouchdownGround(const AAVRocket& Rocket) const
+{
+	// How far the real flight came down from where the deorbit plan aimed, and what grows here:
+	// the plan judges open ground at its own point and in rings 1.5 and 4 km round it.
+	const UAVFrameSubsystem* Frames = UAVFrameSubsystem::Get(this);
+	const UAVServiceRegistry* Registry = UAVServiceRegistry::Get(this);
+	const IAVPlanetSurface* Surface = (Frames && Registry) ? Registry->Get<IAVPlanetSurface>(Frames->GetActiveFrameId()) : nullptr;
+	if (!Surface || !Surface->HasSolidSurface())
+	{
+		return;
+	}
+	const AV::DVec3 Here = Rocket.GetRocketMovement()->GetState().Position.Normalized();
+	const FAVSurfacePoint Pt = Surface->QuerySurface(FVector3d(Here.X, Here.Y, Here.Z), 3);
+	FString Plan = TEXT("no deorbit plan");
+	FVector3d Planned;
+	if (Rocket.GetPlannedTouchdown(Planned))
+	{
+		const double Cos = FMath::Clamp(Here.X * Planned.X + Here.Y * Planned.Y + Here.Z * Planned.Z, -1.0, 1.0);
+		Plan = FString::Printf(TEXT("%.2f km from the deorbit plan's point"), FMath::Acos(Cos) * Surface->GetMeanRadius() / 1000.0);
+	}
+	UE_LOG(LogAVFlight, Log, TEXT("Rocket touchdown ground: %s; %s%s, slope %.1f deg, height %.0f m."), *Plan, *Pt.Biome.ToString(),
+		Pt.SecondBiomeWeight > 0.02 ? *FString::Printf(TEXT(" edging %s %.0f%%"), *Pt.SecondBiome.ToString(), Pt.SecondBiomeWeight * 100.0) : TEXT(""),
+		Pt.SlopeDegrees, Pt.Height);
+}
+
+// --- Body test -----------------------------------------------------------------------------------
+
+void UAVRocketSubsystem::BodyCheck(bool bPass, const FString& What)
+{
+	BodyTestFails += bPass ? 0 : 1;
+	UE_LOG(LogAVFlight, Log, TEXT("Rocket body test: %s %s"), bPass ? TEXT("PASS") : TEXT("FAIL"), *What);
+}
+
+void UAVRocketSubsystem::StartBodyTest(FName OtherBody)
+{
+	UWorld* World = GetWorld();
+	const UAVFrameSubsystem* Frames = UAVFrameSubsystem::Get(this);
+	if (!World || !Frames || !Frames->HasFrame(OtherBody) || OtherBody == Frames->GetActiveFrameId() || GetPilotedRocket())
+	{
+		UE_LOG(LogAVFlight, Warning, TEXT("AV.Rocket.BodyTest: needs the player on foot and another body to visit (got %s)."), *OtherBody.ToString());
+		return;
+	}
+	BodyTestHome = Frames->GetActiveFrameId();
+	BodyTestOther = OtherBody;
+	BodyTestFails = 0;
+	AAVRocket* First = FindNearestRocket();
+	if (!First && SpawnNearPlayer())
+	{
+		First = Spawned.Get();
+	}
+	if (!First)
+	{
+		UE_LOG(LogAVFlight, Warning, TEXT("AV.Rocket.BodyTest: no rocket here and no pad for one."));
+		return;
+	}
+	BodyTestFirst = First;
+	BodyTestSecond.Reset();
+	const AV::DVec3 P = First->GetRocketMovement()->GetState().Position;
+	BodyTestFirstPos = FVector3d(P.X, P.Y, P.Z);
+	UE_LOG(LogAVFlight, Log, TEXT("Rocket body test: leaving %s on %s, going to %s."), *First->GetName(), *BodyTestHome.ToString(), *BodyTestOther.ToString());
+	GEngine->Exec(World, *FString::Printf(TEXT("AV.Player.GotoBody %s"), *BodyTestOther.ToString()));
+	BodyTestStage = 1;
+	BodyTestTimer = 0.0f;
+}
+
+void UAVRocketSubsystem::TickBodyTest(float DeltaTime)
+{
+	if (BodyTestStage == 0)
+	{
+		return;
+	}
+	BodyTestTimer += DeltaTime;
+	UWorld* World = GetWorld();
+	const UAVFrameSubsystem* Frames = UAVFrameSubsystem::Get(this);
+	AAVRocket* First = BodyTestFirst.Get();
+	if (!First || !Frames)
+	{
+		BodyCheck(false, TEXT("the first rocket is gone"));
+		BodyTestStage = 0;
+		return;
+	}
+	const UAVRocketMovementComponent* FirstMove = First->GetRocketMovement();
+	switch (BodyTestStage)
+	{
+	case 1: // arriving on the other body
+		if (BodyTestTimer < 3.0f)
+		{
+			return;
+		}
+		BodyCheck(Frames->GetActiveFrameId() == BodyTestOther, FString::Printf(TEXT("player now on %s"), *Frames->GetActiveFrameId().ToString()));
+		BodyCheck(FirstMove->IsAway() && First->IsHidden() && !First->GetActorEnableCollision(),
+			FString::Printf(TEXT("%s stays on %s (away, hidden, no collision)"), *First->GetName(), *BodyTestHome.ToString()));
+		BodyCheck(FindNearestRocket() != First, TEXT("commands here do not see it"));
+		BodyCheck(!First->CanInteract_Implementation(World->GetFirstPlayerController() ? World->GetFirstPlayerController()->GetPawn() : nullptr),
+			TEXT("it cannot be boarded from here"));
+		{
+			AAVRocket* Second = FindNearestRocket();
+			if (!Second && SpawnNearPlayer())
+			{
+				Second = Spawned.Get();
+			}
+			BodyTestSecond = Second;
+			BodyCheck(Second && Second != First && !Second->GetRocketMovement()->IsAway(),
+				FString::Printf(TEXT("%s gets its own rocket (%s)"), *BodyTestOther.ToString(), Second ? *Second->GetName() : TEXT("none")));
+		}
+		BodyTestStage = 2;
+		BodyTestTimer = 0.0f;
+		return;
+	case 2: // the other body's rocket stands; go home
+		if (BodyTestTimer < 5.0f)
+		{
+			return;
+		}
+		if (AAVRocket* Second = BodyTestSecond.Get())
+		{
+			const AV::Rocket::RocketState& St = Second->GetRocketMovement()->GetState();
+			BodyCheck(St.Phase != AV::Rocket::RocketPhase::Destroyed && RocketTiltDeg(St) < 10.0,
+				FString::Printf(TEXT("%s stands on %s (tilt %.1f deg)"), *Second->GetName(), *BodyTestOther.ToString(), RocketTiltDeg(St)));
+		}
+		GEngine->Exec(World, *FString::Printf(TEXT("AV.Player.GotoBody %s"), *BodyTestHome.ToString()));
+		BodyTestStage = 3;
+		BodyTestTimer = 0.0f;
+		return;
+	case 3: // back home
+		if (BodyTestTimer < 3.0f)
+		{
+			return;
+		}
+		{
+			const AV::DVec3 P = FirstMove->GetState().Position;
+			const double Moved = (FVector3d(P.X, P.Y, P.Z) - BodyTestFirstPos).Length();
+			const AV::DVec3 Drawn = Frames->EngineToFrameLocal(First->GetActorLocation());
+			const double DrawnOff = (FVector3d(Drawn.X, Drawn.Y, Drawn.Z) - BodyTestFirstPos).Length();
+			BodyCheck(Frames->GetActiveFrameId() == BodyTestHome, FString::Printf(TEXT("player back on %s"), *Frames->GetActiveFrameId().ToString()));
+			BodyCheck(!FirstMove->IsAway() && !First->IsHidden() && First->GetActorEnableCollision(),
+				FString::Printf(TEXT("%s is back in the world"), *First->GetName()));
+			BodyCheck(Moved < 1.0 && DrawnOff < 1.0, FString::Printf(TEXT("where it stood (sim %.2f m, drawn %.2f m off)"), Moved, DrawnOff));
+			if (AAVRocket* Second = BodyTestSecond.Get())
+			{
+				BodyCheck(Second->GetRocketMovement()->IsAway(), FString::Printf(TEXT("%s stayed on %s"), *Second->GetName(), *BodyTestOther.ToString()));
+			}
+		}
+		UE_LOG(LogAVFlight, Log, TEXT("Rocket body test: %s (%d failed)."), BodyTestFails == 0 ? TEXT("PASSED") : TEXT("FAILED"), BodyTestFails);
+		BodyTestStage = 0;
+		return;
+	default:
+		BodyTestStage = 0;
+		return;
+	}
 }
 
 // --- Tick ----------------------------------------------------------------------------------------
@@ -708,6 +880,7 @@ void UAVRocketSubsystem::LogPhaseChanges()
 void UAVRocketSubsystem::Tick(float DeltaTime)
 {
 	TickMission(DeltaTime);
+	TickBodyTest(DeltaTime);
 	LogPhaseChanges();
 	if (const UAVFrameSubsystem* Frames = UAVFrameSubsystem::Get(this))
 	{
