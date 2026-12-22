@@ -340,6 +340,8 @@ bool UAVFrameSubsystem::HandoffInternal(FName ToFrame, const AV::DVec3* FocusPos
 		FVector AngVel;
 	};
 	TArray<FPending, TInlineAllocator<16>> Pending;
+	TArray<UAVFrameAnchorComponent*, TInlineAllocator<8>> Returning;
+	int32 LeftBehind = 0;
 
 	for (const TWeakObjectPtr<UAVFrameAnchorComponent>& Weak : Anchors)
 	{
@@ -349,7 +351,32 @@ bool UAVFrameSubsystem::HandoffInternal(FName ToFrame, const AV::DVec3* FocusPos
 		{
 			continue;
 		}
-		if (Owner->GetAttachParentActor())
+		const bool bAttached = Owner->GetAttachParentActor() != nullptr;
+		// Parked vehicles stay on their own body; the one the player rides travels (AV::BodyResidency).
+		const AV::BodyMove Move = AV::BodyResidency(Anchor->bStaysOnBody, Anchor == FocusAnchor || bAttached, Anchor->IsAway(),
+			Anchor->GetBodyId(), ActiveFrameId, ToFrame);
+		if (Move == AV::BodyMove::Leave)
+		{
+			Anchor->Leave(EngineToFrameLocal(Owner->GetActorLocation()), AV::ToDQuat(Owner->GetActorQuat()).Normalized());
+			++LeftBehind;
+			UE_LOG(LogAetherVoxel, Log, TEXT("Frames: %s stays on %s while the player is away."), *Owner->GetName(), *Anchor->GetBodyId().ToString());
+			continue;
+		}
+		if (Move == AV::BodyMove::Return)
+		{
+			Returning.Add(Anchor); // placed once the new frame is active
+			continue;
+		}
+		if (Move == AV::BodyMove::StayAway)
+		{
+			continue;
+		}
+		if (Anchor->IsAway())
+		{
+			Anchor->Return(Owner->GetActorLocation(), Owner->GetActorQuat()); // carried off while away: visible again
+		}
+		Anchor->SetBodyId(ToFrame);
+		if (bAttached)
 		{
 			// Carried by its parent (a pilot in a seat): the parent's move takes it along. Placing it on its
 			// own would drop it at its old frame-local spot, e.g. back on the ground after a teleport to orbit.
@@ -380,8 +407,15 @@ bool UAVFrameSubsystem::HandoffInternal(FName ToFrame, const AV::DVec3* FocusPos
 	{
 		P.Anchor->ApplyEngineState(P.Pos, P.Rot, P.Vel, P.AngVel);
 	}
+	for (UAVFrameAnchorComponent* Anchor : Returning)
+	{
+		// Body-local pose kept since it left; frame-local axes are this frame's engine axes.
+		Anchor->Return(FrameLocalToEngine(Anchor->GetBodyLocalPosition()), AV::ToFQuat(Anchor->GetBodyLocalRotation()));
+		UE_LOG(LogAetherVoxel, Log, TEXT("Frames: %s is back on %s where it stood."), *Anchor->GetOwner()->GetName(), *ToFrame.ToString());
+	}
 
-	UE_LOG(LogAetherVoxel, Log, TEXT("Frame handoff %s -> %s at t=%.3f (%d anchors)"), *FromId.ToString(), *ToFrame.ToString(), CurrentTime, Pending.Num());
+	UE_LOG(LogAetherVoxel, Log, TEXT("Frame handoff %s -> %s at t=%.3f (%d anchors moved, %d left behind, %d back)"), *FromId.ToString(), *ToFrame.ToString(),
+		CurrentTime, Pending.Num(), LeftBehind, Returning.Num());
 
 	if (UAVEventBus* Bus = GetWorld()->GetSubsystem<UAVEventBus>())
 	{
