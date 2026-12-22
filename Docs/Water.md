@@ -222,6 +222,11 @@ shot, and in one cycle glowing red-orange blobs sat along the frame's bottom edg
 - **Narrow trail.** A body's froth is laid under a narrower Gaussian than its push
   (`AV.Water.WakeFoamWidth`, 0.45 of the push radius), with the same foam per metre of track,
   so the strip is as white but narrower; the rings still spread from the full push.
+- **Enough foam to see.** Round 1 showed no froth at all: after the dark-sea fix a sprinting
+  wader peaked at ~0.08 foam (and a walk at 0), under the froth threshold (~0.1). Foam no longer
+  touches opacity, so `WakeFoamPerSecond` now gives a walk ~0.27 (sparse streaks) and a sprint
+  ~0.55 (a white trail) in the 0.25 m cell field. It decays at 0.25/s, so a sprint's trail still
+  shows froth after 3 s. Core tests pin the walk, sprint, narrowness and lingering.
 - **Rings.** `AV.Water.WakePush` scales the ring height a body makes and `AV.Water.RippleNormals`
   the shading of the slope. Both stay at 1 until a Kanpeki run picks values; the trace line
   logs the field's steepest slope to size them.
@@ -229,8 +234,25 @@ shot, and in one cycle glowing red-orange blobs sat along the frame's bottom edg
   from the eye filled the edge of the frame. Clumps nearer than `AV.Water.SprayNearFade`
   (0.6 m) are not drawn, and beyond that none is wider than ~7 degrees of view.
 
-The water test's cycles now compare these: `control`, `foam_smooth`, `rings_x3`
+Round 1 (2a1def9) compared these in cycles: `control`, `foam_smooth`, `rings_x3`
 (RippleNormals 3), `push_x3` (WakePush 3), `spray_off` and `control_again`. Each cycle shoots
 the fresh wake at pitch -45 (`cycle_N_label_wake`). An extra `AVWater trace` line gives spray
 near the eye (count within 1 m, nearest), the ripple field's steepest slope and its foam
 coverage above 0.1 and 0.4.
+
+Round 2 (`AV.Player.WaterTestLook`, default on) replaces the cycles with three checks:
+
+- **Held frame.** One dive and climb-out. At the moment of the wake close-up the world is slowed
+  to 2 %, which nearly stops the wake, foam, visor drops and waves; the test itself runs in real
+  time. The same frame is then shot once per suspect hidden: `visor_off`
+  (`AV.Water.WetVisorDraw 0`), `waterline_off` (`AV.Water.MeniscusAbove 0`, where the underwater
+  view draws when the near ray dips under a wave with the eye above water), `underwater_off`,
+  `spray_off`, `ripple_shading_off`, `local_lights_off` (every point, spot and rect light),
+  `bloom_off` and `lens_flare_off`. Suspects: the pale ovals look like the visor drops; the
+  red-orange glows like caustic-brightened sand in the waterline band at the bottom edge.
+- **Mid-wake.** Wade in to ~0.7 m and go along the shore. A walk strafes across the view; a sprint
+  runs (the bow wave); then sprint again with `AV.Water.WakePush 3`. Each has a shot at 2.5 s
+  while moving and one 0.4 s after stopping, looking back down the trail. Foam and slope within 4 m
+  come from `IAVWaterQuery::SampleSurfaceStats` on the same frame. "FAILED: no foam to judge" is
+  logged if there is none; the 3 s figure shows how long it lingers.
+- **Splash.** Shots at impact and +0.3 s, each traced.

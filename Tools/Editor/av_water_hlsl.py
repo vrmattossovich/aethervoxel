@@ -283,6 +283,8 @@ if (CamDepth < -3.0)
 float3 Near = V * 0.12;
 float NearDepth = CamDepth - dot(Near, Up) + F.Wave(C0 + Near).x;
 float Under = saturate(NearDepth * 40.0 + 0.5);
+// AV.Water.MeniscusAbove: elimination switch for the waterline across the lens with the eye above water.
+Under *= CamDepth < 0.0 ? MeniscusAbove : 1.0;
 if (Under <= 0.0)
 {
     return Above;
@@ -408,7 +410,7 @@ return lerp(Above, Result, Under);
 
 
 UNDERWATER_SCALARS = (("CamDepth", -10.0), ("Chop", 0.25), ("WetVisor", 0.0), ("RippleInvSize", 1.0 / 4800.0),
-                      ("RippleStrength", 0.0))
+                      ("RippleStrength", 0.0), ("MeniscusAbove", 1.0))
 UNDERWATER_VECTORS = (("WaterUp", (0.0, 0.0, 1.0)), ("TexOrigin", (0.0, 0.0, 0.0)), ("SunDir", (0.3, 0.2, 0.93)),
                       ("SunDirWater", (0.2, 0.1, -0.97)), ("SunE", (100000.0, 98000.0, 95000.0)),
                       ("SkyE", (12000.0, 16000.0, 22000.0)), ("Absorption", (0.35, 0.065, 0.035)),

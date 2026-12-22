@@ -68,11 +68,15 @@ static TAutoConsoleVariable<float> CVarDebugFlat(TEXT("AV.Water.DebugFlat"), 0.0
 // Wake look (Kanpeki, PR 28 follow-up): the wake read as a broad milky wash with no rings.
 static TAutoConsoleVariable<float> CVarFoamCrisp(TEXT("AV.Water.FoamCrisp"), 1.0f,
 	TEXT("Break foam up into crisp froth (1) instead of a smooth haze (0): thin foam leaves clear water, thick foam is white patches."));
-static TAutoConsoleVariable<float> CVarWakeFoamWidth(TEXT("AV.Water.WakeFoamWidth"), 0.45f,
+static TAutoConsoleVariable<float> CVarWakeFoamWidth(TEXT("AV.Water.WakeFoamWidth"), float(AV::Water::WakeFoamWidthDefault),
 	TEXT("Wake froth radius as a fraction of the push radius (1 = as wide as the rings' source; foam per metre of track is kept)."));
 static TAutoConsoleVariable<float> CVarWakePush(TEXT("AV.Water.WakePush"), 1.0f, TEXT("Scale of the push a body cutting the surface gives the ripples (ring height)."));
 static TAutoConsoleVariable<float> CVarSprayNearFade(TEXT("AV.Water.SprayNearFade"), 0.6f,
 	TEXT("Spray clumps closer to the eye than this (m) are not drawn, and nearer ones are kept small on screen: a 10x clump a hand's width from the lens filled the frame's edge."));
+static TAutoConsoleVariable<float> CVarWetVisorDraw(TEXT("AV.Water.WetVisorDraw"), 1.0f,
+	TEXT("Scale of the drops drawn running off the visor after surfacing (0 = none; elimination switch for the pale ovals)."));
+static TAutoConsoleVariable<float> CVarMeniscusAbove(TEXT("AV.Water.MeniscusAbove"), 1.0f,
+	TEXT("With the eye above the water, let the underwater view draw where the near view ray dips under a wave (the waterline across the lens; 0 = never)."));
 static TAutoConsoleVariable<bool> CVarSpray(TEXT("AV.Water.Spray"), true, TEXT("Splash droplets."));
 static TAutoConsoleVariable<bool> CVarUnderwater(TEXT("AV.Water.Underwater"), true, TEXT("Underwater post-process (absorption, caustics, light shafts, Snell's window)."));
 static TAutoConsoleVariable<float> CVarForceChop(TEXT("AV.Water.ForceChop"), -1.0f, TEXT("Override the sea state (wave amplitude scale, 1 = moderate sea); -1 = follow the wind."));
@@ -1514,7 +1518,8 @@ void UAVWaterSubsystem::UpdateUnderwater(float DeltaTime)
 	M->SetVectorParameterValue(TEXT("SkyE"), SkyE);
 	M->SetVectorParameterValue(TEXT("Absorption"), ToLinear(O.Absorption));
 	M->SetVectorParameterValue(TEXT("Scattering"), ToLinear(O.Scattering));
-	M->SetScalarParameterValue(TEXT("WetVisor"), WetVisor);
+	M->SetScalarParameterValue(TEXT("WetVisor"), WetVisor * FMath::Clamp(CVarWetVisorDraw.GetValueOnGameThread(), 0.0f, 1.0f));
+	M->SetScalarParameterValue(TEXT("MeniscusAbove"), FMath::Clamp(CVarMeniscusAbove.GetValueOnGameThread(), 0.0f, 1.0f));
 	M->SetVectorParameterValue(TEXT("CamRight"), ToLinear(CamRight));
 	M->SetVectorParameterValue(TEXT("CamUp"), ToLinear(CamUp));
 	M->SetVectorParameterValue(TEXT("RippleCentreRel"), ToLinear(RipCentreRel));
@@ -1522,6 +1527,44 @@ void UAVWaterSubsystem::UpdateUnderwater(float DeltaTime)
 	M->SetVectorParameterValue(TEXT("RippleAxisY"), ToLinear(RippleAxisY));
 	M->SetScalarParameterValue(TEXT("RippleInvSize"), float(1.0 / (Ripples.N * Ripples.Cell * 100.0)));
 	M->SetScalarParameterValue(TEXT("RippleStrength"), bRippleAnchored ? 1.0f : 0.0f);
+}
+
+FAVWaterSurfaceStats UAVWaterSubsystem::SampleSurfaceStats(const FVector& EnginePosition, float RadiusM) const
+{
+	FAVWaterSurfaceStats Out;
+	const UAVFrameSubsystem* Frames = UAVFrameSubsystem::Get(this);
+	if (!Frames || !bRippleAnchored || !Ripples.IsInitialised())
+	{
+		return Out;
+	}
+	double X = 0.0, Y = 0.0;
+	RipplePlane(Frames->EngineToFrameLocal(EnginePosition), X, Y);
+	const double Cell = Ripples.Cell;
+	const int32 Ci = int32(FMath::FloorToDouble(X / Cell) - double(Ripples.GetOriginX()));
+	const int32 Cj = int32(FMath::FloorToDouble(Y / Cell) - double(Ripples.GetOriginY()));
+	const int32 Span = FMath::Clamp(int32(FMath::CeilToDouble(FMath::Max(RadiusM, 0.0f) / Cell)), 0, Ripples.N);
+	int32 Count = 0, Foamy = 0;
+	Out.MaxFoam = Out.MaxSlope = Out.MaxHeight = 0.0f;
+	for (int32 J = FMath::Max(Cj - Span, 0); J <= FMath::Min(Cj + Span, Ripples.N - 1); ++J)
+	{
+		for (int32 I = FMath::Max(Ci - Span, 0); I <= FMath::Min(Ci + Span, Ripples.N - 1); ++I)
+		{
+			if (FMath::Square(I - Ci) + FMath::Square(J - Cj) > Span * Span)
+			{
+				continue;
+			}
+			float Gx = 0.0f, Gy = 0.0f;
+			Ripples.GradientAtCell(I, J, Gx, Gy);
+			const float F = Ripples.FoamAtCell(I, J);
+			Out.MaxFoam = FMath::Max(Out.MaxFoam, F);
+			Out.MaxSlope = FMath::Max(Out.MaxSlope, FMath::Sqrt(Gx * Gx + Gy * Gy));
+			Out.MaxHeight = FMath::Max(Out.MaxHeight, FMath::Abs(Ripples.HeightAtCell(I, J)));
+			Foamy += F > 0.1f ? 1 : 0;
+			++Count;
+		}
+	}
+	Out.FoamCover = Count > 0 ? float(Foamy) / float(Count) : 0.0f;
+	return Out;
 }
 
 void UAVWaterSubsystem::TraceState(const FString& Label) const

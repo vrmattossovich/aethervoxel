@@ -517,16 +517,22 @@ namespace AV::Water
 
 	/**
 	 * Foam a body cutting the surface adds per second at a point under it (0..1 units of foam),
-	 * from its speed across the water. Kanpeki, PR 28: 0.25 per frame at a sprint, under a disc
-	 * sized from the whole actor's bounds, saturated a metres-wide trail behind a wader to
-	 * foam ~0.9, which the water's opacity turned into an unlit sheet over the beach for ~10 s.
-	 * Walking makes none; a sprinting wader leaves a light trail; a fast boat a white one.
+	 * from its speed across the water. It is laid under a narrow strip (AVRender: 0.45 of the push
+	 * radius, with the rate scaled up to keep foam per metre of track), so a cell sees it for only
+	 * ~2 strip radii / speed. Targets for a wader: a slow walk ~0.1-0.3 (sparse streaks), a
+	 * sprint ~0.4-0.8 (a white trail), which lingers a few seconds (RippleField::FoamDecay).
+	 * History, Kanpeki PR 28: 0.25 per frame under the whole actor's width drove the water's
+	 * opacity into an unlit sheet; then 1.2/s from 1.5 m/s left a sprint ~0.08 (0.25 m cells blur a
+	 * 0.14 m strip), below the froth threshold, so no wake showed. Foam no longer touches opacity.
 	 */
 	inline double WakeFoamPerSecond(double SpeedMs)
 	{
-		const double T = (SpeedMs - 1.5) / 4.5;
-		return 1.2 * (T < 0.0 ? 0.0 : (T > 1.0 ? 1.0 : T));
+		const double T = (SpeedMs - 0.9) / 2.3;
+		return 8.0 * (T < 0.0 ? 0.0 : (T > 1.0 ? 1.0 : T));
 	}
+
+	/** Wake froth strip radius as a fraction of the push radius (AVRender, AV.Water.WakeFoamWidth). */
+	constexpr double WakeFoamWidthDefault = 0.45;
 
 	/**
 	 * Interactive ripples: a damped 2D wave equation on an N x N grid of Cell-metre cells in a

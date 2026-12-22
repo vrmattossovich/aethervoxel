@@ -67,6 +67,7 @@ public:
 	virtual FAVWaterSample QueryWater(const FVector& EnginePosition) const override;
 	virtual void DisturbWater(const FVector& EnginePosition, float RadiusM, float DisplacementM, float FoamAmount,
 		const FVector& VelocityCmS, float SplashSpeedMs) override;
+	virtual FAVWaterSurfaceStats SampleSurfaceStats(const FVector& EnginePosition, float RadiusM) const override;
 
 	int32 GetLakeCount() const { return Lakes.Num(); }
 	double GetOceanChop() const { return OceanChop; }
