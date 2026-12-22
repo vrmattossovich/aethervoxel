@@ -35,6 +35,7 @@
 #include <atomic>
 #include "AVVegetationSubsystem.generated.h"
 
+class UInstancedStaticMeshComponent;
 class UHierarchicalInstancedStaticMeshComponent;
 class UStaticMesh;
 class UMaterialInterface;
@@ -99,19 +100,24 @@ private:
 		int32 Lod = 0;
 		uint64 Cluster = 0;
 		int32 Instances = 0;
+		FVector3d Dir = FVector3d::ZeroVector;    // unit direction of the chunk centre (cluster cell)
+		double ChunkAngle = 0.0;                  // chunk width on the unit cube face
+		FVector3d AnchorM = FVector3d::ZeroVector; // frame-local metres
 		/** By component key (slot * 2 + collides); translations in frame-local centimetres. */
 		TMap<int32, TArray<FTransform>> Transforms;
 	};
 
 	/**
-	 * Up to 4x4 neighbouring chunks of one LOD share one instanced component per mesh. One
-	 * component per chunk cost ~3,200 draws at the spawn; clustering cuts that ~10x while a
-	 * rebuild still touches at most 16 small chunks.
+	 * Neighbouring chunks of one LOD share one instanced component per mesh: N x N chunks, where N
+	 * is AV.Vegetation.ClusterChunks and doubles per LOD past AV.Vegetation.ClusterGrowLod (see
+	 * ClusterSide). The render thread pays per component (relevance, shadow and Lumen setup in
+	 * InitViews), so a dense multi-mesh forest wants few, large components; GPU instance culling
+	 * (ISM) and Nanite cluster culling keep per-instance culling exact inside them.
 	 */
 	struct FCluster
 	{
 		TSet<uint64> Chunks;
-		TMap<int32, TObjectPtr<UHierarchicalInstancedStaticMeshComponent>> Components;
+		TMap<int32, TObjectPtr<UInstancedStaticMeshComponent>> Components;
 		FVector3d AnchorM = FVector3d::ZeroVector; // frame-local metres
 		int32 Instances = 0;
 	};
@@ -136,9 +142,13 @@ private:
 	void BuildChunk(const FAVVegetationJobResult& R);
 	void RebuildDirtyClusters(int32 InstanceBudget);
 	void RebuildCluster(uint64 ClusterKey, FCluster& Cluster);
-	static uint64 ClusterKeyFor(const FAVTerrainChunkInfo& Chunk);
-	UHierarchicalInstancedStaticMeshComponent* AcquireComponent(const FTypeVisual& Visual, UStaticMesh* Mesh, bool bCollide, bool bShadowLod);
-	void ReleaseComponent(UHierarchicalInstancedStaticMeshComponent* C);
+	uint64 ClusterKeyFor(int32 Lod, const FVector3d& Dir, double ChunkAngle) const;
+	int32 ClusterSide(int32 Lod) const;
+	/** Re-groups every displayed chunk after a cluster/instancer setting changed (no re-scatter). */
+	void Recluster();
+	bool WantsIsm(const UStaticMesh* Mesh) const;
+	UInstancedStaticMeshComponent* AcquireComponent(const FTypeVisual& Visual, UStaticMesh* Mesh, bool bCollide, bool bShadowLod);
+	void ReleaseComponent(UInstancedStaticMeshComponent* C);
 	void CancelJobs();
 	void CollectOverlay(TArray<FString>& Lines) const;
 
@@ -147,7 +157,12 @@ private:
 	UPROPERTY() TObjectPtr<UObject> SurfaceObject;
 	const IAVPlanetSurface* Surface = nullptr;
 	UPROPERTY() TObjectPtr<AActor> VegetationActor;
-	UPROPERTY() TArray<TObjectPtr<UHierarchicalInstancedStaticMeshComponent>> Pool;
+	UPROPERTY() TArray<TObjectPtr<UInstancedStaticMeshComponent>> PoolIsm;   // plain ISM (GPU instance culling)
+	UPROPERTY() TArray<TObjectPtr<UInstancedStaticMeshComponent>> PoolHism;  // HISM (CPU cluster tree)
+	// Cluster/instancer settings the current clusters were built with (a change re-clusters).
+	int32 AppliedClusterChunks = 4;
+	int32 AppliedClusterGrowLod = -1;
+	int32 AppliedInstancer = 0;
 	UPROPERTY() TArray<TObjectPtr<UMaterialInterface>> PlaceholderMaterials;
 	UPROPERTY() TObjectPtr<UMaterialParameterCollection> PackWind;
 	UPROPERTY() TObjectPtr<UMaterialParameterCollection> PackSnow;

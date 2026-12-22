@@ -13,6 +13,7 @@
 #include "Services/AVServiceRegistry.h"
 
 #include "Components/HierarchicalInstancedStaticMeshComponent.h"
+#include "Components/InstancedStaticMeshComponent.h"
 #include "Engine/CollisionProfile.h"
 #include "Engine/StaticMesh.h"
 #include "Engine/World.h"
@@ -52,6 +53,15 @@ static TAutoConsoleVariable<int32> CVarVegRayTracing(TEXT("AV.Vegetation.RayTrac
 	TEXT("Which vegetation enters the ray-tracing scene (Lumen GI and reflections): 0 none, 1 shadow casters out to ")
 	TEXT("AV.Vegetation.ShadowMaxLod, 2 every shadow caster (default). 1 halves the ray tracing instances in a dense ")
 	TEXT("forest but, measured on the test PC, did not change the frame time: the render thread is bound by InitViews."));
+static TAutoConsoleVariable<int32> CVarVegClusterChunks(TEXT("AV.Vegetation.ClusterChunks"), 4,
+	TEXT("Chunks per side of one vegetation cluster (one instanced component per mesh per cluster). Larger = fewer components ")
+	TEXT("(the render thread's InitViews pays per component) but each streaming change rebuilds more instances."));
+static TAutoConsoleVariable<int32> CVarVegClusterGrowLod(TEXT("AV.Vegetation.ClusterGrowLod"), 2,
+	TEXT("Past this chunk LOD the cluster side doubles per LOD, up to 8x (distant chunks are thinned and change rarely). -1 = never."));
+static TAutoConsoleVariable<int32> CVarVegInstancer(TEXT("AV.Vegetation.Instancer"), 2,
+	TEXT("Instanced component type: 0 HISM for every mesh (CPU cluster tree, the old behaviour), 1 ISM for every mesh, ")
+	TEXT("2 ISM for Nanite meshes and HISM for the rest (default). Nanite does its own per-cluster culling and LOD on the GPU, ")
+	TEXT("so a HISM tree only adds render-thread work there; non-Nanite meshes keep HISM for per-instance LOD."));
 static TAutoConsoleVariable<float> CVarVegHoldSeconds(TEXT("AV.Vegetation.HoldSeconds"), 1.5f,
 	TEXT("Longest time a replaced chunk keeps its vegetation while the new chunks scatter."));
 
@@ -345,7 +355,7 @@ void UAVVegetationSubsystem::ResetBody()
 	Chunks.Reset();
 	for (TPair<uint64, FCluster>& C : Clusters)
 	{
-		for (TPair<int32, TObjectPtr<UHierarchicalInstancedStaticMeshComponent>>& P : C.Value.Components)
+		for (TPair<int32, TObjectPtr<UInstancedStaticMeshComponent>>& P : C.Value.Components)
 		{
 			ReleaseComponent(P.Value);
 		}
@@ -532,8 +542,13 @@ void UAVVegetationSubsystem::ResolveVisuals()
 			MaxScatterLod = FMath::Max(MaxScatterLod, Type.MaxLod);
 		}
 	}
-	UE_LOG(LogAetherVoxel, Log, TEXT("AVRender: body %s has %d vegetation types (%d placeholders), scattered up to LOD %d."),
-		*ActiveBody.ToString(), Types.Num(), Placeholders, MaxScatterLod);
+	int32 NaniteSlots = 0;
+	for (const TPair<UStaticMesh*, int32>& Slot : SlotMeshes)
+	{
+		NaniteSlots += (Slot.Key && Slot.Key->HasValidNaniteData()) ? 1 : 0;
+	}
+	UE_LOG(LogAetherVoxel, Log, TEXT("AVRender: body %s has %d vegetation types (%d placeholders) in %d mesh slots (%d Nanite), scattered up to LOD %d."),
+		*ActiveBody.ToString(), Types.Num(), Placeholders, SlotMeshes.Num(), NaniteSlots, MaxScatterLod);
 	if (Placeholders > 0)
 	{
 		UE_LOG(LogAetherVoxel, Verbose, TEXT("AVRender: placeholder shapes for: %s"), *FString::Join(PlaceholderNames, TEXT(", ")));
@@ -610,6 +625,12 @@ void UAVVegetationSubsystem::Tick(float DeltaTime)
 	if (!Surface)
 	{
 		return;
+	}
+	if (FMath::Clamp(CVarVegClusterChunks.GetValueOnGameThread(), 1, 64) != AppliedClusterChunks
+		|| CVarVegClusterGrowLod.GetValueOnGameThread() != AppliedClusterGrowLod
+		|| FMath::Clamp(CVarVegInstancer.GetValueOnGameThread(), 0, 2) != AppliedInstancer)
+	{
+		Recluster();
 	}
 	AdoptResults();
 	ProcessDeferredRemovals(false);
@@ -704,22 +725,77 @@ void UAVVegetationSubsystem::AdoptResults()
 	}
 }
 
-uint64 UAVVegetationSubsystem::ClusterKeyFor(const FAVTerrainChunkInfo& C)
+int32 UAVVegetationSubsystem::ClusterSide(int32 Lod) const
 {
-	// Cube-face cell of the chunk centre, 4 chunk widths wide, per LOD.
-	FVector3d D = C.Corners[0] + C.Corners[1] + C.Corners[2] + C.Corners[3];
-	D.Normalize();
+	const int32 Base = FMath::Clamp(AppliedClusterChunks, 1, 64);
+	const int32 Grow = AppliedClusterGrowLod < 0 ? 0 : FMath::Clamp(Lod - AppliedClusterGrowLod, 0, 3);
+	return Base << Grow;
+}
+
+uint64 UAVVegetationSubsystem::ClusterKeyFor(int32 Lod, const FVector3d& Dir, double ChunkAngle) const
+{
+	// Cube-face cell of the chunk centre, ClusterSide(Lod) chunk widths wide, per LOD.
+	const FVector3d D = Dir.GetSafeNormal();
 	const FVector3d A = D.GetAbs();
 	int32 Face;
 	double U, V;
 	if (A.X >= A.Y && A.X >= A.Z) { Face = D.X > 0 ? 0 : 1; U = D.Y / A.X; V = D.Z / A.X; }
 	else if (A.Y >= A.Z)          { Face = D.Y > 0 ? 2 : 3; U = D.X / A.Y; V = D.Z / A.Y; }
 	else                          { Face = D.Z > 0 ? 4 : 5; U = D.X / A.Z; V = D.Y / A.Z; }
-	const double ChunkAngle = FMath::Max((C.Corners[1] - C.Corners[0]).Length(), 1e-7);
-	const double Cell = 4.0 * ChunkAngle;
+	const double Cell = double(ClusterSide(Lod)) * FMath::Max(ChunkAngle, 1e-7);
 	const uint64 I = uint64(FMath::Clamp(FMath::FloorToInt64((U + 1.0) / Cell), int64(0), int64(0xFFFFFF)));
 	const uint64 J = uint64(FMath::Clamp(FMath::FloorToInt64((V + 1.0) / Cell), int64(0), int64(0xFFFFFF)));
-	return (uint64(C.Lod & 0xFF) << 56) | (uint64(Face) << 48) | (I << 24) | J;
+	return (uint64(Lod & 0xFF) << 56) | (uint64(Face) << 48) | (I << 24) | J;
+}
+
+void UAVVegetationSubsystem::Recluster()
+{
+	const int32 NewInstancer = FMath::Clamp(CVarVegInstancer.GetValueOnGameThread(), 0, 2);
+	const bool bInstancerChanged = NewInstancer != AppliedInstancer;
+	AppliedClusterChunks = FMath::Clamp(CVarVegClusterChunks.GetValueOnGameThread(), 1, 64);
+	AppliedClusterGrowLod = CVarVegClusterGrowLod.GetValueOnGameThread();
+	AppliedInstancer = NewInstancer;
+	for (TPair<uint64, FCluster>& C : Clusters)
+	{
+		for (TPair<int32, TObjectPtr<UInstancedStaticMeshComponent>>& P : C.Value.Components)
+		{
+			ReleaseComponent(P.Value);
+		}
+	}
+	Clusters.Reset();
+	DirtyClusters.Reset();
+	if (bInstancerChanged)
+	{
+		// Pooled components keep their class; free the ones the new mode will not ask for.
+		for (TArray<TObjectPtr<UInstancedStaticMeshComponent>>* P : {&PoolIsm, &PoolHism})
+		{
+			if ((P == &PoolIsm && AppliedInstancer == 0) || (P == &PoolHism && AppliedInstancer == 1))
+			{
+				for (UInstancedStaticMeshComponent* C : *P)
+				{
+					if (C)
+					{
+						C->DestroyComponent();
+					}
+				}
+				P->Reset();
+			}
+		}
+	}
+	for (TPair<uint64, FChunkVegetation>& It : Chunks)
+	{
+		FChunkVegetation& Chunk = It.Value;
+		Chunk.Cluster = ClusterKeyFor(Chunk.Lod, Chunk.Dir, Chunk.ChunkAngle);
+		FCluster& Cluster = Clusters.FindOrAdd(Chunk.Cluster);
+		if (Cluster.Chunks.IsEmpty())
+		{
+			Cluster.AnchorM = Chunk.AnchorM;
+		}
+		Cluster.Chunks.Add(It.Key);
+		DirtyClusters.Add(Chunk.Cluster);
+	}
+	UE_LOG(LogAetherVoxel, Log, TEXT("AVRender: vegetation re-clustered (%d chunks per side, grow past LOD %d, instancer %d): %d clusters."),
+		AppliedClusterChunks, AppliedClusterGrowLod, AppliedInstancer, Clusters.Num());
 }
 
 void UAVVegetationSubsystem::BuildChunk(const FAVVegetationJobResult& R)
@@ -731,7 +807,10 @@ void UAVVegetationSubsystem::BuildChunk(const FAVVegetationJobResult& R)
 	}
 	FChunkVegetation& Chunk = Chunks.Add(R.Key);
 	Chunk.Lod = R.Lod;
-	Chunk.Cluster = ClusterKeyFor(*Info);
+	Chunk.Dir = (Info->Corners[0] + Info->Corners[1] + Info->Corners[2] + Info->Corners[3]).GetSafeNormal();
+	Chunk.ChunkAngle = (Info->Corners[1] - Info->Corners[0]).Length();
+	Chunk.AnchorM = R.Anchor;
+	Chunk.Cluster = ClusterKeyFor(Chunk.Lod, Chunk.Dir, Chunk.ChunkAngle);
 	const bool bCollisionLod = R.Lod <= CVarVegCollisionLod.GetValueOnGameThread();
 	const float Thinning = FMath::Clamp(CVarVegThinning.GetValueOnGameThread(), 0.01f, 1.0f);
 	const TConstArrayView<FAVVegetationType> Types = Surface ? Surface->GetVegetationTypes() : TConstArrayView<FAVVegetationType>();
@@ -863,8 +942,8 @@ void UAVVegetationSubsystem::RebuildCluster(uint64 ClusterKey, FCluster& Cluster
 		{
 			continue;
 		}
-		TObjectPtr<UHierarchicalInstancedStaticMeshComponent>* Existing = Cluster.Components.Find(P.Key);
-		UHierarchicalInstancedStaticMeshComponent* C = Existing ? Existing->Get() : nullptr;
+		TObjectPtr<UInstancedStaticMeshComponent>* Existing = Cluster.Components.Find(P.Key);
+		UInstancedStaticMeshComponent* C = Existing ? Existing->Get() : nullptr;
 		if (C)
 		{
 			C->ClearInstances();
@@ -897,20 +976,32 @@ int32 UAVVegetationSubsystem::GetComponentCount() const
 	return N;
 }
 
-UHierarchicalInstancedStaticMeshComponent* UAVVegetationSubsystem::AcquireComponent(const FTypeVisual& V, UStaticMesh* Mesh, bool bCollide, bool bShadowLod)
+bool UAVVegetationSubsystem::WantsIsm(const UStaticMesh* Mesh) const
 {
-	UHierarchicalInstancedStaticMeshComponent* C = nullptr;
+	switch (AppliedInstancer)
+	{
+	case 0: return false;
+	case 1: return true;
+	default: return Mesh && Mesh->HasValidNaniteData();
+	}
+}
+
+UInstancedStaticMeshComponent* UAVVegetationSubsystem::AcquireComponent(const FTypeVisual& V, UStaticMesh* Mesh, bool bCollide, bool bShadowLod)
+{
+	const bool bIsm = WantsIsm(Mesh);
+	TArray<TObjectPtr<UInstancedStaticMeshComponent>>& Pool = bIsm ? PoolIsm : PoolHism;
+	UInstancedStaticMeshComponent* C = nullptr;
 	if (!Pool.IsEmpty())
 	{
 		C = Pool.Pop(EAllowShrinking::No);
 	}
 	else if (VegetationActor)
 	{
-		C = NewObject<UHierarchicalInstancedStaticMeshComponent>(VegetationActor,
-			MakeUniqueObjectName(VegetationActor, UHierarchicalInstancedStaticMeshComponent::StaticClass(), TEXT("Veg")));
+		UClass* Class = bIsm ? UInstancedStaticMeshComponent::StaticClass() : UHierarchicalInstancedStaticMeshComponent::StaticClass();
+		C = NewObject<UInstancedStaticMeshComponent>(VegetationActor, Class, MakeUniqueObjectName(VegetationActor, Class, TEXT("Veg")));
 		C->SetMobility(EComponentMobility::Movable);
 		C->SetupAttachment(VegetationActor->GetRootComponent());
-		C->bAffectDistanceFieldLighting = false; // thousands of per-chunk components: keep Lumen's scene light
+		C->bAffectDistanceFieldLighting = false; // thousands of instanced components: keep Lumen's scene light
 		C->SetCanEverAffectNavigation(false);
 		C->RegisterComponent();
 	}
@@ -941,7 +1032,7 @@ UHierarchicalInstancedStaticMeshComponent* UAVVegetationSubsystem::AcquireCompon
 	return C;
 }
 
-void UAVVegetationSubsystem::ReleaseComponent(UHierarchicalInstancedStaticMeshComponent* C)
+void UAVVegetationSubsystem::ReleaseComponent(UInstancedStaticMeshComponent* C)
 {
 	if (!C)
 	{
@@ -950,7 +1041,7 @@ void UAVVegetationSubsystem::ReleaseComponent(UHierarchicalInstancedStaticMeshCo
 	C->ClearInstances();
 	C->SetVisibility(false);
 	C->SetCollisionEnabled(ECollisionEnabled::NoCollision);
-	Pool.Add(C);
+	(C->IsA<UHierarchicalInstancedStaticMeshComponent>() ? PoolHism : PoolIsm).Add(C);
 }
 
 void UAVVegetationSubsystem::ReleaseChunk(uint64 Key)
@@ -994,7 +1085,15 @@ void UAVVegetationSubsystem::CollectOverlay(TArray<FString>& Lines) const
 	{
 		return;
 	}
-	Lines.Add(FString::Printf(TEXT("veg       %d instances in %d chunks / %d clusters / %d components  jobs %d  queued %d  dirty %d  held %d  last job %.2f ms  adopt %.2f ms  pool %d"),
-		TotalInstances, Chunks.Num(), Clusters.Num(), GetComponentCount(), Jobs.IsValid() ? Jobs->InFlight.load() : 0,
-		PendingLaunch.Num() + ReadyToBuild.Num(), DirtyClusters.Num(), Deferred.Num(), LastJobMs, LastAdoptMs, Pool.Num()));
+	int32 Ism = 0, Hism = 0;
+	for (const TPair<uint64, FCluster>& C : Clusters)
+	{
+		for (const TPair<int32, TObjectPtr<UInstancedStaticMeshComponent>>& P : C.Value.Components)
+		{
+			(P.Value && P.Value->IsA<UHierarchicalInstancedStaticMeshComponent>() ? Hism : Ism) += 1;
+		}
+	}
+	Lines.Add(FString::Printf(TEXT("veg       %d instances in %d chunks / %d clusters / %d components (%d ISM, %d HISM)  jobs %d  queued %d  dirty %d  held %d  last job %.2f ms  adopt %.2f ms  pool %d"),
+		TotalInstances, Chunks.Num(), Clusters.Num(), Ism + Hism, Ism, Hism, Jobs.IsValid() ? Jobs->InFlight.load() : 0,
+		PendingLaunch.Num() + ReadyToBuild.Num(), DirtyClusters.Num(), Deferred.Num(), LastJobMs, LastAdoptMs, PoolIsm.Num() + PoolHism.Num()));
 }
