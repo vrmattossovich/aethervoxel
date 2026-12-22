@@ -653,6 +653,7 @@ namespace AV::Rocket
 		bool bHoldValid = false;
 		double LaunchRadius = 0.0;
 		bool bEngineCut = false;     // landing burn: idle cut-off
+		bool bDropStage = false;     // landing: drop the bottom stage at the start of the next step
 	};
 
 	struct RocketState
@@ -1418,6 +1419,19 @@ namespace AV::Rocket
 		Out.Throttle = 0.0;
 		Out.Attitude.bValid = true;
 		Out.Attitude.Up = G.Up;
+		// Only the shuttle lands: it has the legs, and the landing profile is flown for it. On an airless
+		// world the booster can reach orbit without running dry (the Moon needs ~1.7 km/s), and a LAND
+		// with it still attached was flown by the whole stack: twice the mass on the booster's engines,
+		// no legs ("GEAR UP"), and it hit the ground (Kanpeki round 7). Drop it first, high above the ground.
+		if (!St.IsShipOnly(S))
+		{
+			if (St.Phase == RocketPhase::Flying && G.Agl > 2000.0)
+			{
+				Gd.bDropStage = true;
+			}
+			Out.bEngineOn = false;
+			return;
+		}
 		const double TargetPeri = G.bAtmosphere ? P.DeorbitPeriapsis : P.AirlessDeorbitPeriapsis;
 		const double V = G.Vsurf.Length();
 		const double AMax = G.ThrustAvailable / G.Mass;
@@ -1732,6 +1746,14 @@ namespace AV::Rocket
 		if (Dt <= 0.0)
 		{
 			return;
+		}
+		if (St.Gd.bDropStage)
+		{
+			St.Gd.bDropStage = false;
+			if (St.Phase == RocketPhase::Flying)
+			{
+				SeparateStage(S, St); // the game sees the separation after this step and spawns the debris
+			}
 		}
 		const bool bWreck = St.Phase == RocketPhase::Destroyed;
 		const bool bParked = St.Phase == RocketPhase::Parked;

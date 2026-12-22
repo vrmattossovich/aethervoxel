@@ -581,6 +581,62 @@ namespace AV::Tests::Rocket
 		}
 	}
 
+	/** The Moon with the whole stack: the booster reaches orbit without running dry, so LAND must drop it
+	 *  before the deorbit burn and land the shuttle on its legs (Kanpeki round 7 flew the stack down and
+	 *  hit the ground). The landing site arrives 0.7 s late, 40 m to the side, as the game's worker search can. */
+	inline void MoonStackLanding(Reporter& R)
+	{
+		const RocketSpec S = MakeKestrelSpec();
+		const RocketWorld W = RocketWorld::Moon();
+		const MissionResult M = AscentToOrbit(S, W, {0.0, 1.0, 0.0}, 0, 30000.0);
+		R.True("Rocket/MoonStack: the full stack reaches orbit with the booster still attached", M.bOrbit && M.State.FirstStage == 0);
+		RocketState St = M.State;
+		RocketControls C;
+		C.Guidance = RocketGuidance::Land;
+		C.bEngineOn = true;
+		bool bPicked = false, bDroppedHigh = false;
+		double PickTime = -1.0, Time = 0.0, TouchSpeed = 0.0;
+		DVec3 Target;
+		bool bTouch = false;
+		const int Steps = static_cast<int>(3000.0 / Dt);
+		for (int I = 0; I < Steps && St.Phase != RocketPhase::Destroyed && St.Gd.Phase != GuidancePhase::Touchdown; ++I)
+		{
+			RocketEnvironment E = W.At(S, St);
+			const DVec3 Up = St.Position.Normalized();
+			const DVec3 Vh = St.Velocity - Up * Dot(St.Velocity, Up);
+			if (!bDroppedHigh && St.FirstStage == 1)
+			{
+				bDroppedHigh = E.GroundDistance > 10000.0;
+			}
+			if (!bPicked && St.Gd.Phase == GuidancePhase::LandingBurn && E.GroundDistance < 1500.0 && Vh.Length() < 60.0)
+			{
+				bPicked = true;
+				PickTime = Time;
+				const double Tgo = E.GroundDistance / std::fmax(5.0, -Dot(St.Velocity, Up));
+				const DVec3 Predicted = St.Position + Vh * (0.5 * Tgo);
+				const DVec3 Side = Cross(Up, DVec3{0.0, 0.0, 1.0}).Normalized();
+				Target = (Predicted.Normalized() * W.Model.Radius + Side * 40.0).Normalized() * W.Model.Radius;
+			}
+			E.bLandTarget = bPicked && Time - PickTime > 0.7;
+			E.LandTarget = Target;
+			Step(S, C, E, W.GroundQuery(), Dt, St);
+			Time += Dt;
+			if (!bTouch && St.LegsOnGround > 0)
+			{
+				bTouch = true;
+				TouchSpeed = St.Velocity.Length();
+			}
+		}
+		const DVec3 Up = St.Position.Normalized();
+		const DVec3 Off = Target - St.Position;
+		const double Miss = (Off - Up * Dot(Off, Up)).Length();
+		R.True("Rocket/MoonStack: LAND drops the booster in orbit first", bDroppedHigh && St.FirstStage == 1 && St.Separations >= 1);
+		R.True("Rocket/MoonStack: the shuttle lands intact on its legs, softly and upright", St.Gd.Phase == GuidancePhase::Touchdown
+			&& St.Failure == RocketFailure::None && bTouch && TouchSpeed < 3.0 && TiltDeg(St) < 5.0);
+		R.True("Rocket/MoonStack: on the late site (within 6 m)", Miss < 6.0);
+		std::printf("    moon stack: miss %.1f m, touchdown %.2f m/s, tilt %.1f deg\n", Miss, TouchSpeed, TiltDeg(St));
+	}
+
 	/** A tilted plane through Origin (normal N), with an optional step: points with Dot(p - Origin, StepDir) > 0
 	 *  sit StepHeight higher (streamed terrain swapping a finer mesh in under half the pads). */
 	struct SlopeGround final : AV::Flight::IGroundQuery
@@ -783,6 +839,7 @@ namespace AV::Tests::Rocket
 		SeparationAndDebris(R);
 		HardLandingAndTipOver(R);
 		LegsOnSlopes(R);
+		MoonStackLanding(R);
 		QAlphaBreakup(R);
 		FastEntryHeating(R);
 		Deterministic(R);
