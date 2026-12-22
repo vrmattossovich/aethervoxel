@@ -246,13 +246,16 @@ namespace AV::Voxel
 			return D < 0.0 ? -T : T;
 		}
 
-		DVec3 Direction(int32_t Face, double A, double B) const
+		DVec3 Direction(int32_t Face, double A, double B) const { return DirectionCube(Face, CubeCoord(A), CubeCoord(B)); }
+
+		/** Direction() from precomputed CubeCoord(A), CubeCoord(B): the same bits, no tan. */
+		DVec3 DirectionCube(int32_t Face, double CU, double CV) const
 		{
 			const FaceAxes& F = Faces[Face];
 			DVec3 P;
 			SetComp(P, F.N.Axis, double(F.N.Sign));
-			SetComp(P, F.U.Axis, F.U.Sign * CubeCoord(A));
-			SetComp(P, F.V.Axis, F.V.Sign * CubeCoord(B));
+			SetComp(P, F.U.Axis, F.U.Sign * CU);
+			SetComp(P, F.V.Axis, F.V.Sign * CV);
 			const double L = std::sqrt(P.X * P.X + P.Y * P.Y + P.Z * P.Z);
 			// "+ 0.0" turns -0.0 into +0.0 so equal points are equal bit for bit.
 			return {P.X / L + 0.0, P.Y / L + 0.0, P.Z / L + 0.0};
@@ -362,14 +365,24 @@ namespace AV::Voxel
 			const double A0 = double(K.MinA()), B0 = double(K.MinB()), C0 = double(K.MinC());
 			const double S = double(K.SizeLod0());
 			OutCentre = World(K.Face, A0 + 0.5 * S, B0 + 0.5 * S, C0 + 0.5 * S);
+			// The 50 probes share 5 + 5 tangent-plane coordinates: 10 tan() instead of 100 (the
+			// selection worker evaluates this for every node it visits). Same bits as World().
+			double CA[5], CB[5];
+			for (int32_t I = 0; I <= 4; ++I)
+			{
+				CA[I] = CubeCoord(A0 + 0.25 * S * I);
+				CB[I] = CubeCoord(B0 + 0.25 * S * I);
+			}
+			const double Rad[2] = {Radius(C0), Radius(C0 + S)};
 			double R2 = 0.0;
 			for (int32_t I = 0; I <= 4; ++I)
 			{
 				for (int32_t J = 0; J <= 4; ++J)
 				{
+					const DVec3 D = DirectionCube(K.Face, CA[I], CB[J]);
 					for (int32_t L = 0; L <= 1; ++L)
 					{
-						const DVec3 P = World(K.Face, A0 + 0.25 * S * I, B0 + 0.25 * S * J, C0 + S * L);
+						const DVec3 P{D.X * Rad[L], D.Y * Rad[L], D.Z * Rad[L]};
 						R2 = (std::max)(R2, (P - OutCentre).LengthSquared());
 					}
 				}

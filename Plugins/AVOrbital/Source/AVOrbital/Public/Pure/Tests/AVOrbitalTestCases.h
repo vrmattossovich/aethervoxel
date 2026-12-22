@@ -699,8 +699,80 @@ namespace AV::Tests::Orbital
 		R.True("Jump: unknown body is refused", !PlanJumpArrival(Sys, 99, From, T).bValid && !PlanJumpArrival(Sys, -1, From, T).bValid);
 	}
 
+	/**
+	 * The orbit readout on the Moon (Kanpeki, rockets round 10: the panel read ESCAPE, ECC 1.000 standing
+	 * on the Moon and during the landing burn). The tidally locked Moon turns once in 183 h, so a rocket
+	 * at rest near a pole (the default spawn direction is +Z, the spin axis) or descending vertically has
+	 * an almost radial inertial velocity: DescribeOrbit says Degenerate or, by rounding, Hyperbolic.
+	 * The readout must call every bound state closed.
+	 */
+	inline void MoonReadout(Reporter& R)
+	{
+		const StarSystem S = MakeDefaultSystem();
+		const int Moon = 1;
+		const double Mu = S.Bodies[Moon].Mu;
+		const double Rb = S.Bodies[Moon].Env.Radius;
+		const FrameState F = S.BodyFrame(Moon, 4.0e5);
+		struct Case { const char* Name; DVec3 Up; double Agl; double Vv; double Vh; };
+		const DVec3 Mid = DVec3{0.6, 0.0, 0.8}.Normalized();
+		const Case Cases[] = {
+			{"at rest, pole (spawn +Z)",            {0.0, 0.0, 1.0}, 700.0,  0.0, 0.0},
+			{"at rest, 0.3 deg from the pole",      DVec3{0.005, 0.0, 1.0}.Normalized(), 700.0, 0.0, 0.0},
+			{"at rest, mid latitude",               Mid,             700.0,  0.0, 0.0},
+			{"landing burn, vertical at 800 m",     {0.0, 0.0, 1.0}, 800.0, -25.0, 0.0},
+			{"landing burn, vertical at 60 m",      {0.0, 0.0, 1.0},  60.0,  -3.0, 0.0},
+			{"landing burn, 0.4 m/s drift",         Mid,             300.0, -12.0, 0.4},
+			{"lift-off, vertical climb",            {0.0, 0.0, 1.0}, 200.0,  40.0, 0.0},
+		};
+		bool bAllClosed = true, bEUnder1 = true, bApoSane = true, bSuborbital = true, bTimes = true;
+		double RestApoErr = 0.0;
+		for (const Case& C : Cases)
+		{
+			DVec3 East = Cross(DVec3{0.0, 0.0, 1.0}, C.Up);
+			East = East.LengthSquared() > 1e-12 ? East.Normalized() : DVec3{1.0, 0.0, 0.0};
+			const KinematicState Local{C.Up * (Rb + C.Agl), C.Up * C.Vv + East * C.Vh};
+			const KinematicState Bci = FrameLocalToBci(F, Local);
+			const OrbitDescription O = DescribeOrbitForReadout(Bci, Mu);
+			const bool bOk = O.IsClosed() && O.Eccentricity < 1.0 && std::isfinite(O.Period) && std::isfinite(O.ApoapsisRadius);
+			if (!bOk)
+			{
+				std::printf("    %s: kind %d e %.12f\n", C.Name, static_cast<int>(O.Kind), O.Eccentricity);
+			}
+			bAllClosed = bAllClosed && O.IsClosed();
+			bEUnder1 = bEUnder1 && O.Eccentricity < 1.0;
+			bApoSane = bApoSane && std::isfinite(O.ApoapsisRadius) && O.ApoapsisRadius >= O.Radius * (1.0 - 1e-9);
+			bSuborbital = bSuborbital && O.PeriapsisRadius < Rb;
+			bTimes = bTimes && std::isfinite(O.TimeToApoapsis) && O.TimeToApoapsis >= 0.0 && O.TimeToApoapsis <= O.Period
+				&& std::isfinite(O.TimeToPeriapsis) && O.TimeToPeriapsis >= 0.0 && O.TimeToPeriapsis <= O.Period * (1.0 + 1e-12);
+			if (C.Vv == 0.0 && C.Vh == 0.0)
+			{
+				const double E = std::fabs(O.ApoapsisRadius - O.Radius);
+				RestApoErr = E > RestApoErr ? E : RestApoErr;
+			}
+		}
+		R.True("Moon readout: every bound state (at rest, landing burn, climb) reads closed", bAllClosed);
+		R.True("Moon readout: e stays under 1", bEUnder1);
+		R.True("Moon readout: apoapsis finite and not below the ship", bApoSane);
+		R.True("Moon readout: periapsis inside the Moon (suborbital)", bSuborbital);
+		R.True("Moon readout: times to Ap and Pe finite, within a period", bTimes);
+		R.Near("Moon readout: at rest the apoapsis is where it stands", RestApoErr, 1.0);
+
+		// The raw description still calls the pole case degenerate (propagation relies on it), and the
+		// readout changes nothing for ordinary or open orbits.
+		const KinematicState Pole = FrameLocalToBci(F, KinematicState{DVec3{0.0, 0.0, Rb + 700.0}, DVec3{}});
+		R.True("Moon readout: DescribeOrbit itself is unchanged (pole at rest is not closed there)", !DescribeOrbit(Pole, Mu).IsClosed());
+		const double Rc = Rb + 60000.0;
+		const KinematicState Low{DVec3{Rc, 0.0, 0.0}, DVec3{0.0, std::sqrt(Mu / Rc) * 1.01, 0.0}};
+		const OrbitDescription A = DescribeOrbit(Low, Mu), B = DescribeOrbitForReadout(Low, Mu);
+		R.Near("Moon readout: an ordinary orbit reads the same", std::fabs(A.ApoapsisRadius - B.ApoapsisRadius) + std::fabs(A.Eccentricity - B.Eccentricity)
+			+ std::fabs(A.TimeToApoapsis - B.TimeToApoapsis), 0.0);
+		const KinematicState Fast{DVec3{Rc, 0.0, 0.0}, DVec3{0.0, std::sqrt(2.0 * Mu / Rc) * 1.05, 0.0}};
+		R.True("Moon readout: above escape speed still reads open", !DescribeOrbitForReadout(Fast, Mu).IsClosed());
+	}
+
 	inline void RunAll(Reporter& R)
 	{
+		MoonReadout(R);
 		KeplerBasics(R);
 		LambertSolver(R);
 		StarSystemRails(R);

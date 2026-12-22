@@ -11,6 +11,7 @@
 #include "PhysicsEngine/BodySetup.h"
 #include "PrimitiveSceneProxy.h"
 #include "PrimitiveViewRelevance.h"
+#include "Misc/ScopeLock.h"
 #include "SceneInterface.h"
 
 #if AV_VOXEL_WITH_PROXY
@@ -29,6 +30,65 @@
 
 #if AV_VOXEL_WITH_PROXY
 
+class FAVTerrainSceneProxy;
+
+#if RHI_RAYTRACING && AV_VOXEL_PROXY_RAYTRACING && !UE_VERSION_OLDER_THAN(5, 5, 0)
+/**
+ * Evicted terrain BLASes, made resident again on the render thread.
+ *
+ * In UE 5.8 GetDynamicRayTracingInstances runs on parallel render workers, where the immediate
+ * command list must not be touched (Kanpeki, PR 29: assert IsInRenderingThread in
+ * RHICommandList.h from FAVTerrainSceneProxy::BuildRayTracingInstance). The worker only records
+ * the proxy here and enqueues one render command per batch of requests. A proxy is deleted on
+ * the render thread and takes itself out of the set first, under the same lock, so the command
+ * never touches a deleted proxy, whatever order it runs in relative to the scene's removals.
+ */
+namespace AVTerrainResidency
+{
+	FCriticalSection Lock;
+	TSet<FAVTerrainSceneProxy*> Requests;
+	bool bCommandQueued = false; // guarded by Lock
+
+	void Request(FAVTerrainSceneProxy* Proxy);
+	void Forget(FAVTerrainSceneProxy* Proxy)
+	{
+		FScopeLock L(&Lock);
+		Requests.Remove(Proxy);
+	}
+}
+#endif
+
+/**
+ * The GPU side of one terrain batch, owned by its proxy. Kept apart so that a proxy deleted off
+ * the render thread (Kanpeki: FAVTerrainSceneProxy's destructor on a background worker, access
+ * violation) never releases RHI resources there: its destructor hands this to a render command,
+ * which releases and deletes it in queue order, after every command that might still use it.
+ */
+struct FAVTerrainGpu
+{
+	FStaticMeshVertexBuffers VertexBuffers;
+	FDynamicMeshIndexBuffer32 IndexBuffer;
+	FLocalVertexFactory VertexFactory;
+#if RHI_RAYTRACING && AV_VOXEL_PROXY_RAYTRACING
+	FRayTracingGeometry RayTracingGeometry;
+#endif
+
+	explicit FAVTerrainGpu(ERHIFeatureLevel::Type FeatureLevel) : VertexFactory(FeatureLevel, "FAVTerrainSceneProxy") {}
+
+	/** Render thread only. */
+	void Release()
+	{
+		VertexBuffers.PositionVertexBuffer.ReleaseResource();
+		VertexBuffers.StaticMeshVertexBuffer.ReleaseResource();
+		VertexBuffers.ColorVertexBuffer.ReleaseResource();
+		IndexBuffer.ReleaseResource();
+		VertexFactory.ReleaseResource();
+#if RHI_RAYTRACING && AV_VOXEL_PROXY_RAYTRACING
+		RayTracingGeometry.ReleaseResource();
+#endif
+	}
+};
+
 /**
  * Scene proxy for one terrain batch. Dynamic relevance by default (the path
  * ProceduralMeshComponent uses); AV.Voxel.StaticDrawPath 1 switches to static relevance, which
@@ -39,13 +99,19 @@ class FAVTerrainSceneProxy final : public FPrimitiveSceneProxy
 public:
 	FAVTerrainSceneProxy(UAVTerrainMeshComponent* Component, TSharedPtr<const FAVTerrainBatch> InBatch, bool bInStaticPath)
 		: FPrimitiveSceneProxy(Component)
-		, VertexFactory(GetScene().GetFeatureLevel(), "FAVTerrainSceneProxy")
+		, Gpu(new FAVTerrainGpu(GetScene().GetFeatureLevel()))
+		, VertexBuffers(Gpu->VertexBuffers)
+		, IndexBuffer(Gpu->IndexBuffer)
+		, VertexFactory(Gpu->VertexFactory)
 #if UE_VERSION_OLDER_THAN(5, 7, 0)
 		, MaterialRelevance(Component->GetMaterialRelevance(GetScene().GetFeatureLevel()))
 #else
 		, MaterialRelevance(Component->GetMaterialRelevance(GetFeatureLevelShaderPlatform_Checked(GetScene().GetFeatureLevel())))
 #endif
 		, bStaticPath(bInStaticPath)
+#if RHI_RAYTRACING && AV_VOXEL_PROXY_RAYTRACING
+		, RayTracingGeometry(Gpu->RayTracingGeometry)
+#endif
 	{
 		Material = Component->GetMaterial(0);
 		if (!Material)
@@ -71,14 +137,25 @@ public:
 
 	virtual ~FAVTerrainSceneProxy() override
 	{
-		VertexBuffers.PositionVertexBuffer.ReleaseResource();
-		VertexBuffers.StaticMeshVertexBuffer.ReleaseResource();
-		VertexBuffers.ColorVertexBuffer.ReleaseResource();
-		IndexBuffer.ReleaseResource();
-		VertexFactory.ReleaseResource();
-#if RHI_RAYTRACING && AV_VOXEL_PROXY_RAYTRACING
-		RayTracingGeometry.ReleaseResource();
+#if RHI_RAYTRACING && AV_VOXEL_PROXY_RAYTRACING && !UE_VERSION_OLDER_THAN(5, 5, 0)
+		AVTerrainResidency::Forget(this);
 #endif
+		if (IsInRenderingThread())
+		{
+			Gpu->Release();
+			delete Gpu;
+		}
+		else
+		{
+			// Deleted on a worker (UE 5.8 can do that): release on the render thread, in order.
+			ENQUEUE_RENDER_COMMAND(AVTerrainProxyRelease)(
+				[G = Gpu](FRHICommandListImmediate&)
+				{
+					G->Release();
+					delete G;
+				});
+		}
+		Gpu = nullptr;
 	}
 
 	virtual SIZE_T GetTypeHash() const override
@@ -152,6 +229,14 @@ public:
 #else
 	virtual void GetDynamicRayTracingInstances(FRayTracingInstanceCollector& Collector) override
 	{
+		// Evicted BLAS: tell the geometry manager it is referenced, so it makes it resident again on
+		// the render thread (the engine's own pattern, TextRenderComponent). This runs on a parallel
+		// gather task, where FRHICommandListImmediate must not be touched (IsInRenderingThread assert).
+		if (bRayTracingReady && RayTracingGeometry.IsEvicted())
+		{
+			Collector.AddReferencedGeometry(RayTracingGeometry.GetGeometryHandle());
+			return;
+		}
 		FRayTracingInstance Instance;
 		if (!BuildRayTracingInstance(Instance))
 		{
@@ -263,11 +348,12 @@ private:
 #if !UE_VERSION_OLDER_THAN(5, 5, 0)
 		// The ray tracing geometry manager evicts BLASes of primitives it thinks are unused (memory
 		// budget). A dynamic instance must never point at an evicted one: the renderer skips it
-		// with an ensure ("geometry 'AVTerrainBatch' is evicted", Kanpeki playtest). Make it
-		// resident again and leave it out of this frame; the rebuilt BLAS is used from the next.
+		// with an ensure ("geometry 'AVTerrainBatch' is evicted", Kanpeki playtest). Ask for it
+		// to be made resident on the render thread (this runs on a parallel render worker in
+		// 5.8) and leave it out until it is back.
 		if (RayTracingGeometry.IsEvicted())
 		{
-			const_cast<FRayTracingGeometry&>(RayTracingGeometry).MakeResident(FRHICommandListImmediate::Get());
+			AVTerrainResidency::Request(const_cast<FAVTerrainSceneProxy*>(this));
 			return false;
 		}
 #endif
@@ -283,20 +369,61 @@ private:
 	}
 #endif
 
+public:
+#if RHI_RAYTRACING && AV_VOXEL_PROXY_RAYTRACING && !UE_VERSION_OLDER_THAN(5, 5, 0)
+	/** Render thread only (AVTerrainResidency's command). */
+	void MakeRayTracingResident(FRHICommandListImmediate& RHICmdList)
+	{
+		check(IsInRenderingThread());
+		if (bRayTracingReady && RayTracingGeometry.IsEvicted())
+		{
+			RayTracingGeometry.MakeResident(RHICmdList);
+		}
+	}
+#endif
+
+private:
 	UMaterialInterface* Material = nullptr;
-	FStaticMeshVertexBuffers VertexBuffers;
-	FDynamicMeshIndexBuffer32 IndexBuffer;
-	FLocalVertexFactory VertexFactory;
+	FAVTerrainGpu* Gpu = nullptr; // owned; released and deleted on the render thread (see ~FAVTerrainSceneProxy)
+	FStaticMeshVertexBuffers& VertexBuffers;
+	FDynamicMeshIndexBuffer32& IndexBuffer;
+	FLocalVertexFactory& VertexFactory;
 	FMaterialRelevance MaterialRelevance;
 	int32 NumVertices = 0;
 	int32 NumIndices = 0;
 	bool bStaticPath = false;
 	bool bReady = false; // written once on the render thread, read on the render thread
 #if RHI_RAYTRACING && AV_VOXEL_PROXY_RAYTRACING
-	FRayTracingGeometry RayTracingGeometry;
+	FRayTracingGeometry& RayTracingGeometry;
 	bool bRayTracingReady = false;
 #endif
 };
+
+#if RHI_RAYTRACING && AV_VOXEL_PROXY_RAYTRACING && !UE_VERSION_OLDER_THAN(5, 5, 0)
+void AVTerrainResidency::Request(FAVTerrainSceneProxy* Proxy)
+{
+	{
+		FScopeLock L(&Lock);
+		Requests.Add(Proxy);
+		if (bCommandQueued)
+		{
+			return;
+		}
+		bCommandQueued = true;
+	}
+	ENQUEUE_RENDER_COMMAND(AVTerrainMakeResident)(
+		[](FRHICommandListImmediate& RHICmdList)
+		{
+			FScopeLock L(&Lock);
+			for (FAVTerrainSceneProxy* P : Requests)
+			{
+				P->MakeRayTracingResident(RHICmdList);
+			}
+			Requests.Reset();
+			bCommandQueued = false;
+		});
+}
+#endif
 
 #endif // AV_VOXEL_WITH_PROXY
 

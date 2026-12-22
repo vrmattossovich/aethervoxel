@@ -2,6 +2,7 @@
 
 #include "AVSaucerSubsystem.h"
 #include "AVAircraft.h"
+#include "AVRocket.h"
 #include "AVFlightModule.h"
 #include "AVSaucer.h"
 #include "AVSaucerMovementComponent.h"
@@ -820,7 +821,7 @@ void UAVSaucerSubsystem::Tick(float DeltaTime)
 	}
 	const APlayerController* PC = GetWorld()->GetFirstPlayerController();
 	const APawn* Pawn = PC ? PC->GetPawn() : nullptr;
-	if (!Pawn || Pawn->IsA<AAVAircraft>() || Pawn->IsA<AAVSaucer>())
+	if (!Pawn || Pawn->IsA<AAVAircraft>() || Pawn->IsA<AAVSaucer>() || Pawn->IsA<AAVRocket>())
 	{
 		StillSeconds = 0.0f;
 		return;

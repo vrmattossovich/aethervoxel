@@ -1,7 +1,7 @@
 // Copyright AetherVoxel. All rights reserved.
 //
 // UAVCockpitControlComponent — one clickable control in the cockpit (gear lever, flap lever,
-// engine master, shield, ...). Its owner is an AAVAircraft or an AAVSaucer. It is a small mesh on the panel and an IAVInteractable, so the pilot's
+// engine master, shield, ...). Its owner is an AAVAircraft, an AAVSaucer or an AAVRocket. It is a small mesh on the panel and an IAVInteractable, so the pilot's
 // view trace (AAVAircraft) and anything else that uses interactables can operate it. Its
 // visual state (lever up/down, lit/unlit) is refreshed by the aircraft from the flight state.
 
@@ -14,6 +14,7 @@
 
 class AAVAircraft;
 class AAVSaucer;
+class AAVRocket;
 
 UENUM(BlueprintType)
 enum class EAVCockpitControl : uint8
@@ -27,6 +28,10 @@ enum class EAVCockpitControl : uint8
 	LandingLight,
 	/** Saucer: pressure/thermal shield on/off. */
 	Shield,
+	/** Rocket: reaction control thrusters on/off. */
+	Rcs,
+	/** Rocket: drop the bottom stage (guarded: arms on the first press, fires on the second). */
+	Stage,
 };
 
 UCLASS(ClassGroup = (AetherVoxel), meta = (BlueprintSpawnableComponent))
@@ -53,6 +58,7 @@ public:
 private:
 	AAVAircraft* GetAircraft() const;
 	AAVSaucer* GetSaucer() const;
+	AAVRocket* GetRocket() const;
 	FVector RestLocation = FVector::ZeroVector;
 	bool bRestCaptured = false;
 };
