@@ -279,6 +279,12 @@ private:
 	FAVEventHandle ServiceHandle;
 	bool bResetRequested = false;
 	bool bRestreamRequested = false;
+	/** Swap hitch measurement: worst frame time over the frames after a swap. */
+	int32 SwapHitchFrames = 0;
+	double SwapHitchMaxMs = 0.0;
+	int32 SwapHitchCommit = 0;
+	int32 SwapHitchAdded = 0;
+	int32 SwapHitchRemoved = 0;
 	/** AV.Voxel.ChurnSeconds stress test state. */
 	double ChurnLast = 0.0;
 	int32 ChurnDone = 0;

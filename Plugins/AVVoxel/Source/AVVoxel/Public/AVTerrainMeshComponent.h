@@ -28,6 +28,7 @@
 #include "AVTerrainMeshComponent.generated.h"
 
 class UBodySetup;
+struct FAVTerrainGpu;
 
 /** Immutable merged mesh shared by the component, its scene proxy and the collision cooker. */
 struct AVVOXEL_API FAVTerrainBatch
@@ -79,6 +80,8 @@ public:
 	virtual UBodySetup* GetBodySetup() override;
 	virtual int32 GetNumMaterials() const override { return 1; }
 	virtual FBoxSphereBounds CalcBounds(const FTransform& LocalToWorld) const override;
+	virtual void OnUnregister() override;
+	virtual void BeginDestroy() override;
 
 	// IInterface_CollisionDataProvider
 	virtual bool GetPhysicsTriMeshData(struct FTriMeshCollisionData* CollisionData, bool InUseAllTriData) override;
@@ -86,6 +89,10 @@ public:
 	virtual bool WantsNegXTriMesh() override { return false; }
 
 private:
+	/** AV.Voxel.PrebuildGpu: start building the GPU buffers of a hidden component's batch on the render thread. */
+	void PrebuildGpu();
+	/** Hand an unused prebuilt to the render thread for release. Game thread. */
+	void ReleasePrebuilt();
 	void UpdateCollision();
 	void FinishPhysicsAsyncCook(bool bSuccess, UBodySetup* FinishedBodySetup);
 	UBodySetup* CreateBodySetupHelper();
@@ -94,6 +101,8 @@ private:
 	bool bWantsCollision = false;
 	bool bCollisionPending = false;
 	bool bStaticPath = false;
+	FAVTerrainGpu* PrebuiltGpu = nullptr;          // owned until a proxy adopts it; released on the render thread
+	const FAVTerrainBatch* PrebuiltFor = nullptr;  // the batch it was built from
 
 	UPROPERTY(Transient)
 	TObjectPtr<UBodySetup> BodySetup;

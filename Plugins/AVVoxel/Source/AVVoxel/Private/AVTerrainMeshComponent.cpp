@@ -11,6 +11,7 @@
 #include "PhysicsEngine/BodySetup.h"
 #include "PrimitiveSceneProxy.h"
 #include "PrimitiveViewRelevance.h"
+#include "HAL/IConsoleManager.h"
 #include "Misc/ScopeLock.h"
 #include "SceneInterface.h"
 
@@ -27,6 +28,10 @@
 #include "RayTracingInstance.h"
 #endif
 #endif
+
+static TAutoConsoleVariable<bool> CVarPrebuildGpu(TEXT("AV.Voxel.PrebuildGpu"), true,
+	TEXT("Build a staged terrain batch's GPU buffers (and BLAS) while it is still hidden, spread over the staging frames, ")
+	TEXT("so the frame that shows a whole new target only adds primitives. 0 = build them when the proxy is created (old)."));
 
 #if AV_VOXEL_WITH_PROXY
 
@@ -87,6 +92,77 @@ struct FAVTerrainGpu
 		RayTracingGeometry.ReleaseResource();
 #endif
 	}
+
+	/** Render thread only: fill and create the GPU buffers (and the BLAS) from the batch. */
+	void Init(FRHICommandListBase& RHICmdList, const FAVTerrainBatch& B)
+	{
+		const int32 NumVertices = B.Positions.Num();
+		const int32 NumIndices = B.Indices.Num();
+		if (NumVertices == 0 || NumIndices == 0)
+		{
+			return;
+		}
+		FPositionVertexBuffer& Positions = VertexBuffers.PositionVertexBuffer;
+		FStaticMeshVertexBuffer& Tangents = VertexBuffers.StaticMeshVertexBuffer;
+		FColorVertexBuffer& Colors = VertexBuffers.ColorVertexBuffer;
+		// No CPU copies: the batch (shared with the mesh cache) is the CPU copy.
+		Positions.Init(uint32(NumVertices), false);
+		Tangents.Init(uint32(NumVertices), 2, false);
+		Colors.Init(uint32(NumVertices), false);
+		for (int32 I = 0; I < NumVertices; ++I)
+		{
+			Positions.VertexPosition(I) = B.Positions[I];
+			const FVector3f N = B.Normals[I];
+			// The terrain material builds its own (triplanar) tangent frame; any orthonormal
+			// frame around the normal will do.
+			FVector3f T = FMath::Abs(N.Z) < 0.9f ? FVector3f::CrossProduct(FVector3f::UnitZ(), N) : FVector3f::CrossProduct(FVector3f::UnitX(), N);
+			T.Normalize();
+			Tangents.SetVertexTangents(I, T, FVector3f::CrossProduct(N, T), N);
+			Tangents.SetVertexUV(I, 0, B.UV0[I]);
+			Tangents.SetVertexUV(I, 1, B.UV1[I]);
+			Colors.VertexColor(I) = B.Colors[I];
+		}
+		Positions.InitResource(RHICmdList);
+		Tangents.InitResource(RHICmdList);
+		Colors.InitResource(RHICmdList);
+
+		FLocalVertexFactory::FDataType Data;
+		Positions.BindPositionVertexBuffer(&VertexFactory, Data);
+		Tangents.BindTangentVertexBuffer(&VertexFactory, Data);
+		Tangents.BindPackedTexCoordVertexBuffer(&VertexFactory, Data);
+		Tangents.BindLightMapVertexBuffer(&VertexFactory, Data, 0);
+		Colors.BindColorVertexBuffer(&VertexFactory, Data);
+		VertexFactory.SetData(RHICmdList, Data);
+		VertexFactory.InitResource(RHICmdList);
+
+		IndexBuffer.Indices = B.Indices;
+		IndexBuffer.InitResource(RHICmdList);
+
+#if RHI_RAYTRACING && AV_VOXEL_PROXY_RAYTRACING
+		if (IsRayTracingEnabled())
+		{
+			FRayTracingGeometryInitializer Initializer;
+			Initializer.DebugName = FName(TEXT("AVTerrainBatch"));
+			Initializer.IndexBuffer = IndexBuffer.IndexBufferRHI;
+			Initializer.TotalPrimitiveCount = uint32(NumIndices / 3);
+			Initializer.GeometryType = RTGT_Triangles;
+			Initializer.bFastBuild = true;
+			Initializer.bAllowUpdate = false;
+			FRayTracingGeometrySegment Segment;
+			Segment.VertexBuffer = Positions.VertexBufferRHI;
+			Segment.NumPrimitives = Initializer.TotalPrimitiveCount;
+			Segment.MaxVertices = uint32(NumVertices);
+			Initializer.Segments.Add(Segment);
+			RayTracingGeometry.SetInitializer(Initializer);
+			RayTracingGeometry.InitResource(RHICmdList);
+			bRayTracingReady = true;
+		}
+#endif
+		bReady = true;
+	}
+
+	bool bReady = false;           // render thread
+	bool bRayTracingReady = false; // render thread
 };
 
 /**
@@ -97,9 +173,10 @@ struct FAVTerrainGpu
 class FAVTerrainSceneProxy final : public FPrimitiveSceneProxy
 {
 public:
-	FAVTerrainSceneProxy(UAVTerrainMeshComponent* Component, TSharedPtr<const FAVTerrainBatch> InBatch, bool bInStaticPath)
+	/** InPrebuilt: GPU buffers the component already built for this batch while it was hidden (owned from here). */
+	FAVTerrainSceneProxy(UAVTerrainMeshComponent* Component, TSharedPtr<const FAVTerrainBatch> InBatch, bool bInStaticPath, FAVTerrainGpu* InPrebuilt)
 		: FPrimitiveSceneProxy(Component)
-		, Gpu(new FAVTerrainGpu(GetScene().GetFeatureLevel()))
+		, Gpu(InPrebuilt ? InPrebuilt : new FAVTerrainGpu(GetScene().GetFeatureLevel()))
 		, VertexBuffers(Gpu->VertexBuffers)
 		, IndexBuffer(Gpu->IndexBuffer)
 		, VertexFactory(Gpu->VertexFactory)
@@ -123,14 +200,25 @@ public:
 		bHasDeformableMesh = false; // static geometry: virtual shadow map pages stay cached
 		EnableGPUSceneSupportFlags();
 
-		if (NumVertices > 0 && NumIndices > 0)
+		if (InPrebuilt)
+		{
+			// Built by an earlier render command (queued when the batch was staged); this one
+			// runs after it and before the command that adds the primitive to the scene.
+			ENQUEUE_RENDER_COMMAND(AVTerrainProxyAdopt)(
+				[this](FRHICommandListImmediate&)
+				{
+					AdoptGpuState();
+				});
+		}
+		else if (NumVertices > 0 && NumIndices > 0)
 		{
 			// The copy into GPU buffers happens on the render thread; this command runs before the
 			// command that adds the primitive to the scene, so the buffers are ready when it draws.
 			ENQUEUE_RENDER_COMMAND(AVTerrainProxyInit)(
 				[this, Data = MoveTemp(InBatch)](FRHICommandListImmediate& RHICmdList)
 				{
-					InitResources(RHICmdList, *Data);
+					Gpu->Init(RHICmdList, *Data);
+					AdoptGpuState();
 				});
 		}
 	}
@@ -260,65 +348,12 @@ public:
 #endif // RHI_RAYTRACING
 
 private:
-	void InitResources(FRHICommandListBase& RHICmdList, const FAVTerrainBatch& B)
+	void AdoptGpuState()
 	{
-		FPositionVertexBuffer& Positions = VertexBuffers.PositionVertexBuffer;
-		FStaticMeshVertexBuffer& Tangents = VertexBuffers.StaticMeshVertexBuffer;
-		FColorVertexBuffer& Colors = VertexBuffers.ColorVertexBuffer;
-		// No CPU copies: the batch (shared with the mesh cache) is the CPU copy.
-		Positions.Init(uint32(NumVertices), false);
-		Tangents.Init(uint32(NumVertices), 2, false);
-		Colors.Init(uint32(NumVertices), false);
-		for (int32 I = 0; I < NumVertices; ++I)
-		{
-			Positions.VertexPosition(I) = B.Positions[I];
-			const FVector3f N = B.Normals[I];
-			// The terrain material builds its own (triplanar) tangent frame; any orthonormal
-			// frame around the normal will do.
-			FVector3f T = FMath::Abs(N.Z) < 0.9f ? FVector3f::CrossProduct(FVector3f::UnitZ(), N) : FVector3f::CrossProduct(FVector3f::UnitX(), N);
-			T.Normalize();
-			Tangents.SetVertexTangents(I, T, FVector3f::CrossProduct(N, T), N);
-			Tangents.SetVertexUV(I, 0, B.UV0[I]);
-			Tangents.SetVertexUV(I, 1, B.UV1[I]);
-			Colors.VertexColor(I) = B.Colors[I];
-		}
-		Positions.InitResource(RHICmdList);
-		Tangents.InitResource(RHICmdList);
-		Colors.InitResource(RHICmdList);
-
-		FLocalVertexFactory::FDataType Data;
-		Positions.BindPositionVertexBuffer(&VertexFactory, Data);
-		Tangents.BindTangentVertexBuffer(&VertexFactory, Data);
-		Tangents.BindPackedTexCoordVertexBuffer(&VertexFactory, Data);
-		Tangents.BindLightMapVertexBuffer(&VertexFactory, Data, 0);
-		Colors.BindColorVertexBuffer(&VertexFactory, Data);
-		VertexFactory.SetData(RHICmdList, Data);
-		VertexFactory.InitResource(RHICmdList);
-
-		IndexBuffer.Indices = B.Indices;
-		IndexBuffer.InitResource(RHICmdList);
-
+		bReady = Gpu->bReady;
 #if RHI_RAYTRACING && AV_VOXEL_PROXY_RAYTRACING
-		if (IsRayTracingEnabled())
-		{
-			FRayTracingGeometryInitializer Initializer;
-			Initializer.DebugName = FName(TEXT("AVTerrainBatch"));
-			Initializer.IndexBuffer = IndexBuffer.IndexBufferRHI;
-			Initializer.TotalPrimitiveCount = uint32(NumIndices / 3);
-			Initializer.GeometryType = RTGT_Triangles;
-			Initializer.bFastBuild = true;
-			Initializer.bAllowUpdate = false;
-			FRayTracingGeometrySegment Segment;
-			Segment.VertexBuffer = Positions.VertexBufferRHI;
-			Segment.NumPrimitives = Initializer.TotalPrimitiveCount;
-			Segment.MaxVertices = uint32(NumVertices);
-			Initializer.Segments.Add(Segment);
-			RayTracingGeometry.SetInitializer(Initializer);
-			RayTracingGeometry.InitResource(RHICmdList);
-			bRayTracingReady = true;
-		}
+		bRayTracingReady = Gpu->bRayTracingReady;
 #endif
-		bReady = true;
 	}
 
 	void SetupMeshBatch(FMeshBatch& Mesh) const
@@ -443,6 +478,8 @@ void UAVTerrainMeshComponent::SetBatch(TSharedPtr<const FAVTerrainBatch> InBatch
 	Batch = MoveTemp(InBatch);
 	bStaticPath = bStaticDrawPath;
 	bWantsCollision = bCollision && Batch.IsValid() && Batch->Indices.Num() > 0;
+	ReleasePrebuilt();
+	PrebuildGpu();
 	UpdateBounds();
 	MarkRenderStateDirty();
 	if (bWantsCollision)
@@ -467,6 +504,59 @@ void UAVTerrainMeshComponent::ClearBatch()
 	SetBatch(nullptr, false, bStaticPath);
 }
 
+void UAVTerrainMeshComponent::PrebuildGpu()
+{
+#if AV_VOXEL_WITH_PROXY
+	// Only a hidden component: a visible one creates its proxy (which builds its own buffers) at the
+	// end of this frame anyway. The layer stages hidden components, time-sliced over many frames,
+	// and shows a whole target in one frame; building here keeps the buffer fill, uploads and BLAS
+	// builds out of that frame (Kanpeki: 25 fps, render thread 38 ms, on the last big commit).
+	UWorld* World = GetWorld();
+	if (!CVarPrebuildGpu.GetValueOnGameThread() || IsVisible() || !Batch.IsValid() || Batch->Indices.IsEmpty() || !World || !World->Scene)
+	{
+		return;
+	}
+	FAVTerrainGpu* G = new FAVTerrainGpu(World->Scene->GetFeatureLevel());
+	PrebuiltGpu = G;
+	PrebuiltFor = Batch.Get();
+	ENQUEUE_RENDER_COMMAND(AVTerrainPrebuild)(
+		[G, Data = Batch](FRHICommandListImmediate& RHICmdList)
+		{
+			G->Init(RHICmdList, *Data);
+		});
+#endif
+}
+
+void UAVTerrainMeshComponent::ReleasePrebuilt()
+{
+#if AV_VOXEL_WITH_PROXY
+	if (FAVTerrainGpu* G = PrebuiltGpu)
+	{
+		// Queued after its Init command, so it never releases half-built buffers.
+		ENQUEUE_RENDER_COMMAND(AVTerrainPrebuildRelease)(
+			[G](FRHICommandListImmediate&)
+			{
+				G->Release();
+				delete G;
+			});
+	}
+#endif
+	PrebuiltGpu = nullptr;
+	PrebuiltFor = nullptr;
+}
+
+void UAVTerrainMeshComponent::OnUnregister()
+{
+	ReleasePrebuilt();
+	Super::OnUnregister();
+}
+
+void UAVTerrainMeshComponent::BeginDestroy()
+{
+	ReleasePrebuilt();
+	Super::BeginDestroy();
+}
+
 FPrimitiveSceneProxy* UAVTerrainMeshComponent::CreateSceneProxy()
 {
 #if AV_VOXEL_WITH_PROXY
@@ -474,7 +564,14 @@ FPrimitiveSceneProxy* UAVTerrainMeshComponent::CreateSceneProxy()
 	{
 		return nullptr;
 	}
-	return new FAVTerrainSceneProxy(this, Batch, bStaticPath);
+	FAVTerrainGpu* Prebuilt = nullptr;
+	if (PrebuiltGpu && PrebuiltFor == Batch.Get())
+	{
+		Prebuilt = PrebuiltGpu; // the proxy owns it from here
+		PrebuiltGpu = nullptr;
+		PrebuiltFor = nullptr;
+	}
+	return new FAVTerrainSceneProxy(this, Batch, bStaticPath, Prebuilt);
 #else
 	return nullptr;
 #endif
