@@ -116,6 +116,10 @@ namespace AV::Tests::Orbital
 		R.True("default system validates", S.Validate().empty());
 		const int Home = S.Find("HomePlanet"), Moon = S.Find("Moon"), Dune = S.Find("DuneWorld"), Giant = S.Find("CloudGiant");
 		R.True("four bodies found", Home == 0 && Moon == 1 && Dune >= 0 && Giant >= 0);
+		const int Cinder = S.Find("Cinder"), Rime = S.Find("Rime");
+		R.True("Cinder and Rime found (Rime orbits CloudGiant)", Cinder >= 0 && Rime >= 0 && S.Body(Rime).Parent == Giant);
+		R.True("Rime sits well inside the giant's SOI", S.Body(Rime).Orbit.SemiMajorAxis * 3.0 < S.Body(Giant).SoiRadius && S.Body(Rime).SoiRadius > 5.0 * S.Body(Rime).Env.Radius);
+		R.True("Cinder's SOI clears its surface and air", S.Body(Cinder).SoiRadius > 10.0 * S.Body(Cinder).SafeRadius());
 
 		// HomePlanet rails are the WS0 stub's circular orbit and spin (nothing else in the game moves).
 		const double StubMass = MassFromSurfaceGravity(9.81, 500000.0);

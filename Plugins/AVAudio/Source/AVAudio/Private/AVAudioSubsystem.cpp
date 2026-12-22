@@ -8,6 +8,7 @@
 #include "Components/SceneComponent.h"
 #include "Contracts/AVCockpitBus.h"
 #include "Contracts/AVEnvironmentQuery.h"
+#include "Contracts/AVHazardQuery.h"
 #include "Contracts/AVListenerContextProvider.h"
 #include "Contracts/AVPlanetDescription.h"
 #include "Contracts/AVSuitTelemetry.h"
@@ -158,6 +159,7 @@ void UAVAudioSubsystem::OnWorldBeginPlay(UWorld& InWorld)
 	if (UAVEventBus* Bus = UAVEventBus::Get(&InWorld))
 	{
 		LightningHandle = Bus->Subscribe<FAVLightningEvent>([this](const FAVLightningEvent& E) { OnLightning(E); });
+		HazardHandle = Bus->Subscribe<FAVHazardEvent>([this](const FAVHazardEvent& E) { OnHazard(E); });
 		SplashHandle = Bus->Subscribe<FAVWaterSplashEvent>([this](const FAVWaterSplashEvent& E) { OnWaterSplash(E); });
 	}
 }
@@ -171,6 +173,10 @@ void UAVAudioSubsystem::Deinitialize()
 			if (LightningHandle.IsValid())
 			{
 				Bus->Unsubscribe(LightningHandle);
+			}
+			if (HazardHandle.IsValid())
+			{
+				Bus->Unsubscribe(HazardHandle);
 			}
 			if (SplashHandle.IsValid())
 			{
@@ -393,6 +399,16 @@ void UAVAudioSubsystem::UpdateListener(float DeltaTime)
 	}
 	OutsideAir.HeatCapacityRatio = Gamma;
 
+	// Disasters add radio noise: solar storms (whole sunlit side), eruption-column lightning.
+	HazardTimer -= DeltaTime;
+	if (HazardTimer <= 0.0)
+	{
+		HazardTimer = 0.25;
+		const IAVHazardQuery* Hazards = Registry ? Registry->Get<IAVHazardQuery>() : nullptr;
+		HazardInterference = Hazards ? FMath::Clamp(Hazards->QueryHazards(ListenerPos).RadioInterference, 0.0f, 1.0f) : 0.0f;
+	}
+	Interference = FMath::Max(Interference, HazardInterference);
+
 	ListenerInput In;
 	In.Where = PureFromSpace(Context.Space);
 	In.CabinSeal01 = Context.CabinSeal01;
@@ -599,6 +615,41 @@ void UAVAudioSubsystem::OnLightning(const FAVLightningEvent& Event)
 	QueueThunder(Dir, Event.DistanceM, Event.Energy, Event.bCloudToGround);
 }
 
+void UAVAudioSubsystem::OnHazard(const FAVHazardEvent& Event)
+{
+	if (!GetWorld())
+	{
+		return;
+	}
+	const FVector Dir = (Event.EnginePosition - ListenerPos).GetSafeNormal(UE_SMALL_NUMBER, FVector::ForwardVector);
+	if (Event.Phase == EAVHazardPhase::Impulse)
+	{
+		// Meteor impacts and eruption blasts: a pressure wave through the air, like a close strike
+		// (delayed by distance, darkened by air absorption, silent in vacuum).
+		QueueThunder(Dir, Event.DistanceM, Event.Energy, true);
+		return;
+	}
+	if (Event.Phase == EAVHazardPhase::Onset && Event.Kind == EAVHazardKind::Quake)
+	{
+		const AV::Audio::ThunderPlan Plan = AV::Audio::PlanQuakeRumble(Event.Energy, Event.Seconds);
+		if (Plan.DelaySeconds < 0.0)
+		{
+			return;
+		}
+		if (PendingThunder.Num() >= 8)
+		{
+			PendingThunder.RemoveAt(0);
+		}
+		FPendingThunder T;
+		T.FireTime = GetWorld()->GetTimeSeconds();
+		T.Direction = FVector(0.0, 0.0, -1.0); // from below
+		T.Plan = Plan;
+		T.Seed = ++ThunderCounter * 7919ull + Event.EventId;
+		T.bGroundBorne = true;
+		PendingThunder.Add(T);
+	}
+}
+
 void UAVAudioSubsystem::UpdateWater(float DeltaTime)
 {
 	if (!Water)
@@ -760,7 +811,9 @@ void UAVAudioSubsystem::UpdateThunder()
 		C->SetRelativeLocation(T.Direction * 3000.0); // a proxy 30 m away: direction only
 		ThunderParams P;
 		P.DurationSeconds = T.Plan.DurationSeconds;
-		P.Gain = T.Plan.Gain * Mix.ExternalGain; // the enclosure at arrival time, not at the flash
+		// The enclosure at arrival time, not at the flash. Ground-borne rumble reaches a seated or
+		// standing listener through the structure, even with no outside air.
+		P.Gain = T.Plan.Gain * (T.bGroundBorne ? FMath::Max(Mix.ExternalGain, 0.6f) : Mix.ExternalGain);
 		P.LowpassHz = FMath::Min(T.Plan.LowpassHz, Mix.ExternalLowpassHz);
 		P.Crack = T.Plan.Crack;
 		P.Seed = T.Seed;

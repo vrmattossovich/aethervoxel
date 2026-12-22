@@ -5,7 +5,7 @@
 //   av_planetgen_preview <out_dir> [width] [preset ...]
 //
 // Writes <preset>_height.ppm, <preset>_biomes.ppm and <preset>_slice.ppm (binary PPM, opens in
-// most image viewers; convert with any tool). Presets: TemperateHome AirlessMoon DuneWorld CloudGiant.
+// most image viewers; convert with any tool). Presets: TemperateHome AirlessMoon DuneWorld CloudGiant VolcanicWorld FrozenMoon.
 
 #include "PlanetGen/AVPGPreview.h"
 #include "PlanetGen/AVPGPresets.h"
@@ -37,7 +37,13 @@ namespace
 
 	uint64_t SeedFor(Presets::Id Id)
 	{
-		return Id == Presets::Id::AirlessMoon ? Presets::MoonSeed : Presets::HomePlanetSeed;
+		switch (Id)
+		{
+		case Presets::Id::AirlessMoon: return Presets::MoonSeed;
+		case Presets::Id::VolcanicWorld: return Presets::CinderSeed;
+		case Presets::Id::FrozenMoon: return Presets::RimeSeed;
+		default: return Presets::HomePlanetSeed;
+		}
 	}
 
 	/** Find a spot worth slicing: the steepest land point on a coarse scan (mountains, cliffs, caves). */
@@ -72,7 +78,8 @@ int main(int Argc, char** Argv)
 	}
 	const std::string OutDir = Argv[1];
 	const int W = Argc > 2 ? std::atoi(Argv[2]) : 1024;
-	const char* Names[] = {"TemperateHome", "AirlessMoon", "DuneWorld", "CloudGiant"};
+	const char* Names[] = {"TemperateHome", "AirlessMoon", "DuneWorld", "CloudGiant", "VolcanicWorld", "FrozenMoon"};
+	static_assert(sizeof(Names) / sizeof(Names[0]) == static_cast<size_t>(Presets::Id::Count), "one name per preset");
 
 	for (int P = 0; P < static_cast<int>(Presets::Id::Count); ++P)
 	{

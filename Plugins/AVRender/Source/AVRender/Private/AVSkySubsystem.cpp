@@ -5,6 +5,7 @@
 #include "Engine/Texture2D.h"
 #include "AVRenderSettings.h"
 #include "AVWeatherSubsystem.h"
+#include "AVHazardSubsystem.h"
 
 #include "AVCoreConversions.h"
 #include "AVCoreModule.h"
@@ -644,13 +645,25 @@ void UAVSkySubsystem::UpdateClouds(const FVector& CamEngine, double AltitudeM, d
 	// traced layer reaches down to sea level and the material draws shafts under raining cells
 	// (the cloud base itself stays CloudBase, passed through MPC_AVSky).
 	const bool bShafts = CVarRainShafts.GetValueOnGameThread() && Info.Precipitation > 0.0 && BottomKm > 0.2;
-	if (!FMath::IsNearlyEqual(BottomKm, CloudBottomKm, 1e-3) || !FMath::IsNearlyEqual(HeightKm, CloudHeightKm, 1e-3) || bShafts != bAppliedShafts)
+	// Disaster volumes (eruption columns, cryo plumes, haboob walls) are raymarched in this layer
+	// too: while one is live the traced layer reaches the ground and up past its top. The top is
+	// stepped in 2 km so a rising column does not re-dirty the component every frame.
+	double HazardTopM = 0.0;
+	if (const UAVHazardSubsystem* Hazards = GetWorld()->GetSubsystem<UAVHazardSubsystem>())
+	{
+		Hazards->GetCloudVolumes(HazardTopM);
+	}
+	const double HazardTopKm = HazardTopM > 0.0 ? 2.0 * FMath::CeilToDouble((HazardTopM / 1000.0 + 1.0) / 2.0) : 0.0;
+	const bool bLow = bShafts || HazardTopKm > 0.0;
+	if (!FMath::IsNearlyEqual(BottomKm, CloudBottomKm, 1e-3) || !FMath::IsNearlyEqual(HeightKm, CloudHeightKm, 1e-3) || bShafts != bAppliedShafts
+		|| HazardTopKm != AppliedHazardTopKm)
 	{
 		CloudBottomKm = BottomKm;
 		CloudHeightKm = HeightKm;
 		bAppliedShafts = bShafts;
-		C->SetLayerBottomAltitude(float(bShafts ? 0.0 : BottomKm));
-		C->SetLayerHeight(float(bShafts ? BottomKm + HeightKm : HeightKm));
+		AppliedHazardTopKm = HazardTopKm;
+		C->SetLayerBottomAltitude(float(bLow ? 0.0 : BottomKm));
+		C->SetLayerHeight(float(bLow ? FMath::Max(BottomKm + HeightKm, HazardTopKm) : HeightKm));
 		C->SetbUsePerSampleAtmosphericLightTransmittance(true);
 		C->SetSkyLightCloudBottomOcclusion(0.35f); // 0.6 made partly cloudy days dim
 		C->SetStopTracingTransmittanceThreshold(0.005f);
@@ -871,6 +884,20 @@ void UAVSkySubsystem::UpdateParameters(const FVector& CamEngine, double BottomRa
 	// Rain curtains scatter the diffuse light under an overcast deck: ~3% of the sun's illuminance / pi
 	// (8% read near-white, brighter than the cloud base).
 	I->SetScalarParameterValue(TEXT("RainGlow"), SunLux * 0.03f / PI * LastDaylight);
+	// Disaster volumes for M_AVClouds (layout: UAVHazardSubsystem::GetCloudVolumes).
+	static const FName HzNames[UAVHazardSubsystem::MaxCloudVolumes * 4] = {
+		TEXT("HzVol0"), TEXT("HzVol1"), TEXT("HzVol2"), TEXT("HzVol3"), TEXT("HzVol4"), TEXT("HzVol5"), TEXT("HzVol6"), TEXT("HzVol7"),
+		TEXT("HzVol8"), TEXT("HzVol9"), TEXT("HzVol10"), TEXT("HzVol11"), TEXT("HzVol12"), TEXT("HzVol13"), TEXT("HzVol14"), TEXT("HzVol15")};
+	const UAVHazardSubsystem* Hazards = World->GetSubsystem<UAVHazardSubsystem>();
+	double HazardTopM = 0.0;
+	const FLinearColor* HzVols = Hazards ? Hazards->GetCloudVolumes(HazardTopM) : nullptr;
+	for (int32 K = 0; K < UAVHazardSubsystem::MaxCloudVolumes * 4; ++K)
+	{
+		I->SetVectorParameterValue(HzNames[K], HzVols ? HzVols[K] : FLinearColor(0.0f, 0.0f, 0.0f, 0.0f));
+	}
+	// Debug paint: an opaque magenta at a few times the daylit cloud luminance (at least 30 cd/m^2
+	// at night), bright and saturated whatever the exposure, so the test can count its pixels.
+	I->SetScalarParameterValue(TEXT("HzDebug"), UAVHazardSubsystem::IsDebugPaint() ? FMath::Max(SunLux * 0.25f / PI * LastDaylight, 30.0f) : 0.0f);
 }
 
 // --- Commands ----------------------------------------------------------------------------------

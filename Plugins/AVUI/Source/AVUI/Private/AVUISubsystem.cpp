@@ -11,6 +11,7 @@
 
 #include "Contracts/AVCockpitBus.h"
 #include "Contracts/AVCockpitDisplays.h"
+#include "Contracts/AVHazardQuery.h"
 #include "Contracts/AVOrbitalTravel.h"
 #include "Contracts/AVPlanetSurface.h"
 #include "Contracts/AVRadioControl.h"
@@ -72,6 +73,24 @@ namespace
 			WithSubsystem(World, [&](UAVUISubsystem& S) {
 				const bool bOn = Args.Num() > 0 ? FCString::Atoi(*Args[0]) != 0 : !S.GetModel()->Settings.bHud;
 				S.EditSettings([bOn](AV::UI::Settings& X) { X.bHud = bOn; });
+			});
+		}));
+	// Logs what the HUD alert strip holds right now (self-tests print it next to their screenshots,
+	// since a warning blinks and a screenshot can land in the off phase).
+	FAutoConsoleCommandWithWorldAndArgs CmdAlerts(TEXT("AV.UI.Alerts"), TEXT("Log the alerts the HUD and cockpit show now."),
+		FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>&, UWorld* World) {
+			WithSubsystem(World, [](UAVUISubsystem& S) {
+				const TSharedRef<const FAVUIModel> Mp = S.GetModel();
+				const FAVUIModel& M = *Mp;
+				FString Alerts;
+				for (const AV::UI::Alert& A : M.Alerts)
+				{
+					const TCHAR* L = A.Level == AV::UI::AlertLevel::Warning ? TEXT("W") : (A.Level == AV::UI::AlertLevel::Caution ? TEXT("C") : TEXT("A"));
+					Alerts += FString::Printf(TEXT("%s%s:%s"), Alerts.IsEmpty() ? TEXT("") : TEXT(", "), L, UTF8_TO_TCHAR(A.Text.c_str()));
+				}
+				UE_LOG(LogAVUI, Log, TEXT("AV.UI.Alerts: hud %d, %s, hazard lead %s%s %.0f s | [%s]"), M.Settings.bHud ? 1 : 0,
+					M.bPiloting ? TEXT("piloting") : TEXT("on foot"), AV::Hazard::LeadLabel(M.Hazard),
+					M.Hazard.bLeadIsWarning ? TEXT(" (approaching)") : TEXT(""), M.Hazard.LeadSeconds, *Alerts);
 			});
 		}));
 	FAutoConsoleCommandWithWorldAndArgs CmdMenu(TEXT("AV.UI.Menu"), TEXT("Open or close the pause menu."),
@@ -445,6 +464,30 @@ void UAVUISubsystem::UpdateModel(float DeltaTime)
 		In.bHelmetSealed = M.Suit.bHelmetSealed;
 		In.bTemperatureWarning = M.Suit.bTemperatureWarning;
 		In.TemperatureC = M.Suit.TemperatureC;
+	}
+	// Disasters at the camera: lead event (countdown while approaching) and radiation.
+	if (const IAVHazardQuery* Hazards = Registry ? Registry->Get<IAVHazardQuery>() : nullptr)
+	{
+		const APlayerController* PC = GetWorld() ? GetWorld()->GetFirstPlayerController() : nullptr;
+		if (PC && PC->PlayerCameraManager)
+		{
+			HazardTimer -= DeltaTime;
+			if (HazardTimer <= 0.0f)
+			{
+				HazardTimer = 0.25f; // a full point evaluation: 4 Hz is plenty for a countdown
+				M.Hazard = Hazards->QueryHazards(PC->PlayerCameraManager->GetCameraLocation());
+			}
+			const FAVHazardSample& H = M.Hazard;
+			if (H.LeadKind != EAVHazardKind::None)
+			{
+				In.HazardName = TCHAR_TO_UTF8(AV::Hazard::LeadLabel(H));
+				In.bHazardApproaching = H.bLeadIsWarning;
+				In.HazardSeconds = H.LeadSeconds;
+				In.HazardSeverity = H.LeadSeverity;
+			}
+			In.RadiationMsvPerHour = H.RadiationMsvPerHour;
+			In.bShielded = M.bPiloting && M.Cockpit.CabinSeal01 > 0.99;
+		}
 	}
 	M.Alerts = AV::UI::EvaluateAlerts(In);
 	M.bMasterWarning = AV::UI::AnyAtLeast(M.Alerts, AV::UI::AlertLevel::Warning);

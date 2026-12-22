@@ -645,7 +645,7 @@ void UAVSaucerSubsystem::StartJumpTour()
 	{
 		Saucer->Repair();
 	}
-	TourBodies = {TEXT("Moon"), TEXT("DuneWorld"), TEXT("CloudGiant"), TEXT("HomePlanet")};
+	TourBodies = {TEXT("Moon"), TEXT("DuneWorld"), TEXT("Cinder"), TEXT("CloudGiant"), TEXT("Rime"), TEXT("HomePlanet")};
 	TourIndex = 0;
 	TourTimer = 0.0f;
 	TourPassed = TourFailed = 0;

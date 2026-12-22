@@ -2,6 +2,7 @@
 
 #include "AVWeatherSubsystem.h"
 #include "AVRenderSettings.h"
+#include "AVHazardSubsystem.h"
 
 #include "AVCoreConversions.h"
 #include "AVCoreModule.h"
@@ -413,7 +414,8 @@ FAVEnvironmentSample UAVWeatherSubsystem::QueryEnvironment(const FVector& Engine
 		// Zonal jets by latitude and depth, gusts and convective storms by layer (AV::GasGiant).
 		if (const AV::BodyEnvironmentModel* Model = Frames->GetActiveEnvironmentModel())
 		{
-			const AV::DVec3 GasWind = AV::GasGiant::WindAt(GasParams, *Model, P, T) * double(Scale);
+			// Superstorms spin up the jets inside their walls (AV::Hazard::Contribution::WindScale).
+			const AV::DVec3 GasWind = AV::GasGiant::WindAt(GasParams, *Model, P, T) * (double(Scale) * HazardWindScale(P.Normalized(), T));
 			Out.Wind += FVector(GasWind.X, GasWind.Y, GasWind.Z) * AV::MetresToUU;
 			return Out;
 		}
@@ -534,6 +536,7 @@ void UAVWeatherSubsystem::Tick(float DeltaTime)
 
 	const double Now = FPlatformTime::Seconds();
 	const double T = Clock->GetUniversalTime();
+	SyncHazards(T);
 	if (bHasAtmosphere && Climate.IsValid() && !bAtlasInFlight)
 	{
 		const bool bTimeDue = Now >= NextAtlasRealSeconds || FMath::Abs(T - AtlasBuiltForTime) > 120.0;
@@ -548,6 +551,44 @@ void UAVWeatherSubsystem::Tick(float DeltaTime)
 	LastUniversalTime = T;
 	UpdateLocal(T, GameDt, DeltaTime);
 	UpdatePrecipitationVisuals(DeltaTime);
+}
+
+void UAVWeatherSubsystem::SyncHazards(double UniversalTime)
+{
+	const UWorld* World = GetWorld();
+	const UAVHazardSubsystem* Hazards = World ? World->GetSubsystem<UAVHazardSubsystem>() : nullptr;
+	if (!Hazards || !bHasAtmosphere)
+	{
+		Params.Hazards.clear();
+		Params.TemperatureOffsetC = Params.MoistureOffset = 0.0;
+		return;
+	}
+	// The era shifts the whole climate (warmer/wetter or colder/drier) and scales storms and dust
+	// storms; both scales are exactly 1 at the body's baseline era and on bodies without a cycle,
+	// so the home planet's weather is unchanged.
+	const AV::Hazard::ClimateState Era = Hazards->GetClimate(UniversalTime);
+	Params.TemperatureOffsetC = Era.TemperatureOffsetC;
+	Params.MoistureOffset = Era.MoistureOffset;
+	Params.Storminess = FMath::Clamp(double(Atmosphere.Storminess) * Era.StormScale, 0.0, 1.0);
+	Params.DustStorms = FMath::Clamp(double(Atmosphere.DustStorms) * Era.DustScale, 0.0, 1.0);
+	// Live events (eruption columns, ash plumes, dust walls, blizzards, superstorms). The atlas job
+	// copies Params, so the vector is never shared with a worker while it changes here.
+	const std::vector<AV::Hazard::Event>& Live = Hazards->GetEvents();
+	const bool bChanged = int32(Live.size()) != AppliedHazardCount || FMath::Abs(Era.Severity - AppliedEraSeverity) > 0.05;
+	Params.Hazards = Live;
+	if (bChanged)
+	{
+		AppliedHazardCount = int32(Live.size());
+		AppliedEraSeverity = Era.Severity;
+		NextAtlasRealSeconds = 0.0; // a new storm wall or ash cloud shows in the sky now
+	}
+}
+
+double UAVWeatherSubsystem::HazardWindScale(const AV::DVec3& Dir, double UniversalTime) const
+{
+	const UWorld* World = GetWorld();
+	const UAVHazardSubsystem* Hazards = World ? World->GetSubsystem<UAVHazardSubsystem>() : nullptr;
+	return Hazards ? Hazards->WindScaleAt(Dir, UniversalTime) : 1.0;
 }
 
 void UAVWeatherSubsystem::UpdateForceZone(const AV::DVec3& CameraDir)
@@ -638,9 +679,11 @@ void UAVWeatherSubsystem::UpdateLocal(double UniversalTime, double GameDt, float
 	Local.Rain += ((bSnow ? 0.0f : Precip) - Local.Rain) * K;
 	Local.Snow += ((bSnow ? Precip : 0.0f) - Local.Snow) * K;
 	Local.Dust += ((Local.bUnderCover ? 0.0f : float(Cell.Dust) * Aloft) - Local.Dust) * K;
+	Local.Ash += (float(Cell.Ash) - Local.Ash) * K;
+	Local.Icing += ((Local.bUnderCover ? 0.0f : float(Cell.Icing) * Aloft) - Local.Icing) * K;
 	if (Aloft <= 0.0f)
 	{
-		Local.Rain = Local.Snow = Local.Dust = 0.0f; // leaving the deck at orbital speed: no lingering fade
+		Local.Rain = Local.Snow = Local.Dust = Local.Icing = 0.0f; // leaving the deck at orbital speed: no lingering fade
 	}
 
 	// Ground state integrates in game time (time warp dries the ground faster too). It belongs to
@@ -801,7 +844,9 @@ void UAVWeatherSubsystem::UpdatePrecipitationVisuals(float RealDt)
 	PrecipMID->SetScalarParameterValue(TEXT("Dust"), Local.Dust);
 	PrecipMID->SetScalarParameterValue(TEXT("FallSpeed"), FMath::Sqrt(Fall * Fall + float(WindM.SizeSquared())));
 	PrecipMID->SetScalarParameterValue(TEXT("WindSpeed"), float(FVector2D(WindLocal.X, WindLocal.Y).Size()));
-	PrecipMID->SetVectorParameterValue(TEXT("DustColor"), Atmosphere.DustColor);
+	// Volcanic ash is grey-black whatever the planet's soil colour (fresh basaltic/andesitic tephra).
+	const FLinearColor AshColor(0.16f, 0.15f, 0.145f, 1.0f);
+	PrecipMID->SetVectorParameterValue(TEXT("DustColor"), FMath::Lerp(Atmosphere.DustColor, AshColor, FMath::Clamp(Local.Ash, 0.0f, 1.0f)));
 	// Translucent lighting is not shadowed by the volumetric clouds: dim the streaks under overcast.
 	PrecipMID->SetScalarParameterValue(TEXT("Shade"), float(FMath::Lerp(1.0, 0.3, FMath::SmoothStep(0.6, 1.0, Local.Cell.Coverage))));
 	(void)RealDt;
@@ -841,6 +886,12 @@ void UAVWeatherSubsystem::CollectOverlay(TArray<FString>& Lines) const
 					DistKm, Bearing < 0.0 ? Bearing + 360.0 : Bearing, Params.Force.RadiusM / 1000.0));
 			}
 		}
+	}
+	if (Local.Ash > 0.01f || Local.Icing > 0.01f || Params.TemperatureOffsetC != 0.0)
+	{
+		Lines.Add(FString::Printf(TEXT("weather   hazards: ash %.2f icing %.2f  era %+.1f C moisture %+.2f  storms x%.2f dust x%.2f  %d events"),
+			Local.Ash, Local.Icing, Params.TemperatureOffsetC, Params.MoistureOffset, Params.Storminess / FMath::Max(1e-6, double(Atmosphere.Storminess)),
+			Params.DustStorms / FMath::Max(1e-6, double(Atmosphere.DustStorms)), int32(Params.Hazards.size())));
 	}
 	Lines.Add(FString::Printf(TEXT("weather   atlas %dx%d built %d (last %.0f ms, climate %.0f ms%s)  strikes %d"),
 		3 * (FaceSize + 2), 2 * (FaceSize + 2), AtlasesBuilt, LastAtlasMs, ClimateMs, bClimateInFlight ? TEXT(", computing") : TEXT(""), Strikes));

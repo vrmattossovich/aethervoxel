@@ -230,3 +230,9 @@ light's render proxy.
 * Wind is sampled at one point per query; AVFlight samples at the centre of mass, so there is no
   wing-to-wing gradient (fine for the 50 m+ gust scales). Terrain does not steer the wind yet
   (no ridge lift or lee rotors), and the altitude is above the mean radius, not the ground.
+
+## Disasters and climate eras
+
+Other worlds overlay disasters on this weather model: `WorldParams.Hazards` (eruption ash columns,
+haboob walls, ice storms, superstorms) and era offsets to temperature, moisture, storms and dust.
+See [Hazards.md](Hazards.md).
