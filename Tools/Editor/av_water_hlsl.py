@@ -30,6 +30,37 @@ def load_waves():
     return cycles, amps
 
 
+RIPPLE_SHADE_NAMES = ("RippleEdgeSharpness", "RippleFadeDistM", "RippleGrazeCos", "RippleMaxSlope", "RippleRoughMax")
+
+
+def load_ripple_shade():
+    """The ripple shading constants between AV_RIPPLE_SHADE_BEGIN/END in AVWater.h."""
+    with open(AVWATER_H, "r") as f:
+        text = f.read()
+    block = text.split("AV_RIPPLE_SHADE_BEGIN", 1)[1].split("AV_RIPPLE_SHADE_END", 1)[0]
+    values = {}
+    for name in RIPPLE_SHADE_NAMES:
+        m = re.search(r"constexpr double %s = (-?[0-9.]+);" % name, block)
+        if not m:
+            raise RuntimeError("could not read %s from %s" % (name, AVWATER_H))
+        values[name] = float(m.group(1))
+    return values
+
+
+def ripple_shade_hlsl():
+    """AV::Water::RippleShadeWeights in HLSL (same constants, same formula)."""
+    c = load_ripple_shade()
+    return (
+        "float RipInside = min(min(uv.x, 1.0 - uv.x), min(uv.y, 1.0 - uv.y));\n"
+        "float Edge = saturate(RipInside * %.6f);\n" % c["RippleEdgeSharpness"]
+        + "float RipKeep = saturate(1.0 - Dist / %.6f) * saturate(abs(dot(normalize(Vcam), Nv)) / %.6f);\n" % (c["RippleFadeDistM"], c["RippleGrazeCos"])
+        + "float RipSlope = length(Rp.gb);\n"
+        "float RipClamp = RipSlope > %.6f ? %.6f / RipSlope : 1.0;\n" % (c["RippleMaxSlope"], c["RippleMaxSlope"])
+        + "float RipSlopeScale = Edge * RipKeep * RipClamp;\n"
+        "RipRough = Edge * (1.0 - RipKeep) * %.6f * saturate(RipSlope / %.6f);\n" % (c["RippleRoughMax"], c["RippleMaxSlope"])
+    )
+
+
 def waves_hlsl_arrays():
     cycles, amps = load_waves()
     n = len(cycles)
@@ -93,16 +124,20 @@ static const float CapL[4] = {1.7, 1.1, 0.71, 0.43};
 G -= dot(G, Nv) * Nv;
 float3 Nw = normalize(Nv - G);
 float Foam = 0;
+float RipRough = 0;
 if (RipOn > 0.5)
 {
+    // Ripple texture (AV::Water::RippleShadeWeights): zero outside the field; slope kept near
+    // and looking down, turned into roughness at grazing views (Kanpeki, PR 28: a beach wake
+    // tilted every facet within 25 m and the sea read unlit for ~10 s).
     float3 R = WP - RipC;
     float2 uv = float2(dot(R, RipAX), dot(R, RipAY)) * RipInv + 0.5;
-    float Edge = saturate(min(min(uv.x, 1.0 - uv.x), min(uv.y, 1.0 - uv.y)) * 12.0);
-    float4 Rp = Texture2DSampleLevel(RipTex, RipTexSampler, saturate(uv), 0) * Edge;
-    float3 Gr = RipAX * Rp.g + RipAY * Rp.b;
+    float4 Rp = Texture2DSampleLevel(RipTex, RipTexSampler, saturate(uv), 0);
+""" + "\n".join("    " + l for l in ripple_shade_hlsl().strip().split("\n")) + r"""
+    float3 Gr = (RipAX * Rp.g + RipAY * Rp.b) * RipSlopeScale;
     Gr -= dot(Gr, Nw) * Nw;
     Nw = normalize(Nw - Gr);
-    Foam = Rp.a;
+    Foam = Rp.a * Edge;
 }
 Foam = saturate(Foam + smoothstep(0.55, 0.95, H / max(Hmax, 1e-3)) * saturate(Chop - 0.9) * 0.7);
 BaseOut = Foam * float3(0.82, 0.86, 0.88);
@@ -130,7 +165,7 @@ float3 Vc = normalize(Vcam);
         Nw = normalize(Nw + Nv * (MinReflectUp - Up + 0.01));
     }
 }
-RoughOut = lerp(Rough + 0.07 * saturate(Dist / 350.0), 0.55, Foam);
+RoughOut = lerp(Rough + 0.07 * saturate(Dist / 350.0) + RipRough, 0.55, Foam);
 // Never hand the renderer a NaN normal: Lumen's and TSR's histories would keep it (as black) for
 // as long as the water stays on screen.
 if (!all(isfinite(Nw)) || !isfinite(RoughOut) || !isfinite(OpacityOut))

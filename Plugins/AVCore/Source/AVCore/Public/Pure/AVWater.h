@@ -34,6 +34,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <initializer_list>
 #include <vector>
 
 namespace AV::Water
@@ -514,6 +515,50 @@ namespace AV::Water
 
 	// --- Ripples ------------------------------------------------------------------------------
 
+	// How the water material applies the ripple texture (Tools/Editor/av_water_hlsl.py emits the
+	// same formula from these constants; Tools/check_water_hlsl.py checks they match).
+	// AV_RIPPLE_SHADE_BEGIN (parsed by Tools/Editor/av_water_hlsl.py: keep the layout)
+	constexpr double RippleEdgeSharpness = 12.0; // fade to zero over the outer 1/12 of the field
+	constexpr double RippleFadeDistM = 30.0;     // ripple normals fade out by 30 m from the camera
+	constexpr double RippleGrazeCos = 0.25;      // and at views flatter than ~14 degrees to the surface
+	constexpr double RippleMaxSlope = 0.45;      // steepest ripple facet used for shading
+	constexpr double RippleRoughMax = 0.12;      // roughness standing in for faded ripple slope
+	// AV_RIPPLE_SHADE_END
+
+	struct RippleShade
+	{
+		double Edge = 0.0;       // texture weight (0 outside the field)
+		double SlopeScale = 0.0; // multiplies the ripple gradient before it tilts the normal
+		double RoughAdd = 0.0;   // added to the surface roughness
+	};
+
+	inline double Clamp01(double X) { return X < 0.0 ? 0.0 : (X > 1.0 ? 1.0 : X); }
+
+	/**
+	 * Ripple shading weights at texture coordinates (U, V) of the ripple field (0..1 inside), DistM
+	 * from the camera, CosView = |cos| of the angle between the view ray and the surface normal and
+	 * SlopeLen = length of the sampled ripple gradient.
+	 *
+	 * Kanpeki, PR 28: from a beach the wake of wading out (ripples ~0.1-0.2 m on 0.25 m cells)
+	 * tilted the normals of all the water within ~25 m, which at an eye 0.7 m above the water is
+	 * everything down to ~2 degrees below the horizon. At those grazing views tilted facets kill
+	 * the Fresnel reflection and send the rest below the horizon (the sky light's lower half is
+	 * black), so the sea looked unlit and the bed showed through until the ripples died out
+	 * (~10 s). Ripple slope is kept where it is resolved (near, looking down) and turned into a
+	 * little roughness where it is not, as a real wake looks from a low eye.
+	 */
+	inline RippleShade RippleShadeWeights(double U, double V, double DistM, double CosView, double SlopeLen)
+	{
+		RippleShade S;
+		const double Inside = std::min(std::min(U, 1.0 - U), std::min(V, 1.0 - V));
+		S.Edge = Clamp01(Inside * RippleEdgeSharpness);
+		const double Keep = Clamp01(1.0 - DistM / RippleFadeDistM) * Clamp01(CosView / RippleGrazeCos);
+		const double Clamp = SlopeLen > RippleMaxSlope ? RippleMaxSlope / SlopeLen : 1.0;
+		S.SlopeScale = S.Edge * Keep * Clamp;
+		S.RoughAdd = S.Edge * (1.0 - Keep) * RippleRoughMax * Clamp01(SlopeLen / RippleMaxSlope);
+		return S;
+	}
+
 	/**
 	 * Interactive ripples: a damped 2D wave equation on an N x N grid of Cell-metre cells in a
 	 * tangent plane (X, Y metres from an anchor). The grid follows the camera by scrolling in
@@ -677,7 +722,16 @@ namespace AV::Water
 			}
 			Prev.swap(H);
 			H.swap(Next);
-			// Foam: decay, plus whitening where the ripples are steep.
+			// Foam: decay, plus whitening where the ripples are steep. The outer ring has no
+			// central difference, but still decays (it never did, so foam scrolled into it stayed).
+			for (int I = 0; I < N; ++I)
+			{
+				for (int J : {0, N - 1})
+				{
+					Foam[Index(I, J)] = static_cast<float>(Foam[Index(I, J)] * FoamKeep);
+					Foam[Index(J, I)] = static_cast<float>(Foam[Index(J, I)] * FoamKeep);
+				}
+			}
 			const double InvTwoCell = 0.5 / Cell;
 			for (int J = 1; J < N - 1; ++J)
 			{

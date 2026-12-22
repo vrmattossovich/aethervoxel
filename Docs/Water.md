@@ -183,3 +183,18 @@ and a roar of entrained air below. Bubbles ring at their Minnaert frequency,
   `AV.Water.Underwater`, `AV.Water.ForceChop`. Run `Tools/Editor/av_setup_environment.py` once to
   build `M_AVWater`, `M_AVUnderwater` and `M_AVSpray`.
 
+
+## Ripples at grazing views (the dark beach sea)
+
+Kanpeki, PR 28/29: after climbing out at a beach the sea looked unlit for ~10 s, the bed showing
+through near the shore and the water near-black beyond. Dive cycles with one suspect held off
+each (`AV.Player.WaterTestCycles`) named the ripple field: with `AV.Water.Ripples 0` the sea was
+right at once, and recovery followed the decay of the wake. Seen from an eye ~0.7 m above the
+water, everything down to ~2 degrees below the horizon lies within the field's 24 m, and the
+wake's slopes (0.1-0.2 m ripples on 0.25 m cells) tilted those facets. At grazing views tilted
+facets lose their Fresnel reflection and send the rest below the horizon, where the sky light is
+black. `AV::Water::RippleShadeWeights` (AVWater.h, mirrored in the material by
+`av_water_hlsl.py`, checked by `check_water_hlsl.py` and the core tests) keeps ripple slope near
+the camera and when looking down, fades it by 30 m and at views flatter than ~14 degrees, caps a
+facet at slope 0.45 and turns the faded slope into up to 0.12 roughness; nothing is applied
+outside the field. Foam on the field's outer ring now decays too.

@@ -388,6 +388,30 @@ namespace AV::Tests::Water
 		R.True("Foam appears where the water is churned", F0 > 0.5f);
 		R.True("Foam fades within ~10 s", Fo.FoamAtCell(16, 16) < 0.15f * F0);
 
+		// Foam on the outer ring decays too (it used to stay forever once scrolled there).
+		RippleField Fb;
+		Fb.Init(32, 0.25);
+		Fb.AddDisturbance(0.0 + Fb.Cell * 0.5, Fb.CentreY(), 0.25, 0.0, 1.0);
+		const float B0 = Fb.FoamAtCell(0, 16);
+		for (int I = 0; I < 600; ++I)
+		{
+			Fb.StepOnce(Fb.StepSeconds);
+		}
+		R.True("Foam on the field's border decays", B0 > 0.5f && Fb.FoamAtCell(0, 16) < 0.15f * B0);
+
+		// Shading weights (the material's formula, av_water_hlsl.py): nothing outside the field...
+		R.Near("Ripple weight is 0 outside the field", RippleShadeWeights(-0.2, 0.5, 5.0, 1.0, 0.3).SlopeScale, 0.0);
+		R.Near("Ripple weight is 0 past the far edge", RippleShadeWeights(0.5, 1.3, 5.0, 1.0, 0.3).SlopeScale, 0.0);
+		R.Near("Ripple roughness is 0 outside the field", RippleShadeWeights(1.4, 0.5, 5.0, 0.05, 0.3).RoughAdd, 0.0);
+		// ...full slope near and looking down (a close wake keeps its ripples)...
+		R.True("Ripples keep their slope near the camera looking down", RippleShadeWeights(0.5, 0.5, 1.0, 0.8, 0.3).SlopeScale > 0.9);
+		// ...little at the grazing views of the beach (Kanpeki, PR 28 dark sea): eye 0.7 m, 10 m out.
+		const double CosBeach = 0.7 / std::sqrt(0.7 * 0.7 + 10.0 * 10.0);
+		const RippleShade Beach = RippleShadeWeights(0.6, 0.5, 10.0, CosBeach, 0.6);
+		R.True("Ripple slope is mostly faded at grazing beach views", Beach.SlopeScale < 0.25);
+		R.True("Faded ripple slope becomes a little roughness", Beach.RoughAdd > 0.02 && Beach.RoughAdd <= RippleRoughMax);
+		R.True("Ripple tilt never exceeds RippleMaxSlope", RippleShadeWeights(0.5, 0.5, 0.0, 1.0, 2.0).SlopeScale * 2.0 <= RippleMaxSlope + 1e-9);
+
 		// Fixed-step accumulator: frame rate does not change the result.
 		RippleField A1, A2;
 		A1.Init(48, 0.25);

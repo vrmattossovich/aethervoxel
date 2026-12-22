@@ -131,6 +131,7 @@ namespace AVWaterTestPrivate
 			bShots = bInShots;
 			ShotIndex = 0;
 			PeakDepth = 0.0;
+			bWakeShot = false;
 			AV::DVec3 Site;
 			if (FindPinnedSite(Site) || FindSite(Site))
 			{
@@ -1043,7 +1044,17 @@ namespace AVWaterTestPrivate
 			case EPhase::CycleWatch:
 			{
 				Input(FVector2D::ZeroVector, 0.0f, false);
-				P->SetViewPitchDegrees(-12.0f);
+				// First cycle: one close look down at the fresh wake (ripples and foam must still
+				// show there after the PR 28 grazing fade), then the usual -12 degree view.
+				const bool bWakeLook = CycleIndex == 0 && PhaseTime < 0.8;
+				P->SetViewPitchDegrees(bWakeLook ? -45.0f : -12.0f);
+				if (bWakeLook && PhaseTime > 0.5 && !bWakeShot)
+				{
+					bWakeShot = true;
+					bShotTaken = false;
+					LogState(TEXT("wake_close"));
+					Shot(TEXT("wake_close"));
+				}
 				if (CycleShot < NumCycleShots && PhaseTime > CycleShotTimes[CycleShot])
 				{
 					const FString Label = FString::Printf(TEXT("cycle_%d_%s_t%02d"), CycleIndex, Cycles()[CycleIndex].Label, int32(CycleShotTimes[CycleShot]));
@@ -1081,6 +1092,7 @@ namespace AVWaterTestPrivate
 		int32 DiagIndex = 0;
 		int32 CycleIndex = 0;
 		int32 CycleShot = 0;
+		bool bWakeShot = false;
 		int32 SplashFrames = 0;
 		double SplashSeconds = 0.0;
 		double SplashFrameMs[3] = {0.0, 0.0, 0.0};
