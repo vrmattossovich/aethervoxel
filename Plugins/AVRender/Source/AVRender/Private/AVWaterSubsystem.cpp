@@ -61,7 +61,8 @@ static TAutoConsoleVariable<bool> CVarRippleShading(TEXT("AV.Water.RippleShading
 	TEXT("Let the water material read the ripple texture at all (0: the simulation runs, the surface ignores it)."));
 static TAutoConsoleVariable<float> CVarRippleNormals(TEXT("AV.Water.RippleNormals"), 1.0f, TEXT("Scale of the ripple texture's slope on the water's normals (0 = off)."));
 static TAutoConsoleVariable<float> CVarRippleFoam(TEXT("AV.Water.RippleFoam"), 1.0f, TEXT("Scale of the ripple texture's foam on the water (0 = off)."));
-static TAutoConsoleVariable<float> CVarFoamOpacity(TEXT("AV.Water.FoamOpacity"), 1.0f, TEXT("Scale of foam's Single Layer Water opacity (0 = foam never makes the surface opaque)."));
+static TAutoConsoleVariable<float> CVarFoamOpacity(TEXT("AV.Water.FoamOpacity"), 0.0f,
+	TEXT("A/B only: scale of the old foam -> Single Layer Water opacity term (1 = as before PR 28's fix). Opacity shuts the water volume off, so wake foam made the beach sea unlit; foam now whitens through scattering."));
 static TAutoConsoleVariable<float> CVarDebugFlat(TEXT("AV.Water.DebugFlat"), 0.0f,
 	TEXT("Debug: paint the ocean and lakes flat glowing magenta at this emissive strength (e.g. 20000; 0 = off), to see where the water mesh is drawn."));
 static TAutoConsoleVariable<bool> CVarSpray(TEXT("AV.Water.Spray"), true, TEXT("Splash droplets."));
@@ -933,7 +934,10 @@ void UAVWaterSubsystem::UpdatePawns(float DeltaTime)
 		const FVector UpE = W.Up;
 		// Half-height along the water's up, and width across the surface, of the bounding box.
 		const double Half = (FMath::Abs(UpE.X) * Extent.X + FMath::Abs(UpE.Y) * Extent.Y + FMath::Abs(UpE.Z) * Extent.Z) * 0.01;
-		const double Width = FMath::Clamp(2.0 * FMath::Max3(Extent.X, Extent.Y, Extent.Z) * 0.01, 0.3, 40.0);
+		// Width across the surface: the bounds' extent with the part along up taken out (the old
+		// 2 x largest extent read a standing player as ~1.8 m, a wake twice too wide).
+		const double ExtSq = Extent.SizeSquared() - FMath::Square(Half * 100.0);
+		const double Width = FMath::Clamp(2.0 * FMath::Sqrt(FMath::Max(ExtSq, 0.0) * 0.5) * 0.01, 0.3, 40.0);
 		const double CentreDepth = W.Depth + ((Loc - Origin) | UpE) * 0.01; // depth of the bounds centre
 		const double Bottom = CentreDepth + Half;
 		const double Top = CentreDepth - Half;
@@ -961,7 +965,7 @@ void UAVWaterSubsystem::UpdatePawns(float DeltaTime)
 			RipplePlane(Frames->EngineToFrameLocal(Loc), X, Y);
 			const double Radius = FMath::Clamp(0.35 * Width, 0.3, 4.0);
 			const double Push = FMath::Min(0.0012 * (VHor + FMath::Abs(VUp)) * DeltaTime * 60.0 * FMath::Sqrt(Width), 0.05);
-			const double Foam = FMath::Clamp((VHor - 1.0) / 6.0, 0.0, 1.0) * 0.25 * DeltaTime * 60.0;
+			const double Foam = AV::Water::WakeFoamPerSecond(VHor) * DeltaTime;
 			Ripples.AddDisturbance(X, Y, Radius, Push, Foam);
 			bRippleDirty = true;
 		}

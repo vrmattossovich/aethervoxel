@@ -30,16 +30,12 @@ def main() -> int:
                 errors.append(f"wave {c} missing from generated HLSL")
         if src.count("{") != src.count("}"):
             errors.append("unbalanced braces in generated HLSL")
-    # Ripple shading: the material must apply AV::Water::RippleShadeWeights with the header's
-    # constants (a ripple field that tilted normals far outside its reach left the sea unlit).
+    # Foam must whiten through scattering, never by default through Single Layer Water opacity
+    # (opacity shuts the water volume off: the PR 28 dark beach sea).
     shade = av_water_hlsl.water_shade_hlsl()
-    consts = av_water_hlsl.load_ripple_shade()
-    for name, value in consts.items():
-        if "%.6f" % value not in shade:
-            errors.append(f"ripple shading constant {name} = {value} missing from the water HLSL")
-    for needle in ("RipSlopeScale", "Foam = Rp.a * Edge", "+ RipRough"):
+    for needle in ("ScatterOut = lerp(ScatBase", "OpacityOut = saturate(Foam * 0.9) * FoamOpS;"):
         if needle not in shade:
-            errors.append(f"ripple shading step '{needle}' missing from the water HLSL")
+            errors.append(f"foam step '{needle}' missing from the water HLSL")
     for e in errors:
         print("ERROR:", e)
     print(f"water HLSL: {n} waves, {'OK' if not errors else 'FAILED'}")

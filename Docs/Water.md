@@ -184,23 +184,26 @@ and a roar of entrained air below. Bubbles ring at their Minnaert frequency,
   build `M_AVWater`, `M_AVUnderwater` and `M_AVSpray`.
 
 
-## Ripples at grazing views (the dark beach sea)
+## Foam and the dark beach sea
 
-Kanpeki, PR 28/29: after climbing out at a beach the sea looked unlit for ~10 s, the bed showing
-through near the shore and the water near-black beyond. Dive cycles with one suspect held off
-each (`AV.Player.WaterTestCycles`) named the ripple field: with `AV.Water.Ripples 0` the sea was
-right at once, and recovery followed the decay of the wake. Seen from an eye ~0.7 m above the
-water, everything down to ~2 degrees below the horizon lies within the field's 24 m, and the
-wake's slopes (0.1-0.2 m ripples on 0.25 m cells) tilted those facets. At grazing views tilted
-facets lose their Fresnel reflection and send the rest below the horizon, where the sky light is
-black. `AV::Water::RippleShadeWeights` (AVWater.h, mirrored in the material by
-`av_water_hlsl.py`, checked by `check_water_hlsl.py` and the core tests) keeps ripple slope near
-the camera and when looking down, fades it by 30 m and at views flatter than ~14 degrees, caps a
-facet at slope 0.45 and turns the faded slope into up to 0.12 roughness; nothing is applied
-outside the field. Foam on the field's outer ring now decays too.
+Kanpeki, PR 28/29: after wading out at a beach the sea looked unlit for ~10 s: no water over the
+sand near the shore, near-black beyond. Dive cycles with one suspect held off each
+(`AV.Player.WaterTestCycles`) named the ripple field, and a split run named ripple foam through
+Single Layer Water opacity. That opacity is not a foam mask: it sets how much light enters the
+water volume, and at 1 the water is dark. Wading out at a sprint had laid foam ~0.9 over a
+metres-wide trail (0.25 per frame under a disc sized from the whole actor's bounds), so the
+volume was shut off wherever the beach view looked.
+
+Now foam is aerated water: it blends the scattering coefficients toward strong, nearly white
+scattering (`ScatterOut` in `av_water_hlsl.py`), with rougher reflections, and never drives
+opacity (`AV.Water.FoamOpacity`, default 0, brings the old term back for A/B). A body cutting the
+surface adds `AV::Water::WakeFoamPerSecond(speed)` (none at a walk, a light trail at a sprint),
+under a disc from its width across the surface, and only breaking slopes (> 0.55) whiten crests.
+Foam on the field's outer ring decays too. Core tests cover the wake trail and the gentle-ring
+case; `check_water_hlsl.py` fails if foam drives opacity by default again.
 
 Live switches for the hunt: `AV.Water.RippleShading 0` (the simulation runs, the surface ignores
 the ripple texture), `AV.Water.RippleNormals`, `AV.Water.RippleFoam`, `AV.Water.FoamOpacity`
-(scales, 0 = off) and `AV.Water.DebugFlat <emissive>` (paints the ocean and lakes flat glowing
+(scales; FoamOpacity defaults to 0) and `AV.Water.DebugFlat <emissive>` (paints the ocean and lakes flat glowing
 magenta, to see where the water mesh is drawn). The water test's dive cycles toggle one each and
 take a pitch -45 shot beside every t01. The material has no ripple vertex offset.

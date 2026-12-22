@@ -631,16 +631,18 @@ def build_water():
     # Live switches for the dark-beach hunt (AV.Water.RippleNormals / RippleFoam / FoamOpacity / DebugFlat).
     ripnrm = node(mat, unreal.MaterialExpressionScalarParameter, -1600, 1600, parameter_name="RippleNormalScale", default_value=1.0)
     ripfoam = node(mat, unreal.MaterialExpressionScalarParameter, -1600, 1700, parameter_name="RippleFoamScale", default_value=1.0)
-    foamop = node(mat, unreal.MaterialExpressionScalarParameter, -1600, 1800, parameter_name="FoamOpacityScale", default_value=1.0)
+    foamop = node(mat, unreal.MaterialExpressionScalarParameter, -1600, 1800, parameter_name="FoamOpacityScale", default_value=0.0)
+    scat = node(mat, unreal.MaterialExpressionVectorParameter, -1600, 2000, parameter_name="ScatteringCoefficients",
+                default_value=unreal.LinearColor(0.0025, 0.010, 0.014, 1.0))
     dbgflat = node(mat, unreal.MaterialExpressionScalarParameter, -1600, 1900, parameter_name="DebugFlat", default_value=0.0)
     c = custom(mat, -900, 200, "AV water waves, ripples and foam (world-space normal)", av_water_hlsl.water_shade_hlsl(),
                ["LocalCm", "Org", "N", "T", "Depth", "Chop", "Rough", "WP", "RipC", "RipAX", "RipAY", "RipInv", "RipOn", "RipTex", "Vcam", "MinReflectUp",
-                "RipNrm", "RipFoamS", "FoamOpS", "DebugFlat"], F3,
-               [("BaseOut", F3), ("RoughOut", F1), ("OpacityOut", F1), ("EmissiveOut", F3)])
+                "RipNrm", "RipFoamS", "FoamOpS", "DebugFlat", "ScatBase"], F3,
+               [("BaseOut", F3), ("RoughOut", F1), ("OpacityOut", F1), ("EmissiveOut", F3), ("ScatterOut", F3)])
     for n, src in (("LocalCm", local), ("Org", org), ("N", nrm), ("T", t), ("Depth", depth), ("Chop", chop),
                    ("Rough", rough), ("WP", wp), ("RipC", ripc), ("RipAX", ripx), ("RipAY", ripy),
                    ("RipInv", ripinv), ("RipOn", ripon), ("RipTex", riptex), ("Vcam", camv), ("MinReflectUp", minup),
-                   ("RipNrm", ripnrm), ("RipFoamS", ripfoam), ("FoamOpS", foamop), ("DebugFlat", dbgflat)):
+                   ("RipNrm", ripnrm), ("RipFoamS", ripfoam), ("FoamOpS", foamop), ("DebugFlat", dbgflat), ("ScatBase", scat)):
         link(src, "", c, n)
     to_prop(c, "", unreal.MaterialProperty.MP_NORMAL)
     to_prop(c, "BaseOut", unreal.MaterialProperty.MP_BASE_COLOR)
@@ -652,12 +654,11 @@ def build_water():
     to_prop(spec, "", unreal.MaterialProperty.MP_SPECULAR)
 
     out = node(mat, unreal.MaterialExpressionSingleLayerWaterMaterialOutput, -200, 300)
-    scat = node(mat, unreal.MaterialExpressionVectorParameter, -500, 250, parameter_name="ScatteringCoefficients",
-                default_value=unreal.LinearColor(0.0025, 0.010, 0.014, 1.0))
     absn = node(mat, unreal.MaterialExpressionVectorParameter, -500, 400, parameter_name="AbsorptionCoefficients",
                 default_value=unreal.LinearColor(0.35, 0.065, 0.035, 1.0))
     phase = node(mat, unreal.MaterialExpressionConstant, -500, 550, r=0.1)
-    link_any(scat, "", out, ["Scattering Coefficients", "ScatteringCoefficients"])
+    # Per pixel: foam (aerated water) scatters far more (av_water_hlsl.py ScatterOut).
+    link_any(c, "ScatterOut", out, ["Scattering Coefficients", "ScatteringCoefficients"])
     link_any(absn, "", out, ["Absorption Coefficients", "AbsorptionCoefficients"])
     link_any(phase, "", out, ["Phase G", "PhaseG"])
     finish(mat)

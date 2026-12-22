@@ -289,17 +289,14 @@ namespace AVWaterTestPrivate
 		struct FCycle { const TCHAR* Label; const TCHAR* CVar; const TCHAR* Value; };
 		static const TArray<FCycle>& Cycles()
 		{
-			// Run G named the ripples (AV.Water.Ripples 0 alone was bright from t01); these split
-			// what the water material reads from the ripple texture. The material has no ripple
-			// vertex offset (WPO is the analytic waves only); the underwater post-process reads the
-			// ripple height but was cleared in run G (no_underwater_pp still dark).
+			// Run G named the ripples; the split run (e22f165) named ripple foam through the water's
+			// opacity (foam_opacity_off alone cured it). Fixed: foam now whitens through scattering
+			// and wading deposits far less of it. foam_opacity_on brings the old term back as the
+			// A/B: it should go dark again, while control is bright from t01.
 			static const TArray<FCycle> List = {
 				{TEXT("control"), nullptr, nullptr},
-				{TEXT("flat_debug"), TEXT("AV.Water.DebugFlat"), TEXT("20000")},
-				{TEXT("ripple_shading_off"), TEXT("AV.Water.RippleShading"), TEXT("0")},
-				{TEXT("ripple_normals_off"), TEXT("AV.Water.RippleNormals"), TEXT("0")},
+				{TEXT("foam_opacity_on"), TEXT("AV.Water.FoamOpacity"), TEXT("1")},
 				{TEXT("ripple_foam_off"), TEXT("AV.Water.RippleFoam"), TEXT("0")},
-				{TEXT("foam_opacity_off"), TEXT("AV.Water.FoamOpacity"), TEXT("0")},
 				{TEXT("no_ripples"), TEXT("AV.Water.Ripples"), TEXT("0")},
 				{TEXT("control_again"), nullptr, nullptr},
 			};
@@ -1049,8 +1046,8 @@ namespace AVWaterTestPrivate
 			case EPhase::CycleWatch:
 			{
 				Input(FVector2D::ZeroVector, 0.0f, false);
-				// First cycle: one close look down at the fresh wake (ripples and foam must still
-				// show there after the PR 28 grazing fade), then the usual -12 degree view.
+				// First cycle: one close look down at the fresh wake (ripples and white foam must
+				// still show there with foam moved from opacity to scattering), then -12 degrees.
 				const bool bWakeLook = CycleIndex == 0 && PhaseTime < 0.8;
 				P->SetViewPitchDegrees(bWakeLook ? -45.0f : -12.0f);
 				if (bWakeLook && PhaseTime > 0.5 && !bWakeShot)

@@ -399,18 +399,47 @@ namespace AV::Tests::Water
 		}
 		R.True("Foam on the field's border decays", B0 > 0.5f && Fb.FoamAtCell(0, 16) < 0.15f * B0);
 
-		// Shading weights (the material's formula, av_water_hlsl.py): nothing outside the field...
-		R.Near("Ripple weight is 0 outside the field", RippleShadeWeights(-0.2, 0.5, 5.0, 1.0, 0.3).SlopeScale, 0.0);
-		R.Near("Ripple weight is 0 past the far edge", RippleShadeWeights(0.5, 1.3, 5.0, 1.0, 0.3).SlopeScale, 0.0);
-		R.Near("Ripple roughness is 0 outside the field", RippleShadeWeights(1.4, 0.5, 5.0, 0.05, 0.3).RoughAdd, 0.0);
-		// ...full slope near and looking down (a close wake keeps its ripples)...
-		R.True("Ripples keep their slope near the camera looking down", RippleShadeWeights(0.5, 0.5, 1.0, 0.8, 0.3).SlopeScale > 0.9);
-		// ...little at the grazing views of the beach (Kanpeki, PR 28 dark sea): eye 0.7 m, 10 m out.
-		const double CosBeach = 0.7 / std::sqrt(0.7 * 0.7 + 10.0 * 10.0);
-		const RippleShade Beach = RippleShadeWeights(0.6, 0.5, 10.0, CosBeach, 0.6);
-		R.True("Ripple slope is mostly faded at grazing beach views", Beach.SlopeScale < 0.25);
-		R.True("Faded ripple slope becomes a little roughness", Beach.RoughAdd > 0.02 && Beach.RoughAdd <= RippleRoughMax);
-		R.True("Ripple tilt never exceeds RippleMaxSlope", RippleShadeWeights(0.5, 0.5, 0.0, 1.0, 2.0).SlopeScale * 2.0 <= RippleMaxSlope + 1e-9);
+		// Gentle rings (a wader's, slope ~0.4) do not whiten; breaking crests (slope > 0.55) do.
+		RippleField Gw;
+		Gw.Init(48, 0.25);
+		Gw.AddDisturbance(Gw.CentreX(), Gw.CentreY(), 0.5, 0.3);
+		float GentleFoam = 0.0f;
+		for (int I = 0; I < 120; ++I)
+		{
+			Gw.StepOnce(Gw.StepSeconds);
+			for (int J = 0; J < Gw.N; ++J)
+			{
+				for (int K = 0; K < Gw.N; ++K)
+				{
+					GentleFoam = std::fmax(GentleFoam, Gw.FoamAtCell(K, J));
+				}
+			}
+		}
+		R.True("A wader's gentle rings leave no foam", GentleFoam < 0.001f);
+
+		// A wader sprinting 3.2 m/s for 3 s (0.68 m wide, the player's capsule) leaves a light
+		// trail, not a white sheet; walking leaves none.
+		R.Near("Walking through water makes no foam", WakeFoamPerSecond(1.4), 0.0);
+		RippleField Wk;
+		Wk.Init(96, 0.25);
+		for (int I = 0; I < 180; ++I)
+		{
+			const double WadeX = Wk.CentreX() - 4.8 + 3.2 * I / 60.0;
+			Wk.AddDisturbance(WadeX, Wk.CentreY(), 0.3, 0.0, WakeFoamPerSecond(3.2) / 60.0);
+			Wk.StepOnce(Wk.StepSeconds);
+		}
+		float TrailFoam = 0.0f;
+		int FoamyCells = 0;
+		for (int J = 0; J < Wk.N; ++J)
+		{
+			for (int K = 0; K < Wk.N; ++K)
+			{
+				TrailFoam = std::fmax(TrailFoam, Wk.FoamAtCell(K, J));
+				FoamyCells += Wk.FoamAtCell(K, J) > 0.1f ? 1 : 0;
+			}
+		}
+		R.True("A sprinting wader's wake foam stays light (< 0.35)", TrailFoam > 0.02f && TrailFoam < 0.35f);
+		R.True("Wake foam is a narrow trail, not a sheet (< 2 % of the field)", FoamyCells < Wk.N * Wk.N / 50);
 
 		// Fixed-step accumulator: frame rate does not change the result.
 		RippleField A1, A2;
