@@ -34,6 +34,15 @@ public:
 	UPROPERTY(Config, EditAnywhere, Category = "Vegetation")
 	TSoftObjectPtr<UAVVegetationLibrary> VegetationLibrary = TSoftObjectPtr<UAVVegetationLibrary>(FSoftObjectPath(TEXT("/Game/AVRender/Vegetation/DA_AVVegetationLibrary.DA_AVVegetationLibrary")));
 
+	/**
+	 * Optional machine-local library for licensed third-party packs (Fab/Marketplace) kept under the
+	 * gitignored Content/ThirdParty/ folder (Tools/Editor/av_bind_vegetation.py --local writes it).
+	 * Its bindings win over VegetationLibrary; when the asset is absent (CI, public clones) the
+	 * shared library and placeholders are used unchanged.
+	 */
+	UPROPERTY(Config, EditAnywhere, Category = "Vegetation")
+	TSoftObjectPtr<UAVVegetationLibrary> LocalVegetationLibrary = TSoftObjectPtr<UAVVegetationLibrary>(FSoftObjectPath(TEXT("/Game/ThirdParty/AVLocal/DA_AVVegetationLibrary_Local.DA_AVVegetationLibrary_Local")));
+
 	/** With no mesh bound for a type, show engine primitives (cones for trees, spheres for shrubs and rocks). */
 	UPROPERTY(Config, EditAnywhere, Category = "Vegetation")
 	bool bUsePlaceholderMeshes = true;

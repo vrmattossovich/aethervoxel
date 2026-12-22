@@ -31,6 +31,7 @@
 #include "Events/AVEventBus.h"
 #include "Events/AVCoreEvents.h"
 #include "Contracts/AVPlanetSurface.h"
+#include "AVVegetationLibrary.h"
 #include <atomic>
 #include "AVVegetationSubsystem.generated.h"
 
@@ -126,6 +127,8 @@ private:
 	void OnChunksChanged(const FAVTerrainChunksChangedEvent& E);
 	void ResetBody();
 	void ResolveVisuals();
+	/** Writes the bound pack's wind/snow collections from the local weather (no-op without one). */
+	void UpdatePackParameters();
 	void LaunchJobs();
 	void AdoptResults();
 	void ProcessDeferredRemovals(bool bForceAll);
@@ -146,6 +149,9 @@ private:
 	UPROPERTY() TObjectPtr<AActor> VegetationActor;
 	UPROPERTY() TArray<TObjectPtr<UHierarchicalInstancedStaticMeshComponent>> Pool;
 	UPROPERTY() TArray<TObjectPtr<UMaterialInterface>> PlaceholderMaterials;
+	UPROPERTY() TObjectPtr<UMaterialParameterCollection> PackWind;
+	UPROPERTY() TObjectPtr<UMaterialParameterCollection> PackSnow;
+	FAVPackParameters PackParams;
 	UPROPERTY() TArray<TObjectPtr<UStaticMesh>> LoadedMeshes; // keeps every bound mesh alive while the body is active
 
 	TArray<FTypeVisual> Visuals;      // by FAVScatterInstance::Type

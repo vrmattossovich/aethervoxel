@@ -2,6 +2,7 @@
 
 #include "AVVegetationSubsystem.h"
 #include "AVRenderSettings.h"
+#include "AVWeatherSubsystem.h"
 #include "AVVegetationLibrary.h"
 
 #include "AVCoreConversions.h"
@@ -20,6 +21,9 @@
 #include "HAL/PlatformProcess.h"
 #include "HAL/PlatformTime.h"
 #include "Materials/MaterialInstanceDynamic.h"
+#include "Materials/MaterialParameterCollection.h"
+#include "Materials/MaterialParameterCollectionInstance.h"
+#include "Misc/PackageName.h"
 #include "Misc/Paths.h"
 #include "Tasks/Task.h"
 
@@ -28,6 +32,8 @@ DECLARE_CYCLE_STAT(TEXT("Vegetation scatter job"), STAT_AV_VegetationJob, STATGR
 DECLARE_DWORD_COUNTER_STAT(TEXT("Vegetation instances"), STAT_AV_VegetationInstances, STATGROUP_AetherVoxel);
 
 static TAutoConsoleVariable<bool> CVarVegEnable(TEXT("AV.Vegetation.Enable"), true, TEXT("Scatter biome vegetation on terrain chunks."));
+static TAutoConsoleVariable<bool> CVarVegLocalLibrary(TEXT("AV.Vegetation.UseLocalLibrary"), true,
+	TEXT("Use the machine-local third-party vegetation library when it exists (read when a body's vegetation is resolved)."));
 static TAutoConsoleVariable<int32> CVarVegMaxJobs(TEXT("AV.Vegetation.MaxJobs"), 8, TEXT("Scatter jobs in flight at once."));
 static TAutoConsoleVariable<int32> CVarVegFrameBudget(TEXT("AV.Vegetation.InstancesPerFrame"), 40000,
 	TEXT("Instances added to components per frame (at least one chunk is always adopted)."));
@@ -42,6 +48,10 @@ static TAutoConsoleVariable<float> CVarVegThinning(TEXT("AV.Vegetation.Thinning"
 	TEXT("Distant chunks are coarse, so they keep fewer, slightly larger trees (0.35: same look as 0.5 on the ground, 2 km view 58 -> 80 fps on Kanpeki)."));
 static TAutoConsoleVariable<int32> CVarVegShadowLod(TEXT("AV.Vegetation.ShadowMaxLod"), 4,
 	TEXT("Coarsest chunk LOD whose vegetation casts shadows (distant forests are shaded by the terrain's AO and the sky)."));
+static TAutoConsoleVariable<int32> CVarVegRayTracing(TEXT("AV.Vegetation.RayTracing"), 1,
+	TEXT("Which vegetation enters the ray-tracing scene (Lumen GI and reflections): 0 none, 1 shadow casters out to ")
+	TEXT("AV.Vegetation.ShadowMaxLod (default), 2 every shadow caster. Each chunk's trees and rocks are their own ")
+	TEXT("instances in the BVH, so distant forests cost render-thread time (InitViews, ray tracing instance gather) for little light."));
 static TAutoConsoleVariable<float> CVarVegHoldSeconds(TEXT("AV.Vegetation.HoldSeconds"), 1.5f,
 	TEXT("Longest time a replaced chunk keeps its vegetation while the new chunks scatter."));
 
@@ -345,6 +355,8 @@ void UAVVegetationSubsystem::ResetBody()
 	Deferred.Reset();
 	SlotMeshes.Reset();
 	LoadedMeshes.Reset();
+	PackWind = nullptr;
+	PackSnow = nullptr;
 	Visuals.Reset();
 	NumSlots = 0;
 	MaxScatterLod = -1;
@@ -371,6 +383,44 @@ void UAVVegetationSubsystem::ResetBody()
 	}
 }
 
+namespace
+{
+	/** A binding whose meshes all load; a local binding with missing meshes falls through. */
+	bool BindingLoads(const FAVVegetationBinding* B)
+	{
+		if (!B)
+		{
+			return false;
+		}
+		for (const TSoftObjectPtr<UStaticMesh>& M : B->Meshes)
+		{
+			if (!M.IsNull() && FPackageName::DoesPackageExist(M.ToSoftObjectPath().GetLongPackageName()))
+			{
+				return true;
+			}
+		}
+		return false;
+	}
+
+	/** Local library by name, then shared by name, then local by kind, then shared by kind. */
+	const FAVVegetationBinding* FindBinding(const UAVVegetationLibrary* Local, const UAVVegetationLibrary* Shared, FName TypeName, EAVVegetationKind Kind)
+	{
+		const FAVVegetationBinding* L = Local ? Local->Find(TypeName, Kind) : nullptr;
+		const FAVVegetationBinding* S = Shared ? Shared->Find(TypeName, Kind) : nullptr;
+		const bool bLocalOk = BindingLoads(L);
+		const bool bSharedOk = BindingLoads(S);
+		if (bLocalOk && !L->TypeName.IsNone())
+		{
+			return L;
+		}
+		if (bSharedOk && !S->TypeName.IsNone())
+		{
+			return S;
+		}
+		return bLocalOk ? L : (bSharedOk ? S : nullptr);
+	}
+}
+
 void UAVVegetationSubsystem::ResolveVisuals()
 {
 	const TConstArrayView<FAVVegetationType> Types = Surface->GetVegetationTypes();
@@ -380,6 +430,31 @@ void UAVVegetationSubsystem::ResolveVisuals()
 	{
 		UE_LOG(LogAetherVoxel, Warning, TEXT("AVRender: vegetation library '%s' missing (run Tools/Editor/av_bind_vegetation.py)%s."),
 			*Settings->VegetationLibrary.ToString(), Settings->bUsePlaceholderMeshes ? TEXT("; using placeholder shapes") : TEXT(""));
+	}
+	// Machine-local third-party bindings (never in the repo): only touched when the package exists,
+	// so public builds log nothing and behave exactly as before.
+	const UAVVegetationLibrary* LocalLibrary = nullptr;
+	if (CVarVegLocalLibrary.GetValueOnGameThread() && !Settings->LocalVegetationLibrary.IsNull() && FPackageName::DoesPackageExist(Settings->LocalVegetationLibrary.ToSoftObjectPath().GetLongPackageName()))
+	{
+		LocalLibrary = Settings->LocalVegetationLibrary.LoadSynchronous();
+		if (LocalLibrary)
+		{
+			UE_LOG(LogAetherVoxel, Log, TEXT("AVRender: local vegetation library '%s' in use."), *Settings->LocalVegetationLibrary.ToString());
+		}
+	}
+	// Pack wind/snow bridge: the local library's if it names a collection, else the shared one's.
+	PackWind = nullptr;
+	PackSnow = nullptr;
+	PackParams = FAVPackParameters();
+	for (const UAVVegetationLibrary* L : {LocalLibrary, Library})
+	{
+		if (L && (!L->PackParameters.WindCollection.IsNull() || !L->PackParameters.SnowCollection.IsNull()))
+		{
+			PackParams = L->PackParameters;
+			PackWind = PackParams.WindCollection.LoadSynchronous();
+			PackSnow = PackParams.SnowCollection.LoadSynchronous();
+			break;
+		}
 	}
 	// Tinted stand-in (av_setup_environment.py flags it for instanced meshes); the engine's basic
 	// shape material works in the editor but is not flagged for instancing in cooked builds.
@@ -393,6 +468,7 @@ void UAVVegetationSubsystem::ResolveVisuals()
 	NumSlots = 0;
 	MaxScatterLod = -1;
 	int32 Placeholders = 0;
+	TArray<FString> PlaceholderNames;
 	for (int32 T = 0; T < Types.Num(); ++T)
 	{
 		const FAVVegetationType& Type = Types[T];
@@ -408,7 +484,7 @@ void UAVVegetationSubsystem::ResolveVisuals()
 		{
 			V.Meshes.Add(Own);
 		}
-		else if (const FAVVegetationBinding* B = Library ? Library->Find(Type.Name, Type.Kind) : nullptr)
+		else if (const FAVVegetationBinding* B = FindBinding(LocalLibrary, Library, Type.Name, Type.Kind))
 		{
 			for (const TSoftObjectPtr<UStaticMesh>& M : B->Meshes)
 			{
@@ -439,6 +515,7 @@ void UAVVegetationSubsystem::ResolveVisuals()
 					V.OverrideMaterial = MID;
 				}
 				++Placeholders;
+				PlaceholderNames.Add(Type.Name.ToString());
 			}
 		}
 		V.FirstSlot = NumSlots;
@@ -455,11 +532,57 @@ void UAVVegetationSubsystem::ResolveVisuals()
 	}
 	UE_LOG(LogAetherVoxel, Log, TEXT("AVRender: body %s has %d vegetation types (%d placeholders), scattered up to LOD %d."),
 		*ActiveBody.ToString(), Types.Num(), Placeholders, MaxScatterLod);
+	if (Placeholders > 0)
+	{
+		UE_LOG(LogAetherVoxel, Verbose, TEXT("AVRender: placeholder shapes for: %s"), *FString::Join(PlaceholderNames, TEXT(", ")));
+	}
+}
+
+void UAVVegetationSubsystem::UpdatePackParameters()
+{
+	if (!PackWind && !PackSnow)
+	{
+		return;
+	}
+	UWorld* World = GetWorld();
+	const UAVWeatherSubsystem* Weather = World ? World->GetSubsystem<UAVWeatherSubsystem>() : nullptr;
+	const FAVLocalWeather* L = Weather ? &Weather->GetLocal() : nullptr;
+	if (PackWind)
+	{
+		if (UMaterialParameterCollectionInstance* I = World->GetParameterCollectionInstance(PackWind))
+		{
+			const FVector WindMs = L ? L->WindEngine / AV::MetresToUU : FVector::ZeroVector;
+			const float Speed = float(WindMs.Size());
+			const float Gust = L ? float(FMath::Clamp(0.15 + L->Cell.Storm * 0.7 + L->Cell.Dust * 0.5, 0.0, 1.0)) : 0.0f;
+			if (!PackParams.DirectionParam.IsNone() && WindMs.SizeSquared2D() > 1.0e-4)
+			{
+				const float Heading = float(FMath::Atan2(WindMs.Y, WindMs.X) / UE_TWO_PI);
+				I->SetScalarParameterValue(PackParams.DirectionParam, FMath::Frac(PackParams.DirectionOffset + PackParams.DirectionScale * Heading));
+			}
+			if (!PackParams.StrengthParam.IsNone())
+			{
+				I->SetScalarParameterValue(PackParams.StrengthParam, FMath::Clamp(PackParams.StrengthPerMs * Speed * (1.0f + Gust), PackParams.StrengthMin, PackParams.StrengthMax));
+			}
+			if (!PackParams.SpeedParam.IsNone())
+			{
+				I->SetScalarParameterValue(PackParams.SpeedParam, PackParams.SpeedBase + PackParams.SpeedPerMs * Speed);
+			}
+		}
+	}
+	if (PackSnow && !PackParams.SnowParam.IsNone())
+	{
+		if (UMaterialParameterCollectionInstance* I = World->GetParameterCollectionInstance(PackSnow))
+		{
+			const float Cover = L ? L->SnowCover : 0.0f;
+			I->SetScalarParameterValue(PackParams.SnowParam, FMath::Clamp(PackParams.SnowBias + PackParams.SnowScale * Cover, 0.0f, 1.0f));
+		}
+	}
 }
 
 void UAVVegetationSubsystem::Tick(float DeltaTime)
 {
 	Super::Tick(DeltaTime);
+	UpdatePackParameters();
 	const UAVFrameSubsystem* Frames = UAVFrameSubsystem::Get(this);
 	if (!Frames)
 	{
@@ -801,7 +924,9 @@ UHierarchicalInstancedStaticMeshComponent* UAVVegetationSubsystem::AcquireCompon
 	// Foliage sway (weather wind) only near the camera: WPO on Nanite invalidates cached virtual
 	// shadow map pages every frame, which a whole forest cannot afford.
 	C->SetWorldPositionOffsetDisableDistance(int32(CVarWindDistance.GetValueOnGameThread() * float(AV::MetresToUU)));
-	C->SetVisibleInRayTracing(V.bCastShadow); // trees and rocks feed Lumen; ground cover stays out of the BVH
+	// Trees and rocks feed Lumen; ground cover stays out of the BVH, and so do distant chunks unless asked.
+	const int32 RayTracing = CVarVegRayTracing.GetValueOnGameThread();
+	C->SetVisibleInRayTracing(V.bCastShadow && (RayTracing >= 2 || (RayTracing == 1 && bShadowLod)));
 	C->SetCollisionEnabled(bCollide ? ECollisionEnabled::QueryAndPhysics : ECollisionEnabled::NoCollision);
 	if (bCollide)
 	{
