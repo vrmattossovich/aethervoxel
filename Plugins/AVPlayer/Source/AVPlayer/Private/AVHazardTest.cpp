@@ -67,12 +67,27 @@ namespace AVHazardTestPrivate
 		double LocalHour;        // AV.Sky.SetTime; < 0 = leave
 		const TCHAR* Trigger;    // AV.Hazards.Trigger arguments
 		EAVHazardKind Kind;
-		float PitchDeg;          // view pitch once turned toward the event
+		float PitchDeg;          // view pitch once turned toward the event; AutoPitch = aim at the subject's middle
 		double CheckAt;          // seconds after the trigger for the checks
 		double EndAt;            // seconds after the trigger to move on
 		TArray<FShotAt> Shots;
 		const TCHAR* PreTrigger = nullptr; // optional AV.Hazards.Trigger arguments fired 3 s before
 		double AirAltM = 20000.0;          // air stages: height above the gas giant's 1-bar level
+	};
+
+	/** PitchDeg value: aim yaw and pitch at the middle of the stage's subject (column, plume, eye). */
+	static constexpr float AutoPitch = 1000.0f;
+
+	/** Shot variants: the normal frame, the same view with AV.Hazards.DebugPaint, and with meshes. */
+	enum class EShotVariant : uint8 { Normal, Paint, Mesh };
+
+	/** One step of the variant sequence after a shot: a console command or a shot, Delay after the previous step. */
+	struct FAction
+	{
+		double Delay = 0.0;
+		FString Cmd;
+		FString ShotTag;
+		EShotVariant Variant = EShotVariant::Normal;
 	};
 
 	class FHazardTest
@@ -89,6 +104,7 @@ namespace AVHazardTestPrivate
 			Results.Reset();
 			Shots.Reset();
 			Pending.Reset();
+			NormalFrames.Reset();
 			MeteorStreakMax = 0;
 			BuildStages(InStages);
 			StageIndex = 0;
@@ -111,6 +127,12 @@ namespace AVHazardTestPrivate
 
 		void Stop(const TCHAR* Why)
 		{
+			if (bDebugDirty)
+			{
+				bDebugDirty = false;
+				Exec(TEXT("AV.Hazards.DebugPaint 0"));
+				Exec(TEXT("AV.Hazards.CloudVolumes 1"));
+			}
 			if (Handle.IsValid())
 			{
 				FTSTicker::GetCoreTicker().RemoveTicker(Handle);
@@ -173,31 +195,33 @@ namespace AVHazardTestPrivate
 			// Round 5: from 40 km the 27 km column (top 34 degrees up) and its umbrella, which spreads
 			// once the column tops out (~4 min), fit the frame whole; from 25 km the umbrella ran off
 			// the top and the view read as a cloud bank.
-			Add({TEXT("eruption"), TEXT("Cinder"), TEXT("Ash"), 15.0, TEXT("eruption 0.9 40 1200"), EAVHazardKind::Eruption, 14.0f, 60.0, 410.0,
+			Add({TEXT("eruption"), TEXT("Cinder"), TEXT("Ash"), 15.0, TEXT("eruption 0.9 40 1200"), EAVHazardKind::Eruption, AutoPitch, 60.0, 410.0,
 				{{-12.0, TEXT("warning_countdown")}, {8.0, TEXT("blast")}, {120.0, TEXT("column")}, {400.0, TEXT("column_tall")}}});
 			Add({TEXT("ashfall"), TEXT("Cinder"), TEXT("Ash"), 15.0, TEXT("eruption 0.9 6 1200"), EAVHazardKind::Eruption, 25.0f, 60.0, 65.0,
 				{{55.0, TEXT("ash_overhead")}}});
 			// Every ground stage names a ground material: without one a stage run alone (or first on a
 			// body) stayed at the 20 km arrival height and never touched down (Kanpeki round 4).
 			// Lava at night from 10 km: the lit underside of the column stands over the horizon.
-			Add({TEXT("lava"), TEXT("Cinder"), TEXT("Ash"), 22.0, TEXT("eruption 0.9 10 1200"), EAVHazardKind::Eruption, 8.0f, 40.0, 50.0,
+			Add({TEXT("lava"), TEXT("Cinder"), TEXT("Ash"), 22.0, TEXT("eruption 0.9 10 1200"), EAVHazardKind::Eruption, AutoPitch, 40.0, 50.0,
 				{{25.0, TEXT("lava_glow_night")}, {45.0, TEXT("lava_glow_night_2")}}});
 			Add({TEXT("quake"), TEXT("Cinder"), TEXT("Ash"), 15.0, TEXT("quake 0.8 5"), EAVHazardKind::Quake, -5.0f, 5.0, 14.0,
 				{{4.0, TEXT("shaking")}}});
-			Add({TEXT("meteors"), TEXT("Cinder"), TEXT("Ash"), 0.0, TEXT("meteors 1.0 0 240"), EAVHazardKind::MeteorShower, 60.0f, 40.0, 60.0,
-				{{20.0, TEXT("streaks_overhead")}, {30.0, TEXT("streaks_overhead_2")}, {38.0, TEXT("streaks_overhead_3")}}});
+			// Pitch 45 covers elevations 15-75 degrees, where nearly all streaks burn (80-110 km up,
+			// 30-250 km out); each shot waits for a streak in the frame at its brightest.
+			Add({TEXT("meteors"), TEXT("Cinder"), TEXT("Ash"), 0.0, TEXT("meteors 1.0 0 240"), EAVHazardKind::MeteorShower, 45.0f, 40.0, 75.0,
+				{{15.0, TEXT("streaks_overhead")}, {30.0, TEXT("streaks_overhead_2")}, {45.0, TEXT("streaks_overhead_3")}}});
 			Add({TEXT("solar"), TEXT("Moon"), TEXT("Regolith"), 12.0, TEXT("solar 0.9 0 300"), EAVHazardKind::SolarStorm, 0.0f, 70.0, 75.0,
 				{{65.0, TEXT("radiation_alert")}}, TEXT("meteors 0.9 0 600")});
 			Add({TEXT("blizzard"), TEXT("Rime"), TEXT("Snow"), 12.0, TEXT("blizzard 0.8 0 900"), EAVHazardKind::IceStorm, 5.0f, 110.0, 115.0,
 				{{30.0, TEXT("snow_starting")}, {105.0, TEXT("blizzard")}}});
 			// A ~11 km geyser column fits the frame whole from 12 km.
-			Add({TEXT("cryo"), TEXT("Rime"), TEXT("Snow"), 12.0, TEXT("cryo 0.8 12 900"), EAVHazardKind::Eruption, 18.0f, 60.0, 95.0,
+			Add({TEXT("cryo"), TEXT("Rime"), TEXT("Snow"), 12.0, TEXT("cryo 0.8 12 900"), EAVHazardKind::Eruption, AutoPitch, 60.0, 95.0,
 				{{30.0, TEXT("cryo_plume")}, {90.0, TEXT("cryo_plume_tall")}}});
 			Add({TEXT("haboob"), TEXT("DuneWorld"), TEXT("Sand"), 16.0, TEXT("haboob 0.9 3 900"), EAVHazardKind::Haboob, 6.0f, 60.0, 222.0,
 				{{-8.0, TEXT("warning_countdown")}, {15.0, TEXT("wall_rising")}, {60.0, TEXT("wall_coming")}, {130.0, TEXT("wall_close")}, {212.0, TEXT("inside")}}});
 			// The storm is 600 km across with a 60 km eye: from inside the 20 km deck it was one dark
 			// band (round 4). Seen from 60 km up and 150 km out, looking down 18 degrees at the eye.
-			Add({TEXT("superstorm"), TEXT("CloudGiant"), nullptr, 12.0, TEXT("superstorm 0.9 150 900"), EAVHazardKind::Superstorm, -18.0f, 130.0, 135.0,
+			Add({TEXT("superstorm"), TEXT("CloudGiant"), nullptr, 12.0, TEXT("superstorm 0.9 150 900"), EAVHazardKind::Superstorm, AutoPitch, 130.0, 135.0,
 				{{60.0, TEXT("superstorm")}, {130.0, TEXT("superstorm_2")}}, nullptr, 60000.0});
 		}
 
@@ -206,6 +230,16 @@ namespace AVHazardTestPrivate
 			Phase = P;
 			PhaseTime = 0.0;
 			bFaced = false;
+			bAimLogged = false;
+			Actions.Reset();
+			ActionClock = 0.0;
+			if (bDebugDirty)
+			{
+				// A stage ended mid-sequence: never leave the paint or the meshes on.
+				bDebugDirty = false;
+				Exec(TEXT("AV.Hazards.DebugPaint 0"));
+				Exec(TEXT("AV.Hazards.CloudVolumes 1"));
+			}
 			bTriggered = bPreTriggered = bChecked = bTimeSet = bQuieted = false;
 			ShotsTaken = 0;
 			GroundedFor = 0.0;
@@ -270,35 +304,328 @@ namespace AVHazardTestPrivate
 				E.Phase == EAVHazardPhase::Warning ? TEXT("WARNING") : TEXT("ONSET"), E.DistanceM / 1000.0f, E.Severity, E.Seconds);
 		}
 
-		/** Turn toward the event (or keep the heading) and set the view pitch. */
-		void Face(float PitchDeg)
+		/** Set the view pitch only (body-wide events, or before the subject is drawn). */
+		void SetPitch(float PitchDeg)
 		{
 			AAVPlayerCharacter* P = Player.Get();
-			const AV::Player::GravityBasis& B = P->GetBodyBasis();
-			double YawDeg = 0.0;
-			if (bEventAt)
-			{
-				const AV::DVec3 Here = HereFrameLocal();
-				const AV::DVec3 Up = Here.Normalized();
-				AV::DVec3 D = EventAt - Here;
-				D = D - Up * AV::Dot(D, Up);
-				if (D.Length() > 0.1)
-				{
-					YawDeg = FMath::RadiansToDegrees(FMath::Atan2(AV::Dot(D, B.Right()), AV::Dot(D, B.Forward())));
-				}
-			}
 			const double S = FMath::Max(double(P->GetTuning().LookSensitivity), 1e-3);
-			P->AddLookInput(FVector2D(YawDeg / S, (PitchDeg - P->GetViewPitchDegrees()) / S));
+			P->AddLookInput(FVector2D(0.0, (PitchDeg - P->GetViewPitchDegrees()) / S));
 		}
 
-		void Shot(const TCHAR* Tag)
+		FAVHazardVisuals Visuals() const
+		{
+			const IAVHazardQuery* H = Service<IAVHazardQuery>();
+			return H ? H->GetHazardVisuals() : FAVHazardVisuals();
+		}
+
+		/**
+		 * The markers that make up the stage's subject: the nearest column (with its umbrella and
+		 * vent, which follow it in the list), cryo plume, storm eye or haboob. Empty for body-wide
+		 * events and before the subject is drawn.
+		 */
+		TArray<FAVHazardMarker> Subject(const FAVHazardVisuals& V) const
+		{
+			TArray<FAVHazardMarker> Out;
+			const FString N = Stage().Name;
+			const TCHAR* Head = (N == TEXT("eruption") || N == TEXT("ashfall") || N == TEXT("lava")) ? TEXT("column")
+				: N == TEXT("cryo") ? TEXT("cryo plume") : N == TEXT("superstorm") ? TEXT("storm eye") : N == TEXT("haboob") ? TEXT("haboob") : nullptr;
+			if (!Head)
+			{
+				return Out;
+			}
+			const FVector Cam = CameraLocation();
+			int32 Best = -1;
+			double BestD = 1.0e300;
+			for (int32 I = 0; I < V.Markers.Num(); ++I)
+			{
+				const double D = FVector::Dist(Cam, V.Markers[I].EngineBase);
+				if (V.Markers[I].Label == Head && D < BestD)
+				{
+					BestD = D;
+					Best = I;
+				}
+			}
+			if (Best < 0)
+			{
+				return Out;
+			}
+			Out.Add(V.Markers[Best]);
+			for (int32 I = Best + 1; I < V.Markers.Num() && (V.Markers[I].Label == TEXT("umbrella") || V.Markers[I].Label == TEXT("vent")); ++I)
+			{
+				Out.Add(V.Markers[I]);
+			}
+			return Out;
+		}
+
+		/** What the camera should look at: the column's middle, the vent's lowest 3 km (lava), the eye. */
+		bool AimPoint(const TArray<FAVHazardMarker>& Subj, FVector& Out) const
+		{
+			if (Subj.Num() == 0)
+			{
+				return false;
+			}
+			const FAVHazardMarker& M = Subj[0];
+			const FString N = Stage().Name;
+			if (N == TEXT("lava"))
+			{
+				Out = M.EngineBase + (M.EngineTop - M.EngineBase).GetSafeNormal() * (1500.0 * AV::MetresToUU);
+			}
+			else if (N == TEXT("superstorm"))
+			{
+				Out = M.EngineTop; // the eye at the top of the deck
+			}
+			else if (N == TEXT("haboob"))
+			{
+				Out = M.EngineBase;
+			}
+			else
+			{
+				Out = 0.5 * (M.EngineBase + M.EngineTop);
+			}
+			return true;
+		}
+
+		FVector LocalUp() const
+		{
+			const AV::DVec3 U = HereFrameLocal().Normalized();
+			return FVector(U.X, U.Y, U.Z); // frame-local axes are engine axes (rebases only translate)
+		}
+
+		/**
+		 * Turn the view toward Target (yaw; pitch too when PitchDeg is AutoPitch), measured from the
+		 * camera's actual rotation every tick, so it converges whatever the look input does (round 5:
+		 * a one-shot turn ran a frame before the event's position was known and never turned).
+		 * Returns the remaining error, degrees.
+		 */
+		double AimAt(const FVector& Target, float PitchDeg)
+		{
+			AAVPlayerCharacter* P = Player.Get();
+			const APlayerController* PC = World() ? World()->GetFirstPlayerController() : nullptr;
+			if (!PC || !PC->PlayerCameraManager)
+			{
+				return 0.0;
+			}
+			const FVector Up = LocalUp();
+			const FVector D = (Target - PC->PlayerCameraManager->GetCameraLocation()).GetSafeNormal();
+			const FVector F = PC->PlayerCameraManager->GetCameraRotation().Vector();
+			const FVector Fh = (F - Up * FVector::DotProduct(F, Up)).GetSafeNormal();
+			const FVector Dh = (D - Up * FVector::DotProduct(D, Up)).GetSafeNormal();
+			const FVector Right = FVector::CrossProduct(Up, Fh); // UE is left-handed: Up x Forward = Right
+			const double YawErr = FMath::RadiansToDegrees(FMath::Atan2(FVector::DotProduct(Dh, Right), FVector::DotProduct(Dh, Fh)));
+			const double Want = PitchDeg >= AutoPitch ? FMath::Clamp(FMath::RadiansToDegrees(FMath::Asin(FMath::Clamp(FVector::DotProduct(D, Up), -1.0, 1.0))), -70.0, 70.0) : double(PitchDeg);
+			const double PitchErr = Want - P->GetViewPitchDegrees();
+			if (FMath::Abs(YawErr) > 0.2 || FMath::Abs(PitchErr) > 0.2)
+			{
+				const double S = FMath::Max(double(P->GetTuning().LookSensitivity), 1e-3);
+				P->AddLookInput(FVector2D(YawErr / S, PitchErr / S));
+			}
+			return FMath::Max(FMath::Abs(YawErr), FMath::Abs(PitchErr));
+		}
+
+		// --- Where things are on screen ------------------------------------------------------------
+
+		struct FProj
+		{
+			bool bFront = false;
+			double X = 0.0, Y = 0.0; // fractions of the viewport
+		};
+
+		FProj Project(const FVector& P) const
+		{
+			FProj R;
+			const APlayerController* PC = World() ? World()->GetFirstPlayerController() : nullptr;
+			int32 Vx = 0, Vy = 0;
+			FVector2D S(0.0, 0.0);
+			if (PC)
+			{
+				PC->GetViewportSize(Vx, Vy);
+				R.bFront = PC->ProjectWorldLocationToScreen(P, S, false);
+			}
+			if (Vx > 0 && Vy > 0)
+			{
+				R.X = S.X / Vx;
+				R.Y = S.Y / Vy;
+			}
+			return R;
+		}
+
+		static bool InFrame(const FProj& P) { return P.bFront && P.X >= 0.0 && P.X <= 1.0 && P.Y >= 0.0 && P.Y <= 1.0; }
+
+		/** Above the geometric horizon of the camera's ground sphere (terrain relief is not counted). */
+		bool AboveHorizon(const FVector& P) const
+		{
+			const UAVFrameSubsystem* Frames = UAVFrameSubsystem::Get(Player.Get());
+			if (!Frames)
+			{
+				return true;
+			}
+			const AV::DVec3 C = Frames->EngineToFrameLocal(CameraLocation());
+			const AV::DVec3 Q = Frames->EngineToFrameLocal(P);
+			const double Rg = HereFrameLocal().Length() - 1.0;
+			const AV::DVec3 Dv = Q - C;
+			const double A = AV::Dot(Dv, Dv), B = 2.0 * AV::Dot(C, Dv), Cc = AV::Dot(C, C) - Rg * Rg;
+			const double Disc = B * B - 4.0 * A * Cc;
+			if (A <= 0.0 || Disc <= 0.0)
+			{
+				return true;
+			}
+			const double T1 = (-B - FMath::Sqrt(Disc)) / (2.0 * A);
+			return !(T1 > 1e-6 && T1 < 1.0 - 1e-6);
+		}
+
+		/** Screen box (fractions) of a marker: its base-to-top segment, widened by its radius. */
+		struct FBox
+		{
+			bool bValid = false;
+			double X0 = 1.0, Y0 = 1.0, X1 = 0.0, Y1 = 0.0;
+			void Add(const FProj& P)
+			{
+				if (!P.bFront)
+				{
+					return;
+				}
+				bValid = true;
+				X0 = FMath::Min(X0, P.X); Y0 = FMath::Min(Y0, P.Y); X1 = FMath::Max(X1, P.X); Y1 = FMath::Max(Y1, P.Y);
+			}
+			void Add(const FBox& B)
+			{
+				if (B.bValid)
+				{
+					bValid = true;
+					X0 = FMath::Min(X0, B.X0); Y0 = FMath::Min(Y0, B.Y0); X1 = FMath::Max(X1, B.X1); Y1 = FMath::Max(Y1, B.Y1);
+				}
+			}
+			FBox Padded(double Px, double Py) const
+			{
+				FBox B = *this;
+				B.X0 -= Px; B.Y0 -= Py; B.X1 += Px; B.Y1 += Py;
+				return B;
+			}
+			AV::Shot::Region Region() const
+			{
+				return {FMath::Clamp(X0, 0.0, 1.0), FMath::Clamp(Y0, 0.0, 1.0), FMath::Clamp(X1, 0.0, 1.0), FMath::Clamp(Y1, 0.0, 1.0)};
+			}
+			bool OnScreen() const { return bValid && X1 > 0.0 && X0 < 1.0 && Y1 > 0.0 && Y0 < 1.0; }
+		};
+
+		FBox MarkerBox(const FAVHazardMarker& M, const FVector& Base, const FVector& Top) const
+		{
+			FBox B;
+			const APlayerController* PC = World() ? World()->GetFirstPlayerController() : nullptr;
+			const FVector Right = PC && PC->PlayerCameraManager ? FRotationMatrix(PC->PlayerCameraManager->GetCameraRotation()).GetUnitAxis(EAxis::Y) : FVector::RightVector;
+			const FVector W = Right * (double(M.RadiusM) * AV::MetresToUU);
+			for (int32 K = 0; K <= 8; ++K)
+			{
+				const FVector Q = FMath::Lerp(Base, Top, K / 8.0);
+				B.Add(Project(Q));
+				B.Add(Project(Q + W));
+				B.Add(Project(Q - W));
+			}
+			return B;
+		}
+
+		/** Logs every marker's place on screen; returns the subject's box (lava: the vent's lowest 3 km). */
+		FBox LogMarkers(const TCHAR* Tag, const FAVHazardVisuals& V, const TArray<FAVHazardMarker>& Subj, FAVHazardMarker* OutMeteor) const
+		{
+			int32 Vx = 0, Vy = 0;
+			if (const APlayerController* PC = World() ? World()->GetFirstPlayerController() : nullptr)
+			{
+				PC->GetViewportSize(Vx, Vy);
+			}
+			const FVector Cam = CameraLocation();
+			double BestMeteor = -1.0;
+			for (const FAVHazardMarker& M : V.Markers)
+			{
+				const FProj Pb = Project(M.EngineBase), Pt = Project(M.EngineTop);
+				const FBox B = MarkerBox(M, M.EngineBase, M.EngineTop);
+				int32 Above = 0;
+				for (int32 K = 0; K <= 8; ++K)
+				{
+					Above += AboveHorizon(FMath::Lerp(M.EngineBase, M.EngineTop, K / 8.0)) ? 1 : 0;
+				}
+				const double HeightPx = FMath::Sqrt(FMath::Square((Pt.X - Pb.X) * Vx) + FMath::Square((Pt.Y - Pb.Y) * Vy));
+				UE_LOG(LogAVPlayer, Log, TEXT("AVHazardTest: [%s/%s] marker %s%s %.1f km: base (%.3f, %.3f)%s top (%.3f, %.3f)%s, %.0f px long, box %.3f-%.3f x %.3f-%.3f (%.0f x %.0f px), %s, %d/9 above the horizon%s"),
+					Stage().Name, Tag, *M.Label, M.bCloudPass ? TEXT(" [cloud pass]") : TEXT(""), FVector::Dist(Cam, M.EngineBase) / AV::MetresToUU / 1000.0,
+					Pb.X, Pb.Y, Pb.bFront ? TEXT("") : TEXT(" behind"), Pt.X, Pt.Y, Pt.bFront ? TEXT("") : TEXT(" behind"), HeightPx,
+					B.X0, B.X1, B.Y0, B.Y1, (B.X1 - B.X0) * Vx, (B.Y1 - B.Y0) * Vy, B.OnScreen() ? TEXT("IN FRAME") : TEXT("OUT OF FRAME"), Above,
+					M.Age01 >= 0.0f ? *FString::Printf(TEXT(", age %.2f, brightness %.1f"), M.Age01, M.Brightness) : TEXT(""));
+				// The meteor to judge: in frame, nearest its brightest moment (age 0.5), brightest.
+				if (OutMeteor && M.Label == TEXT("meteor") && InFrame(Pb) && InFrame(Pt))
+				{
+					const double Score = M.Brightness * FMath::Sin(UE_DOUBLE_PI * FMath::Clamp(double(M.Age01), 0.0, 1.0));
+					if (Score > BestMeteor)
+					{
+						BestMeteor = Score;
+						*OutMeteor = M;
+					}
+				}
+			}
+			FBox Box;
+			if (Subj.Num() > 0 && FString(Stage().Name) == TEXT("lava"))
+			{
+				const FAVHazardMarker& M = Subj[0];
+				const FVector Up = (M.EngineTop - M.EngineBase).GetSafeNormal();
+				FAVHazardMarker Vent = M;
+				Vent.RadiusM = 2000.0f;
+				Box = MarkerBox(Vent, M.EngineBase, M.EngineBase + Up * (3000.0 * AV::MetresToUU));
+			}
+			else
+			{
+				for (const FAVHazardMarker& M : Subj)
+				{
+					Box.Add(MarkerBox(M, M.EngineBase, M.EngineTop));
+				}
+			}
+			if (Subj.Num() > 0)
+			{
+				UE_LOG(LogAVPlayer, Log, TEXT("AVHazardTest: [%s/%s] subject %s box %.3f-%.3f x %.3f-%.3f, %s"), Stage().Name, Tag, *Subj[0].Label,
+					Box.X0, Box.X1, Box.Y0, Box.Y1, Box.OnScreen() ? TEXT("in frame") : TEXT("NOT IN FRAME"));
+			}
+			return Box;
+		}
+
+		/** A meteor in the frame near its brightest (age 0.3-0.7), or false. */
+		bool MeteorReady() const
+		{
+			const FAVHazardVisuals V = Visuals();
+			for (const FAVHazardMarker& M : V.Markers)
+			{
+				if (M.Label == TEXT("meteor") && M.Age01 > 0.3f && M.Age01 < 0.7f && InFrame(Project(M.EngineBase)) && InFrame(Project(M.EngineTop)))
+				{
+					return true;
+				}
+			}
+			return false;
+		}
+
+		void Shot(const TCHAR* Tag, EShotVariant Variant = EShotVariant::Normal)
 		{
 			Report(Tag);
 			Exec(TEXT("AV.UI.Alerts"));
+			const FAVHazardVisuals V = Visuals();
+			FAVHazardMarker Meteor;
+			const FBox Box = LogMarkers(Tag, V, Subject(V), &Meteor);
 			if (bShots)
 			{
 				const FString Name = FPaths::Combine(FPaths::ScreenShotDir(), FString::Printf(TEXT("AVHazardTest_%02d_%s_%s.png"), ++ShotIndex, Stage().Name, Tag));
-				Pending.Add({Name, FString(Stage().Name), FString(Tag)});
+				FPendingShot Ps{Name, FString(Stage().Name), FString(Tag)};
+				Ps.Variant = Variant;
+				Ps.Box = Box;
+				if (!Meteor.Label.IsEmpty())
+				{
+					// The streak to judge, padded ~1.5% (it moves for a frame before the capture).
+					FBox Mb;
+					Mb.Add(Project(Meteor.EngineBase));
+					Mb.Add(Project(Meteor.EngineTop));
+					int32 Vx = 0, Vy = 0;
+					if (const APlayerController* PC = World()->GetFirstPlayerController())
+					{
+						PC->GetViewportSize(Vx, Vy);
+					}
+					Ps.MeteorLenPx = FMath::Sqrt(FMath::Square((Mb.X1 - Mb.X0) * Vx) + FMath::Square((Mb.Y1 - Mb.Y0) * Vy));
+					Ps.Box = Mb.Padded(0.015, 0.025);
+				}
+				Pending.Add(Ps);
 				FScreenshotRequest::RequestScreenshot(Name, /*bShowUI*/ true, /*bAddFilenameSuffix*/ false);
 			}
 		}
@@ -313,6 +640,9 @@ namespace AVHazardTestPrivate
 		struct FPendingShot
 		{
 			FString File, StageName, Tag;
+			EShotVariant Variant = EShotVariant::Normal;
+			FBox Box;                  // the subject (or the meteor) on screen, when known
+			double MeteorLenPx = 0.0;  // the judged meteor's projected length
 		};
 
 		struct FShotStats
@@ -356,7 +686,71 @@ namespace AVHazardTestPrivate
 			Shots.Add(Key, S);
 			UE_LOG(LogAVPlayer, Log, TEXT("AVHazardTest: [%s] image %s %dx%d: blown %.2f%%, mean %.0f, contrast %.2f, sky %.0f, streaks %d (longest %d px), dark specks %.2f%%, orange %.2f%%"),
 				*Key, bSaved ? TEXT("saved") : TEXT("NOT SAVED"), W, H, 100.0 * S.Blown, S.Mean, S.Contrast, S.SkyMean, S.Streaks, S.StreakLongest, 100.0 * S.Specks, 100.0 * S.Orange);
-			ImageChecks(P.StageName, P.Tag, S);
+			if (P.Variant == EShotVariant::Normal)
+			{
+				ImageChecks(P.StageName, P.Tag, S);
+			}
+			BoxChecks(P, Img, Px);
+		}
+
+		/**
+		 * Checks on the subject's own pixels, from its projected box: the paint frame must be painted
+		 * inside the box, and the normal frame must differ inside the paint mask from around it.
+		 */
+		void BoxChecks(const FPendingShot& P, const AV::Shot::Image& Img, const TArray<FColor>& Px)
+		{
+			const FString Base = P.Variant == EShotVariant::Normal ? P.Tag : P.Tag.LeftChop(P.Variant == EShotVariant::Paint ? 6 : 5);
+			const FString Key = P.StageName + TEXT("/") + Base;
+			const AV::Shot::Region Box = P.Box.Region();
+			const AV::Shot::Region Around = P.Box.Padded(FMath::Max(0.05, 0.5 * (P.Box.X1 - P.Box.X0)), FMath::Max(0.05, 0.5 * (P.Box.Y1 - P.Box.Y0))).Region();
+			if (P.StageName == TEXT("meteors") && P.Variant == EShotVariant::Normal)
+			{
+				if (P.MeteorLenPx <= 0.0)
+				{
+					Result(Key + TEXT(": a live meteor in the frame at the shot"), false, TEXT("none in frame; see the marker lines"));
+					return;
+				}
+				const AV::Shot::StreakResult Sr = AV::Shot::Streaks(Img, Box, 24.0, 6);
+				const double Need = FMath::Min(18.0, 0.6 * P.MeteorLenPx);
+				MeteorStreakMax = FMath::Max<int64>(MeteorStreakMax, Sr.Longest);
+				Result(Key + TEXT(": the meteor shows where it is drawn"), Sr.Longest >= Need,
+					FString::Printf(TEXT("longest streak %d px in its box, projected length %.0f px, need %.0f"), Sr.Longest, P.MeteorLenPx, Need));
+				return;
+			}
+			if (!P.Box.bValid)
+			{
+				return;
+			}
+			if (P.Variant == EShotVariant::Paint)
+			{
+				const double InBox = AV::Shot::PaintFraction(Img, Box);
+				const double All = AV::Shot::PaintFraction(Img, {0.0, 0.0, 1.0, 1.0});
+				Result(Key + TEXT(": drawn inside its projected box (debug paint)"), InBox >= 0.02,
+					FString::Printf(TEXT("%.1f%% of the box painted, %.2f%% of the frame"), 100.0 * InBox, 100.0 * All));
+				if (const TArray<FColor>* Normal = NormalFrames.Find(Key))
+				{
+					if (Normal->Num() == Px.Num())
+					{
+						const AV::Shot::Image NImg{reinterpret_cast<const uint8_t*>(Normal->GetData()), Img.W, Img.H};
+						const AV::Shot::SplitResult Sp = AV::Shot::SplitByPaint(NImg, Img, Around);
+						Result(Key + TEXT(": visible where it is drawn"), Sp.NIn >= 150 && Sp.Difference() >= 0.08,
+							FString::Printf(TEXT("normal frame: mean luma %.0f on the %lld painted pixels vs %.0f around them (%.0f%% apart)"), Sp.MeanIn, Sp.NIn, Sp.MeanOut, 100.0 * Sp.Difference()));
+					}
+				}
+				return;
+			}
+			const AV::Shot::SplitResult Br = AV::Shot::SplitBoxRing(Img, Box, Around);
+			UE_LOG(LogAVPlayer, Log, TEXT("AVHazardTest: [%s] %s box: mean %.0f vs ring %.0f (%.0f%% apart), orange %.2f%% in the box"),
+				*Key, P.Variant == EShotVariant::Mesh ? TEXT("MESH") : TEXT("cloud pass"), Br.MeanIn, Br.MeanOut, 100.0 * Br.Difference(), 100.0 * AV::Shot::OrangeFraction(Img, Box));
+			if (P.Variant == EShotVariant::Normal)
+			{
+				NormalFrames.Add(Key, Px);
+				if (P.StageName == TEXT("lava"))
+				{
+					Result(Key + TEXT(": lava glow at the vent"), AV::Shot::OrangeFraction(Img, Box) >= 0.02,
+						FString::Printf(TEXT("%.2f%% orange in the vent box"), 100.0 * AV::Shot::OrangeFraction(Img, Box)));
+				}
+			}
 		}
 
 		void ImageChecks(const FString& StageName, const FString& Tag, const FShotStats& S)
@@ -372,40 +766,12 @@ namespace AVHazardTestPrivate
 				// A daylit ash column is dark grey-brown: no clipped glow (round 2 had a third of the frame).
 				Result(Key + TEXT(": not blown out"), S.Blown < 0.03, FString::Printf(TEXT("%.2f%% clipped"), 100.0 * S.Blown));
 			}
-			if (StageName == TEXT("eruption") && Tag == TEXT("column_tall") && Before)
-			{
-				// The column and its umbrella must change the view toward the vent.
-				const double DMean = FMath::Abs(S.SkyMean - Before->SkyMean) / FMath::Max(1.0, Before->SkyMean);
-				Result(Key + TEXT(": column visible against the sky"), DMean > 0.08 || S.Contrast > Before->Contrast + 0.05,
-					FString::Printf(TEXT("sky mean %.0f vs %.0f before, contrast %.2f vs %.2f"), S.SkyMean, Before->SkyMean, S.Contrast, Before->Contrast));
-			}
+			// Whether the column, plume and storm show is judged on their own pixels (BoxChecks): the
+			// whole-sky comparisons here passed on cloud contrast with the column out of view (round 5).
 			if (StageName == TEXT("lava"))
 			{
 				Result(Key + TEXT(": lava glow seen"), S.Orange > 0.003, FString::Printf(TEXT("%.2f%% orange"), 100.0 * S.Orange));
 				Result(Key + TEXT(": glow not blown out"), S.Blown < 0.08, FString::Printf(TEXT("%.2f%% clipped"), 100.0 * S.Blown));
-			}
-			if (StageName == TEXT("meteors"))
-			{
-				MeteorStreakMax = FMath::Max<int64>(MeteorStreakMax, S.StreakLongest);
-			}
-			auto Changed = [&](const TCHAR* What, double MinChange)
-			{
-				if (!Before)
-				{
-					return;
-				}
-				const double DMean = FMath::Abs(S.SkyMean - Before->SkyMean) / FMath::Max(1.0, Before->SkyMean);
-				const double DContrast = FMath::Abs(S.Contrast - Before->Contrast);
-				Result(Key + What, DMean > MinChange || DContrast > MinChange,
-					FString::Printf(TEXT("sky mean %.0f vs %.0f before, contrast %.2f vs %.2f"), S.SkyMean, Before->SkyMean, S.Contrast, Before->Contrast));
-			};
-			if (StageName == TEXT("superstorm"))
-			{
-				Changed(TEXT(": the storm changes the view"), 0.1);
-			}
-			if (StageName == TEXT("cryo") && Tag == TEXT("cryo_plume_tall"))
-			{
-				Changed(TEXT(": plume visible"), 0.08);
 			}
 			if (StageName == TEXT("haboob") && (Tag == TEXT("wall_coming") || Tag == TEXT("wall_close")))
 			{
@@ -547,6 +913,36 @@ namespace AVHazardTestPrivate
 			}
 		}
 
+		/**
+		 * After a shot of a drawn subject: the same view with debug paint (where the volumes are), and
+		 * for columns and plumes with meshes instead of the cloud pass (is the cloud pass at fault?).
+		 */
+		void QueueVariants(const FStage& St, const TCHAR* Tag)
+		{
+			const FString N = St.Name;
+			const FString T = Tag;
+			if (!bShots || T == TEXT("before") || T == TEXT("warning_countdown"))
+			{
+				return;
+			}
+			const bool bColumn = N == TEXT("eruption") || N == TEXT("lava") || N == TEXT("cryo");
+			if (!bColumn && N != TEXT("superstorm") && N != TEXT("meteors"))
+			{
+				return;
+			}
+			bDebugDirty = true;
+			// The cloud pass reprojects over several frames: give the paint 1.5 s to settle.
+			Actions.Add({0.0, TEXT("AV.Hazards.DebugPaint 1"), FString(), EShotVariant::Normal});
+			Actions.Add({1.5, FString(), T + TEXT("_paint"), EShotVariant::Paint});
+			Actions.Add({0.1, TEXT("AV.Hazards.DebugPaint 0"), FString(), EShotVariant::Normal});
+			if (bColumn)
+			{
+				Actions.Add({0.1, TEXT("AV.Hazards.CloudVolumes 0"), FString(), EShotVariant::Normal});
+				Actions.Add({1.8, FString(), T + TEXT("_mesh"), EShotVariant::Mesh});
+				Actions.Add({0.1, TEXT("AV.Hazards.CloudVolumes 1"), FString(), EShotVariant::Normal});
+			}
+		}
+
 		bool Tick(float Dt)
 		{
 			AAVPlayerCharacter* P = Player.Get();
@@ -655,32 +1051,77 @@ namespace AVHazardTestPrivate
 				{
 					HoldAltitude();
 				}
-				// Face the event as soon as its position is known, and again at the onset.
-				if (bEventAt && !bFaced)
+				// Aim every tick at the subject's marker (or, before it is drawn, at the announced event).
+				if (bTriggered)
 				{
-					bFaced = true;
-					Face(St.PitchDeg);
-				}
-				else if (!bEventAt && !bFaced && bTriggered)
-				{
-					bFaced = true; // body-wide: just the pitch
-					Face(St.PitchDeg);
-				}
-				if (ShotsTaken < St.Shots.Num() && bTriggered && Since >= St.Shots[ShotsTaken].At)
-				{
-					// Meteors: wait (up to 8 s) for a streak to be alive, so the frame has one to judge.
-					bool bGo = true;
-					if (St.Kind == EAVHazardKind::MeteorShower && ShotWaitedFor < 8.0)
+					const TArray<FAVHazardMarker> Subj = Subject(Visuals());
+					FVector Aim = FVector::ZeroVector;
+					const float Pitch = St.PitchDeg >= AutoPitch && Subj.Num() == 0 ? 10.0f : St.PitchDeg;
+					bool bAim = AimPoint(Subj, Aim);
+					if (!bAim && bEventAt)
 					{
-						const IAVHazardQuery* Hq = Service<IAVHazardQuery>();
-						bGo = !Hq || Hq->GetHazardVisuals().StreaksAlive > 0;
-						ShotWaitedFor += bGo ? 0.0 : Dt;
+						if (const UAVFrameSubsystem* Frames = UAVFrameSubsystem::Get(P))
+						{
+							Aim = Frames->FrameLocalToEngine(EventAt);
+							bAim = true;
+						}
 					}
+					if (bAim)
+					{
+						const double Err = AimAt(Aim, Pitch);
+						if (Subj.Num() > 0 && !bAimLogged && Err < 1.0)
+						{
+							bAimLogged = true;
+							UE_LOG(LogAVPlayer, Log, TEXT("AVHazardTest: [%s] aimed at the %s, %.1f km away (error %.2f deg)"), St.Name, *Subj[0].Label,
+								FVector::Dist(CameraLocation(), Aim) / AV::MetresToUU / 1000.0, Err);
+						}
+					}
+					else if (!bFaced)
+					{
+						bFaced = true; // body-wide: just the pitch
+						SetPitch(Pitch);
+					}
+				}
+				// The variant sequence after a shot (paint, meshes), one step at a time.
+				if (Actions.Num() > 0)
+				{
+					ActionClock += Dt;
+					FAction& A = Actions[0];
+					if (ActionClock >= A.Delay)
+					{
+						const bool bMeteorGate = !A.ShotTag.IsEmpty() && St.Kind == EAVHazardKind::MeteorShower && ShotWaitedFor < 10.0 && !MeteorReady();
+						if (bMeteorGate)
+						{
+							ShotWaitedFor += Dt;
+						}
+						else
+						{
+							if (!A.Cmd.IsEmpty())
+							{
+								Exec(A.Cmd);
+							}
+							if (!A.ShotTag.IsEmpty())
+							{
+								Shot(*A.ShotTag, A.Variant);
+							}
+							ShotWaitedFor = 0.0;
+							ActionClock = 0.0;
+							Actions.RemoveAt(0);
+						}
+					}
+				}
+				else if (ShotsTaken < St.Shots.Num() && bTriggered && Since >= St.Shots[ShotsTaken].At)
+				{
+					// Meteors: wait (up to 10 s) for a streak in the frame near its brightest.
+					const bool bGo = St.Kind != EAVHazardKind::MeteorShower || ShotWaitedFor >= 10.0 || MeteorReady();
+					ShotWaitedFor += bGo ? 0.0 : Dt;
 					if (bGo)
 					{
-						Shot(St.Shots[ShotsTaken].Tag);
+						const TCHAR* Tag = St.Shots[ShotsTaken].Tag;
+						Shot(Tag);
 						++ShotsTaken;
 						ShotWaitedFor = 0.0;
+						QueueVariants(St, Tag);
 					}
 				}
 				if (bTriggered && !bChecked && Since >= St.CheckAt)
@@ -714,13 +1155,8 @@ namespace AVHazardTestPrivate
 					const FSnapshot S = Sample();
 					Result(TEXT("haboob: inside the dust"), S.W.Dust > 0.5f && S.W.VisibilityM < 3000.0f, FString::Printf(TEXT("dust %.2f, visibility %.0f m"), S.W.Dust, S.W.VisibilityM));
 				}
-				if (bTriggered && Since >= St.EndAt)
+				if (bTriggered && Since >= St.EndAt && Actions.Num() == 0)
 				{
-					if (St.Kind == EAVHazardKind::MeteorShower && bShots)
-					{
-						Result(TEXT("meteors: a streak visible in the shots"), MeteorStreakMax >= 18,
-							FString::Printf(TEXT("longest streak %lld px"), MeteorStreakMax));
-					}
 					bCountdownChecked = bInsideChecked = false;
 					++StageIndex;
 					Enter(StageIndex < Stages.Num() ? EPhase::Travel : EPhase::Done);
@@ -781,6 +1217,11 @@ namespace AVHazardTestPrivate
 		int64 MeteorStreakMax = 0;
 		double ShotWaitedFor = 0.0;
 		double GroundedFor = 0.0;
+		bool bAimLogged = false;
+		bool bDebugDirty = false;        // paint or meshes may be on: switched back at the next stage
+		TArray<FAction> Actions;
+		double ActionClock = 0.0;
+		TMap<FString, TArray<FColor>> NormalFrames; // normal frames by stage/tag, for the paint-mask check
 	};
 	FHazardTest GHazardTest;
 }

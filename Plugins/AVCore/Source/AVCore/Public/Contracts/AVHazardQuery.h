@@ -123,6 +123,31 @@ struct AVCORE_API FAVHazardEvent
 	UPROPERTY(BlueprintReadOnly, Category = "AetherVoxel|Hazards") double UniversalTime = 0.0;
 };
 
+/**
+ * Where one drawn disaster element is, so a test can project it on screen and check it is in the
+ * frame (Kanpeki, PR 30 round 5: checks passed on whole-sky statistics while the column was out of
+ * view). Base and top are engine positions; a point element has Top == Base.
+ */
+USTRUCT(BlueprintType)
+struct AVCORE_API FAVHazardMarker
+{
+	GENERATED_BODY()
+
+	/** "column", "umbrella", "vent", "cryo plume", "storm eye", "storm", "haboob", "meteor", "lava light". */
+	UPROPERTY(BlueprintReadOnly, Category = "AetherVoxel|Hazards") FString Label;
+	UPROPERTY(BlueprintReadOnly, Category = "AetherVoxel|Hazards") EAVHazardKind Kind = EAVHazardKind::None;
+	UPROPERTY(BlueprintReadOnly, Category = "AetherVoxel|Hazards") FVector EngineBase = FVector::ZeroVector;
+	UPROPERTY(BlueprintReadOnly, Category = "AetherVoxel|Hazards") FVector EngineTop = FVector::ZeroVector;
+	/** Horizontal radius of the element, metres (0 for lines and points). */
+	UPROPERTY(BlueprintReadOnly, Category = "AetherVoxel|Hazards") float RadiusM = 0.0f;
+	/** Meteors: age over lifetime, 0..1 (brightest at 0.5); -1 for everything else. */
+	UPROPERTY(BlueprintReadOnly, Category = "AetherVoxel|Hazards") float Age01 = -1.0f;
+	/** Meteors: peak brightness multiplier. */
+	UPROPERTY(BlueprintReadOnly, Category = "AetherVoxel|Hazards") float Brightness = 0.0f;
+	/** Drawn by the volumetric cloud pass (true) or as meshes / particles (false). */
+	UPROPERTY(BlueprintReadOnly, Category = "AetherVoxel|Hazards") bool bCloudPass = false;
+};
+
 /** What the disaster visuals are drawing now (for overlays and scripted tests). */
 USTRUCT(BlueprintType)
 struct AVCORE_API FAVHazardVisuals
@@ -140,6 +165,8 @@ struct AVCORE_API FAVHazardVisuals
 	UPROPERTY(BlueprintReadOnly, Category = "AetherVoxel|Hazards") float OnGround = 1.0f;
 	/** One clause per volume: kind, distance, height. */
 	UPROPERTY(BlueprintReadOnly, Category = "AetherVoxel|Hazards") FString Description;
+	/** Every drawn element and where it is (volumes, the storm's eye, lava lights, live meteors). */
+	UPROPERTY(BlueprintReadOnly, Category = "AetherVoxel|Hazards") TArray<FAVHazardMarker> Markers;
 };
 
 UINTERFACE(MinimalAPI, meta = (CannotImplementInterfaceInBlueprint))

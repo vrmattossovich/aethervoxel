@@ -49,6 +49,8 @@ static TAutoConsoleVariable<float> CVarHazardsLavaNits(TEXT("AV.Hazards.LavaNits
 	TEXT(" Barely visible against daylit ash, a strong orange glow at night (20000 blew the column out on Kanpeki)."));
 static TAutoConsoleVariable<bool> CVarHazardsCloudVolumes(TEXT("AV.Hazards.CloudVolumes"), true,
 	TEXT("Raymarch eruption columns, cryo plumes and haboob walls in the volumetric cloud pass (0 = billowing meshes, for A/B)."));
+static TAutoConsoleVariable<bool> CVarHazardsDebugPaint(TEXT("AV.Hazards.DebugPaint"), false,
+	TEXT("Debug: paint every disaster volume and meteor a flat, opaque magenta, so a screenshot shows exactly which pixels they cover."));
 static TAutoConsoleVariable<float> CVarHazardsRefresh(TEXT("AV.Hazards.RefreshSeconds"), 2.0f,
 	TEXT("Real seconds between event collections (a worker job)."));
 
@@ -1043,7 +1045,9 @@ void UAVHazardSubsystem::UpdateMeteors(const Hz::PointState& P, const AV::DVec3&
 		const int32 B = V.Num();
 		V.Append({Tail - Side * Width - Origin, Tail + Side * Width - Origin, Head + Side * Width - Origin, Head - Side * Width - Origin});
 		UV.Append({FVector2D(0, 0), FVector2D(0, 1), FVector2D(1, 1), FVector2D(1, 0)});
-		const FLinearColor Hue = FLinearColor(0.75f, 0.9f, 1.0f, Fade); // magnesium-green to white
+		const bool bPaint = CVarHazardsDebugPaint.GetValueOnGameThread();
+		const FLinearColor Hue = bPaint ? FLinearColor(1.0f, 0.0f, 1.0f, FMath::Max(Fade, 4.0f)) // AV.Hazards.DebugPaint
+			: FLinearColor(0.75f, 0.9f, 1.0f, Fade); // magnesium-green to white
 		Col.Append({Hue, Hue, Hue, Hue});
 		N.Append({ToCam, ToCam, ToCam, ToCam});
 		Tri.Append({B, B + 1, B + 2, B, B + 2, B + 3});
@@ -1267,6 +1271,7 @@ void UAVHazardSubsystem::UpdateVolumes(double T, const AV::DVec3& CamLocal)
 	}
 	CloudVolumeTopM = 0.0;
 	CloudVolumesDrawn = 0;
+	VolumeMarkers.Reset();
 	if (!Profile.IsValid() || !Frames)
 	{
 		return;
@@ -1428,6 +1433,50 @@ void UAVHazardSubsystem::UpdateVolumes(double T, const AV::DVec3& CamLocal)
 		CloudVolumeTopM = bNeedsGround ? FMath::Max(CloudVolumeTopM, 500.0) : 0.0;
 	}
 
+	// Where each pick is, every frame, for tests and overlays (GetHazardVisuals().Markers).
+	for (int32 I = 0; I < Picks.Num(); ++I)
+	{
+		const Hz::Event& E = Events[size_t(Picks[I].Index)];
+		const FShape S = ShapeOf(E);
+		const bool bViaCloud = bCloudPass && I < CloudVolumesDrawn;
+		auto Mark = [&](const TCHAR* Label, const AV::DVec3& Base, const AV::DVec3& Top, double RadiusM)
+		{
+			FAVHazardMarker M;
+			M.Label = Label;
+			M.Kind = ToKind(E.Type);
+			M.EngineBase = Frames->FrameLocalToEngine(Base);
+			M.EngineTop = Frames->FrameLocalToEngine(Top);
+			M.RadiusM = float(RadiusM);
+			M.bCloudPass = bViaCloud;
+			VolumeMarkers.Add(M);
+		};
+		if (S.bStorm)
+		{
+			// The deck spans the 1-bar level to ~20 km; the eye is ~10% of the storm radius.
+			Mark(TEXT("storm eye"), S.Up * R, S.Up * (R + 20000.0), 0.1 * E.Radius);
+			Mark(TEXT("storm"), S.Up * R, S.Up * (R + 20000.0), E.Radius);
+		}
+		else if (S.bColumn)
+		{
+			const AV::DVec3 Top = S.Base + S.Up * S.H + S.Lean;
+			const double NeckR = S.VentR + (S.bCryo ? 0.07 : 0.10) * 0.8 * S.H;
+			Mark(S.bCryo ? TEXT("cryo plume") : TEXT("column"), S.Base, Top, NeckR);
+			if (S.Umbrella > 0.0)
+			{
+				const AV::DVec3 C = S.Base + S.Up * (0.8 * S.FullH) + S.Lean * 1.2;
+				Mark(TEXT("umbrella"), C - S.Up * (0.07 * S.FullH), C + S.Up * (0.07 * S.FullH), S.Umbrella);
+			}
+			if (!S.bCryo)
+			{
+				Mark(TEXT("vent"), S.Base, S.Base + S.Up * 300.0, S.VentR);
+			}
+		}
+		else
+		{
+			Mark(TEXT("haboob"), S.Base, S.Base + S.Up * S.H, E.Radius);
+		}
+	}
+
 	const double Now = FPlatformTime::Seconds();
 	if (Now < NextVolumeBuildSeconds)
 	{
@@ -1530,6 +1579,11 @@ void UAVHazardSubsystem::UpdateVolumes(double T, const AV::DVec3& CamLocal)
 	VolumesDrawn = Picks.Num();
 }
 
+bool UAVHazardSubsystem::IsDebugPaint()
+{
+	return CVarHazardsDebugPaint.GetValueOnGameThread();
+}
+
 FAVHazardVisuals UAVHazardSubsystem::GetHazardVisuals() const
 {
 	FAVHazardVisuals S;
@@ -1543,6 +1597,29 @@ FAVHazardVisuals UAVHazardSubsystem::GetHazardVisuals() const
 	S.ShakePgaG = ShakeModifier ? ShakeModifier->PgaG : 0.0f;
 	S.OnGround = OnGround01;
 	S.Description = VolumeLines;
+	S.Markers = VolumeMarkers;
+	for (const UPointLightComponent* L : LavaLights)
+	{
+		if (L && L->IsVisible())
+		{
+			FAVHazardMarker M;
+			M.Label = TEXT("lava light");
+			M.Kind = EAVHazardKind::Eruption;
+			M.EngineBase = M.EngineTop = L->GetComponentLocation();
+			S.Markers.Add(M);
+		}
+	}
+	for (const FStreak& St : Streaks)
+	{
+		FAVHazardMarker M;
+		M.Label = TEXT("meteor");
+		M.Kind = EAVHazardKind::MeteorShower;
+		M.EngineTop = St.Start + St.Velocity * St.Age;
+		M.EngineBase = M.EngineTop - St.Velocity.GetSafeNormal() * FMath::Min(St.LengthUU, float(St.Velocity.Size() * St.Age));
+		M.Age01 = St.Life > 0.0f ? St.Age / St.Life : 0.0f;
+		M.Brightness = St.Brightness;
+		S.Markers.Add(M);
+	}
 	return S;
 }
 

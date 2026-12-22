@@ -10,6 +10,9 @@
 //   Streaks           thin bright lines on a dark sky, as connected components (stars drop out)
 //   DarkSpeckFraction small dark blobs on a brighter field: precipitation drawn dark against the sky
 //   OrangeFraction    lava-lit pixels
+//   PaintFraction     pixels of the flat magenta debug paint (AV.Hazards.DebugPaint): where a volume is
+//   Split             mean luma of two pixel sets in a region: inside vs outside a paint mask (is
+//                     the effect visible where it is drawn?) or a box vs the ring around it
 // Pixels are 8-bit BGRA in rows (FColor's memory order on little-endian platforms). Regions are
 // fractions of the frame, so the HUD bands can be left out whatever the resolution.
 
@@ -278,5 +281,89 @@ namespace AV::Shot
 			}
 		}
 		return static_cast<double>(N) / static_cast<double>(B.Count());
+	}
+
+	/** The flat magenta of AV.Hazards.DebugPaint (tonemapped): red and blue high, green well below both. */
+	inline bool IsPaint(const uint8_t* P)
+	{
+		const int Bc = P[0], G = P[1], Rc = P[2];
+		return Rc >= 150 && Bc >= 150 && G * 100 <= 55 * std::min(Rc, Bc);
+	}
+
+	/** Share of a region's pixels that are debug paint. */
+	inline double PaintFraction(const Image& I, const Region& R)
+	{
+		const PixelBox B = Box(I, R);
+		if (!I.Valid() || B.Empty())
+		{
+			return 0.0;
+		}
+		long long N = 0;
+		for (int Y = B.Y0; Y < B.Y1; ++Y)
+		{
+			for (int X = B.X0; X < B.X1; ++X)
+			{
+				N += IsPaint(I.At(X, Y)) ? 1 : 0;
+			}
+		}
+		return static_cast<double>(N) / static_cast<double>(B.Count());
+	}
+
+	struct SplitResult
+	{
+		double MeanIn = 0.0, MeanOut = 0.0;
+		long long NIn = 0, NOut = 0;
+		/** |in - out| relative to the outside (floored at 8 so a black sky does not blow it up). */
+		double Difference() const { return (NIn > 0 && NOut > 0) ? std::fabs(MeanIn - MeanOut) / std::max(8.0, MeanOut) : 0.0; }
+	};
+
+	/**
+	 * Inside vs outside a paint mask, over Region of I: Mask is a debug-paint frame of the same view
+	 * and size; I's pixels where the mask is painted are "in", the rest of the region "out".
+	 */
+	inline SplitResult SplitByPaint(const Image& I, const Image& Mask, const Region& R)
+	{
+		SplitResult Out;
+		const PixelBox B = Box(I, R);
+		if (!I.Valid() || !Mask.Valid() || Mask.W != I.W || Mask.H != I.H || B.Empty())
+		{
+			return Out;
+		}
+		double SIn = 0.0, SOut = 0.0;
+		for (int Y = B.Y0; Y < B.Y1; ++Y)
+		{
+			for (int X = B.X0; X < B.X1; ++X)
+			{
+				const double L = I.Luma(X, Y);
+				if (IsPaint(Mask.At(X, Y))) { SIn += L; ++Out.NIn; } else { SOut += L; ++Out.NOut; }
+			}
+		}
+		Out.MeanIn = Out.NIn > 0 ? SIn / static_cast<double>(Out.NIn) : 0.0;
+		Out.MeanOut = Out.NOut > 0 ? SOut / static_cast<double>(Out.NOut) : 0.0;
+		return Out;
+	}
+
+	/** A box vs the ring around it out to Outer (both regions of the frame; Outer contains Inner). */
+	inline SplitResult SplitBoxRing(const Image& I, const Region& Inner, const Region& Outer)
+	{
+		SplitResult Out;
+		const PixelBox In = Box(I, Inner), Ob = Box(I, Outer);
+		if (!I.Valid() || Ob.Empty())
+		{
+			return Out;
+		}
+		double SIn = 0.0, SOut = 0.0;
+		for (int Y = Ob.Y0; Y < Ob.Y1; ++Y)
+		{
+			for (int X = Ob.X0; X < Ob.X1; ++X)
+			{
+				const double L = I.Luma(X, Y);
+				const bool bIn = X >= In.X0 && X < In.X1 && Y >= In.Y0 && Y < In.Y1;
+				if (bIn) { SIn += L; ++Out.NIn; } else { SOut += L; ++Out.NOut; }
+			}
+		}
+		Out.MeanIn = Out.NIn > 0 ? SIn / static_cast<double>(Out.NIn) : 0.0;
+		Out.MeanOut = Out.NOut > 0 ? SOut / static_cast<double>(Out.NOut) : 0.0;
+		return Out;
 	}
 } // namespace AV::Shot

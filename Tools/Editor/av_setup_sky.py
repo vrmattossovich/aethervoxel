@@ -211,6 +211,7 @@ float HzExt = 0.0;
 float3 HzAlb = 0.0;
 float3 HzEmi = 0.0;
 float HzClear = 1.0; // multiplies the cloud's own extinction (a superstorm's eye)
+float3 HzDeck = 1.0; // multiplies the deck's own albedo (a superstorm's bands seen from above)
 if (Hz0.w > 0.5)
 {
     float4 HV[16] = {Hz0, Hz1, Hz2, Hz3, Hz4, Hz5, Hz6, Hz7, Hz8, Hz9, Hz10, Hz11, Hz12, Hz13, Hz14, Hz15};
@@ -385,6 +386,13 @@ if (Hz0.w > 0.5)
             // floor. Round 4 had the whole deck at full height, so the towers merged into it.
             float Gap = (1.0 - max(Arms, Wall)) * smoothstep(0.1, 0.25, Rn) * (1.0 - smoothstep(0.8, 1.05, Rn));
             HzClear *= lerp(1.0, 0.15, Gap * HC.w * smoothstep(0.3, 0.5, H));
+            // From above, density changes inside an already opaque deck do not show (Kanpeki round 5:
+            // a flat grey oval). What reads is the cloud-top albedo, as in orbital imagery of real
+            // storms: fresh ammonia ice in the arms and eyewall bright, the subsiding moats and the
+            // deep eye dark. It tints the deck itself, so it shows as far as the deck is drawn.
+            float In = (1.0 - smoothstep(0.8, 1.05, Rn)) * HC.w;
+            float3 Band = lerp(float3(0.6, 0.56, 0.52), float3(1.12, 1.12, 1.14), max(Arms, Wall));
+            HzDeck *= lerp(1.0.xxx, Band * lerp(1.0, 0.3, Eye), In);
             // Towers reach the top of the deck layer; bands between them stay lower.
             float TopH = lerp(0.45, 1.0, Tower);
             float Vert = (1.0 - smoothstep(TopH - 0.12, TopH, H)) * smoothstep(0.0, 0.08, H);
@@ -514,7 +522,7 @@ Emissive = 0;
     // extinction, so a thick cloud glows at about that luminance; without it emission integrated over
     // kilometres of cloud and lit the whole scene like day through the real-time sky light (Kanpeki).
     Emissive = Flash * D * Layer.w * smoothstep(0.3, 0.7, Conv) * float3(0.8, 0.85, 1.0);
-    CloudAlb = TintG.rgb * lerp(0.97, 0.85, Rain);
+    CloudAlb = saturate(TintG.rgb * HzDeck) * lerp(0.97, 0.85, Rain);
 }
 // Clouds and disaster volumes share the sample: extinctions add, albedo is extinction-weighted.
 Extinction *= HzClear;
@@ -525,6 +533,14 @@ if (HzExt > 0.0)
     CloudAlb = (CloudAlb * CloudE + HzAlb) / max(CloudE + HzExt, 1e-6);
     Extinction += HzExt;
     Emissive += HzEmi;
+    // AV.Hazards.DebugPaint: the volumes opaque and flat magenta (no scattering), so a screenshot
+    // shows exactly which pixels they cover.
+    if (HzDebug > 0.0)
+    {
+        Extinction += HzExt * 50.0;
+        Emissive = (Extinction.x) * HzDebug * float3(1.0, 0.0, 1.0);
+        CloudAlb = 0.0;
+    }
 }
 return CloudAlb;
 """
@@ -546,6 +562,7 @@ def build_clouds(mpc, shape, detail, default_weather):
     tint = av_mpc.collection_param(MEL, mat, mpc, "CloudTint", -1500, 300)
     flash = av_mpc.collection_param(MEL, mat, mpc, "Lightning", -1500, 450)
     glow = av_mpc.collection_param(MEL, mat, mpc, "RainGlow", -1500, 525)
+    hzdebug = av_mpc.collection_param(MEL, mat, mpc, "HzDebug", -1800, 650)
     gaslook = av_mpc.collection_param(MEL, mat, mpc, "GasLook", -1500, 1200)
     gasmap = node(mat, unreal.MaterialExpressionTextureObjectParameter, -1500, 1300, parameter_name="GasMap",
                   sampler_type=unreal.MaterialSamplerType.SAMPLERTYPE_COLOR)
@@ -564,11 +581,11 @@ def build_clouds(mpc, shape, detail, default_weather):
     hz = [av_mpc.collection_param(MEL, mat, mpc, "HzVol%d" % i, -1800, -600 + 75 * i) for i in range(16)]
     hz_names = ["Hz%d" % i for i in range(16)]
     c = custom(mat, -900, 200, "AV clouds on a sphere (weather atlas + Perlin-Worley) + disaster volumes", CLOUD_HLSL,
-               ["WP", "Cam", "Centre", "Layer", "Wind", "Tint", "Flash", "RainGlow", "WeatherTex", "ShapeTex", "DetailTex", "GasLook", "GasMap", "HzTime"]
+               ["WP", "Cam", "Centre", "Layer", "Wind", "Tint", "Flash", "RainGlow", "WeatherTex", "ShapeTex", "DetailTex", "GasLook", "GasMap", "HzTime", "HzDebug"]
                + hz_names, F3,
                [("Extinction", F3), ("Emissive", F3)])
     for n, src in (("WP", wp), ("Cam", cam), ("Centre", centre), ("Layer", layer), ("Wind", wind), ("Tint", tint), ("Flash", flash), ("RainGlow", glow),
-                   ("WeatherTex", weather), ("ShapeTex", shp), ("DetailTex", det), ("GasLook", gaslook), ("GasMap", gasmap), ("HzTime", time)):
+                   ("WeatherTex", weather), ("ShapeTex", shp), ("DetailTex", det), ("GasLook", gaslook), ("GasMap", gasmap), ("HzTime", time), ("HzDebug", hzdebug)):
         link(src, "", c, n)
     for n, src in zip(hz_names, hz):
         link(src, "", c, n)

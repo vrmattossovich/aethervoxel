@@ -895,6 +895,9 @@ void UAVSkySubsystem::UpdateParameters(const FVector& CamEngine, double BottomRa
 	{
 		I->SetVectorParameterValue(HzNames[K], HzVols ? HzVols[K] : FLinearColor(0.0f, 0.0f, 0.0f, 0.0f));
 	}
+	// Debug paint: an opaque magenta at a few times the daylit cloud luminance (at least 30 cd/m^2
+	// at night), bright and saturated whatever the exposure, so the test can count its pixels.
+	I->SetScalarParameterValue(TEXT("HzDebug"), UAVHazardSubsystem::IsDebugPaint() ? FMath::Max(SunLux * 0.25f / PI * LastDaylight, 30.0f) : 0.0f);
 }
 
 // --- Commands ----------------------------------------------------------------------------------

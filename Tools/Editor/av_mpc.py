@@ -20,6 +20,7 @@ writes these every frame; the cloud, star, precipitation and terrain materials r
   Scalars
     Lightning        lightning glow luminance (flash x fraction of the sun)
     RainGlow         luminance of rain curtains under the deck (diffuse daylight they scatter)
+    HzDebug          AV.Hazards.DebugPaint: luminance of the flat magenta disaster volumes (0 = off)
 
 Parameters are added if missing and never deleted, so their GUIDs (which materials reference)
 survive re-runs.
@@ -59,6 +60,7 @@ VECTORS.update({"HzVol%d" % i: (0.0, 0.0, 0.0, 0.0) for i in range(16)})
 SCALARS = {
     "Lightning": 0.0,
     "RainGlow": 0.0,
+    "HzDebug": 0.0,
 }
 
 

@@ -389,6 +389,31 @@ namespace AV::Tests::Player
 		Fill(150, 140, 130);
 		for (int Y = 0; Y < H / 10; ++Y) { for (int X = 0; X < W; ++X) { Put(X, H - 1 - Y, 20, 90, 230); } }
 		R.True("Shot: lava-lit band is orange", std::fabs(Shot::OrangeFraction(Img, All) - 0.1) < 0.01);
+
+		// Debug paint and the inside/outside split (where a volume is, and whether it shows there).
+		{
+			std::vector<uint8_t> Mk(Px.size());
+			const Shot::Image Mask{Mk.data(), W, H};
+			for (size_t I = 0; I < Mk.size(); I += 4) { Mk[I] = 40; Mk[I + 1] = 60; Mk[I + 2] = 80; Mk[I + 3] = 255; }
+			// A painted column 20 px wide, x 150..170, y 40..140 (tonemapped magenta: 250, 70, 245).
+			for (int Y = 40; Y < 140; ++Y) { for (int X = 150; X < 170; ++X) { uint8_t* Q = &Mk[(static_cast<size_t>(Y) * W + static_cast<size_t>(X)) * 4]; Q[0] = 245; Q[1] = 70; Q[2] = 250; } }
+			const uint8_t White[4] = {250, 250, 250, 255}, Pink[4] = {200, 160, 230, 255};
+			R.True("Shot: white and a pale pink sky are not paint", !Shot::IsPaint(White) && !Shot::IsPaint(Pink));
+			const Shot::Region ColBox{150.0 / W, 40.0 / H, 170.0 / W, 140.0 / H};
+			R.Near("Shot: painted box is all paint", std::fabs(Shot::PaintFraction(Mask, ColBox) - 1.0), 1e-9);
+			R.True("Shot: no paint elsewhere", Shot::PaintFraction(Mask, Shot::Region{0.0, 0.0, 0.4, 1.0}) == 0.0);
+			// Normal frame: a sky of 150 with the column at 90 where painted -> it shows.
+			Fill(150, 150, 150);
+			for (int Y = 40; Y < 140; ++Y) { for (int X = 150; X < 170; ++X) { Put(X, Y, 90, 90, 90); } }
+			const Shot::SplitResult Sp = Shot::SplitByPaint(Img, Mask, Shot::Region{0.3, 0.1, 0.7, 0.9});
+			R.True("Shot: a dark column against the sky differs inside its paint mask", Sp.NIn == 2000 && Sp.Difference() > 0.3);
+			// Same mask on a frame where nothing is drawn there -> no difference.
+			Fill(150, 150, 150);
+			R.True("Shot: an empty view does not", Shot::SplitByPaint(Img, Mask, Shot::Region{0.3, 0.1, 0.7, 0.9}).Difference() < 1e-9);
+			for (int Y = 40; Y < 140; ++Y) { for (int X = 150; X < 170; ++X) { Put(X, Y, 90, 90, 90); } }
+			const Shot::SplitResult Br = Shot::SplitBoxRing(Img, ColBox, Shot::Region{100.0 / W, 20.0 / H, 220.0 / W, 160.0 / H});
+			R.True("Shot: box vs ring", Br.NIn == 2000 && std::fabs(Br.MeanIn - 90.0) < 1.0 && std::fabs(Br.MeanOut - 150.0) < 1.0);
+		}
 	}
 
 	inline void RunAll(Reporter& R)

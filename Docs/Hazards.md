@@ -114,7 +114,10 @@ profile.
     behind the edge, lower farther back and on the flanks, billowing and churning upward as it
     drifts; extinction 0.012 /m, so visibility inside is a few hundred metres. Albedo is 0.85 of the
     body's dust colour, at most 0.72, so the sunlit head does not clip.
-  * Superstorm (gas giants): spiral bands and a towering eyewall rising through the deck, with a
+  * Superstorm (gas giants): the cloud-top albedo of the deck is tinted with the storm (bright
+    arms and eyewall, darker moats, a dark eye), which is what reads from above and as far as the
+    deck is drawn (density inside an already opaque deck showed only a flat grey oval); and spiral
+    bands and a towering eyewall rising through the deck, with a
     clear eye (the deck's own cloud thinned to 12%), turning once in ~40 min. Between the arms the
     upper deck is cleared (to 15% above half its height, as the moats between rain bands), so from
     above the arms stand as bright ridges over a darker, lower floor.
@@ -150,7 +153,8 @@ profile.
 | `AV.Hazards.List` | log the live events, distance, phase and timing |
 | `AV.Hazards.Quiet <s>` / `AV.Hazards.Clear` | hide natural events for s seconds (0 ends it) / end every triggered event; the self-test uses both so each stage shows only its own event |
 | `AV.Hazards.Stats` | one line: volumes drawn, meteor streaks, lava lights, camera shake, the sample at the camera |
-| `AV.Hazards.SelfTest [stages] [shots]` | scripted tour (AVPlayer): eruption, lava at night, quake (and none 600 m up), meteors at midnight, solar storm on the Moon, blizzard and cryo plume on Rime, haboob on DuneWorld, superstorm on CloudGiant; it travels, sets the time of day, triggers, turns toward each event, saves `AVHazardTest_*` screenshots, measures each frame (blown-out share, contrast against a "before" frame, meteor streaks as elongated bright components, dark flakes, lava-lit pixels) and logs PASS/FAIL. Viewpoints are chosen so the whole shape fits the frame: the eruption from 40 km, lava at night from 10 km, the cryo column from 12 km, the superstorm from 60 km up and 150 km out. Motion blur is off for the run |
+| `AV.Hazards.SelfTest [stages] [shots]` | scripted tour (AVPlayer): eruption, lava at night, quake (and none 600 m up), meteors at midnight, solar storm on the Moon, blizzard and cryo plume on Rime, haboob on DuneWorld, superstorm on CloudGiant; it travels, sets the time of day, triggers, turns toward each event, saves `AVHazardTest_*` screenshots, measures each frame (blown-out share, contrast against a "before" frame, meteor streaks as elongated bright components, dark flakes, lava-lit pixels) and logs PASS/FAIL. Viewpoints are chosen so the whole shape fits the frame: the eruption from 40 km, lava at night from 10 km, the cryo column from 12 km, the superstorm from 60 km up and 150 km out. The view is aimed every tick at the subject's marker (yaw and pitch from the camera's actual rotation). Every shot logs each marker's screen position, size, whether it is in the frame and above the geometric horizon; column, plume, storm and meteor shots are followed by the same view with `AV.Hazards.DebugPaint 1` (`_paint`) and, for columns and plumes, with `AV.Hazards.CloudVolumes 0` (`_mesh`). Checks then use the subject's own pixels: paint inside its projected box, and in the normal frame the painted pixels against those around them. Meteor shots wait for a streak in the frame near its brightest and look for it in its projected box. Motion blur is off for the run |
+| `AV.Hazards.DebugPaint 0/1` | paint every disaster volume (cloud pass) and meteor a flat, opaque magenta, to see exactly which pixels they cover |
 | `AV.Hazards.Era <0..1>` | force the climate era (-1 follows the cycle) |
 | `AV.Hazards.Enable`, `Shake`, `Meteors`, `LavaGlow`, `Volumes`, `CloudVolumes`, `LavaNits`, `RefreshSeconds` | switches |
 | `AV.Debug.Overlay` | `hazards` lines (era, events, PGA, ash, radiation, lead event) and a `weather hazards` line |

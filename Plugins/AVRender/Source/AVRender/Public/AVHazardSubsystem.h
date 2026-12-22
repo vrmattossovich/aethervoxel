@@ -89,6 +89,8 @@ public:
 	 *  (0 = none), so the sky can stretch the traced layer down to the ground and up to it. */
 	static constexpr int32 MaxCloudVolumes = 4;
 	const FLinearColor* GetCloudVolumes(double& OutTopM) const { OutTopM = CloudVolumeTopM; return CloudVolumeParams; }
+	/** AV.Hazards.DebugPaint: volumes and meteors drawn flat magenta (M_AVClouds reads HzDebug). */
+	static bool IsDebugPaint();
 
 	/** Debug: hide natural events until universal time T (AV.Hazards.Quiet; < 0 ends it). */
 	void SetQuietUntil(double T) { QuietUntil = T; }
@@ -186,6 +188,7 @@ private:
 	double NextVolumeBuildSeconds = 0.0;
 	int32 VolumesDrawn = 0;
 	FString VolumeLines;
+	TArray<FAVHazardMarker> VolumeMarkers; // where each pick is (GetHazardVisuals().Markers)
 	FLinearColor BodyDustColor = FLinearColor(0.75f, 0.55f, 0.35f);
 	FLinearColor CloudVolumeParams[MaxCloudVolumes * 4];
 	double CloudVolumeTopM = 0.0;
