@@ -683,8 +683,37 @@ namespace AV::Tests
 
 namespace AV::Tests
 {
+	/** Parked vehicles stay on their body across frame handoffs; the ridden one travels. */
+	inline void BodyResidencyRules(Reporter& R)
+	{
+		using AV::BodyMove;
+		using AV::BodyResidency;
+		const int Home = 1, Moon = 2, Giant = 3;
+		R.True("BodyResidency: a parked saucer stays home when the player leaves", BodyResidency(true, false, false, Home, Home, Moon) == BodyMove::Leave);
+		R.True("BodyResidency: the vehicle the player rides travels", BodyResidency(true, true, false, Home, Home, Moon) == BodyMove::Travel);
+		R.True("BodyResidency: ...even if it was flagged away (boarded on return)", BodyResidency(true, true, true, Home, Moon, Home) == BodyMove::Travel);
+		R.True("BodyResidency: anchors not bound to a body travel", BodyResidency(false, false, false, Home, Home, Moon) == BodyMove::Travel);
+		R.True("BodyResidency: it comes back when the player returns", BodyResidency(true, false, true, Home, Moon, Home) == BodyMove::Return);
+		R.True("BodyResidency: a third body leaves it away", BodyResidency(true, false, true, Home, Moon, Giant) == BodyMove::StayAway);
+		R.True("BodyResidency: a vehicle on the Moon stays there when the player goes home", BodyResidency(true, false, false, Moon, Moon, Home) == BodyMove::Leave);
+		R.True("BodyResidency: a re-handoff to the same frame changes nothing", BodyResidency(true, false, false, Home, Home, Home) == BodyMove::Travel);
+		// Round trip: Home -> Moon -> Giant -> Home for a saucer parked at home.
+		bool bAway = false;
+		const int Hops[3][2] = {{Home, Moon}, {Moon, Giant}, {Giant, Home}};
+		const BodyMove Want[3] = {BodyMove::Leave, BodyMove::StayAway, BodyMove::Return};
+		bool bTrip = true;
+		for (int I = 0; I < 3; ++I)
+		{
+			const BodyMove M = BodyResidency(true, false, bAway, Home, Hops[I][0], Hops[I][1]);
+			bTrip = bTrip && M == Want[I];
+			bAway = M == BodyMove::Leave ? true : (M == BodyMove::Return ? false : bAway);
+		}
+		R.True("BodyResidency: home -> Moon -> giant -> home leaves, stays away, returns", bTrip && !bAway);
+	}
+
 	inline void RunAll(Reporter& R)
 	{
+		BodyResidencyRules(R);
 		UniverseAccumulation(R);
 		UniverseNormalizeInvariant(R);
 		FrameLocalSurfacePrecision(R);

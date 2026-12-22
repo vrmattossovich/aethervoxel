@@ -11,6 +11,7 @@
 #include "Contracts/AVPlanetSurface.h"
 #include "Debug/AVDebugSubsystem.h"
 #include "Events/AVCoreEvents.h"
+#include "Frames/AVFrameAnchorComponent.h"
 #include "Frames/AVFrameSubsystem.h"
 #include "Pure/AVFlightSpawnPlanner.h"
 #include "Services/AVServiceRegistry.h"
@@ -167,6 +168,10 @@ AAVAircraft* UAVFlightSubsystem::FindNearestAircraft() const
 	double BestD = TNumericLimits<double>::Max();
 	for (TActorIterator<AAVAircraft> It(GetWorld()); It; ++It)
 	{
+		if (It->GetFrameAnchor() && It->GetFrameAnchor()->IsAway())
+		{
+			continue; // parked on another body
+		}
 		const double D = FVector::DistSquared(From, It->GetActorLocation());
 		if (D < BestD)
 		{
@@ -746,6 +751,10 @@ bool UAVFlightSubsystem::PlaceAircraft(const FVector& Location, const FQuat& Rot
 {
 	UWorld* World = GetWorld();
 	AAVAircraft* Aircraft = Spawned.Get();
+	if (Aircraft && Aircraft->GetFrameAnchor() && Aircraft->GetFrameAnchor()->IsAway())
+	{
+		Aircraft = nullptr; // the last one waits on another body: this one is new
+	}
 	if (Aircraft && Aircraft->IsOccupied())
 	{
 		return false;

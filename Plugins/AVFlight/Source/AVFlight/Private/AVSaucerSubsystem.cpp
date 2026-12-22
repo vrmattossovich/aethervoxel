@@ -3,6 +3,7 @@
 #include "AVSaucerSubsystem.h"
 #include "AVAircraft.h"
 #include "AVFlightModule.h"
+#include "AVFlightSubsystem.h"
 #include "AVSaucer.h"
 #include "AVSaucerMovementComponent.h"
 #include "AVCoreConversions.h"
@@ -11,6 +12,7 @@
 #include "Contracts/AVPlanetSurface.h"
 #include "Contracts/AVWaterQuery.h"
 #include "Debug/AVDebugSubsystem.h"
+#include "Frames/AVFrameAnchorComponent.h"
 #include "Frames/AVFrameSubsystem.h"
 #include "Pure/AVGasGiantAtmosphere.h"
 #include "Services/AVServiceRegistry.h"
@@ -156,6 +158,16 @@ static FAutoConsoleCommandWithWorldAndArgs GAVSaucerJumpCmd(TEXT("AV.Saucer.Jump
 		}
 	}));
 
+static FAutoConsoleCommandWithWorldAndArgs GAVSaucerParkTestCmd(TEXT("AV.Saucer.ParkTest"),
+	TEXT("AV.Saucer.ParkTest [Body=Moon]: parked saucer and aircraft stay on this body while the player visits Body and are back on return; then the saucer is flown through a wormhole to Body and back. Logs PASS/FAIL."),
+	FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& Args, UWorld* World)
+	{
+		if (UAVSaucerSubsystem* S = World ? World->GetSubsystem<UAVSaucerSubsystem>() : nullptr)
+		{
+			S->StartParkTest(Args.Num() > 0 ? FName(*Args[0]) : FName(TEXT("Moon")));
+		}
+	}));
+
 static FAutoConsoleCommandWithWorld GAVSaucerJumpTourCmd(TEXT("AV.Saucer.JumpTour"),
 	TEXT("Wormhole to every body, hold each, then a 32,400 km/h run and all stop. Logs PASS/FAIL."),
 	FConsoleCommandWithWorldDelegate::CreateLambda([](UWorld* World)
@@ -228,6 +240,10 @@ AAVSaucer* UAVSaucerSubsystem::FindNearestSaucer() const
 	double BestD = TNumericLimits<double>::Max();
 	for (TActorIterator<AAVSaucer> It(GetWorld()); It; ++It)
 	{
+		if (It->GetFrameAnchor() && It->GetFrameAnchor()->IsAway())
+		{
+			continue; // parked on another body
+		}
 		const double D = FVector::DistSquared(From, It->GetActorLocation());
 		if (D < BestD)
 		{
@@ -332,7 +348,10 @@ bool UAVSaucerSubsystem::FindPad(const APawn& Pawn, FVector& OutLocation, FQuat&
 	TArray<FVector> Aircraft;
 	for (TActorIterator<AAVAircraft> It(GetWorld()); It; ++It)
 	{
-		Aircraft.Add(It->GetActorLocation());
+		if (!(It->GetFrameAnchor() && It->GetFrameAnchor()->IsAway()))
+		{
+			Aircraft.Add(It->GetActorLocation()); // one waiting on another body is not here
+		}
 	}
 	for (double R = 20.0; R <= 90.0; R += 10.0)
 	{
@@ -364,6 +383,10 @@ bool UAVSaucerSubsystem::FindPad(const APawn& Pawn, FVector& OutLocation, FQuat&
 bool UAVSaucerSubsystem::PlaceSaucer(const FVector& Location, const FQuat& Rotation, bool bAirborne, const FString& Why)
 {
 	AAVSaucer* Saucer = Spawned.Get();
+	if (Saucer && Saucer->GetFrameAnchor() && Saucer->GetFrameAnchor()->IsAway())
+	{
+		Saucer = nullptr; // the last one waits on another body: this one is new
+	}
 	if (Saucer && Saucer->IsOccupied())
 	{
 		UE_LOG(LogAVFlight, Warning, TEXT("AV.Saucer.Spawn: the saucer is being flown."));
@@ -654,6 +677,220 @@ void UAVSaucerSubsystem::StartJumpTour()
 	UE_LOG(LogAVFlight, Log, TEXT("Saucer jump tour: %d jumps, then a speed run."), TourBodies.Num());
 }
 
+// --- Park test -----------------------------------------------------------------------------------
+
+namespace AVSaucerParkLocal
+{
+	FVector3d ParkBodyLocal(const UAVFrameSubsystem& Frames, const AActor& A)
+	{
+		const AV::DVec3 P = Frames.EngineToFrameLocal(A.GetActorLocation());
+		return FVector3d(P.X, P.Y, P.Z);
+	}
+
+	bool ParkIsAway(const AActor* A)
+	{
+		const UAVFrameAnchorComponent* Anchor = A ? A->FindComponentByClass<UAVFrameAnchorComponent>() : nullptr;
+		return Anchor && Anchor->IsAway();
+	}
+}
+
+void UAVSaucerSubsystem::ParkCheck(bool bPass, const FString& What)
+{
+	ParkFails += bPass ? 0 : 1;
+	UE_LOG(LogAVFlight, Log, TEXT("Park test: %s %s"), bPass ? TEXT("PASS") : TEXT("FAIL"), *What);
+}
+
+void UAVSaucerSubsystem::StartParkTest(FName OtherBody)
+{
+	UWorld* World = GetWorld();
+	const UAVFrameSubsystem* Frames = UAVFrameSubsystem::Get(this);
+	const APlayerController* PC = World ? World->GetFirstPlayerController() : nullptr;
+	const APawn* Pawn = PC ? PC->GetPawn() : nullptr;
+	if (!Frames || !Pawn || Pawn->IsA<AAVSaucer>() || Pawn->IsA<AAVAircraft>() || !Frames->HasFrame(OtherBody) || OtherBody == Frames->GetActiveFrameId())
+	{
+		UE_LOG(LogAVFlight, Warning, TEXT("AV.Saucer.ParkTest: needs the player on foot and another body to visit (got %s)."), *OtherBody.ToString());
+		return;
+	}
+	AAVSaucer* Saucer = FindNearestSaucer();
+	if (!Saucer && SpawnNearPlayer())
+	{
+		Saucer = Spawned.Get();
+	}
+	if (!Saucer)
+	{
+		UE_LOG(LogAVFlight, Warning, TEXT("AV.Saucer.ParkTest: no saucer here and no pad for one."));
+		return;
+	}
+	const UAVFlightSubsystem* Flight = World->GetSubsystem<UAVFlightSubsystem>();
+	AAVAircraft* Aircraft = Flight ? Flight->FindNearestAircraft() : nullptr;
+	ParkHome = Frames->GetActiveFrameId();
+	ParkOther = OtherBody;
+	ParkSaucer = Saucer;
+	ParkAircraft = Aircraft;
+	ParkSaucerPos = AVSaucerParkLocal::ParkBodyLocal(*Frames, *Saucer);
+	ParkAircraftPos = Aircraft ? AVSaucerParkLocal::ParkBodyLocal(*Frames, *Aircraft) : FVector3d::ZeroVector;
+	ParkFails = 0;
+	UE_LOG(LogAVFlight, Log, TEXT("Park test: leaving %s%s on %s, going to %s on foot."), *Saucer->GetName(),
+		Aircraft ? *FString::Printf(TEXT(" and %s"), *Aircraft->GetName()) : TEXT(" (no aircraft here)"), *ParkHome.ToString(), *ParkOther.ToString());
+	GEngine->Exec(World, *FString::Printf(TEXT("AV.Player.GotoBody %s"), *ParkOther.ToString()));
+	ParkStage = 1;
+	ParkTimer = 0.0f;
+}
+
+void UAVSaucerSubsystem::TickParkTest(float DeltaTime)
+{
+	using namespace AVSaucerParkLocal;
+	if (ParkStage == 0)
+	{
+		return;
+	}
+	ParkTimer += DeltaTime;
+	UWorld* World = GetWorld();
+	const UAVFrameSubsystem* Frames = UAVFrameSubsystem::Get(this);
+	AAVSaucer* Saucer = ParkSaucer.Get();
+	AActor* Aircraft = ParkAircraft.Get();
+	auto Finish = [this]()
+	{
+		UE_LOG(LogAVFlight, Log, TEXT("Park test: %s (%d failed)."), ParkFails == 0 ? TEXT("PASSED") : TEXT("FAILED"), ParkFails);
+		ParkStage = 0;
+	};
+	if (!Saucer || !Frames)
+	{
+		ParkCheck(false, TEXT("the saucer is gone"));
+		Finish();
+		return;
+	}
+	auto Hidden = [](const AActor* A) { return A && ParkIsAway(A) && A->IsHidden() && !A->GetActorEnableCollision(); };
+	auto Back = [Frames](const AActor* A, const FVector3d& Pos, double& OutOff)
+	{
+		OutOff = A ? (ParkBodyLocal(*Frames, *A) - Pos).Length() : 0.0;
+		return A && !ParkIsAway(A) && !A->IsHidden() && A->GetActorEnableCollision() && OutOff < 0.5;
+	};
+	APawn* Pawn = World->GetFirstPlayerController() ? World->GetFirstPlayerController()->GetPawn() : nullptr;
+	switch (ParkStage)
+	{
+	case 1: // on the other body, on foot
+		if (ParkTimer < 5.0f)
+		{
+			return;
+		}
+		ParkCheck(Frames->GetActiveFrameId() == ParkOther, FString::Printf(TEXT("player on %s"), *Frames->GetActiveFrameId().ToString()));
+		ParkCheck(Hidden(Saucer), FString::Printf(TEXT("%s waits on %s (away, hidden, no collision)"), *Saucer->GetName(), *ParkHome.ToString()));
+		if (Aircraft)
+		{
+			ParkCheck(Hidden(Aircraft), FString::Printf(TEXT("%s waits on %s"), *Aircraft->GetName(), *ParkHome.ToString()));
+		}
+		ParkCheck(FindNearestSaucer() != Saucer && !Saucer->CanInteract_Implementation(Pawn), TEXT("it cannot be found or boarded from here"));
+		GEngine->Exec(World, *FString::Printf(TEXT("AV.Player.GotoBody %s"), *ParkHome.ToString()));
+		ParkStage = 2;
+		ParkTimer = 0.0f;
+		return;
+	case 2: // home again: both back where they stood; board the saucer
+	{
+		if (ParkTimer < 5.0f)
+		{
+			return;
+		}
+		double Off = 0.0;
+		ParkCheck(Back(Saucer, ParkSaucerPos, Off), FString::Printf(TEXT("%s back where it stood (%.2f m off)"), *Saucer->GetName(), Off));
+		if (Aircraft)
+		{
+			ParkCheck(Back(Aircraft, ParkAircraftPos, Off), FString::Printf(TEXT("%s back where it stood (%.2f m off)"), *Aircraft->GetName(), Off));
+		}
+		if (!Pawn || !Saucer->BoardPawn(Pawn))
+		{
+			ParkCheck(false, TEXT("could not board the saucer for the jump"));
+			Finish();
+			return;
+		}
+		ParkStage = 3;
+		ParkTimer = 0.0f;
+		return;
+	}
+	case 3: // seated: lift off
+		if (ParkTimer < 2.0f)
+		{
+			return;
+		}
+		if (ParkTimer < 2.1f)
+		{
+			Saucer->SetVectorSpeed(3.0);
+		}
+		if (Saucer->GetSaucerMovement()->GetState().Phase == AV::Saucer::SaucerPhase::Airborne && ParkTimer > 5.0f)
+		{
+			Saucer->AllStop();
+			ParkStage = 4;
+			ParkTimer = 0.0f;
+		}
+		else if (ParkTimer > 25.0f)
+		{
+			ParkCheck(false, TEXT("the saucer could not lift off"));
+			Finish();
+		}
+		return;
+	case 4: // jump to the other body, riding the saucer
+	case 6: // ...and back home
+	{
+		if (ParkTimer < 1.0f || Saucer->IsJumping())
+		{
+			return;
+		}
+		const FName Target = ParkStage == 4 ? ParkOther : ParkHome;
+		UAVSaucerMovementComponent* Move = Saucer->GetSaucerMovement();
+		Move->GetMutableState().Hull.ShieldEnergy = Move->GetPureSpec().Shield.Capacity; // test harness: refill
+		FString Why;
+		if (!Saucer->StartWormholeJump(Target, &Why))
+		{
+			if (ParkTimer > 20.0f)
+			{
+				ParkCheck(false, FString::Printf(TEXT("jump to %s refused: %s"), *Target.ToString(), *Why));
+				Finish();
+			}
+			return; // the field recharging: retry
+		}
+		ParkStage += 1;
+		ParkTimer = 0.0f;
+		return;
+	}
+	case 5: // arrived on the other body in the saucer
+	case 7: // arrived home in the saucer
+	{
+		if (Saucer->IsJumping() || ParkTimer < 3.0f)
+		{
+			if (ParkTimer > 40.0f)
+			{
+				ParkCheck(false, TEXT("the jump never completed"));
+				Finish();
+			}
+			return;
+		}
+		const FName Target = ParkStage == 5 ? ParkOther : ParkHome;
+		const UAVFrameAnchorComponent* Anchor = Saucer->GetFrameAnchor();
+		ParkCheck(Frames->GetActiveFrameId() == Target && GetPilotedSaucer() == Saucer && Anchor && !Anchor->IsAway()
+			&& Anchor->GetBodyId() == Target && !Saucer->IsHidden(),
+			FString::Printf(TEXT("the ridden saucer travelled to %s and belongs there now"), *Target.ToString()));
+		if (Aircraft)
+		{
+			double Off = 0.0;
+			ParkCheck(ParkStage == 5 ? Hidden(Aircraft) : Back(Aircraft, ParkAircraftPos, Off),
+				ParkStage == 5 ? FString::Printf(TEXT("%s still waits on %s"), *Aircraft->GetName(), *ParkHome.ToString())
+					: FString::Printf(TEXT("%s back where it stood (%.2f m off)"), *Aircraft->GetName(), Off));
+		}
+		if (ParkStage == 7)
+		{
+			Finish(); // still seated in the saucer, in front of the home planet
+			return;
+		}
+		ParkStage = 6;
+		ParkTimer = 0.0f;
+		return;
+	}
+	default:
+		Finish();
+		return;
+	}
+}
+
 void UAVSaucerSubsystem::TourResult(bool bPass, const FString& What)
 {
 	(bPass ? TourPassed : TourFailed)++;
@@ -814,6 +1051,7 @@ void UAVSaucerSubsystem::Tick(float DeltaTime)
 {
 	TickSoak(DeltaTime);
 	TickJumpTour(DeltaTime);
+	TickParkTest(DeltaTime);
 	if (bAutoSpawnDone || CVarSaucerAutoSpawn.GetValueOnGameThread() == 0)
 	{
 		return;

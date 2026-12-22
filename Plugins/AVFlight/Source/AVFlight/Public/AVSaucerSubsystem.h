@@ -69,6 +69,9 @@ public:
 
 	void StartSoak();
 	void StartJumpTour();
+	/** AV.Saucer.ParkTest [Body]: parked saucer and aircraft stay on this body while the player visits Body, are
+	 *  back where they stood on return, and a saucer flown through a wormhole to Body travels with the player. */
+	void StartParkTest(FName OtherBody);
 
 	static UAVSaucerSubsystem* Get(const UObject* WorldContext);
 
@@ -83,6 +86,8 @@ private:
 	void TickSoak(float DeltaTime);
 	void TickJumpTour(float DeltaTime);
 	void TourResult(bool bPass, const FString& What);
+	void TickParkTest(float DeltaTime);
+	void ParkCheck(bool bPass, const FString& What);
 	void CollectOverlay(TArray<FString>& Lines) const;
 
 	TWeakObjectPtr<AAVSaucer> Spawned;
@@ -106,6 +111,15 @@ private:
 	int32 SoakPassed = 0;
 	int32 SoakFailed = 0;
 	bool bSoakPendingBoard = false;
+
+	// Park test state.
+	int32 ParkStage = 0; // 0 off
+	float ParkTimer = 0.0f;
+	FName ParkHome, ParkOther;
+	TWeakObjectPtr<AAVSaucer> ParkSaucer;
+	TWeakObjectPtr<AActor> ParkAircraft;
+	FVector3d ParkSaucerPos = FVector3d::ZeroVector, ParkAircraftPos = FVector3d::ZeroVector; // body-local metres
+	int32 ParkFails = 0;
 
 	// Jump tour state.
 	EAVSaucerTourStage TourStage = EAVSaucerTourStage::Off;

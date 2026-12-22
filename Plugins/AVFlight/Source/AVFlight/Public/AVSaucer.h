@@ -256,6 +256,9 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "AetherVoxel|Saucer|Wormhole") FLinearColor WormholeColor = FLinearColor(0.35f, 0.75f, 1.0f);
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "AetherVoxel|Saucer|Wormhole") TMap<FName, FLinearColor> WormholeDestinationColors;
 
+	/** Its frame anchor: IsAway() while it waits on another body. */
+	UAVFrameAnchorComponent* GetFrameAnchor() const { return FrameAnchor; }
+
 protected:
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AetherVoxel|Saucer") TObjectPtr<UProceduralMeshComponent> HullMesh;
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AetherVoxel|Saucer") TObjectPtr<UAVFrameAnchorComponent> FrameAnchor;

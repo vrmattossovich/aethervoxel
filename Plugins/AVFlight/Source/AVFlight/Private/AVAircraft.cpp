@@ -93,6 +93,7 @@ AAVAircraft::AAVAircraft(const FObjectInitializer& ObjectInitializer)
 	RootComponent = Hull;
 
 	FrameAnchor = CreateDefaultSubobject<UAVFrameAnchorComponent>(TEXT("FrameAnchor"));
+	FrameAnchor->bStaysOnBody = true; // parked, it waits on its own body while the player is elsewhere
 	FlightMovement = CreateDefaultSubobject<UAVFlightMovementComponent>(TEXT("FlightMovement"));
 	FlightMovement->SetUpdatedComponent(Hull);
 
@@ -883,7 +884,7 @@ bool AAVAircraft::IsCrashed() const
 bool AAVAircraft::CanInteract_Implementation(AActor* Interactor) const
 {
 	const IAVSeatOccupant* Occ = Cast<IAVSeatOccupant>(Interactor);
-	if (Occupant.IsValid() || !Occ || Interactor == this)
+	if (Occupant.IsValid() || !Occ || Interactor == this || FrameAnchor->IsAway())
 	{
 		return false;
 	}

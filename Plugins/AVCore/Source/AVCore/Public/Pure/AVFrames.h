@@ -135,4 +135,35 @@ namespace AV
 	{
 		return SemiMajorAxis * std::pow(BodyMass / ParentMass, 0.4);
 	}
+	// --- Vehicles that stay on their own body ---------------------------------------------------------
+
+	/** What a frame handoff does with one anchor (see BodyResidency). */
+	enum class BodyMove : uint8_t
+	{
+		Travel,   // re-expressed in the new frame: the focus, what it carries, and anything not bound to a body
+		Leave,    // stays behind on its body: hidden, frozen, its body-local pose kept
+		Return,   // was away, and the new frame is its body: put back where it stood
+		StayAway, // was away, and the new frame is yet another body: nothing changes
+	};
+
+	/**
+	 * A parked vehicle belongs to the body it stands on. When the player leaves for another body
+	 * without it, re-expressing it in the new frame would put it somewhere in space (it then falls or
+	 * drifts away), so it stays behind until the player comes back. The vehicle the player rides
+	 * (the focus) always travels and takes the new body as its own.
+	 * Id is any comparable body id (FName in the game).
+	 */
+	template <typename Id>
+	inline BodyMove BodyResidency(bool bStaysOnBody, bool bCarriesPlayer, bool bAway, const Id& Body, const Id& From, const Id& To)
+	{
+		if (bCarriesPlayer || !bStaysOnBody)
+		{
+			return BodyMove::Travel;
+		}
+		if (bAway)
+		{
+			return Body == To ? BodyMove::Return : BodyMove::StayAway;
+		}
+		return (Body == From && To != From) ? BodyMove::Leave : BodyMove::Travel;
+	}
 } // namespace AV
