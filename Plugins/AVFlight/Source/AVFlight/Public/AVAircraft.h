@@ -186,6 +186,9 @@ public:
 	/** Registry key for the streaming focus while piloted. */
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "AetherVoxel|Flight") FName StreamingFocusKey = TEXT("Vehicle");
 
+	/** Its frame anchor: IsAway() while it waits on another body. */
+	UAVFrameAnchorComponent* GetFrameAnchor() const { return FrameAnchor; }
+
 protected:
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AetherVoxel|Flight") TObjectPtr<UBoxComponent> Hull;
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AetherVoxel|Flight") TObjectPtr<UAVFrameAnchorComponent> FrameAnchor;
