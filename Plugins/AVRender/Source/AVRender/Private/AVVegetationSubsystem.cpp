@@ -14,7 +14,12 @@
 
 #include "Components/HierarchicalInstancedStaticMeshComponent.h"
 #include "Components/InstancedStaticMeshComponent.h"
+#include "Camera/PlayerCameraManager.h"
 #include "Engine/CollisionProfile.h"
+#include "Engine/Engine.h"
+#include "Engine/GameViewportClient.h"
+#include "GameFramework/PlayerController.h"
+#include "UnrealClient.h"
 #include "Engine/StaticMesh.h"
 #include "Engine/World.h"
 #include "GameFramework/Actor.h"
@@ -65,16 +70,53 @@ static TAutoConsoleVariable<int32> CVarVegInstancer(TEXT("AV.Vegetation.Instance
 	TEXT("so a HISM tree only adds render-thread work there; non-Nanite meshes keep HISM for per-instance LOD."));
 // GPU levers for dense foliage (all applied live to every displayed component, so one run can price each).
 static TAutoConsoleVariable<int32> CVarVegShadowCache(TEXT("AV.Vegetation.ShadowCache"), 2,
-	TEXT("0 engine default: swaying (WPO) foliage re-renders its cached virtual shadow map pages every frame. 1 rigid: ")
-	TEXT("cached shadow pages ignore the sway and refresh only when instances change (shadows stop swaying; -3.2 ms GPU on Kanpeki ")
-	TEXT("in the dense local forest). 2 (default): rigid except clusters up to AV.Vegetation.ShadowSwayMaxLod, so the shadows next to the camera still sway."));
-static TAutoConsoleVariable<int32> CVarVegShadowSwayLod(TEXT("AV.Vegetation.ShadowSwayMaxLod"), 0,
-	TEXT("With AV.Vegetation.ShadowCache 2: clusters up to this chunk LOD keep swaying shadows (engine default invalidation); coarser ones are rigid."));
+	TEXT("How swaying (WPO) foliage treats cached virtual shadow map pages. A component with a WPO material re-renders its\n")
+	TEXT("cached pages every frame under the engine default, whether or not it is near enough to sway.\n")
+	TEXT("0 engine default everywhere. 1 rigid everywhere: shadows stop swaying (-3.0 ms GPU on Kanpeki, dense local forest).\n")
+	TEXT("2 (default) ring: components within AV.Vegetation.ShadowSwayDistance of the camera keep swaying shadows, the rest are rigid."));
+static TAutoConsoleVariable<float> CVarVegShadowSwayDistance(TEXT("AV.Vegetation.ShadowSwayDistance"), 25.0f,
+	TEXT("With AV.Vegetation.ShadowCache 2: components whose bounds come within this distance (m) of the camera keep swaying shadows."));
+static TAutoConsoleVariable<int32> CVarVegTreeFullDensityLod(TEXT("AV.Vegetation.TreeFullDensityLod"), 3,
+	TEXT("Finest chunk LOD at which trees thin nothing; past it each LOD keeps AV.Vegetation.Thinning of them. Changing it re-scatters."));
 static TAutoConsoleVariable<float> CVarVegHoldSeconds(TEXT("AV.Vegetation.HoldSeconds"), 1.5f,
 	TEXT("Longest time a replaced chunk keeps its vegetation while the new chunks scatter."));
 
 namespace
 {
+	FAutoConsoleCommandWithWorld GVegSwayCmd(TEXT("AV.Vegetation.SwayCheck"),
+		TEXT("Strong-wind shadow sway check at the current (still, sunlit) view: frame-to-frame image change near, mid and far for\n")
+		TEXT("no sway, ShadowCache 0, 1 and 2. Hide the HUD first. Results in the log (\"AV sway\")."),
+		FConsoleCommandWithWorldDelegate::CreateLambda([](UWorld* World)
+		{
+			if (UAVVegetationSubsystem* V = World ? World->GetSubsystem<UAVVegetationSubsystem>() : nullptr)
+			{
+				V->StartSwayCheck();
+			}
+		}));
+
+	/** Sets a console variable and returns its previous value ("" when it does not exist). */
+	FString SetCVarSaved(const TCHAR* Name, const FString& Value)
+	{
+		if (IConsoleVariable* V = IConsoleManager::Get().FindConsoleVariable(Name))
+		{
+			const FString Old = V->GetString();
+			V->Set(*Value, ECVF_SetByConsole);
+			return Old;
+		}
+		return FString();
+	}
+
+	bool ReadGameView(TArray<FColor>& Out, FIntPoint& Size)
+	{
+		FViewport* VP = GEngine && GEngine->GameViewport ? GEngine->GameViewport->Viewport : nullptr;
+		if (!VP)
+		{
+			return false;
+		}
+		Size = VP->GetSizeXY();
+		return VP->ReadPixels(Out) && Out.Num() == Size.X * Size.Y;
+	}
+
 	FAutoConsoleCommandWithWorld GVegReportCmd(TEXT("AV.Vegetation.Report"),
 		TEXT("Log every vegetation mesh slot: instances, components, Nanite, shadow and cull, largest first."),
 		FConsoleCommandWithWorldDelegate::CreateLambda([](UWorld* World)
@@ -118,7 +160,7 @@ namespace
 	{
 		switch (K)
 		{
-		case EAVVegetationKind::Tree: return 3;
+		case EAVVegetationKind::Tree: return FMath::Max(0, CVarVegTreeFullDensityLod.GetValueOnGameThread());
 		case EAVVegetationKind::Rock:
 		case EAVVegetationKind::Cactus:
 		case EAVVegetationKind::Crystal: return 2;
@@ -655,6 +697,19 @@ void UAVVegetationSubsystem::Tick(float DeltaTime)
 		AppliedRenderHash = H;
 		ReapplyRenderSettings();
 	}
+	if (CVarVegTreeFullDensityLod.GetValueOnGameThread() != AppliedTreeFullDensityLod)
+	{
+		const bool bFirst = AppliedTreeFullDensityLod < 0;
+		AppliedTreeFullDensityLod = CVarVegTreeFullDensityLod.GetValueOnGameThread();
+		if (!bFirst)
+		{
+			UE_LOG(LogAetherVoxel, Log, TEXT("AVRender: trees thin past LOD %d now; re-scattering vegetation."), AppliedTreeFullDensityLod);
+			bResetRequested = true;
+			return;
+		}
+	}
+	UpdateShadowRing();
+	TickSwayCheck();
 	AdoptResults();
 	ProcessDeferredRemovals(false);
 	LaunchJobs();
@@ -988,6 +1043,119 @@ void UAVVegetationSubsystem::RebuildCluster(uint64 ClusterKey, FCluster& Cluster
 	Cluster.Instances = Instances;
 }
 
+void UAVVegetationSubsystem::StartSwayCheck()
+{
+	if (SwayStep >= 0)
+	{
+		return;
+	}
+	SwaySteps.Reset();
+	SwaySteps.Add({TEXT("no sway (WindDistance 0)"), {{TEXT("AV.Vegetation.WindDistance"), TEXT("0")}}});
+	SwaySteps.Add({TEXT("ShadowCache 0 (engine default)"), {{TEXT("AV.Vegetation.ShadowCache"), TEXT("0")}}});
+	SwaySteps.Add({TEXT("ShadowCache 1 (rigid)"), {{TEXT("AV.Vegetation.ShadowCache"), TEXT("1")}}});
+	SwaySteps.Add({TEXT("ShadowCache 2 (ring)"), {{TEXT("AV.Vegetation.ShadowCache"), TEXT("2")}}});
+	SwayGlobals.Reset();
+	SwayGlobals.Emplace(TEXT("AV.Weather.ForceStorm"), SetCVarSaved(TEXT("AV.Weather.ForceStorm"), TEXT("1")));
+	SwayGlobals.Emplace(TEXT("AV.Weather.Wind"), SetCVarSaved(TEXT("AV.Weather.Wind"), TEXT("2")));
+	SwayStep = 0;
+	SwayPhase = 0;
+	SwayResults.Reset();
+	UE_LOG(LogAetherVoxel, Display, TEXT("AV sway: check started (storm forced, wind x2), %d steps of ~5 s. Keep the camera still."), SwaySteps.Num());
+}
+
+void UAVVegetationSubsystem::TickSwayCheck()
+{
+	if (SwayStep < 0)
+	{
+		return;
+	}
+	const double Now = FPlatformTime::Seconds();
+	FSwayStep& Step = SwaySteps[SwayStep];
+	switch (SwayPhase)
+	{
+	case 0: // apply, then let wind, sway and the shadow cache settle
+		Step.Saved.Reset();
+		for (const TPair<FString, FString>& C : Step.CVars)
+		{
+			Step.Saved.Emplace(C.Key, SetCVarSaved(*C.Key, C.Value));
+		}
+		SwayNext = Now + 4.0;
+		SwayPhase = 1;
+		return;
+	case 1:
+		if (Now < SwayNext || !ReadGameView(SwayFrameA, SwaySize))
+		{
+			return;
+		}
+		SwayNext = Now + 0.25;
+		SwayPhase = 2;
+		return;
+	case 2:
+	{
+		TArray<FColor> B;
+		FIntPoint Size;
+		if (Now < SwayNext || !ReadGameView(B, Size))
+		{
+			return;
+		}
+		// Mean absolute luminance change per screen band (rows from the top), central 80% of columns.
+		static const float Bands[4] = {0.25f, 0.45f, 0.70f, 1.0f}; // far | mid | near
+		FVector3d Mean = FVector3d::ZeroVector;
+		if (Size == SwaySize)
+		{
+			for (int32 Band = 0; Band < 3; ++Band)
+			{
+				const int32 Y0 = int32(Bands[Band] * Size.Y), Y1 = int32(Bands[Band + 1] * Size.Y);
+				const int32 X0 = Size.X / 10, X1 = Size.X - Size.X / 10;
+				double Sum = 0.0;
+				int64 N = 0;
+				for (int32 Y = Y0; Y < Y1; Y += 2)
+				{
+					for (int32 X = X0; X < X1; X += 2)
+					{
+						const FColor& Pa = SwayFrameA[Y * Size.X + X];
+						const FColor& Pb = B[Y * Size.X + X];
+						const double La = 0.2126 * Pa.R + 0.7152 * Pa.G + 0.0722 * Pa.B;
+						const double Lb = 0.2126 * Pb.R + 0.7152 * Pb.G + 0.0722 * Pb.B;
+						Sum += FMath::Abs(La - Lb);
+						++N;
+					}
+				}
+				Mean[Band] = N ? Sum / double(N) : 0.0;
+			}
+		}
+		SwayResults.Add(Mean);
+		UE_LOG(LogAetherVoxel, Display, TEXT("AV sway  %-32s change per pixel (0-255): far %.3f  mid %.3f  near %.3f"), *Step.Name, Mean.X, Mean.Y, Mean.Z);
+		for (int32 I = Step.Saved.Num() - 1; I >= 0; --I)
+		{
+			SetCVarSaved(*Step.Saved[I].Key, Step.Saved[I].Value);
+		}
+		SwayPhase = 0;
+		if (++SwayStep < SwaySteps.Num())
+		{
+			return;
+		}
+		for (const TPair<FString, FString>& G : SwayGlobals)
+		{
+			SetCVarSaved(*G.Key, G.Value);
+		}
+		SwayStep = -1;
+		if (SwayResults.Num() == 4)
+		{
+			// Shadow share of the change = default - rigid; how much of it the ring keeps per band.
+			const FVector3d Shadow = SwayResults[1] - SwayResults[2];
+			const FVector3d Ring = SwayResults[3] - SwayResults[2];
+			auto Pct = [](double Keep, double Of) { return Of > 1e-3 ? 100.0 * Keep / Of : 0.0; };
+			UE_LOG(LogAetherVoxel, Display, TEXT("AV sway  shadow sway (default - rigid): far %.3f  mid %.3f  near %.3f; ring keeps far %.0f%%  mid %.0f%%  near %.0f%%"),
+				Shadow.X, Shadow.Y, Shadow.Z, Pct(Ring.X, Shadow.X), Pct(Ring.Y, Shadow.Y), Pct(Ring.Z, Shadow.Z));
+		}
+		return;
+	}
+	default:
+		SwayStep = -1;
+	}
+}
+
 void UAVVegetationSubsystem::Report() const
 {
 	struct FRow { int32 Slot = 0; int32 Instances = 0; int32 Components = 0; };
@@ -1054,27 +1222,68 @@ void UAVVegetationSubsystem::ApplyRenderSettings(UInstancedStaticMeshComponent* 
 	C->SetCastShadow(V.bCastShadow && bShadowLod);
 	// Foliage sway (weather wind) only near the camera.
 	C->SetWorldPositionOffsetDisableDistance(int32(CVarWindDistance.GetValueOnGameThread() * float(AV::MetresToUU)));
-	// Swaying (WPO) foliage re-renders its cached virtual shadow map pages every frame unless rigid.
-	const int32 CacheMode = CVarVegShadowCache.GetValueOnGameThread();
-	const bool bRigid = CacheMode == 1 || (CacheMode == 2 && ClusterLod > CVarVegShadowSwayLod.GetValueOnGameThread());
+	ApplyShadowCache(C);
+	// Trees and rocks feed Lumen; ground cover stays out of the BVH, and so do distant chunks unless asked.
+	const int32 RayTracing = CVarVegRayTracing.GetValueOnGameThread();
+	C->SetVisibleInRayTracing(V.bCastShadow && (RayTracing >= 2 || (RayTracing == 1 && bShadowLod)));
+}
+
+void UAVVegetationSubsystem::ApplyShadowCache(UInstancedStaticMeshComponent* C) const
+{
+	const int32 Mode = CVarVegShadowCache.GetValueOnGameThread();
+	bool bRigid = Mode == 1;
+	if (Mode == 2 && bHaveRingCamera)
+	{
+		// Ring with 10 m of hysteresis, so a component on the edge does not flip back and forth.
+		const double R = double(FMath::Max(0.0f, CVarVegShadowSwayDistance.GetValueOnGameThread())) * AV::MetresToUU;
+		const double D = FMath::Sqrt(C->Bounds.GetBox().ComputeSquaredDistanceToPoint(RingCamera));
+		const bool bWasRigid = C->ShadowCacheInvalidationBehavior == EShadowCacheInvalidationBehavior::Rigid;
+		bRigid = bWasRigid ? D > R : D > R + 10.0 * AV::MetresToUU;
+	}
 	const EShadowCacheInvalidationBehavior Cache = bRigid ? EShadowCacheInvalidationBehavior::Rigid : EShadowCacheInvalidationBehavior::Auto;
 	if (C->ShadowCacheInvalidationBehavior != Cache)
 	{
 		C->ShadowCacheInvalidationBehavior = Cache;
 		C->MarkRenderStateDirty();
 	}
-	// Trees and rocks feed Lumen; ground cover stays out of the BVH, and so do distant chunks unless asked.
-	const int32 RayTracing = CVarVegRayTracing.GetValueOnGameThread();
-	C->SetVisibleInRayTracing(V.bCastShadow && (RayTracing >= 2 || (RayTracing == 1 && bShadowLod)));
+}
+
+void UAVVegetationSubsystem::UpdateShadowRing()
+{
+	const int32 Mode = CVarVegShadowCache.GetValueOnGameThread();
+	const APlayerController* PC = GetWorld() ? GetWorld()->GetFirstPlayerController() : nullptr;
+	if (!PC || !PC->PlayerCameraManager)
+	{
+		return;
+	}
+	const FVector Cam = PC->PlayerCameraManager->GetCameraLocation();
+	const double Now = FPlatformTime::Seconds();
+	// Re-test after 2 m of movement, a mode change, or every half second (components rebuild under us).
+	if (Mode == AppliedShadowCacheMode && bHaveRingCamera && FVector::DistSquared(Cam, RingCamera) < FMath::Square(200.0) && Now < NextRingSeconds)
+	{
+		return;
+	}
+	AppliedShadowCacheMode = Mode;
+	RingCamera = Cam;
+	bHaveRingCamera = true;
+	NextRingSeconds = Now + 0.5;
+	for (TPair<uint64, FCluster>& It : Clusters)
+	{
+		for (TPair<int32, TObjectPtr<UInstancedStaticMeshComponent>>& P : It.Value.Components)
+		{
+			if (P.Value)
+			{
+				ApplyShadowCache(P.Value);
+			}
+		}
+	}
 }
 
 uint32 UAVVegetationSubsystem::RenderSettingsHash() const
 {
 	uint32 H = GetTypeHash(CVarVegShadowLod.GetValueOnGameThread());
-	H = HashCombine(H, GetTypeHash(CVarVegShadowSwayLod.GetValueOnGameThread()));
 	H = HashCombine(H, GetTypeHash(CVarVegDensity.GetValueOnGameThread()));
 	H = HashCombine(H, GetTypeHash(CVarWindDistance.GetValueOnGameThread()));
-	H = HashCombine(H, GetTypeHash(CVarVegShadowCache.GetValueOnGameThread()));
 	H = HashCombine(H, GetTypeHash(CVarVegRayTracing.GetValueOnGameThread()));
 	return H;
 }

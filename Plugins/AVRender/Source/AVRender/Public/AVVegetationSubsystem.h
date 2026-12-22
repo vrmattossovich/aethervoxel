@@ -74,6 +74,8 @@ public:
 	int32 GetInstanceCount() const { return TotalInstances; }
 	int32 GetChunkCount() const { return Chunks.Num(); }
 	int32 GetComponentCount() const;
+	/** AV.Vegetation.SwayCheck: frame-to-frame change near/mid/far for no sway and each shadow cache mode. */
+	void StartSwayCheck();
 	/** AV.Vegetation.Report: per mesh slot, instances, components, Nanite, shadows and cull, largest first. */
 	void Report() const;
 
@@ -153,6 +155,11 @@ private:
 	/** Shadow, cull, sway, shadow-cache and ray-tracing settings from the live cvars. */
 	void ApplyRenderSettings(UInstancedStaticMeshComponent* C, const FTypeVisual& Visual, int32 ClusterLod) const;
 	uint32 RenderSettingsHash() const;
+	/** Engine default or rigid shadow-cache invalidation for one component (AV.Vegetation.ShadowCache). */
+	void ApplyShadowCache(UInstancedStaticMeshComponent* C) const;
+	/** Re-tests the sway ring as the camera moves (throttled). */
+	void UpdateShadowRing();
+	void TickSwayCheck();
 	void ReapplyRenderSettings();
 	void ReleaseComponent(UInstancedStaticMeshComponent* C);
 	void CancelJobs();
@@ -170,6 +177,27 @@ private:
 	int32 AppliedClusterGrowLod = -1;
 	int32 AppliedInstancer = 0;
 	uint32 AppliedRenderHash = 0;
+	int32 AppliedTreeFullDensityLod = -1;
+	int32 AppliedShadowCacheMode = -1;
+	FVector RingCamera = FVector::ZeroVector;
+	bool bHaveRingCamera = false;
+	double NextRingSeconds = 0.0;
+
+	// AV.Vegetation.SwayCheck
+	struct FSwayStep
+	{
+		FString Name;
+		TArray<TPair<FString, FString>> CVars;
+		TArray<TPair<FString, FString>> Saved;
+	};
+	TArray<FSwayStep> SwaySteps;
+	TArray<TPair<FString, FString>> SwayGlobals;
+	TArray<FVector3d> SwayResults;
+	TArray<FColor> SwayFrameA;
+	FIntPoint SwaySize = FIntPoint::ZeroValue;
+	int32 SwayStep = -1;
+	int32 SwayPhase = 0;
+	double SwayNext = 0.0;
 	UPROPERTY() TArray<TObjectPtr<UMaterialInterface>> PlaceholderMaterials;
 	UPROPERTY() TObjectPtr<UMaterialParameterCollection> PackWind;
 	UPROPERTY() TObjectPtr<UMaterialParameterCollection> PackSnow;
