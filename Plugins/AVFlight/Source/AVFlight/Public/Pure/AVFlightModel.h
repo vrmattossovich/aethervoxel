@@ -42,6 +42,7 @@
 #pragma once
 
 #include "Pure/AVMath.h"
+#include "Pure/AVGeographic.h"
 
 #include <cmath>
 #include <cstdint>
@@ -408,6 +409,7 @@ namespace AV::Flight
 		double Compression = 0.0;   // m
 		double Force = 0.0;         // N, normal load
 		double SteerAngle = 0.0;    // rad
+		double GroundShift = 0.0;   // m: a sudden jump of the ground under a resting point, still being eased in (see GroundJump)
 	};
 
 	/** Derived each step for instruments, audio and tests. */
@@ -534,24 +536,20 @@ namespace AV::Flight
 	{
 		double Pitch = 0.0;    // rad, nose above the horizon +
 		double Roll = 0.0;     // rad, right wing down +
-		double Heading = 0.0;  // rad, 0 = north (towards the spin axis +Z), clockwise seen from above
+		double Heading = 0.0;  // rad, AV::Geo compass: 0 = north (-Z pole), 90 deg = east (+longitude)
 	};
 
 	/**
-	 * Up is away from the body centre; north is the frame's +Z (spin axis) projected on the local
-	 * horizon. At the poles north is undefined; the frame's +X stands in so headings stay finite.
+	 * Up is away from the body centre; north and east come from AV::Geo::BasisAt (north = the -Z
+	 * pole, east = +longitude, which is also the pilot's right when facing north).
 	 */
 	inline HorizonAttitude ComputeHorizon(const DVec3& Position, const DQuat& Orientation)
 	{
 		HorizonAttitude H;
-		const DVec3 Up = Position.Normalized();
-		DVec3 North = DVec3{0.0, 0.0, 1.0} - Up * Up.Z;
-		if (North.LengthSquared() < 1e-10)
-		{
-			North = DVec3{1.0, 0.0, 0.0} - Up * Up.X;
-		}
-		North = North.Normalized();
-		const DVec3 East = Cross(Up, North); // body algebra: X forward, Y right, Z up => Y = Z x X
+		const AV::Geo::LocalBasis Basis = AV::Geo::BasisAt(Position);
+		const DVec3 Up = Basis.Up;
+		const DVec3 North = Basis.North;
+		const DVec3 East = Basis.East; // = Cross(Up, North): body algebra X forward, Y right, Z up => Y = Z x X
 		const DVec3 F = Orientation.Rotate({1.0, 0.0, 0.0});
 		const DVec3 R = Orientation.Rotate({0.0, 1.0, 0.0});
 		const DVec3 U = Orientation.Rotate({0.0, 0.0, 1.0});
@@ -775,11 +773,9 @@ namespace AV::Flight
 		}
 		// Cross-track: how far right of the captured line the aircraft is (same north/east as
 		// ComputeHorizon), turned into a heading correction towards a point ahead on the line.
-		const DVec3 Up = St.Position.Normalized();
-		DVec3 North = DVec3{0.0, 0.0, 1.0} - Up * Up.Z;
-		if (North.LengthSquared() < 1e-10) { North = DVec3{1.0, 0.0, 0.0} - Up * Up.X; }
-		North = North.Normalized();
-		const DVec3 East = Cross(Up, North);
+		const AV::Geo::LocalBasis Basis = AV::Geo::BasisAt(St.Position);
+		const DVec3 North = Basis.North;
+		const DVec3 East = Basis.East;
 		const DVec3 Right = East * std::cos(St.GroundHeadingRef) - North * std::sin(St.GroundHeadingRef);
 		const double CrossTrack = Dot(St.Position - St.GroundTrackOrigin, Right);
 		const double Lookahead = std::fmax(20.0, GroundSpeed * F.GroundTrackLookahead);
@@ -803,6 +799,17 @@ namespace AV::Flight
 		double MaxSteerAngle = 0.0;   // rad at taxi speed
 		double MaxSteerTurnRate = 0.0; // rad/s cap on the yaw rate full steering gives (0 = none)
 		double Mass = 1.0;            // kg
+		/** > 0: a compression change of more than this in one step, beyond what the point's own
+		 *  speed explains, is the ground itself jumping (streamed terrain swapping a coarser mesh
+		 *  for a finer one under a parked vehicle), not an impact. It is eased in at GroundJumpRate
+		 *  instead of kicking the vehicle with a spring force. 0 = off. */
+		double GroundJump = 0.0;      // m per step
+		double GroundJumpRate = 0.3;  // m/s
+		/** Body-axis inverse inertia (1/kg m²). Non-zero: friction is also limited so it cannot reverse a
+		 *  point's slip through the body's rotation within a step. A slender ship on wide-set feet has a
+		 *  small roll inertia, and the plain linear limit let the feet's friction overshoot and spin it up
+		 *  (explicit damping past its stability limit). Zero: the linear limit only (aircraft, saucer). */
+		DVec3 InvInertia;
 	};
 
 	struct ContactResult
@@ -881,6 +888,7 @@ namespace AV::Flight
 					CSt.bInContact = false;
 					CSt.Compression = 0.0;
 					CSt.Force = 0.0;
+					CSt.GroundShift = 0.0;
 					continue;
 				}
 				const DVec3 Start = Position + Q.Rotate(CS.Attach);
@@ -891,7 +899,27 @@ namespace AV::Flight
 				const DVec3 Arm = Point - Position;
 				const DVec3 VPoint = Velocity + Cross(OmegaFrame, Arm);
 				const double Vn = Dot(VPoint, N); // < 0: closing on the ground
-				const double X = CS.Length - H.Distance;
+				double X = CS.Length - H.Distance;
+				if (In.GroundJump > 0.0)
+				{
+					if (bWasInContact)
+					{
+						// The point's own motion explains about -Vn·Dt of compression change; more than
+						// GroundJump beyond that within one step is the ground moving under it.
+						const double Jump = (X - CSt.GroundShift - CSt.Compression) + Vn * Dt;
+						if (std::fabs(Jump) > In.GroundJump)
+						{
+							CSt.GroundShift += Jump;
+						}
+					}
+					else
+					{
+						CSt.GroundShift = 0.0;
+					}
+					const double Ease = In.GroundJumpRate * Dt;
+					CSt.GroundShift = CSt.GroundShift > Ease ? CSt.GroundShift - Ease : (CSt.GroundShift < -Ease ? CSt.GroundShift + Ease : 0.0);
+					X -= CSt.GroundShift;
+				}
 
 				if (!bWasInContact && -Vn > MaxImpact)
 				{
@@ -919,7 +947,15 @@ namespace AV::Flight
 
 				DVec3 F = N * Normal;
 				const DVec3 Vt = VPoint - N * Vn;
-				const double MaxFriction = MassShare * Vt.Length() / Dt; // never reverse within a step
+				double MaxFriction = MassShare * Vt.Length() / Dt; // never reverse within a step
+				if (In.InvInertia.X > 0.0 && Vt.LengthSquared() > 1e-12)
+				{
+					// Effective mass at the point along the slip, with every touching point pushing the
+					// same way (conservative): 1/m_eff = 1/m_share + n (r x t)·I⁻¹(r x t).
+					const DVec3 C = Cross(Q.Unrotate(Arm), Q.Unrotate(Vt.Normalized()));
+					const double KAng = C.X * C.X * In.InvInertia.X + C.Y * C.Y * In.InvInertia.Y + C.Z * C.Z * In.InvInertia.Z;
+					MaxFriction = Vt.Length() / (Dt * (1.0 / MassShare + InContact * KAng));
+				}
 				if (CS.Kind == ContactKind::Gear)
 				{
 					const DVec3 WheelFwdBody = DVec3{std::cos(CSt.SteerAngle), std::sin(CSt.SteerAngle), 0.0};

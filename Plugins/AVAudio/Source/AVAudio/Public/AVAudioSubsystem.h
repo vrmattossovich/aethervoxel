@@ -51,6 +51,7 @@ class UEnhancedInputComponent;
 class UInputAction;
 class UInputMappingContext;
 struct FAVLightningEvent;
+struct FAVHazardEvent;
 struct FAVWaterSplashEvent;
 
 UCLASS()
@@ -98,6 +99,8 @@ private:
 		FVector Direction = FVector::ForwardVector;
 		AV::Audio::ThunderPlan Plan;
 		uint64 Seed = 0;
+		/** Quake rumble: heard by contact through the floor, so the outside-air gain does not mute it. */
+		bool bGroundBorne = false;
 	};
 
 	void CreateSources(UWorld& InWorld);
@@ -118,6 +121,8 @@ private:
 	void PublishRadioState();
 	void ShowRadioToast() const;
 	void OnLightning(const FAVLightningEvent& Event);
+	/** Disasters (AVRender hazards): quake rumble, eruption blasts and meteor impacts. */
+	void OnHazard(const FAVHazardEvent& Event);
 	void OnWaterSplash(const FAVWaterSplashEvent& Event);
 
 	// Input handlers
@@ -156,6 +161,7 @@ private:
 	TArray<TWeakObjectPtr<UAVRadioComponent>> WorldRadios;
 	TArray<FPendingThunder> PendingThunder;
 	FAVEventHandle LightningHandle;
+	FAVEventHandle HazardHandle;
 
 	// Listener state, refreshed every tick.
 	FVector ListenerPos = FVector::ZeroVector;
@@ -166,6 +172,9 @@ private:
 	float CabinSeal = 0.0f;
 	float Reception = 1.0f;
 	float Interference = 0.0f;
+	/** Radio noise from disasters (solar storms, eruption lightning), refreshed at 4 Hz. */
+	float HazardInterference = 0.0f;
+	double HazardTimer = 0.0;
 	AV::Audio::AirState OutsideAir;
 	AV::Audio::AcousticMix Mix;
 

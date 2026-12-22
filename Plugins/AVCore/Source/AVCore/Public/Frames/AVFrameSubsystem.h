@@ -40,6 +40,9 @@ class AVCORE_API UAVFrameSubsystem final : public UWorldSubsystem
 public:
 	virtual void Initialize(FSubsystemCollectionBase& Collection) override;
 	virtual void Deinitialize() override;
+	/** Turns off UE's KillZ / world-bounds checks: a floating-origin planet has no "below the world"
+	 *  (a seated pilot more than 10.5 km "under" the engine origin between rebases was destroyed). */
+	virtual void OnWorldBeginPlay(UWorld& InWorld) override;
 
 	// --- Frame registry --------------------------------------------------------------------
 

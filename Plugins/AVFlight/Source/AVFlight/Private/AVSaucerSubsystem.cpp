@@ -2,6 +2,7 @@
 
 #include "AVSaucerSubsystem.h"
 #include "AVAircraft.h"
+#include "AVRocket.h"
 #include "AVFlightModule.h"
 #include "AVSaucer.h"
 #include "AVSaucerMovementComponent.h"
@@ -452,7 +453,7 @@ bool UAVSaucerSubsystem::Dive(double DepthKm, FName BodyId, bool bShield)
 		UE_LOG(LogAVFlight, Warning, TEXT("AV.Saucer.Dive: unknown body %s."), *BodyId.ToString());
 		return false;
 	}
-	// 15 deg north, on the body's +X meridian: inside the equatorial jet's flank.
+	// 15 deg from the equator towards +Z (south in the AV::Geo compass), on the body's +X meridian: inside the equatorial jet's flank.
 	const double Lat = FMath::DegreesToRadians(15.0);
 	const AV::DVec3 Dir{FMath::Cos(Lat), 0.0, FMath::Sin(Lat)};
 	double Radius = 0.0;
@@ -645,7 +646,7 @@ void UAVSaucerSubsystem::StartJumpTour()
 	{
 		Saucer->Repair();
 	}
-	TourBodies = {TEXT("Moon"), TEXT("DuneWorld"), TEXT("CloudGiant"), TEXT("HomePlanet")};
+	TourBodies = {TEXT("Moon"), TEXT("DuneWorld"), TEXT("Cinder"), TEXT("CloudGiant"), TEXT("Rime"), TEXT("HomePlanet")};
 	TourIndex = 0;
 	TourTimer = 0.0f;
 	TourPassed = TourFailed = 0;
@@ -820,7 +821,7 @@ void UAVSaucerSubsystem::Tick(float DeltaTime)
 	}
 	const APlayerController* PC = GetWorld()->GetFirstPlayerController();
 	const APawn* Pawn = PC ? PC->GetPawn() : nullptr;
-	if (!Pawn || Pawn->IsA<AAVAircraft>() || Pawn->IsA<AAVSaucer>())
+	if (!Pawn || Pawn->IsA<AAVAircraft>() || Pawn->IsA<AAVSaucer>() || Pawn->IsA<AAVRocket>())
 	{
 		StillSeconds = 0.0f;
 		return;

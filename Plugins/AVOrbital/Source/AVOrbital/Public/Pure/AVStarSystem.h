@@ -299,12 +299,15 @@ namespace AV::Orbital
 	// --- The default system ---------------------------------------------------------------------
 
 	/**
-	 * The AetherVoxel home system: four unique worlds (see AVPlanetGen presets).
+	 * The AetherVoxel home system: six unique worlds (see AVPlanetGen presets).
 	 *   HomePlanet  500 km temperate world, 1 AU, 12 h day, 18 deg tilt (identical rails to the WS0
 	 *               test system, so day/night and every existing test are unchanged)
 	 *   Moon        150 km airless moon, 30,000 km out, e 0.02, 4 deg inclined, tidally locked
 	 *   DuneWorld   620 km desert world, 1.24 AU, thin dusty air
 	 *   CloudGiant  2,400 km gas giant with floating islands, 2.8 AU
+	 *   Cinder      420 km lifeless volcanic world, 0.64 AU, thin toxic CO2/SO2 air
+	 *   Rime        260 km lifeless ice moon of CloudGiant, 60,000 km out, tidally locked, thin N2
+	 * Bodies 0-3 keep their indices (saves, tests and tours name them).
 	 */
 	inline StarSystem MakeDefaultSystem()
 	{
@@ -373,10 +376,50 @@ namespace AV::Orbital
 		Giant.Colour[0] = 0.70; Giant.Colour[1] = 0.62; Giant.Colour[2] = 0.50;
 		S.Bodies.push_back(Giant);
 
+		BodyDef Cinder;
+		Cinder.Id = "Cinder";
+		Cinder.Orbit.SemiMajorAxis = 9.6e10;
+		Cinder.Orbit.Eccentricity = 0.07;
+		Cinder.Orbit.Inclination = 3.0 * DegToRad;
+		Cinder.Orbit.AscendingNode = 4.1;
+		Cinder.Orbit.ArgOfPeriapsis = 2.6;
+		Cinder.Orbit.MeanAnomalyAtEpoch = 4.0;
+		Cinder.Spin = {16.0 * 3600.0, 2.0, DQuat::FromAxisAngle({1, 0, 0}, 6.0 * DegToRad)};
+		Cinder.Env.Radius = 420000.0;
+		Cinder.Env.SurfaceGravity = 6.8;
+		Cinder.Env.SeaLevelDensity = 0.35;
+		Cinder.Env.ScaleHeight = 11000.0;
+		Cinder.Env.SeaLevelPressure = 30000.0;
+		Cinder.Env.SeaLevelTemperature = 330.0;
+		Cinder.Env.HeatCapacityRatio = 1.3;
+		Cinder.TerrainMaxHeight = 12000.0;
+		Cinder.Colour[0] = 0.22; Cinder.Colour[1] = 0.19; Cinder.Colour[2] = 0.17;
+		S.Bodies.push_back(Cinder);
+
+		BodyDef Rime;
+		Rime.Id = "Rime";
+		Rime.Parent = 3; // CloudGiant
+		Rime.Orbit.SemiMajorAxis = 6.0e7;
+		Rime.Orbit.Eccentricity = 0.01;
+		Rime.Orbit.Inclination = 1.0 * DegToRad;
+		Rime.Orbit.MeanAnomalyAtEpoch = 2.2;
+		Rime.Env.Radius = 260000.0;
+		Rime.Env.SurfaceGravity = 1.3;
+		Rime.Env.SeaLevelDensity = 0.3;
+		Rime.Env.ScaleHeight = 18000.0;
+		Rime.Env.SeaLevelPressure = 9000.0;
+		Rime.Env.SeaLevelTemperature = 95.0;
+		Rime.TerrainMaxHeight = 8000.0;
+		Rime.Colour[0] = 0.78; Rime.Colour[1] = 0.84; Rime.Colour[2] = 0.88;
+		S.Bodies.push_back(Rime);
+
 		S.Finalize();
 		// Tidally locked moon: one turn per orbit (mean motion), near side towards the planet.
 		BodyDef& M = S.Bodies[1];
 		M.Spin = {OrbitalPeriod(M.Orbit.SemiMajorAxis, S.Bodies[0].Mu), 0.0, DQuat::Identity()};
+		// Rime is tidally locked to the giant too (the giant hangs fixed in its sky).
+		BodyDef& Ri = S.Bodies[5];
+		Ri.Spin = {OrbitalPeriod(Ri.Orbit.SemiMajorAxis, S.Bodies[3].Mu), 0.0, DQuat::Identity()};
 		return S;
 	}
 } // namespace AV::Orbital

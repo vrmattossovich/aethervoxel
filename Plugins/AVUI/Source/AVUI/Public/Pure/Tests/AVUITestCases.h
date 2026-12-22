@@ -105,11 +105,25 @@ namespace AV::Tests::UI
 
 	inline void Heading(Reporter& R)
 	{
-		const DVec3 Equator{500000.0, 0.0, 0.0}; // up = +X, north = +Z, east = Up x North = -Y (AVFlight convention)
-		R.Near("Heading north = 0", std::fabs(HeadingDeg(Equator, {0.0, 0.0, 1.0})), 1e-9);
-		R.Near("Heading east = 90", std::fabs(HeadingDeg(Equator, {0.0, -1.0, 0.0}) - 90.0), 1e-9);
-		R.Near("Heading west = 270", std::fabs(HeadingDeg(Equator, {0.0, 1.0, 0.0}) - 270.0), 1e-9);
-		R.Near("Heading ignores the vertical part", std::fabs(HeadingDeg(Equator, {5.0, -1.0, 1.0}) - 45.0), 1e-9);
+		// AV::Geo compass: up = +X, north = the -Z pole, east = +longitude = +Y here (the spin direction).
+		const DVec3 Equator{500000.0, 0.0, 0.0};
+		R.Near("Heading north (-Z) = 0", std::fabs(HeadingDeg(Equator, {0.0, 0.0, -1.0})), 1e-9);
+		R.Near("Heading east (+longitude, +Y) = 90", std::fabs(HeadingDeg(Equator, {0.0, 1.0, 0.0}) - 90.0), 1e-9);
+		R.Near("Heading south (+Z) = 180", std::fabs(HeadingDeg(Equator, {0.0, 0.0, 1.0}) - 180.0), 1e-9);
+		R.Near("Heading west = 270", std::fabs(HeadingDeg(Equator, {0.0, -1.0, 0.0}) - 270.0), 1e-9);
+		R.Near("Heading ignores the vertical part", std::fabs(HeadingDeg(Equator, {5.0, 1.0, -1.0}) - 45.0), 1e-9);
+		// Regression (Kanpeki water tests, 2026-12): east must be +longitude, not Up x (+Z) (west).
+		{
+			const double Lat = 0.6, Lon = 2.0, Rad = 500000.0;
+			const DVec3 P{Rad * std::cos(Lat) * std::cos(Lon), Rad * std::cos(Lat) * std::sin(Lon), -Rad * std::sin(Lat)};
+			const DVec3 Toward = DVec3{-std::sin(Lon), std::cos(Lon), 0.0}; // d(position)/d(longitude)
+			R.Near("Heading towards increasing longitude = 90 at 34 deg N", std::fabs(HeadingDeg(P, Toward) - 90.0), 1e-9);
+			const DVec3 Up = P.Normalized();
+			const DVec3 Fwd{0.0, 0.0, -1.0};
+			const DVec3 F = (Fwd - Up * Dot(Fwd, Up)).Normalized();
+			const DVec3 Right = Cross(Up, F); // Unreal: body Y = Z x X
+			R.Near("Heading: the right hand is 90 deg clockwise of the nose", std::fabs(Wrap360(HeadingDeg(P, Right) - HeadingDeg(P, F)) - 90.0), 1e-9);
+		}
 		const DVec3 Pole{0.0, 0.0, 500000.0};
 		const double H = HeadingDeg(Pole, {1.0, 0.0, 0.0});
 		R.True("Heading at the pole stays finite", std::isfinite(H));
@@ -195,6 +209,30 @@ namespace AV::Tests::UI
 		R.True("Clock half a day -> 12:00", FormatClock(43200.0, 86400.0) == "12:00" && FormatClock(-60.0, 86400.0) == "23:59");
 		R.Near("Temperature 100 C = 212 F", std::fabs(Temperature(100.0, Units::Imperial).Value - 212.0), 1e-9);
 		R.Near("Pressure 101.325 kPa = 1013.25 hPa", std::fabs(Pressure(101.325, Units::Aviation).Value - 1013.25), 1e-9);
+	}
+
+	inline void HazardAlerts(Reporter& R)
+	{
+		AlertInputs In;
+		In.HazardName = "HABOOB";
+		In.bHazardApproaching = true;
+		In.HazardSeconds = 150.0;
+		std::vector<Alert> L = EvaluateAlerts(In);
+		R.True("Hazard alerts: approaching haboob is a caution with a countdown", HasAlert(L, "HABOOB IN 2 MIN") && L.front().Level == AlertLevel::Caution);
+		In.bHazardApproaching = false;
+		In.HazardSeverity = 0.3;
+		L = EvaluateAlerts(In);
+		R.True("Hazard alerts: mild event in progress is a caution", HasAlert(L, "HABOOB") && !AnyAtLeast(L, AlertLevel::Warning));
+		In.HazardSeverity = 0.8;
+		R.True("Hazard alerts: severe event in progress is a warning", AnyAtLeast(EvaluateAlerts(In), AlertLevel::Warning));
+		In.HazardName.clear();
+		In.RadiationMsvPerHour = 5.0;
+		R.True("Hazard alerts: radiation caution outside", HasAlert(EvaluateAlerts(In), "RADIATION"));
+		In.bShielded = true;
+		R.True("Hazard alerts: a sealed cabin shields it", !HasAlert(EvaluateAlerts(In), "RADIATION"));
+		In.bShielded = false;
+		In.RadiationMsvPerHour = 50.0;
+		R.True("Hazard alerts: storm-level radiation is a warning", AnyAtLeast(EvaluateAlerts(In), AlertLevel::Warning));
 	}
 
 	inline void Alerts(Reporter& R)
@@ -317,6 +355,7 @@ namespace AV::Tests::UI
 		Wheel(R);
 		Formatting(R);
 		Alerts(R);
+		HazardAlerts(R);
 		SettingsRoundTrip(R);
 	}
 }

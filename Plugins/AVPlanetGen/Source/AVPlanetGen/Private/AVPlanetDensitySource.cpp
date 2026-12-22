@@ -2,6 +2,8 @@
 
 #include "AVPlanetDensitySource.h"
 #include "AVPlanetArchetype.h"
+#include "PlanetGen/AVPGHazards.h"
+#include "AVPlanetGenModule.h"
 #include "Debug/AVStats.h"
 #include "Engine/StaticMesh.h"
 
@@ -106,6 +108,18 @@ void UAVPlanetDensitySource::BuildDescription()
 		Out.MaxDepth = R.MaxDepth;
 		Out.Abundance = R.Abundance;
 	}
+
+	// Climate eras and disasters: the vents are this planet's volcano cones (one enumeration of
+	// the vent layer's lattice cells, ~10^4 hashes, at body creation).
+	const double T0 = FPlatformTime::Seconds();
+	TSharedPtr<AV::Hazard::BodyProfile, ESPMode::ThreadSafe> Hazards = MakeShared<AV::Hazard::BodyProfile, ESPMode::ThreadSafe>(PG::MakeHazardProfile(*Generator));
+	D.ClimateClass = UTF8_TO_TCHAR(Hazards->ClimateClass.c_str());
+	if (!Hazards->Empty())
+	{
+		UE_LOG(LogAVPlanetGen, Log, TEXT("%s: climate '%s', %d hazards, %d vents (%.1f ms)."), *BodyId.ToString(), *D.ClimateClass,
+			int32(Hazards->Hazards.size()), int32(Hazards->Vents.size()), (FPlatformTime::Seconds() - T0) * 1000.0);
+	}
+	D.HazardProfile = Hazards;
 }
 
 uint64 UAVPlanetDensitySource::GetPlanetSeed() const
@@ -264,6 +278,11 @@ FAVSurfacePoint UAVPlanetDensitySource::QuerySurface(const FVector3d& UnitDirect
 	if (S.Biome >= 0)
 	{
 		P.Biome = FName(UTF8_TO_TCHAR(Generator->Archetype().Biomes[S.Biome].Name.c_str()));
+	}
+	if (S.Biome2 >= 0 && S.Blend2 > 0.0)
+	{
+		P.SecondBiome = FName(UTF8_TO_TCHAR(Generator->Archetype().Biomes[S.Biome2].Name.c_str()));
+		P.SecondBiomeWeight = S.Blend2;
 	}
 	return P;
 }

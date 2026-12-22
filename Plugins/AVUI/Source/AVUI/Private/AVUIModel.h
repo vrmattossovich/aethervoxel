@@ -9,6 +9,7 @@
 
 #include "CoreMinimal.h"
 #include "AVCoreTypes.h"
+#include "Contracts/AVHazardQuery.h"
 #include "Contracts/AVOrbitalTravel.h"
 #include "Contracts/AVRadioControl.h"
 #include "Contracts/AVSuitTelemetry.h"
@@ -67,6 +68,9 @@ struct FAVUIModel
 	bool bHasHeading = false;
 	double Heading = 0.0;
 	double CameraPitch = 0.0;
+
+	// Disasters at the camera (refreshed at 4 Hz while a hazard service exists).
+	FAVHazardSample Hazard;
 
 	std::vector<AV::UI::Alert> Alerts;
 	bool bMasterWarning = false;

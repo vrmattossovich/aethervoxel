@@ -15,6 +15,7 @@
 #include "AVVegetationLibrary.generated.h"
 
 class UStaticMesh;
+class UMaterialParameterCollection;
 
 USTRUCT(BlueprintType)
 struct AVRENDER_API FAVVegetationBinding
@@ -37,6 +38,39 @@ struct AVRENDER_API FAVVegetationBinding
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Vegetation", meta = (Units = "m")) float SinkDepth = 0.1f;
 };
 
+/**
+ * Optional bridge to a foliage pack's own global material parameters (wind and snow collections
+ * that third-party vegetation materials read). AVRender writes them every frame from the local
+ * weather, so imported plants sway with the AetherVoxel wind and frost over where snow lies.
+ * Empty Collection = off. Direction: Param = frac(DirectionOffset + DirectionScale * Heading),
+ * Heading = engine-XY wind heading in turns (atan2(Y, X) / 2pi).
+ */
+USTRUCT(BlueprintType)
+struct AVRENDER_API FAVPackParameters
+{
+	GENERATED_BODY()
+
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Wind") TSoftObjectPtr<UMaterialParameterCollection> WindCollection;
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Wind") FName DirectionParam;
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Wind") float DirectionOffset = 0.0f;
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Wind") float DirectionScale = 1.0f;
+	/** Strength = clamp(StrengthPerMs * wind speed (m/s) * (1 + gust), StrengthMin, StrengthMax). */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Wind") FName StrengthParam;
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Wind") float StrengthPerMs = 0.5f;
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Wind") float StrengthMin = 0.5f;
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Wind") float StrengthMax = 10.0f;
+	/** Speed = SpeedBase + SpeedPerMs * wind speed (m/s). */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Wind") FName SpeedParam;
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Wind") float SpeedBase = 0.2f;
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Wind") float SpeedPerMs = 0.02f;
+
+	/** Snow on foliage = clamp(SnowBias + SnowScale * ground snow cover, 0, 1). */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Snow") TSoftObjectPtr<UMaterialParameterCollection> SnowCollection;
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Snow") FName SnowParam;
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Snow") float SnowScale = 1.0f;
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Snow") float SnowBias = 0.0f;
+};
+
 UCLASS(BlueprintType)
 class AVRENDER_API UAVVegetationLibrary : public UPrimaryDataAsset
 {
@@ -44,6 +78,9 @@ class AVRENDER_API UAVVegetationLibrary : public UPrimaryDataAsset
 
 public:
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Vegetation") TArray<FAVVegetationBinding> Bindings;
+
+	/** Wind/snow parameters of the pack these meshes come from (optional). */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Pack") FAVPackParameters PackParameters;
 
 	/** Binding for a type: by name first, then the kind fallback. Null when neither exists. */
 	const FAVVegetationBinding* Find(FName TypeName, EAVVegetationKind Kind) const

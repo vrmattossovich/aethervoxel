@@ -26,6 +26,7 @@ namespace AV::PlanetGen
 		Crater,
 		Mesa,
 		Spire,
+		Volcano,
 	};
 
 	struct PointOfInterest
@@ -113,6 +114,11 @@ namespace AV::PlanetGen
 				case LandmarkKind::Spire:
 					Poi.Kind = PoiKind::Spire;
 					Poi.Name = FormatRuinName("% Spire", M.Hit.Hash);
+					Poi.Height = M.Hit.Height;
+					break;
+				case LandmarkKind::Volcano:
+					Poi.Kind = PoiKind::Volcano;
+					Poi.Name = FormatRuinName(L.Name == "Cryovolcanoes" ? "Mount % (cryovolcano)" : "Mount %", M.Hit.Hash);
 					Poi.Height = M.Hit.Height;
 					break;
 				}

@@ -69,6 +69,14 @@ namespace AV::UI
 		bool bHelmetSealed = false;
 		bool bTemperatureWarning = false;
 		double TemperatureC = 15.0;
+
+		// Disasters at the camera (IAVHazardQuery): the lead event, and radiation.
+		std::string HazardName;          // e.g. "HABOOB"; empty = none
+		bool bHazardApproaching = false; // true: warning countdown, false: in progress here
+		double HazardSeconds = 0.0;      // to onset while approaching
+		double HazardSeverity = 0.0;     // 0..1
+		double RadiationMsvPerHour = 0.0;
+		bool bShielded = false;          // in a sealed cabin (attenuates radiation)
 	};
 
 	struct AlertTuning
@@ -86,6 +94,9 @@ namespace AV::UI
 		double O2CautionSeconds = 300.0;
 		double O2WarningSeconds = 60.0;
 		double CabinOpenMinDensity = 0.3;  // canopy-open caution only matters in thin air or vacuum
+		double HazardWarningSeverity = 0.6; // an event in progress at or above this is a warning
+		double RadiationCautionMsvH = 1.0;  // ~ a year of Earth background in 3 hours
+		double RadiationWarningMsvH = 20.0;
 		int MaxAlerts = 5;
 	};
 
@@ -134,6 +145,24 @@ namespace AV::UI
 		if (!In.WarpLimit.empty()) { Add(A, AlertLevel::Advisory, "WARP LIMIT: " + In.WarpLimit); }
 		if (In.bCruise) { Add(A, AlertLevel::Advisory, "CRUISE"); }
 		if (!In.AutopilotStatus.empty()) { Add(A, AlertLevel::Advisory, "AP " + In.AutopilotStatus); }
+
+		if (!In.HazardName.empty())
+		{
+			if (In.bHazardApproaching)
+			{
+				Add(C, AlertLevel::Caution, In.HazardName + " IN " + Seconds(In.HazardSeconds));
+			}
+			else
+			{
+				Add(In.HazardSeverity >= Tn.HazardWarningSeverity ? W : C,
+					In.HazardSeverity >= Tn.HazardWarningSeverity ? AlertLevel::Warning : AlertLevel::Caution, In.HazardName);
+			}
+		}
+		{
+			const double Dose = In.RadiationMsvPerHour * (In.bShielded ? 0.1 : 1.0);
+			if (Dose >= Tn.RadiationWarningMsvH) { Add(W, AlertLevel::Warning, "RADIATION"); }
+			else if (Dose >= Tn.RadiationCautionMsvH) { Add(C, AlertLevel::Caution, "RADIATION"); }
+		}
 
 		if (In.bSuit)
 		{

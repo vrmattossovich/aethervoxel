@@ -229,6 +229,14 @@ public:
 #else
 	virtual void GetDynamicRayTracingInstances(FRayTracingInstanceCollector& Collector) override
 	{
+		// Evicted BLAS: tell the geometry manager it is referenced, so it makes it resident again on
+		// the render thread (the engine's own pattern, TextRenderComponent). This runs on a parallel
+		// gather task, where FRHICommandListImmediate must not be touched (IsInRenderingThread assert).
+		if (bRayTracingReady && RayTracingGeometry.IsEvicted())
+		{
+			Collector.AddReferencedGeometry(RayTracingGeometry.GetGeometryHandle());
+			return;
+		}
 		FRayTracingInstance Instance;
 		if (!BuildRayTracingInstance(Instance))
 		{

@@ -3,6 +3,7 @@
 #include "AVCockpitControlComponent.h"
 #include "AVAircraft.h"
 #include "AVSaucer.h"
+#include "AVRocket.h"
 #include "Materials/MaterialInstanceDynamic.h"
 
 #define LOCTEXT_NAMESPACE "AVFlight"
@@ -26,6 +27,11 @@ AAVSaucer* UAVCockpitControlComponent::GetSaucer() const
 	return Cast<AAVSaucer>(GetOwner());
 }
 
+AAVRocket* UAVCockpitControlComponent::GetRocket() const
+{
+	return Cast<AAVRocket>(GetOwner());
+}
+
 FText UAVCockpitControlComponent::DescribeControl(EAVCockpitControl InControl)
 {
 	switch (InControl)
@@ -38,6 +44,8 @@ FText UAVCockpitControlComponent::DescribeControl(EAVCockpitControl InControl)
 	case EAVCockpitControl::Canopy: return LOCTEXT("Canopy", "Canopy");
 	case EAVCockpitControl::LandingLight: return LOCTEXT("Light", "Landing light");
 	case EAVCockpitControl::Shield: return LOCTEXT("Shield", "Pressure shield");
+	case EAVCockpitControl::Rcs: return LOCTEXT("Rcs", "Reaction control");
+	case EAVCockpitControl::Stage: return LOCTEXT("Stage", "Stage separation (press twice)");
 	default: return FText::GetEmpty();
 	}
 }
@@ -48,8 +56,12 @@ bool UAVCockpitControlComponent::CanInteract_Implementation(AActor* Interactor) 
 	{
 		return Aircraft->IsCockpitControlUsable(Interactor);
 	}
-	const AAVSaucer* Saucer = GetSaucer();
-	return Saucer && Saucer->IsCockpitControlUsable(Interactor);
+	if (const AAVSaucer* Saucer = GetSaucer())
+	{
+		return Saucer->IsCockpitControlUsable(Interactor);
+	}
+	const AAVRocket* Rocket = GetRocket();
+	return Rocket && Rocket->IsCockpitControlUsable(Interactor);
 }
 
 FText UAVCockpitControlComponent::GetInteractionPrompt_Implementation(AActor* Interactor) const
@@ -70,6 +82,10 @@ void UAVCockpitControlComponent::Interact_Implementation(AActor* Interactor, EAV
 	else if (AAVSaucer* Saucer = GetSaucer())
 	{
 		Saucer->OperateCockpitControl(Control);
+	}
+	else if (AAVRocket* Rocket = GetRocket())
+	{
+		Rocket->OperateCockpitControl(Control);
 	}
 }
 

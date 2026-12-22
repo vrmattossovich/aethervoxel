@@ -11,3 +11,5 @@ DECLARE_CYCLE_STAT_EXTERN(TEXT("Flight: ground queries"), STAT_AV_FlightGround, 
 DECLARE_CYCLE_STAT_EXTERN(TEXT("Flight: aircraft tick"), STAT_AV_FlightAircraftTick, STATGROUP_AetherVoxel, AVFLIGHT_API);
 DECLARE_CYCLE_STAT_EXTERN(TEXT("Saucer: fixed step"), STAT_AV_SaucerStep, STATGROUP_AetherVoxel, AVFLIGHT_API);
 DECLARE_CYCLE_STAT_EXTERN(TEXT("Saucer: tick"), STAT_AV_SaucerTick, STATGROUP_AetherVoxel, AVFLIGHT_API);
+DECLARE_CYCLE_STAT_EXTERN(TEXT("Rocket: fixed step"), STAT_AV_RocketStep, STATGROUP_AetherVoxel, AVFLIGHT_API);
+DECLARE_CYCLE_STAT_EXTERN(TEXT("Rocket: tick"), STAT_AV_RocketTick, STATGROUP_AetherVoxel, AVFLIGHT_API);

@@ -535,6 +535,14 @@ namespace AV::AudioTests
 		R.True("thunder: none in vacuum", PlanThunder(500.0, 1.0, true, Vacuum()).DelaySeconds < 0.0);
 		R.True("thunder: slower sound on a Mars-like world arrives later",
 			PlanThunder(2000.0, 1.0, true, Mars()).DelaySeconds > PlanThunder(2000.0, 1.0, true, Earth).DelaySeconds);
+		{
+			const ThunderPlan Weak = PlanQuakeRumble(0.2, 6.0);
+			const ThunderPlan Strong = PlanQuakeRumble(0.9, 30.0);
+			R.True("quake rumble: none when not felt", PlanQuakeRumble(0.01, 10.0).DelaySeconds < 0.0);
+			R.True("quake rumble: through the ground, no air delay, low", Weak.DelaySeconds == 0.0 && Strong.LowpassHz < 300.0f && Strong.Crack == 0.0f);
+			R.True("quake rumble: stronger is louder and brighter", Strong.Gain > Weak.Gain && Strong.LowpassHz > Weak.LowpassHz);
+			R.True("quake rumble: length bounded", Strong.DurationSeconds <= 14.0f && Weak.DurationSeconds >= 3.0f);
+		}
 
 		ThunderVoice V(TestRate);
 		ThunderParams P;
