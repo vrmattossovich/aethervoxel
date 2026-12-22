@@ -59,6 +59,37 @@ namespace AVTerrainResidency
 #endif
 
 /**
+ * The GPU side of one terrain batch, owned by its proxy. Kept apart so that a proxy deleted off
+ * the render thread (Kanpeki: FAVTerrainSceneProxy's destructor on a background worker, access
+ * violation) never releases RHI resources there: its destructor hands this to a render command,
+ * which releases and deletes it in queue order, after every command that might still use it.
+ */
+struct FAVTerrainGpu
+{
+	FStaticMeshVertexBuffers VertexBuffers;
+	FDynamicMeshIndexBuffer32 IndexBuffer;
+	FLocalVertexFactory VertexFactory;
+#if RHI_RAYTRACING && AV_VOXEL_PROXY_RAYTRACING
+	FRayTracingGeometry RayTracingGeometry;
+#endif
+
+	explicit FAVTerrainGpu(ERHIFeatureLevel::Type FeatureLevel) : VertexFactory(FeatureLevel, "FAVTerrainSceneProxy") {}
+
+	/** Render thread only. */
+	void Release()
+	{
+		VertexBuffers.PositionVertexBuffer.ReleaseResource();
+		VertexBuffers.StaticMeshVertexBuffer.ReleaseResource();
+		VertexBuffers.ColorVertexBuffer.ReleaseResource();
+		IndexBuffer.ReleaseResource();
+		VertexFactory.ReleaseResource();
+#if RHI_RAYTRACING && AV_VOXEL_PROXY_RAYTRACING
+		RayTracingGeometry.ReleaseResource();
+#endif
+	}
+};
+
+/**
  * Scene proxy for one terrain batch. Dynamic relevance by default (the path
  * ProceduralMeshComponent uses); AV.Voxel.StaticDrawPath 1 switches to static relevance, which
  * caches mesh draw commands (less render-thread work per draw) — measure both on Kanpeki.
@@ -68,13 +99,19 @@ class FAVTerrainSceneProxy final : public FPrimitiveSceneProxy
 public:
 	FAVTerrainSceneProxy(UAVTerrainMeshComponent* Component, TSharedPtr<const FAVTerrainBatch> InBatch, bool bInStaticPath)
 		: FPrimitiveSceneProxy(Component)
-		, VertexFactory(GetScene().GetFeatureLevel(), "FAVTerrainSceneProxy")
+		, Gpu(new FAVTerrainGpu(GetScene().GetFeatureLevel()))
+		, VertexBuffers(Gpu->VertexBuffers)
+		, IndexBuffer(Gpu->IndexBuffer)
+		, VertexFactory(Gpu->VertexFactory)
 #if UE_VERSION_OLDER_THAN(5, 7, 0)
 		, MaterialRelevance(Component->GetMaterialRelevance(GetScene().GetFeatureLevel()))
 #else
 		, MaterialRelevance(Component->GetMaterialRelevance(GetFeatureLevelShaderPlatform_Checked(GetScene().GetFeatureLevel())))
 #endif
 		, bStaticPath(bInStaticPath)
+#if RHI_RAYTRACING && AV_VOXEL_PROXY_RAYTRACING
+		, RayTracingGeometry(Gpu->RayTracingGeometry)
+#endif
 	{
 		Material = Component->GetMaterial(0);
 		if (!Material)
@@ -103,14 +140,22 @@ public:
 #if RHI_RAYTRACING && AV_VOXEL_PROXY_RAYTRACING && !UE_VERSION_OLDER_THAN(5, 5, 0)
 		AVTerrainResidency::Forget(this);
 #endif
-		VertexBuffers.PositionVertexBuffer.ReleaseResource();
-		VertexBuffers.StaticMeshVertexBuffer.ReleaseResource();
-		VertexBuffers.ColorVertexBuffer.ReleaseResource();
-		IndexBuffer.ReleaseResource();
-		VertexFactory.ReleaseResource();
-#if RHI_RAYTRACING && AV_VOXEL_PROXY_RAYTRACING
-		RayTracingGeometry.ReleaseResource();
-#endif
+		if (IsInRenderingThread())
+		{
+			Gpu->Release();
+			delete Gpu;
+		}
+		else
+		{
+			// Deleted on a worker (UE 5.8 can do that): release on the render thread, in order.
+			ENQUEUE_RENDER_COMMAND(AVTerrainProxyRelease)(
+				[G = Gpu](FRHICommandListImmediate&)
+				{
+					G->Release();
+					delete G;
+				});
+		}
+		Gpu = nullptr;
 	}
 
 	virtual SIZE_T GetTypeHash() const override
@@ -331,16 +376,17 @@ public:
 
 private:
 	UMaterialInterface* Material = nullptr;
-	FStaticMeshVertexBuffers VertexBuffers;
-	FDynamicMeshIndexBuffer32 IndexBuffer;
-	FLocalVertexFactory VertexFactory;
+	FAVTerrainGpu* Gpu = nullptr; // owned; released and deleted on the render thread (see ~FAVTerrainSceneProxy)
+	FStaticMeshVertexBuffers& VertexBuffers;
+	FDynamicMeshIndexBuffer32& IndexBuffer;
+	FLocalVertexFactory& VertexFactory;
 	FMaterialRelevance MaterialRelevance;
 	int32 NumVertices = 0;
 	int32 NumIndices = 0;
 	bool bStaticPath = false;
 	bool bReady = false; // written once on the render thread, read on the render thread
 #if RHI_RAYTRACING && AV_VOXEL_PROXY_RAYTRACING
-	FRayTracingGeometry RayTracingGeometry;
+	FRayTracingGeometry& RayTracingGeometry;
 	bool bRayTracingReady = false;
 #endif
 };
