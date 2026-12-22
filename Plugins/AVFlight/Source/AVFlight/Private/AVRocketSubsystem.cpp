@@ -20,6 +20,10 @@
 #include "GameFramework/PlayerController.h"
 #include "HAL/IConsoleManager.h"
 
+static TAutoConsoleVariable<float> CVarRocketPadSearchBudgetMs(
+	TEXT("AV.Rocket.PadSearchBudgetMs"), 1.5f,
+	TEXT("Game-thread milliseconds per frame the automatic rocket pad search may use (it resumes on the next frame)."));
+
 static TAutoConsoleVariable<int32> CVarRocketAutoSpawn(
 	TEXT("AV.Rocket.AutoSpawn"), 1,
 	TEXT("1 = stand a Kestrel rocket up on a clear pad near the player once they stand still (once per session)."));
@@ -305,53 +309,84 @@ bool UAVRocketSubsystem::TestPad(const FVector& Centre, const FVector& Up, doubl
 	return true;
 }
 
-bool UAVRocketSubsystem::FindPad(const APawn& Pawn, FVector& OutGround, FVector& OutUp, FVector& OutDorsal) const
+void UAVRocketSubsystem::BeginPadSearch(const APawn& Pawn, FPadSearch& Search) const
 {
+	Search = FPadSearch();
 	const UAVFrameSubsystem* Frames = UAVFrameSubsystem::Get(this);
 	if (!Frames)
 	{
-		return false;
+		return;
 	}
-	const FVector P = Pawn.GetActorLocation();
-	const AV::DVec3 UpD = Frames->EngineToFrameLocal(P).Normalized();
-	const FVector Up(UpD.X, UpD.Y, UpD.Z);
-	const FVector E1 = FVector::VectorPlaneProject(Pawn.GetActorForwardVector(), Up).GetSafeNormal();
-	const FVector E2 = FVector::CrossProduct(Up, E1);
+	Search.P = Pawn.GetActorLocation();
+	const AV::DVec3 UpD = Frames->EngineToFrameLocal(Search.P).Normalized();
+	Search.Up = FVector(UpD.X, UpD.Y, UpD.Z);
+	Search.E1 = FVector::VectorPlaneProject(Pawn.GetActorForwardVector(), Search.Up).GetSafeNormal();
+	Search.E2 = FVector::CrossProduct(Search.Up, Search.E1);
+	for (TActorIterator<AAVAircraft> It(GetWorld()); It; ++It) { Search.Others.Add(It->GetActorLocation()); }
+	for (TActorIterator<AAVSaucer> It(GetWorld()); It; ++It) { Search.Others.Add(It->GetActorLocation()); }
+	Search.Ring = RocketSearchMin;
+	Search.bActive = true;
+}
 
-	TArray<FVector> Others;
-	for (TActorIterator<AAVAircraft> It(GetWorld()); It; ++It) { Others.Add(It->GetActorLocation()); }
-	for (TActorIterator<AAVSaucer> It(GetWorld()); It; ++It) { Others.Add(It->GetActorLocation()); }
-
-	int32 Rejects[5] = {0, 0, 0, 0, 0}; // no ground, steep, uneven, overhead, near another craft
-	for (double R = RocketSearchMin; R <= RocketSearchMax; R += RocketSearchStep)
+int32 UAVRocketSubsystem::StepPadSearch(FPadSearch& Search, double BudgetSeconds, FVector& OutGround, FVector& OutUp, FVector& OutDorsal) const
+{
+	if (!Search.bActive)
 	{
+		return -1;
+	}
+	const double Start = FPlatformTime::Seconds();
+	++Search.Frames;
+	auto Spend = [&Search, Start]() { Search.Seconds += FPlatformTime::Seconds() - Start; };
+	for (; Search.Ring <= RocketSearchMax; Search.Ring += RocketSearchStep, Search.Heading = 0)
+	{
+		const double R = Search.Ring;
 		const int32 Headings = 16 + static_cast<int32>(R / 25.0) * 2;
-		for (int32 K = 0; K < Headings; ++K)
+		for (; Search.Heading < Headings; ++Search.Heading)
 		{
-			const double A = (K + 0.5 * FMath::Fmod(R / RocketSearchStep, 2.0)) * (2.0 * PI / Headings);
-			const FVector Dir = E1 * FMath::Cos(A) + E2 * FMath::Sin(A);
-			const FVector C = P + Dir * (R * AV::MetresToUU);
+			if (FPlatformTime::Seconds() - Start > BudgetSeconds)
+			{
+				Spend();
+				return 0; // resume next frame at this candidate
+			}
+			const double A = (Search.Heading + 0.5 * FMath::Fmod(R / RocketSearchStep, 2.0)) * (2.0 * PI / Headings);
+			const FVector Dir = Search.E1 * FMath::Cos(A) + Search.E2 * FMath::Sin(A);
+			const FVector C = Search.P + Dir * (R * AV::MetresToUU);
+			++Search.Candidates;
 			bool bNear = false;
-			for (const FVector& O : Others)
+			for (const FVector& O : Search.Others)
 			{
 				bNear |= FVector::Dist(O, C) < RocketVehicleClearance * AV::MetresToUU;
 			}
 			double Ground = 0.0;
 			int32 Reason = 4;
-			if (bNear || !TestPad(C, Up, Ground, Reason))
+			if (bNear || !TestPad(C, Search.Up, Ground, Reason))
 			{
-				++Rejects[bNear ? 4 : FMath::Clamp(Reason, 0, 3)];
+				++Search.Rejects[bNear ? 4 : FMath::Clamp(Reason, 0, 3)];
 				continue;
 			}
-			OutGround = C + Up * (Ground * AV::MetresToUU);
-			OutUp = Up;
+			OutGround = C + Search.Up * (Ground * AV::MetresToUU);
+			OutUp = Search.Up;
 			OutDorsal = -Dir; // windows and the exit side toward the player
-			return true;
+			Search.bActive = false;
+			Spend();
+			UE_LOG(LogAVFlight, Log, TEXT("Rocket pad search: found at %.0f m after %d candidates, %.1f ms of game thread over %d frames."),
+				R, Search.Candidates, Search.Seconds * 1000.0, Search.Frames);
+			return 1;
 		}
 	}
-	UE_LOG(LogAVFlight, Warning, TEXT("Rocket pad search %.0f-%.0f m: rejected %d no ground, %d steep, %d uneven, %d obstructed overhead, %d near other craft."),
-		RocketSearchMin, RocketSearchMax, Rejects[0], Rejects[1], Rejects[2], Rejects[3], Rejects[4]);
-	return false;
+	Search.bActive = false;
+	Spend();
+	UE_LOG(LogAVFlight, Warning, TEXT("Rocket pad search %.0f-%.0f m: rejected %d no ground, %d steep, %d uneven, %d obstructed overhead, %d near other craft (%.1f ms over %d frames)."),
+		RocketSearchMin, RocketSearchMax, Search.Rejects[0], Search.Rejects[1], Search.Rejects[2], Search.Rejects[3], Search.Rejects[4],
+		Search.Seconds * 1000.0, Search.Frames);
+	return -1;
+}
+
+bool UAVRocketSubsystem::FindPad(const APawn& Pawn, FVector& OutGround, FVector& OutUp, FVector& OutDorsal) const
+{
+	FPadSearch Search; // a console request: all at once
+	BeginPadSearch(Pawn, Search);
+	return StepPadSearch(Search, 1.0e9, OutGround, OutUp, OutDorsal) == 1;
 }
 
 bool UAVRocketSubsystem::PlaceRocket(const FVector& Ground, const FVector& Up, const FVector& Dorsal, const FString& Why)
@@ -372,6 +407,7 @@ bool UAVRocketSubsystem::PlaceRocket(const FVector& Ground, const FVector& Up, c
 		return false;
 	}
 	const FQuat Upright = FRotationMatrix::MakeFromXZ(Up, Dorsal).ToQuat();
+	const double PlaceStart = FPlatformTime::Seconds();
 	if (!Rocket)
 	{
 		FActorSpawnParameters Params;
@@ -387,8 +423,9 @@ bool UAVRocketSubsystem::PlaceRocket(const FVector& Ground, const FVector& Up, c
 	Rocket->Refit(true); // fresh tanks, look state and no debris...
 	Move->PlaceOnGround(Frames->EngineToFrameLocal(Ground), AV::ToDVec(Dorsal), true); // ...standing on this pad
 	const APlayerController* PC = GetWorld()->GetFirstPlayerController();
-	UE_LOG(LogAVFlight, Log, TEXT("Rocket placed %.0f m from the player (%s)."),
-		PC && PC->GetPawn() ? FVector::Dist(PC->GetPawn()->GetActorLocation(), Ground) * AV::UUToMetres : 0.0, *Why);
+	UE_LOG(LogAVFlight, Log, TEXT("Rocket placed %.0f m from the player (%s); spawn, meshes and refit took %.1f ms."),
+		PC && PC->GetPawn() ? FVector::Dist(PC->GetPawn()->GetActorLocation(), Ground) * AV::UUToMetres : 0.0, *Why,
+		(FPlatformTime::Seconds() - PlaceStart) * 1000.0);
 	return true;
 }
 
@@ -892,6 +929,7 @@ void UAVRocketSubsystem::Tick(float DeltaTime)
 			AutoTries = 0;
 			StillSeconds = 0.0f;
 			RetrySeconds = 0.0f;
+			AutoSearch = FPadSearch();
 		}
 	}
 	if (bAutoSpawnDone || CVarRocketAutoSpawn.GetValueOnGameThread() == 0)
@@ -906,6 +944,10 @@ void UAVRocketSubsystem::Tick(float DeltaTime)
 		return;
 	}
 	StillSeconds = Pawn->GetVelocity().Size() < 50.0 ? StillSeconds + DeltaTime : 0.0f;
+	if (StillSeconds <= 0.0f)
+	{
+		AutoSearch.bActive = false; // the player moved: search again around where they stop
+	}
 	RetrySeconds -= DeltaTime;
 	// After the aircraft (2 s) and the saucer (4 s): their pads are taken into account here.
 	if (StillSeconds < 6.0f || RetrySeconds > 0.0f)
@@ -917,8 +959,19 @@ void UAVRocketSubsystem::Tick(float DeltaTime)
 		bAutoSpawnDone = true; // one already stands on this body
 		return;
 	}
+	// Spread over frames: a full search can run thousands of traces (Kanpeki: start-up frames at
+	// 25-45 fps while the rocket was placed, next to the aircraft's own spawn search).
+	if (!AutoSearch.bActive)
+	{
+		BeginPadSearch(*Pawn, AutoSearch);
+	}
 	FVector Ground, Up, Dorsal;
-	if (FindPad(*Pawn, Ground, Up, Dorsal))
+	const int32 Result = StepPadSearch(AutoSearch, FMath::Max(0.1, double(CVarRocketPadSearchBudgetMs.GetValueOnGameThread())) / 1000.0, Ground, Up, Dorsal);
+	if (Result == 0)
+	{
+		return; // more next frame
+	}
+	if (Result == 1)
 	{
 		bAutoSpawnDone = PlaceRocket(Ground, Up, Dorsal, TEXT("auto"));
 	}

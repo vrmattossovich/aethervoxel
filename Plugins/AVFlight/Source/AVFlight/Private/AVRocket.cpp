@@ -1905,7 +1905,8 @@ void AAVRocket::Tick(float DeltaSeconds)
 	UpdateCockpitFocus();
 
 	InstrumentTimer += DeltaSeconds;
-	if (InstrumentTimer >= 1.0f / 15.0f)
+	// 15 Hz with a pilot aboard; an empty cockpit's panels only need a slow refresh.
+	if (InstrumentTimer >= (Occupant.IsValid() ? 1.0f / 15.0f : 1.0f))
 	{
 		InstrumentTimer = 0.0f;
 		UpdateInstruments();
