@@ -198,3 +198,9 @@ black. `AV::Water::RippleShadeWeights` (AVWater.h, mirrored in the material by
 the camera and when looking down, fades it by 30 m and at views flatter than ~14 degrees, caps a
 facet at slope 0.45 and turns the faded slope into up to 0.12 roughness; nothing is applied
 outside the field. Foam on the field's outer ring now decays too.
+
+Live switches for the hunt: `AV.Water.RippleShading 0` (the simulation runs, the surface ignores
+the ripple texture), `AV.Water.RippleNormals`, `AV.Water.RippleFoam`, `AV.Water.FoamOpacity`
+(scales, 0 = off) and `AV.Water.DebugFlat <emissive>` (paints the ocean and lakes flat glowing
+magenta, to see where the water mesh is drawn). The water test's dive cycles toggle one each and
+take a pitch -45 shot beside every t01. The material has no ripple vertex offset.

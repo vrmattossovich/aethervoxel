@@ -56,6 +56,14 @@ static TAutoConsoleVariable<int32> CVarReflectionHitLighting(TEXT("AV.Water.Refl
 	TEXT("2 = always. The voxel terrain has no Lumen surface cache cards, so with surface-cache lighting the ")
 	TEXT("far-water reflection rays that hit terrain could come back dark. Off by default: Kanpeki round 4 found it ")
 	TEXT("did not change the black far field at the beach and cost ~35 fps there (render-thread Draw time)."));
+// Dark-beach hunt (Kanpeki, PR 28): split what the water material reads from the ripple texture.
+static TAutoConsoleVariable<bool> CVarRippleShading(TEXT("AV.Water.RippleShading"), true,
+	TEXT("Let the water material read the ripple texture at all (0: the simulation runs, the surface ignores it)."));
+static TAutoConsoleVariable<float> CVarRippleNormals(TEXT("AV.Water.RippleNormals"), 1.0f, TEXT("Scale of the ripple texture's slope on the water's normals (0 = off)."));
+static TAutoConsoleVariable<float> CVarRippleFoam(TEXT("AV.Water.RippleFoam"), 1.0f, TEXT("Scale of the ripple texture's foam on the water (0 = off)."));
+static TAutoConsoleVariable<float> CVarFoamOpacity(TEXT("AV.Water.FoamOpacity"), 1.0f, TEXT("Scale of foam's Single Layer Water opacity (0 = foam never makes the surface opaque)."));
+static TAutoConsoleVariable<float> CVarDebugFlat(TEXT("AV.Water.DebugFlat"), 0.0f,
+	TEXT("Debug: paint the ocean and lakes flat glowing magenta at this emissive strength (e.g. 20000; 0 = off), to see where the water mesh is drawn."));
 static TAutoConsoleVariable<bool> CVarSpray(TEXT("AV.Water.Spray"), true, TEXT("Splash droplets."));
 static TAutoConsoleVariable<bool> CVarUnderwater(TEXT("AV.Water.Underwater"), true, TEXT("Underwater post-process (absorption, caustics, light shafts, Snell's window)."));
 static TAutoConsoleVariable<float> CVarForceChop(TEXT("AV.Water.ForceChop"), -1.0f, TEXT("Override the sea state (wave amplitude scale, 1 = moderate sea); -1 = follow the wind."));
@@ -1360,7 +1368,11 @@ void UAVWaterSubsystem::UpdateMaterialParameters()
 			return;
 		}
 		M->SetScalarParameterValue(TEXT("Choppiness"), float(Chop));
-		M->SetScalarParameterValue(TEXT("RippleStrength"), bRipples ? 1.0f : 0.0f);
+		M->SetScalarParameterValue(TEXT("RippleStrength"), (bRipples && CVarRippleShading.GetValueOnGameThread()) ? 1.0f : 0.0f);
+		M->SetScalarParameterValue(TEXT("RippleNormalScale"), CVarRippleNormals.GetValueOnGameThread());
+		M->SetScalarParameterValue(TEXT("RippleFoamScale"), CVarRippleFoam.GetValueOnGameThread());
+		M->SetScalarParameterValue(TEXT("FoamOpacityScale"), CVarFoamOpacity.GetValueOnGameThread());
+		M->SetScalarParameterValue(TEXT("DebugFlat"), FMath::Max(0.0f, CVarDebugFlat.GetValueOnGameThread()));
 		M->SetVectorParameterValue(TEXT("RippleCentre"), ToLinear(CentreE));
 		M->SetVectorParameterValue(TEXT("RippleAxisX"), ToLinear(RippleAxisX));
 		M->SetVectorParameterValue(TEXT("RippleAxisY"), ToLinear(RippleAxisY));

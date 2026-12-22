@@ -134,10 +134,10 @@ if (RipOn > 0.5)
     float2 uv = float2(dot(R, RipAX), dot(R, RipAY)) * RipInv + 0.5;
     float4 Rp = Texture2DSampleLevel(RipTex, RipTexSampler, saturate(uv), 0);
 """ + "\n".join("    " + l for l in ripple_shade_hlsl().strip().split("\n")) + r"""
-    float3 Gr = (RipAX * Rp.g + RipAY * Rp.b) * RipSlopeScale;
+    float3 Gr = (RipAX * Rp.g + RipAY * Rp.b) * RipSlopeScale * RipNrm;
     Gr -= dot(Gr, Nw) * Nw;
     Nw = normalize(Nw - Gr);
-    Foam = Rp.a * Edge;
+    Foam = Rp.a * Edge * RipFoamS;
 }
 Foam = saturate(Foam + smoothstep(0.55, 0.95, H / max(Hmax, 1e-3)) * saturate(Chop - 0.9) * 0.7);
 BaseOut = Foam * float3(0.82, 0.86, 0.88);
@@ -145,7 +145,7 @@ BaseOut = Foam * float3(0.82, 0.86, 0.88);
 // 1 = an opaque surface shaded with Base Color. Left unconnected it is 1, so the whole sea was an
 // opaque black surface showing only its reflections: black wherever the reflection was dark,
 // such as shallow water seen from a beach (Kanpeki rounds 3-9). Only foam is opaque.
-OpacityOut = saturate(Foam * 0.9);
+OpacityOut = saturate(Foam * 0.9) * FoamOpS;
 // Distant water looks rougher: wave facets smaller than a pixel blur the sky's reflection.
 // Keep every reflection a few degrees above the horizon. At grazing angles (a swimmer's or
 // wader's eye, the sea seen from a beach) the reflected rays run almost level over the water and
@@ -174,6 +174,16 @@ if (!all(isfinite(Nw)) || !isfinite(RoughOut) || !isfinite(OpacityOut))
     RoughOut = Rough;
     BaseOut = 0;
     OpacityOut = 0;
+}
+// Debug (AV.Water.DebugFlat): the surface as a flat glowing magenta, to see where the mesh is.
+EmissiveOut = 0;
+if (DebugFlat > 0.0)
+{
+    Nw = Nv;
+    BaseOut = float3(1, 0, 1);
+    OpacityOut = 1;
+    RoughOut = 1;
+    EmissiveOut = float3(1, 0, 1) * DebugFlat;
 }
 return Nw;
 """

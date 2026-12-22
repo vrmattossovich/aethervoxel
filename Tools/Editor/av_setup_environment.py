@@ -628,18 +628,26 @@ def build_water():
 
     camv = node(mat, unreal.MaterialExpressionCameraVectorWS, -1600, 1400)
     minup = node(mat, unreal.MaterialExpressionScalarParameter, -1600, 1500, parameter_name="MinReflectUp", default_value=0.09)
+    # Live switches for the dark-beach hunt (AV.Water.RippleNormals / RippleFoam / FoamOpacity / DebugFlat).
+    ripnrm = node(mat, unreal.MaterialExpressionScalarParameter, -1600, 1600, parameter_name="RippleNormalScale", default_value=1.0)
+    ripfoam = node(mat, unreal.MaterialExpressionScalarParameter, -1600, 1700, parameter_name="RippleFoamScale", default_value=1.0)
+    foamop = node(mat, unreal.MaterialExpressionScalarParameter, -1600, 1800, parameter_name="FoamOpacityScale", default_value=1.0)
+    dbgflat = node(mat, unreal.MaterialExpressionScalarParameter, -1600, 1900, parameter_name="DebugFlat", default_value=0.0)
     c = custom(mat, -900, 200, "AV water waves, ripples and foam (world-space normal)", av_water_hlsl.water_shade_hlsl(),
-               ["LocalCm", "Org", "N", "T", "Depth", "Chop", "Rough", "WP", "RipC", "RipAX", "RipAY", "RipInv", "RipOn", "RipTex", "Vcam", "MinReflectUp"], F3,
-               [("BaseOut", F3), ("RoughOut", F1), ("OpacityOut", F1)])
+               ["LocalCm", "Org", "N", "T", "Depth", "Chop", "Rough", "WP", "RipC", "RipAX", "RipAY", "RipInv", "RipOn", "RipTex", "Vcam", "MinReflectUp",
+                "RipNrm", "RipFoamS", "FoamOpS", "DebugFlat"], F3,
+               [("BaseOut", F3), ("RoughOut", F1), ("OpacityOut", F1), ("EmissiveOut", F3)])
     for n, src in (("LocalCm", local), ("Org", org), ("N", nrm), ("T", t), ("Depth", depth), ("Chop", chop),
                    ("Rough", rough), ("WP", wp), ("RipC", ripc), ("RipAX", ripx), ("RipAY", ripy),
-                   ("RipInv", ripinv), ("RipOn", ripon), ("RipTex", riptex), ("Vcam", camv), ("MinReflectUp", minup)):
+                   ("RipInv", ripinv), ("RipOn", ripon), ("RipTex", riptex), ("Vcam", camv), ("MinReflectUp", minup),
+                   ("RipNrm", ripnrm), ("RipFoamS", ripfoam), ("FoamOpS", foamop), ("DebugFlat", dbgflat)):
         link(src, "", c, n)
     to_prop(c, "", unreal.MaterialProperty.MP_NORMAL)
     to_prop(c, "BaseOut", unreal.MaterialProperty.MP_BASE_COLOR)
     to_prop(c, "RoughOut", unreal.MaterialProperty.MP_ROUGHNESS)
     # Must be connected: Single Layer Water treats an unconnected Opacity as 1 (opaque, dark).
     to_prop(c, "OpacityOut", unreal.MaterialProperty.MP_OPACITY)
+    to_prop(c, "EmissiveOut", unreal.MaterialProperty.MP_EMISSIVE_COLOR)
     spec = node(mat, unreal.MaterialExpressionConstant, -400, 20, r=0.5)
     to_prop(spec, "", unreal.MaterialProperty.MP_SPECULAR)
 

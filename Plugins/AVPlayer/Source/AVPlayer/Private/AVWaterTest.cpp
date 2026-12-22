@@ -289,13 +289,17 @@ namespace AVWaterTestPrivate
 		struct FCycle { const TCHAR* Label; const TCHAR* CVar; const TCHAR* Value; };
 		static const TArray<FCycle>& Cycles()
 		{
+			// Run G named the ripples (AV.Water.Ripples 0 alone was bright from t01); these split
+			// what the water material reads from the ripple texture. The material has no ripple
+			// vertex offset (WPO is the analytic waves only); the underwater post-process reads the
+			// ripple height but was cleared in run G (no_underwater_pp still dark).
 			static const TArray<FCycle> List = {
 				{TEXT("control"), nullptr, nullptr},
-				{TEXT("no_underwater_pp"), TEXT("AV.Water.Underwater"), TEXT("0")},
-				{TEXT("no_auto_exposure"), TEXT("r.EyeAdaptationQuality"), TEXT("0")},
-				{TEXT("no_lumen_reflections"), TEXT("r.Lumen.Reflections.Allow"), TEXT("0")},
-				{TEXT("no_realtime_sky_capture"), TEXT("r.SkyLight.RealTimeReflectionCapture"), TEXT("0")},
-				{TEXT("fixed_chop"), TEXT("AV.Water.ForceChop"), TEXT("0.27")},
+				{TEXT("flat_debug"), TEXT("AV.Water.DebugFlat"), TEXT("20000")},
+				{TEXT("ripple_shading_off"), TEXT("AV.Water.RippleShading"), TEXT("0")},
+				{TEXT("ripple_normals_off"), TEXT("AV.Water.RippleNormals"), TEXT("0")},
+				{TEXT("ripple_foam_off"), TEXT("AV.Water.RippleFoam"), TEXT("0")},
+				{TEXT("foam_opacity_off"), TEXT("AV.Water.FoamOpacity"), TEXT("0")},
 				{TEXT("no_ripples"), TEXT("AV.Water.Ripples"), TEXT("0")},
 				{TEXT("control_again"), nullptr, nullptr},
 			};
@@ -1038,6 +1042,7 @@ namespace AVWaterTestPrivate
 					Input(FVector2D::ZeroVector, 0.0f, false);
 					P->FaceDirection(-ShoreDir);
 					CycleShot = 0;
+					bDownShot = false;
 					Enter(EPhase::CycleWatch);
 				}
 				break;
@@ -1054,6 +1059,20 @@ namespace AVWaterTestPrivate
 					bShotTaken = false;
 					LogState(TEXT("wake_close"));
 					Shot(TEXT("wake_close"));
+				}
+				// Beside t01: the same moment looking down at the near water (pitch -45).
+				// (held until +0.6 s so the screenshot, taken a frame or two later, still looks down)
+				if (CycleShot == 1 && PhaseTime > CycleShotTimes[0] + 0.15 && PhaseTime < CycleShotTimes[0] + 0.6)
+				{
+					P->SetViewPitchDegrees(-45.0f);
+					if (!bDownShot && PhaseTime > CycleShotTimes[0] + 0.3)
+					{
+						bDownShot = true;
+						const FString Down = FString::Printf(TEXT("cycle_%d_%s_t01_down"), CycleIndex, Cycles()[CycleIndex].Label);
+						bShotTaken = false;
+						LogState(*Down);
+						Shot(*Down);
+					}
 				}
 				if (CycleShot < NumCycleShots && PhaseTime > CycleShotTimes[CycleShot])
 				{
@@ -1093,6 +1112,7 @@ namespace AVWaterTestPrivate
 		int32 CycleIndex = 0;
 		int32 CycleShot = 0;
 		bool bWakeShot = false;
+		bool bDownShot = false;
 		int32 SplashFrames = 0;
 		double SplashSeconds = 0.0;
 		double SplashFrameMs[3] = {0.0, 0.0, 0.0};
