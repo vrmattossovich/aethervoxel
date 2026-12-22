@@ -634,7 +634,6 @@ namespace AV::Water
 		double MinKernelResponse() const
 		{
 			double Best = 1e30;
-			const double Pi = 3.14159265358979323846;
 			for (int A = 0; A <= 32; ++A)
 			{
 				for (int B = 0; B <= 32; ++B)
@@ -1038,7 +1037,6 @@ namespace AV::Water
 			}
 			const size_t U = Groups.size();
 			std::vector<double> AtA(U * U, 0.0), AtT(U, 0.0), Row(U, 0.0);
-			const double Pi = 3.14159265358979323846;
 			const int S = 40;
 			for (int A = 0; A <= S; ++A)
 			{
