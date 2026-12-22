@@ -205,6 +205,31 @@ jobs:
       - name: Test (432 Hz tuning, broadcast sync, acoustics, procedural sound)
         run: ctest --test-dir build-audio -C Release --output-on-failure
 
+  life:
+    name: AVLife pure tests (${{ matrix.os }}, ${{ matrix.cxx }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest, cxx: g++ }
+          - { os: ubuntu-latest, cxx: clang++ }
+          - { os: windows-latest, cxx: msvc }
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure
+        shell: bash
+        run: |
+          if [ "${{ matrix.cxx }}" = "msvc" ]; then
+            cmake -S Plugins/AVLife/Tests -B build-life
+          else
+            cmake -S Plugins/AVLife/Tests -B build-life -DCMAKE_CXX_COMPILER=${{ matrix.cxx }} -DCMAKE_BUILD_TYPE=Release
+          fi
+      - name: Build
+        run: cmake --build build-life --config Release
+      - name: Test (reef and animal models, schools, sharks, population)
+        run: ctest --test-dir build-life -C Release --output-on-failure
+
 
   ui:
     name: AVUI pure tests (${{ matrix.os }}, ${{ matrix.cxx }})
@@ -241,6 +266,7 @@ jobs:
       - run: python Tools/check_plugin_deps.py
       - run: python Tools/check_water_hlsl.py
       - run: python Tools/check_trail_table.py
+      - run: python Tools/check_sea_species.py
 
 # Unreal builds and AetherVoxel.Core.* automation tests need an engine install and run on a
 # self-hosted runner or the developer machine (see Docs/M0.md); they are not part of hosted CI.

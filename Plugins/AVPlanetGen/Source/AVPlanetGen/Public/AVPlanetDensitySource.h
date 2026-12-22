@@ -76,6 +76,7 @@ public:
 	virtual FAVSurfacePoint QuerySurface(const FVector3d& UnitDirection, int32 Lod) const override;
 	virtual void GetLakes(const FVector3d& FrameLocalPosition, double SearchRadius, TArray<FAVWaterBody>& Out) const override;
 	virtual TConstArrayView<FAVVegetationType> GetVegetationTypes() const override { return VegetationTypes; }
+	virtual TConstArrayView<FAVSeaLifeEntry> GetSeaLife() const override { return SeaLife; }
 	virtual void ScatterVegetation(const FVector3d (&Corners)[4], int32 Lod, TArray<FAVScatterInstance>& Out) const override;
 	virtual bool FindSpawnDirection(FVector3d& OutUnitDirection) const override;
 
@@ -92,6 +93,7 @@ private:
 	TSharedPtr<const AV::PlanetGen::PlanetGenerator> Generator;
 	TUniquePtr<AV::PlanetGen::VegetationCatalog> Catalog;
 	UPROPERTY() TArray<FAVVegetationType> VegetationTypes;
+	UPROPERTY() TArray<FAVSeaLifeEntry> SeaLife;
 	UPROPERTY() FAVPlanetDescriptionInfo Description;
 	FVector3d SpawnDirection = FVector3d::UnitZ();
 	bool bHasSpawn = false;

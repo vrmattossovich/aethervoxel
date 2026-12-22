@@ -7,6 +7,7 @@
 
 #include "AVCoreConversions.h"
 #include "AVCoreModule.h"
+#include "Contracts/AVVegetationMeshes.h"
 #include "Debug/AVDebugSubsystem.h"
 #include "Debug/AVStats.h"
 #include "Frames/AVFrameSubsystem.h"
@@ -237,7 +238,7 @@ void UAVVegetationSubsystem::OnWorldBeginPlay(UWorld& InWorld)
 		HandoffHandle = Bus->Subscribe<FAVFrameHandoffEvent>([this](const FAVFrameHandoffEvent&) { bResetRequested = true; });
 		ServiceHandle = Bus->Subscribe<FAVServiceChangedEvent>([this](const FAVServiceChangedEvent& E)
 		{
-			if (E.Interface == UAVPlanetSurface::StaticClass())
+			if (E.Interface == UAVPlanetSurface::StaticClass() || E.Interface == UAVVegetationMeshProvider::StaticClass())
 			{
 				bResetRequested = true;
 			}
@@ -513,6 +514,8 @@ void UAVVegetationSubsystem::ResolveVisuals()
 	MaxScatterLod = -1;
 	int32 Placeholders = 0;
 	TArray<FString> PlaceholderNames;
+	const UAVServiceRegistry* Registry = UAVServiceRegistry::Get(this);
+	IAVVegetationMeshProvider* Provider = Registry ? Registry->Get<IAVVegetationMeshProvider>() : nullptr;
 	for (int32 T = 0; T < Types.Num(); ++T)
 	{
 		const FAVVegetationType& Type = Types[T];
@@ -524,11 +527,27 @@ void UAVVegetationSubsystem::ResolveVisuals()
 		// contact detail that screen-space shadows already give.
 		V.bCastShadow = Type.Kind != EAVVegetationKind::Grass && Type.Kind != EAVVegetationKind::Flower && Type.Kind != EAVVegetationKind::Fungus;
 
+		const FAVVegetationBinding* B = FindBinding(LocalLibrary, Library, Type.Name, Type.Kind);
+		// A binding for exactly this name beats a generated mesh; one for the whole kind does not
+		// (seagrass must not turn into the meadow grass bound to Grass).
+		const bool bNamedBinding = B && !B->TypeName.IsNone() && BindingLoads(B);
+		FAVVegetationMeshSet Generated;
 		if (UStaticMesh* Own = Type.Mesh.LoadSynchronous())
 		{
 			V.Meshes.Add(Own);
 		}
-		else if (const FAVVegetationBinding* B = FindBinding(LocalLibrary, Library, Type.Name, Type.Kind))
+		else if (!bNamedBinding && Provider && Provider->GetVegetationMeshes(Type, Generated) && !Generated.Meshes.IsEmpty())
+		{
+			for (UStaticMesh* M : Generated.Meshes)
+			{
+				V.Meshes.Add(M);
+			}
+			V.CullDistance = Generated.CullDistanceM;
+			V.SinkDepth = Generated.SinkDepthM;
+			V.bCastShadow = Generated.bCastShadow;
+			V.bCollision = false;
+		}
+		else if (B)
 		{
 			for (const TSoftObjectPtr<UStaticMesh>& M : B->Meshes)
 			{
@@ -543,7 +562,7 @@ void UAVVegetationSubsystem::ResolveVisuals()
 			V.bCollision = B->bCollision;
 			V.SinkDepth = B->SinkDepth;
 		}
-		const bool bSeaLife = Type.Kind == EAVVegetationKind::Coral || Type.Kind == EAVVegetationKind::Kelp;
+		const bool bSeaLife = Type.Kind == EAVVegetationKind::Coral || Type.Kind == EAVVegetationKind::Kelp || (Type.bAquatic && Type.Kind == EAVVegetationKind::Grass);
 		if (V.Meshes.IsEmpty() && Settings->bUsePlaceholderMeshes && (!bSeaLife || CVarVegSeaLifePlaceholders.GetValueOnGameThread()))
 		{
 			if (UStaticMesh* Shape = LoadPlaceholderShape(Def.Shape))

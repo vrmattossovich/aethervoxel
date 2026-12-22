@@ -69,6 +69,13 @@ own plugin folder, plus `Content/<Plugin>/` for assets.
 - **Builds:** HUD, suit readouts, radio wheel, menus, settings.
 - **First deliverable:** HUD and radio UI on live cockpit data.
 
+## Wave 5
+
+### WS9 Living sea (`AVLife`)
+- **Consumes:** `IAVPlanetSurface` (bed, climate, fauna list), `IAVWaterQuery`.
+- **Provides:** `IAVVegetationMeshProvider` (generated corals, kelp, seagrass) to AVRender.
+- **Builds:** species library, school / shark / glider simulation, instanced drawing. See `Docs/SeaLife.md`.
+
 ## Integration
 
 All streams integrate continuously in `Content/Maps/Sandbox` behind console-variable feature flags.

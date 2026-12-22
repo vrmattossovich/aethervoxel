@@ -43,7 +43,7 @@ void UAVPlanetDensitySource::Initialize(FName InBodyId, TSharedRef<const AV::Pla
 		U.MaxLod = PG::EffectiveMaxLod(*T.Entry);
 		U.MinScale = float(T.Entry->MinScale);
 		U.MaxScale = float(T.Entry->MaxScale);
-		U.bAquatic = T.Entry->Kind == PG::VegetationKind::Kelp || T.Entry->Kind == PG::VegetationKind::Coral;
+		U.bAquatic = PG::IsAquatic(*T.Entry);
 		if (Asset)
 		{
 			// The asset mirrors the archetype 1:1, so (biome, entry) indexes it directly.
@@ -57,6 +57,11 @@ void UAVPlanetDensitySource::Initialize(FName InBodyId, TSharedRef<const AV::Pla
 		}
 	}
 
+	SeaLife.Reset(int32(A.Fauna.size()));
+	for (const PG::FaunaEntry& F : A.Fauna)
+	{
+		SeaLife.Add(PG::ToSeaLifeEntry(F));
+	}
 	BuildDescription();
 
 	AV::DVec3 D;
@@ -283,6 +288,13 @@ FAVSurfacePoint UAVPlanetDensitySource::QuerySurface(const FVector3d& UnitDirect
 	{
 		P.SecondBiome = FName(UTF8_TO_TCHAR(Generator->Archetype().Biomes[S.Biome2].Name.c_str()));
 		P.SecondBiomeWeight = S.Blend2;
+	}
+	if (S.bUnderwater)
+	{
+		double Reef = 0.0, Kelp = 0.0;
+		AV::PlanetGen::SeaCover(*Generator, S, {U.X, U.Y, U.Z}, Reef, Kelp);
+		P.ReefCover = float(Reef);
+		P.KelpCover = float(Kelp);
 	}
 	return P;
 }

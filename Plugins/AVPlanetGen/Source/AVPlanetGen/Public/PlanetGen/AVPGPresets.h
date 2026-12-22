@@ -86,6 +86,36 @@ namespace AV::PlanetGen::Presets
 			return V;
 		}
 
+		/** A plant or stone of the sea bed: temperature band, patches it shares, and how tall it stands. */
+		inline VegetationEntry SeaVeg(VegetationEntry V, double MinTempC, double MaxTempC, double PatchSize, double PatchCover, int32_t PatchSalt, double GrowHeight)
+		{
+			V.bAquatic = true;
+			V.MinTempC = MinTempC;
+			V.MaxTempC = MaxTempC;
+			V.PatchSize = PatchSize;
+			V.PatchCover = PatchCover;
+			V.PatchSalt = PatchSalt;
+			V.GrowHeight = GrowHeight;
+			return V;
+		}
+
+		inline FaunaEntry Sea(const char* Species, double PerHectare, int32_t GroupMin, int32_t GroupMax, double MinTempC, double MaxTempC,
+			double MinDepth, double MaxDepth, double Reef = 0.0, double Kelp = 0.0)
+		{
+			FaunaEntry F;
+			F.Species = Species;
+			F.GroupsPerHectare = PerHectare;
+			F.GroupMin = GroupMin;
+			F.GroupMax = GroupMax;
+			F.MinTempC = MinTempC;
+			F.MaxTempC = MaxTempC;
+			F.MinDepth = MinDepth;
+			F.MaxDepth = MaxDepth;
+			F.ReefAffinity = Reef;
+			F.KelpAffinity = Kelp;
+			return F;
+		}
+
 		inline LandmarkLayer Landmark(const char* Name, LandmarkKind Kind, double Cell, double Prob, double RMin, double RMax,
 			double HMin, double HMax, double DepthRatio = 0.2, double RimRatio = 0.25)
 		{
@@ -199,14 +229,57 @@ namespace AV::PlanetGen::Presets
 
 		BiomeDef Ocean = Biome("Ocean", {28, 70, 140}, 15.0, 40.0, 0.5, 1.0, Mat::Silt, Mat::Sand, Mat::Rock);
 		Ocean.MaxAltitude = -8.0;
-		Ocean.Vegetation = {
-			Veg("Kelp", VK::Kelp, 0.6, 0.5, 0.6, 1.6, -40.0, -3.0),
-			Veg("Coral", VK::Coral, 0.3, 0.4, 0.5, 1.4, -25.0, -2.0, true)};
+		// Warm shallows grow coral reefs, cool ones kelp forests; seagrass meadows fill the sand between.
+		// The shelf crosses from the Beach biome into the Ocean biome, so both carry the same plants.
+		constexpr double ReefSize = 55.0, KelpSize = 90.0;
+		const std::vector<VegetationEntry> SeaFloor = {
+			SeaVeg(Veg("Staghorn Coral", VK::Coral, 2.4, 0.7, 0.6, 1.8, -22.0, -2.0, true), 20.5, 40.0, ReefSize, 0.45, 1, 1.0),
+			SeaVeg(Veg("Table Coral", VK::Coral, 1.3, 0.5, 0.7, 2.0, -18.0, -2.0), 20.5, 40.0, ReefSize, 0.45, 1, 0.8),
+			SeaVeg(Veg("Brain Coral", VK::Coral, 1.6, 0.8, 0.5, 2.2, -28.0, -1.6, true), 20.5, 40.0, ReefSize, 0.5, 1, 0.6),
+			SeaVeg(Veg("Plate Coral", VK::Coral, 1.6, 1.0, 0.7, 1.8, -32.0, -4.0, true), 20.5, 40.0, ReefSize, 0.45, 1, 0.7),
+			SeaVeg(Veg("Sea Fan", VK::Coral, 1.3, 1.0, 0.6, 1.5, -32.0, -3.0), 20.5, 40.0, ReefSize, 0.45, 1, 1.2),
+			SeaVeg(Veg("Tube Sponge", VK::Coral, 0.9, 0.9, 0.6, 1.5, -35.0, -4.0, true), 19.0, 40.0, ReefSize, 0.45, 1, 1.0),
+			SeaVeg(Veg("Anemone", VK::Coral, 1.4, 0.9, 0.6, 1.4, -25.0, -2.0, true), 18.0, 40.0, ReefSize, 0.45, 1, 0.4),
+			SeaVeg(Veg("Giant Kelp", VK::Kelp, 1.7, 0.7, 0.55, 1.8, -28.0, -4.5), 3.0, 17.5, KelpSize, 0.5, 2, 10.0),
+			SeaVeg(Veg("Sea Boulder", VK::Rock, 0.5, 1.2, 0.5, 2.2, -60.0, -2.5, true), -5.0, 40.0, 0.0, 0.5, 0, 1.0),
+			SeaVeg(Veg("Seagrass", VK::Grass, 26.0, 0.35, 0.6, 1.2, -12.0, -1.4, true), 8.0, 40.0, 70.0, 0.35, 3, 0.7)};
+		Ocean.Vegetation = SeaFloor;
 
 		BiomeDef Beach = Biome("Beach", {226, 210, 160}, 18.0, 30.0, 0.5, 1.0, Mat::Sand, Mat::Sand, Mat::Rock);
 		Beach.MinAltitude = -6.0;
 		Beach.MaxAltitude = 3.0;
 		Beach.Vegetation = {Veg("Beach Palm", VK::Tree, 0.08, 0.3, 0.8, 1.2, 1.0, 5.0)};
+		Beach.Vegetation.insert(Beach.Vegetation.end(), SeaFloor.begin(), SeaFloor.end());
+
+		A.Fauna = {
+			// Warm reefs
+			Sea("Sergeant Major", 9.0, 8, 26, 20.0, 40.0, 2.0, 25.0, 1.0),
+			Sea("Anthias", 9.0, 14, 44, 20.0, 40.0, 3.5, 40.0, 1.0),
+			Sea("Blue Tang", 5.0, 3, 14, 20.0, 40.0, 2.5, 30.0, 1.0),
+			Sea("Yellow Tang", 4.0, 1, 7, 20.0, 40.0, 2.5, 30.0, 1.0),
+			Sea("Butterflyfish", 6.0, 2, 2, 20.0, 40.0, 2.0, 30.0, 1.0),
+			Sea("Clownfish", 7.0, 2, 4, 20.0, 40.0, 2.0, 25.0, 1.0),
+			Sea("Parrotfish", 4.0, 1, 5, 20.0, 40.0, 2.5, 25.0, 0.9),
+			Sea("Moorish Idol", 3.0, 1, 3, 20.0, 40.0, 3.0, 35.0, 1.0),
+			Sea("Reef Shark", 0.7, 1, 2, 19.0, 40.0, 4.0, 60.0, 0.6),
+			Sea("Green Turtle", 0.8, 1, 1, 18.0, 40.0, 3.0, 40.0, 0.4),
+			// Warm open water
+			Sea("Sardine", 1.0, 70, 170, 13.0, 40.0, 7.0, 300.0),
+			Sea("Barracuda", 0.5, 18, 45, 19.0, 40.0, 10.0, 120.0),
+			Sea("Jack", 0.7, 20, 50, 17.0, 40.0, 9.0, 150.0),
+			Sea("Yellowfin Tuna", 0.35, 6, 18, 17.0, 40.0, 30.0, 5000.0),
+			Sea("Hammerhead", 0.3, 1, 4, 18.0, 40.0, 18.0, 400.0),
+			Sea("Manta Ray", 0.35, 1, 3, 19.0, 40.0, 10.0, 300.0),
+			Sea("Whale Shark", 0.1, 1, 1, 20.0, 40.0, 25.0, 5000.0),
+			// Kelp forests and cold water
+			Sea("Garibaldi", 6.0, 1, 4, 8.0, 19.0, 4.0, 30.0, 0.0, 1.0),
+			Sea("Kelp Bass", 6.0, 2, 8, 5.0, 19.0, 4.0, 35.0, 0.0, 0.9),
+			Sea("Herring", 1.4, 80, 180, -2.0, 13.0, 6.0, 300.0),
+			Sea("Great White", 0.12, 1, 1, 6.0, 20.0, 14.0, 300.0),
+			Sea("Moon Jelly", 0.9, 4, 16, 2.0, 24.0, 6.0, 300.0)};
+		FaunaEntry LakePerch = Sea("Perch", 6.0, 6, 20, 1.0, 26.0, 1.6, 60.0);
+		LakePerch.bLake = true;
+		A.Fauna.push_back(LakePerch);
 
 		BiomeDef Forest = Biome("Temperate Forest", {52, 110, 46}, 11.0, 7.0, 0.62, 0.2, Mat::ForestFloor, Mat::Dirt, Mat::Rock);
 		Forest.MinAltitude = 0.0;

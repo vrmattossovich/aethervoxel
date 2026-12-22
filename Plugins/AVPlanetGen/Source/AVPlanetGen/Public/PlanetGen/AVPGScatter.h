@@ -151,6 +151,44 @@ namespace AV::PlanetGen
 		}
 	}
 
+	/**
+	 * 0..1: how far a point lies inside the patches of an entry (1 for entries without patches).
+	 * Fractal noise cut at a level, with a soft edge so reefs thin out instead of ending at a line.
+	 */
+	inline double PatchCoverAt(const PlanetGenerator& G, const VegetationEntry& V, const DVec3& Dir)
+	{
+		if (V.PatchSize <= 0.0)
+		{
+			return 1.0;
+		}
+		const NoiseLayer L{NoiseKind::Fbm, V.PatchSize * 2.0, 3, 2.0, 0.5, 0.0, 9000u + static_cast<uint64_t>(static_cast<uint32_t>(V.PatchSalt))};
+		const double N = EvalLayer(L, G.GetSeed(), Dir * G.GetRadius(), 0.0).Value;
+		const double Cut = (0.5 - V.PatchCover) * 0.9;
+		return SmoothStep(Cut - 0.07, Cut + 0.07, N);
+	}
+
+	/** Coral reef and kelp forest cover (0..1) of the bed at a point, from the biome's own plants. */
+	inline void SeaCover(const PlanetGenerator& G, const SurfaceInfo& S, const DVec3& Dir, double& OutReef, double& OutKelp)
+	{
+		OutReef = OutKelp = 0.0;
+		if (S.Biome < 0 || !S.bUnderwater || S.bLakeFrozen)
+		{
+			return;
+		}
+		for (const VegetationEntry& V : G.Archetype().Biomes[static_cast<size_t>(S.Biome)].Vegetation)
+		{
+			const bool bCoral = V.Kind == VegetationKind::Coral;
+			double& Out = bCoral ? OutReef : OutKelp;
+			if ((!bCoral && V.Kind != VegetationKind::Kelp) || V.DensityPer100m2 <= 0.0 || S.Height < V.MinAltitude || S.Height > V.MaxAltitude
+				|| S.TemperatureC < V.MinTempC || S.TemperatureC > V.MaxTempC || Out >= 1.0)
+			{
+				continue;
+			}
+			const double Here = PatchCoverAt(G, V, Dir);
+			Out = Here > Out ? Here : Out;
+		}
+	}
+
 	/** Pick an entry of the pass from List proportionally to density (U in [0, 1)). -1 if none. */
 	inline int32_t PickEntry(const std::vector<VegetationEntry>& List, bool bSmall, double Total, double U)
 	{
@@ -265,14 +303,15 @@ namespace AV::PlanetGen
 			{
 				continue;
 			}
-			if (S.Slope > V->MaxSlope || S.Height < V->MinAltitude || S.Height > V->MaxAltitude)
+			if (S.Slope > V->MaxSlope || S.Height < V->MinAltitude || S.Height > V->MaxAltitude || S.TemperatureC < V->MinTempC || S.TemperatureC > V->MaxTempC)
 			{
 				continue;
 			}
+			const bool bAquatic = IsAquatic(*V);
+			double Scale = Lerp(V->MinScale, V->MaxScale, HashToUnit(Mix64(H ^ 0x6)));
 			if (S.bUnderwater)
 			{
 				const double WaterDepth = S.WaterLevel - S.Height;
-				const bool bAquatic = V->Kind == VegetationKind::Kelp || V->Kind == VegetationKind::Coral;
 				const bool bWades = bShore && WaterDepth < 0.6; // reeds stand in the shallows
 				if (!bAquatic && !bWades)
 				{
@@ -282,10 +321,25 @@ namespace AV::PlanetGen
 				{
 					continue;
 				}
+				if (bAquatic && V->GrowHeight > 0.0)
+				{
+					// Keep the tip under the surface; where that would stunt it, it does not grow.
+					const double Limit = (WaterDepth - 0.8) / V->GrowHeight;
+					if (Limit < 0.5 * V->MinScale)
+					{
+						continue;
+					}
+					Scale = Scale > Limit ? Limit : Scale;
+				}
 			}
-			else if (V->Kind == VegetationKind::Kelp || V->Kind == VegetationKind::Coral)
+			else if (bAquatic)
 			{
 				continue; // sea plant on dry land
+			}
+
+			if (V->PatchSize > 0.0 && HashToUnit(Mix64(H ^ 0xB)) >= PatchCoverAt(G, *V, Dir))
+			{
+				continue;
 			}
 
 			// Keep trunks and boulders out of ruin walls (grass may grow right up to the stones).
@@ -309,7 +363,7 @@ namespace AV::PlanetGen
 			ScatterInstance Inst;
 			Inst.Position = Dir * (R + Ground.Height);
 			Inst.Up = V->bAlignToNormal ? (Dir - Ground.Gradient).Normalized() : Dir;
-			Inst.Scale = Lerp(V->MinScale, V->MaxScale, HashToUnit(Mix64(H ^ 0x6)));
+			Inst.Scale = Scale;
 			Inst.Yaw01 = HashToUnit(Mix64(H ^ 0x7));
 			Inst.Biome = BiomeIndex;
 			Inst.Entry = EntryIndex;
