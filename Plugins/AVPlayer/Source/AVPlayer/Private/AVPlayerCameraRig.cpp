@@ -7,6 +7,8 @@
 #include "AVGravityMovementComponent.h"
 #include "AVCoreConversions.h"
 #include "Camera/CameraComponent.h"
+#include "Contracts/AVWaterQuery.h"
+#include "Services/AVServiceRegistry.h"
 
 UAVPlayerCameraRig::UAVPlayerCameraRig()
 {
@@ -98,6 +100,25 @@ void UAVPlayerCameraRig::TickComponent(float DeltaTime, ELevelTick TickType, FAc
 	const FQuat View = Character->GetViewQuat();
 	SetWorldRotation(UpCorrection * View * Lean);
 	SetRelativeLocation(FVector(0.0, BobLateral, T.EyeHeight + HeadSpring.Value));
+
+	// 4b. Keep the lens out of the water surface. The surface is one-sided (seen from above) and
+	// the underwater view decides per pixel which side it is on; with the lens a few centimetres
+	// from the wavy surface the near clip plane cuts it and a crest overhead hides it, so the sea
+	// seems to vanish. Within MeniscusBand of the surface the camera moves to the nearer side
+	// (a quick dip through the meniscus when diving or surfacing).
+	if (const UAVServiceRegistry* Registry = UAVServiceRegistry::Get(this))
+	{
+		if (const IAVWaterQuery* Water = Registry->Get<IAVWaterQuery>())
+		{
+			const FAVWaterSample W = Water->QueryWater(GetComponentLocation());
+			constexpr double MeniscusBand = 0.15; // m (the near clip plane is 10 cm)
+			if (W.bHasWater && FMath::Abs(W.Depth) < MeniscusBand)
+			{
+				const double Shift = W.Depth >= 0.0 ? -(MeniscusBand - W.Depth) : (MeniscusBand + W.Depth);
+				SetWorldLocation(GetComponentLocation() + W.Up * (Shift * 100.0));
+			}
+		}
+	}
 
 	// 5. Speed FOV.
 	if (Camera)

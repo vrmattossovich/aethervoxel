@@ -11,6 +11,7 @@
 #include "Contracts/AVListenerContextProvider.h"
 #include "Contracts/AVPlanetDescription.h"
 #include "Contracts/AVSuitTelemetry.h"
+#include "Contracts/AVWaterQuery.h"
 #include "Contracts/AVWeatherQuery.h"
 #include "EnhancedInputComponent.h"
 #include "EnhancedInputSubsystems.h"
@@ -51,12 +52,24 @@ namespace AVAudioPrivate
 
 	EAVAcousticSpace SpaceFromPure(Space S)
 	{
-		return S == Space::Cockpit ? EAVAcousticSpace::Cockpit : (S == Space::Helmet ? EAVAcousticSpace::Helmet : EAVAcousticSpace::OpenAir);
+		switch (S)
+		{
+		case Space::Cockpit: return EAVAcousticSpace::Cockpit;
+		case Space::Helmet: return EAVAcousticSpace::Helmet;
+		case Space::Underwater: return EAVAcousticSpace::Underwater;
+		default: return EAVAcousticSpace::OpenAir;
+		}
 	}
 
 	Space PureFromSpace(EAVAcousticSpace S)
 	{
-		return S == EAVAcousticSpace::Cockpit ? Space::Cockpit : (S == EAVAcousticSpace::Helmet ? Space::Helmet : Space::OpenAir);
+		switch (S)
+		{
+		case EAVAcousticSpace::Cockpit: return Space::Cockpit;
+		case EAVAcousticSpace::Helmet: return Space::Helmet;
+		case EAVAcousticSpace::Underwater: return Space::Underwater;
+		default: return Space::OpenAir;
+		}
 	}
 
 	template <typename TFn>
@@ -145,6 +158,7 @@ void UAVAudioSubsystem::OnWorldBeginPlay(UWorld& InWorld)
 	if (UAVEventBus* Bus = UAVEventBus::Get(&InWorld))
 	{
 		LightningHandle = Bus->Subscribe<FAVLightningEvent>([this](const FAVLightningEvent& E) { OnLightning(E); });
+		SplashHandle = Bus->Subscribe<FAVWaterSplashEvent>([this](const FAVWaterSplashEvent& E) { OnWaterSplash(E); });
 	}
 }
 
@@ -157,6 +171,10 @@ void UAVAudioSubsystem::Deinitialize()
 			if (LightningHandle.IsValid())
 			{
 				Bus->Unsubscribe(LightningHandle);
+			}
+			if (SplashHandle.IsValid())
+			{
+				Bus->Unsubscribe(SplashHandle);
 			}
 		}
 		if (UAVServiceRegistry* Registry = UAVServiceRegistry::Get(World))
@@ -220,6 +238,7 @@ void UAVAudioSubsystem::CreateSources(UWorld& InWorld)
 	Chime = Make(static_cast<UAVChimeComponent*>(nullptr), TEXT("AV_Chime"));
 	Engine = Make(static_cast<UAVEngineSoundComponent*>(nullptr), TEXT("AV_Engine"));
 	Wormhole = Make(static_cast<UAVWormholeSoundComponent*>(nullptr), TEXT("AV_Wormhole"));
+	Water = Make(static_cast<UAVWaterSoundComponent*>(nullptr), TEXT("AV_Water"));
 	for (int32 I = 0; I < 3; ++I)
 	{
 		ThunderPool.Add(Make(static_cast<UAVThunderComponent*>(nullptr), *FString::Printf(TEXT("AV_Thunder%d"), I)));
@@ -252,7 +271,7 @@ void UAVAudioSubsystem::StopSources()
 	{
 		return;
 	}
-	for (UAVProceduralSoundComponent* C : TArray<UAVProceduralSoundComponent*>{Radio, WeatherBed, Chime, Engine, Wormhole})
+	for (UAVProceduralSoundComponent* C : TArray<UAVProceduralSoundComponent*>{Radio, WeatherBed, Chime, Engine, Wormhole, Water})
 	{
 		if (C)
 		{
@@ -267,6 +286,7 @@ void UAVAudioSubsystem::StopSources()
 		}
 	}
 	bSourcesStarted = false;
+	bWaterRunning = false;
 }
 
 void UAVAudioSubsystem::SaveRadioSettings() const
@@ -308,6 +328,7 @@ void UAVAudioSubsystem::Tick(float DeltaTime)
 	UpdateThunder();
 	UpdateSuitCues();
 	UpdateWorldRadios();
+	UpdateWater(DeltaTime);
 
 	const FAVRadioState State = GetRadioState();
 	if (State.bPower != LastPublished.bPower || State.Channel != LastPublished.Channel || !FMath::IsNearlyEqual(State.Volume, LastPublished.Volume, 0.01f) ||
@@ -578,6 +599,121 @@ void UAVAudioSubsystem::OnLightning(const FAVLightningEvent& Event)
 	QueueThunder(Dir, Event.DistanceM, Event.Energy, Event.bCloudToGround);
 }
 
+void UAVAudioSubsystem::UpdateWater(float DeltaTime)
+{
+	if (!Water)
+	{
+		return;
+	}
+	const UAVServiceRegistry* Registry = UAVServiceRegistry::Get(GetWorld());
+	const IAVWaterQuery* WaterQuery = Registry ? Registry->Get<IAVWaterQuery>() : nullptr;
+	FAVWaterSample Sample;
+	if (WaterQuery)
+	{
+		Sample = WaterQuery->QueryWater(ListenerPos);
+	}
+	WaterDepthM = Sample.bHasWater ? static_cast<float>(Sample.Depth) : -1000.0f;
+
+	const bool bUnder = ListenerSpace == EAVAcousticSpace::Underwater;
+	// Near the surface (eyes within ~1.5 m) while moving: churn and slosh.
+	const float Speed = static_cast<float>(ListenerVel.Size() * 0.01);
+	const bool bAtSurface = Sample.bHasWater && !bUnder && WaterDepthM > -1.5f && ListenerSpace != EAVAcousticSpace::Cockpit;
+	const bool bWanted = bUnder || bAtSurface || (bWaterRunning && Water->GetParams().Submerged > 0.02f);
+	if (bWanted)
+	{
+		WaterIdleSeconds = 0.0f;
+		if (!bWaterRunning)
+		{
+			Water->Start();
+			bWaterRunning = true;
+		}
+	}
+	else if (bWaterRunning)
+	{
+		// Let splashes and bubble tails ring out before stopping.
+		WaterIdleSeconds += DeltaTime;
+		if (WaterIdleSeconds > 4.0f)
+		{
+			Water->Stop();
+			bWaterRunning = false;
+		}
+	}
+	if (!bWaterRunning)
+	{
+		return;
+	}
+
+	WaterSoundParams P;
+	P.Submerged = bUnder ? 1.0f : 0.0f;
+	P.DepthM = FMath::Max(WaterDepthM, 0.0f);
+	P.Slosh = bAtSurface ? FMath::Clamp(Speed / 1.6f, 0.0f, 1.0f) * FMath::Clamp(1.0f - (-WaterDepthM) / 1.5f, 0.0f, 1.0f) : 0.0f;
+	P.Exertion = FMath::Clamp(1.0f + Speed / 1.6f, 1.0f, 2.4f);
+	P.bRegulator = false;
+	if (const IAVSuitTelemetry* Suit = Registry ? Registry->Get<IAVSuitTelemetry>() : nullptr)
+	{
+		const FAVSuitReadout R = Suit->GetSuitReadout();
+		P.bRegulator = bUnder && R.bHelmetSealed;
+		if (R.bSubmerged)
+		{
+			P.DepthM = FMath::Max(P.DepthM, R.DepthM);
+		}
+	}
+	P.MasterGain = 0.9f;
+	const WaterSoundParams& Old = Water->GetParams();
+	if (FMath::Abs(Old.Submerged - P.Submerged) > 0.01f || FMath::Abs(Old.DepthM - P.DepthM) > 0.25f || FMath::Abs(Old.Slosh - P.Slosh) > 0.03f ||
+		Old.bRegulator != P.bRegulator || FMath::Abs(Old.Exertion - P.Exertion) > 0.05f)
+	{
+		Water->SetParams(P);
+	}
+}
+
+void UAVAudioSubsystem::OnWaterSplash(const FAVWaterSplashEvent& Event)
+{
+	if (!Water || CVarAudioEnable.GetValueOnGameThread() == 0)
+	{
+		return;
+	}
+	const bool bUnder = ListenerSpace == EAVAcousticSpace::Underwater;
+	const FVector Offset = Event.EnginePosition - ListenerPos;
+	const double DistanceM = Offset.Size() * 0.01;
+	SplashSound S;
+	S.Energy01 = Event.Energy01;
+	S.bEntering = Event.bEntering;
+	S.bHeardUnderwater = bUnder;
+	if (bUnder)
+	{
+		// Water carries sound far (spherical spreading only); the splash itself is a muffled thump.
+		S.Gain = static_cast<float>(FMath::Clamp(DistanceGain(DistanceM, 6.0), 0.0, 1.0)) * 0.9f;
+		S.LowpassHz = 900.0f;
+	}
+	else
+	{
+		S.Gain = static_cast<float>(FMath::Clamp(DistanceGain(DistanceM, 4.0) * Mix.ExternalGain, 0.0, 1.0));
+		S.LowpassHz = FMath::Min(Mix.ExternalLowpassHz, static_cast<float>(AirAbsorptionCutoffHz(DistanceM, OutsideAir)));
+	}
+	S.Gain *= 0.4f + 0.6f * FMath::Clamp(Event.Energy01, 0.0f, 1.0f);
+	if (S.Gain < 0.003f)
+	{
+		return;
+	}
+	// Pan from the camera's right vector.
+	if (APlayerController* PC = GetWorld() ? GetWorld()->GetFirstPlayerController() : nullptr)
+	{
+		if (PC->PlayerCameraManager && DistanceM > 0.5)
+		{
+			const FVector Right = PC->PlayerCameraManager->GetCameraRotation().Quaternion().GetRightVector();
+			S.Pan = static_cast<float>(FVector::DotProduct(Offset.GetSafeNormal(), Right));
+		}
+	}
+	if (!bWaterRunning)
+	{
+		Water->Start();
+		bWaterRunning = true;
+		WaterIdleSeconds = 0.0f;
+	}
+	Water->TriggerSplash(S);
+}
+
 void UAVAudioSubsystem::QueueThunder(const FVector& Direction, double DistanceM, float Energy01, bool bCloudToGround)
 {
 	const ThunderPlan Plan = PlanThunder(DistanceM, Energy01, bCloudToGround, OutsideAir);
@@ -651,6 +787,11 @@ void UAVAudioSubsystem::UpdateSuitCues()
 	{
 		TriggerChime();
 	}
+	if (R.bDepthWarning && !bLastDepthWarning)
+	{
+		TriggerChime();
+	}
+	bLastDepthWarning = R.bDepthWarning;
 	bLastO2Warning = R.bO2Warning;
 	bLastTempWarning = R.bTemperatureWarning;
 }
@@ -790,15 +931,15 @@ void UAVAudioSubsystem::DrawDebug() const
 	{
 		return;
 	}
-	static const TCHAR* SpaceNames[] = {TEXT("Helmet"), TEXT("Cockpit"), TEXT("OpenAir")};
+	static const TCHAR* SpaceNames[] = {TEXT("Helmet"), TEXT("Cockpit"), TEXT("OpenAir"), TEXT("Underwater")};
 	const FString Lines = FString::Printf(
 		TEXT("AVAudio  space %s seal %.2f | air %.4f kg/m3 %.0f Pa c=%.0f m/s | ext gain %.2f lp %.0f Hz | interior %.1f\n")
 		TEXT("radio CH%d %s vol %.2f signal %.2f blackout %.2f band %.0f-%.0f Hz\n")
-		TEXT("weather rain %.2f%s wind %.1f m/s gust %.2f dust %.2f | engine rpm %.2f | thunder pending %d"),
-		SpaceNames[FMath::Clamp(static_cast<int32>(ListenerSpace), 0, 2)], CabinSeal, OutsideAir.Density, OutsideAir.Pressure, Mix.SpeedOfSound,
+		TEXT("weather rain %.2f%s wind %.1f m/s gust %.2f dust %.2f | engine rpm %.2f | thunder pending %d | water %s depth %.1f m"),
+		SpaceNames[FMath::Clamp(static_cast<int32>(ListenerSpace), 0, 3)], CabinSeal, OutsideAir.Density, OutsideAir.Pressure, Mix.SpeedOfSound,
 		Mix.ExternalGain, Mix.ExternalLowpassHz, Mix.InteriorGain,
 		Radio->Channel + 1, *UAVRadioComponent::GetChannelName(Radio->Channel), Radio->Volume, Radio->GetSignal01(), Mix.RadioBlackout, Mix.RadioLowHz, Mix.RadioHighHz,
-		Precipitation, bSnow ? TEXT(" (snow)") : TEXT(""), WindMs, Gustiness, Dust, Spool.Rpm01, PendingThunder.Num());
+		Precipitation, bSnow ? TEXT(" (snow)") : TEXT(""), WindMs, Gustiness, Dust, Spool.Rpm01, PendingThunder.Num(), bWaterRunning ? TEXT("on") : TEXT("off"), WaterDepthM);
 	GEngine->AddOnScreenDebugMessage(static_cast<uint64>(0xA433), 0.0f, FColor(200, 255, 200), Lines);
 }
 

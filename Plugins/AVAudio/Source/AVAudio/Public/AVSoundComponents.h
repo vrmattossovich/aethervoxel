@@ -19,6 +19,7 @@
 #include "Components/SynthComponent.h"
 #include "Pure/AVAmbience.h"
 #include "Pure/AVRadioSynth.h"
+#include "Pure/AVWaterSound.h"
 #include "Pure/AVWormholeSound.h"
 
 #include <atomic>
@@ -155,6 +156,29 @@ protected:
 
 private:
 	AV::Audio::WeatherBedParams Params;
+};
+
+/**
+ * Water around the listener (stereo, 2D): the sea's rumble and the surf overhead while the head
+ * is under, regulator breathing and exhale bubbles, slosh while swimming at the surface, and
+ * splashes (Minnaert-tuned bubble clouds). Started only near water.
+ */
+UCLASS(ClassGroup = AetherVoxel)
+class AVAUDIO_API UAVWaterSoundComponent : public UAVProceduralSoundComponent
+{
+	GENERATED_BODY()
+
+public:
+	UAVWaterSoundComponent(const FObjectInitializer& ObjectInitializer);
+	void SetParams(const AV::Audio::WaterSoundParams& P);
+	const AV::Audio::WaterSoundParams& GetParams() const { return Params; }
+	void TriggerSplash(const AV::Audio::SplashSound& S);
+
+protected:
+	virtual TSharedPtr<AV::Audio::IGenerator, ESPMode::ThreadSafe> CreateGenerator(int32 SampleRate) override;
+
+private:
+	AV::Audio::WaterSoundParams Params;
 };
 
 /** One clap of thunder (mono, 3D). */

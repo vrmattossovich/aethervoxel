@@ -16,6 +16,8 @@
 //        engine       the possessed vehicle's IAVCockpitBus: spool model, interior or exterior
 //                     colour, Doppler from relative velocity
 //        chime        suit warnings (IAVSuitTelemetry) on their rising edge
+//        water        IAVWaterQuery at the camera: underwater rumble, regulator bubbles, slosh,
+//                     FAVWaterSplashEvent splashes (thump when heard under water)
 //
 // It implements IAVRadioControl for AVUI and cockpit controls and publishes FAVRadioStateEvent.
 // Default controls (Enhanced Input, built at runtime): R radio power, . / , next / previous
@@ -43,11 +45,13 @@ class UAVEngineSoundComponent;
 class UAVRadioComponent;
 class UAVThunderComponent;
 class UAVWeatherBedComponent;
+class UAVWaterSoundComponent;
 class UAVWormholeSoundComponent;
 class UEnhancedInputComponent;
 class UInputAction;
 class UInputMappingContext;
 struct FAVLightningEvent;
+struct FAVWaterSplashEvent;
 
 UCLASS()
 class AVAUDIO_API UAVAudioSubsystem final : public UTickableWorldSubsystem, public IAVRadioControl
@@ -109,10 +113,12 @@ private:
 	void UpdateThunder();
 	void UpdateSuitCues();
 	void UpdateWorldRadios();
+	void UpdateWater(float DeltaTime);
 	void DrawDebug() const;
 	void PublishRadioState();
 	void ShowRadioToast() const;
 	void OnLightning(const FAVLightningEvent& Event);
+	void OnWaterSplash(const FAVWaterSplashEvent& Event);
 
 	// Input handlers
 	void HandleRadioPower();
@@ -129,6 +135,13 @@ private:
 	/** Runs only around a wormhole jump; stops once its reverb tail has rung out. */
 	UPROPERTY() TObjectPtr<UAVWormholeSoundComponent> Wormhole;
 	float WormholeSilentSeconds = 0.0f;
+	/** Runs only while the listener is in or near water. */
+	UPROPERTY() TObjectPtr<UAVWaterSoundComponent> Water;
+	float WaterIdleSeconds = 0.0f;
+	bool bWaterRunning = false;
+	float WaterDepthM = -1000.0f;
+	bool bLastDepthWarning = false;
+	FAVEventHandle SplashHandle;
 	UPROPERTY() TArray<TObjectPtr<UAVThunderComponent>> ThunderPool;
 	TArray<double> ThunderBusyUntil;
 

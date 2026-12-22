@@ -297,6 +297,16 @@ namespace AV::Player
 		double ComfortMinK = 253.15;           // -20 C
 		double ComfortMaxK = 318.15;           // +45 C
 		double O2WarningFraction = 0.2;
+		double MaxDepthM = 300.0;              // rated depth of the suit under water
+		double DepthWarningFraction = 0.8;     // warn past this fraction of the rating
+	};
+
+	/** The helmet's relation to open water (from IAVWaterQuery at the eye). */
+	struct SuitWater
+	{
+		bool bSubmerged = false;
+		double DepthM = 0.0;        // helmet depth below the surface
+		double Density = 1025.0;    // kg/m^3
 	};
 
 	struct SuitReadoutValues
@@ -310,6 +320,10 @@ namespace AV::Player
 		bool bHelmetSealed = false;
 		bool bO2Warning = false;
 		bool bTemperatureWarning = false;
+		bool bSubmerged = false;
+		double DepthM = 0.0;
+		double MaxDepthM = 0.0;
+		bool bDepthWarning = false;
 	};
 
 	struct SuitState
@@ -318,13 +332,23 @@ namespace AV::Player
 
 		/**
 		 * Advance the reserve by Dt and produce readouts. Exertion scales consumption (1 = rest,
-		 * ~1.6 sprinting). The helmet seals itself whenever the outside air is not breathable.
+		 * ~1.6 sprinting). The helmet seals itself whenever the outside air is not breathable, and
+		 * under water, where the reserve drains and the pressure readout includes the water column
+		 * (p = p_air + rho g d).
 		 */
-		SuitReadoutValues Step(const SuitParams& P, double GravityMs2, double PressurePa, double TemperatureK, double Dt, double Exertion)
+		SuitReadoutValues Step(const SuitParams& P, double GravityMs2, double PressurePa, double TemperatureK, double Dt, double Exertion,
+			const SuitWater& Water = SuitWater())
 		{
 			SuitReadoutValues R;
-			R.bBreathable = PressurePa >= P.MinBreathablePressurePa;
+			const bool bUnder = Water.bSubmerged;
+			const double Depth = bUnder ? (Water.DepthM > 0.0 ? Water.DepthM : 0.0) : 0.0;
+			const double Ambient = PressurePa + (bUnder ? Water.Density * GravityMs2 * Depth : 0.0);
+			R.bBreathable = !bUnder && PressurePa >= P.MinBreathablePressurePa;
 			R.bHelmetSealed = !R.bBreathable;
+			R.bSubmerged = bUnder;
+			R.DepthM = Depth;
+			R.MaxDepthM = P.MaxDepthM;
+			R.bDepthWarning = bUnder && Depth > P.MaxDepthM * P.DepthWarningFraction;
 			const double Burn = Exertion > 0.0 ? Exertion : 0.0;
 			if (R.bBreathable)
 			{
@@ -337,7 +361,7 @@ namespace AV::Player
 			O2Seconds = Clamp(O2Seconds, 0.0, P.O2CapacitySeconds);
 
 			R.GravityG = GravityMs2 / StandardGravity;
-			R.PressureKPa = PressurePa / 1000.0;
+			R.PressureKPa = Ambient / 1000.0;
 			R.TemperatureC = TemperatureK - 273.15;
 			R.O2Fraction = P.O2CapacitySeconds > 0.0 ? O2Seconds / P.O2CapacitySeconds : 0.0;
 			// Seconds left if sealed from now on at the current exertion (finite, HUD-friendly).
