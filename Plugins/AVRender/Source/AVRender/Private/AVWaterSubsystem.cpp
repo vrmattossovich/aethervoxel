@@ -65,6 +65,14 @@ static TAutoConsoleVariable<float> CVarFoamOpacity(TEXT("AV.Water.FoamOpacity"),
 	TEXT("A/B only: scale of the old foam -> Single Layer Water opacity term (1 = as before PR 28's fix). Opacity shuts the water volume off, so wake foam made the beach sea unlit; foam now whitens through scattering."));
 static TAutoConsoleVariable<float> CVarDebugFlat(TEXT("AV.Water.DebugFlat"), 0.0f,
 	TEXT("Debug: paint the ocean and lakes flat glowing magenta at this emissive strength (e.g. 20000; 0 = off), to see where the water mesh is drawn."));
+// Wake look (Kanpeki, PR 28 follow-up): the wake read as a broad milky wash with no rings.
+static TAutoConsoleVariable<float> CVarFoamCrisp(TEXT("AV.Water.FoamCrisp"), 1.0f,
+	TEXT("Break foam up into crisp froth (1) instead of a smooth haze (0): thin foam leaves clear water, thick foam is white patches."));
+static TAutoConsoleVariable<float> CVarWakeFoamWidth(TEXT("AV.Water.WakeFoamWidth"), 0.45f,
+	TEXT("Wake froth radius as a fraction of the push radius (1 = as wide as the rings' source; foam per metre of track is kept)."));
+static TAutoConsoleVariable<float> CVarWakePush(TEXT("AV.Water.WakePush"), 1.0f, TEXT("Scale of the push a body cutting the surface gives the ripples (ring height)."));
+static TAutoConsoleVariable<float> CVarSprayNearFade(TEXT("AV.Water.SprayNearFade"), 0.6f,
+	TEXT("Spray clumps closer to the eye than this (m) are not drawn, and nearer ones are kept small on screen: a 10x clump a hand's width from the lens filled the frame's edge."));
 static TAutoConsoleVariable<bool> CVarSpray(TEXT("AV.Water.Spray"), true, TEXT("Splash droplets."));
 static TAutoConsoleVariable<bool> CVarUnderwater(TEXT("AV.Water.Underwater"), true, TEXT("Underwater post-process (absorption, caustics, light shafts, Snell's window)."));
 static TAutoConsoleVariable<float> CVarForceChop(TEXT("AV.Water.ForceChop"), -1.0f, TEXT("Override the sea state (wave amplitude scale, 1 = moderate sea); -1 = follow the wind."));
@@ -964,9 +972,13 @@ void UAVWaterSubsystem::UpdatePawns(float DeltaTime)
 			double X = 0.0, Y = 0.0;
 			RipplePlane(Frames->EngineToFrameLocal(Loc), X, Y);
 			const double Radius = FMath::Clamp(0.35 * Width, 0.3, 4.0);
-			const double Push = FMath::Min(0.0012 * (VHor + FMath::Abs(VUp)) * DeltaTime * 60.0 * FMath::Sqrt(Width), 0.05);
-			const double Foam = AV::Water::WakeFoamPerSecond(VHor) * DeltaTime;
-			Ripples.AddDisturbance(X, Y, Radius, Push, Foam);
+			const double PushScale = FMath::Clamp(CVarWakePush.GetValueOnGameThread(), 0.0f, 10.0f);
+			const double Push = FMath::Min(0.0012 * (VHor + FMath::Abs(VUp)) * DeltaTime * 60.0 * FMath::Sqrt(Width) * PushScale, 0.05 * FMath::Max(PushScale, 1.0));
+			// The froth sits in a narrower strip than the push; the same foam per metre of track,
+			// so a narrower strip is as white, not fainter.
+			const double FoamR = Radius * FMath::Clamp(CVarWakeFoamWidth.GetValueOnGameThread(), 0.1f, 1.0f);
+			const double Foam = AV::Water::WakeFoamPerSecond(VHor) * DeltaTime * (Radius / FoamR);
+			Ripples.AddDisturbance(X, Y, Radius, Push, FMath::Min(Foam, 0.5), FoamR);
 			bRippleDirty = true;
 		}
 		State.BottomDepth = Bottom;
@@ -1205,6 +1217,7 @@ void UAVWaterSubsystem::UpdateSpray(float DeltaTime)
 	}
 	const int32 Live = int32(Spray.Num());
 	const double VisualScale = FMath::Max(1.0f, CVarSprayVisualScale.GetValueOnGameThread());
+	const double NearCm = FMath::Max(0.0f, CVarSprayNearFade.GetValueOnGameThread()) * 100.0;
 	// One anchor per burst (re-taken after an origin rebase moves it far): moving the component
 	// every frame made the renderer update its transform and bounds every frame.
 	const FVector FirstE = Frames->FrameLocalToEngine(Spray.Droplets()[0].Position);
@@ -1233,9 +1246,18 @@ void UAVWaterSubsystem::UpdateSpray(float DeltaTime)
 			const double Speed = Vel.Size();
 			// Each simulated drop stands for a clump of spray: millimetre drops are invisible past a
 			// metre or two (Kanpeki: a 2 m splash showed nothing). AV.Water.SprayVisualScale.
-			const double Diameter = FMath::Max(D.Radius * 200.0 * VisualScale, 6.0); // cm; tiny quads vanish under TSR
+			// Near the eye a clump stands for drops on and just off the visor: not drawn inside
+			// NearCm, and no wider than ~7 degrees of view beyond it (Kanpeki, PR 28: glowing
+			// blobs along the frame's bottom edge after climbing out).
+			const double DistCam = FVector::Dist(Pos, CamE);
+			if (NearCm > 0.0 && DistCam < NearCm)
+			{
+				continue;
+			}
+			const double MaxOnScreen = NearCm > 0.0 ? FMath::Max(DistCam * 0.12, 1.0) : 1e9;
+			const double Diameter = FMath::Min(FMath::Max(D.Radius * 200.0 * VisualScale, 6.0), MaxOnScreen); // cm; tiny quads vanish under TSR
 			const double Fade = FMath::Clamp(1.0 - (D.Age - (D.Life - 0.4)) / 0.4, 0.0, 1.0);
-			const double Streak = FMath::Max(Diameter, Speed * 100.0 / 60.0 * 0.6);
+			const double Streak = FMath::Min(FMath::Max(Diameter, Speed * 100.0 / 60.0 * 0.6), FMath::Max(MaxOnScreen * 3.0, Diameter));
 			const FVector ToCam = (CamE - Pos).GetSafeNormal(UE_SMALL_NUMBER, FVector::UpVector);
 			FVector Along = Speed > 1e-3 ? Vel / Speed : FVector::UpVector;
 			FVector Side = FVector::CrossProduct(Along, ToCam);
@@ -1376,6 +1398,7 @@ void UAVWaterSubsystem::UpdateMaterialParameters()
 		M->SetScalarParameterValue(TEXT("RippleNormalScale"), CVarRippleNormals.GetValueOnGameThread());
 		M->SetScalarParameterValue(TEXT("RippleFoamScale"), CVarRippleFoam.GetValueOnGameThread());
 		M->SetScalarParameterValue(TEXT("FoamOpacityScale"), CVarFoamOpacity.GetValueOnGameThread());
+		M->SetScalarParameterValue(TEXT("FoamCrisp"), FMath::Clamp(CVarFoamCrisp.GetValueOnGameThread(), 0.0f, 1.0f));
 		M->SetScalarParameterValue(TEXT("DebugFlat"), FMath::Max(0.0f, CVarDebugFlat.GetValueOnGameThread()));
 		M->SetVectorParameterValue(TEXT("RippleCentre"), ToLinear(CentreE));
 		M->SetVectorParameterValue(TEXT("RippleAxisX"), ToLinear(RippleAxisX));
@@ -1527,6 +1550,20 @@ void UAVWaterSubsystem::TraceState(const FString& Label) const
 	{
 		LakesVisible += (It.Value.Component && It.Value.Component->IsVisible()) ? 1 : 0;
 	}
+	// Spray near the eye (the glow hunt) and the ripple field's steepest slope and froth (the wake look).
+	int32 SprayNear = 0;
+	double SprayNearest = -1.0;
+	for (const AV::Water::Droplet& D : Spray.Droplets())
+	{
+		const double Dm = FVector::Dist(Frames->FrameLocalToEngine(D.Position), CamE) * 0.01;
+		SprayNear += Dm < 1.0 ? 1 : 0;
+		SprayNearest = SprayNearest < 0.0 ? Dm : FMath::Min(SprayNearest, Dm);
+	}
+	UE_LOG(LogAetherVoxel, Log,
+		TEXT("AVWater trace [%s] spray %d live, %d within 1 m, nearest %.2f m (near fade %.2f m, draw %d) | ripple slope max %.3f, foam > 0.1 on %.2f %%, > 0.4 on %.2f %% | foam crisp %.2f width %.2f push %.2f normals %.2f"),
+		*Label, int32(Spray.Num()), SprayNear, SprayNearest, CVarSprayNearFade.GetValueOnGameThread(), CVarSprayDraw.GetValueOnGameThread() ? 1 : 0,
+		Ripples.MaxSlope(), Ripples.FoamCoverage(0.1f) * 100.0, Ripples.FoamCoverage(0.4f) * 100.0,
+		CVarFoamCrisp.GetValueOnGameThread(), CVarWakeFoamWidth.GetValueOnGameThread(), CVarWakePush.GetValueOnGameThread(), CVarRippleNormals.GetValueOnGameThread());
 	const FAVWaterSample W = QueryWater(CamE);
 	UE_LOG(LogAetherVoxel, Log,
 		TEXT("AVWater trace [%s] cam depth %+.3f mean %+.3f wave %+.3f | underwater pp %s weight %.2f wet visor %.2f | chop ocean %.3f lake %.3f wind %.2f | sun %.1f sky %.2f daylight %.2f | ocean %s visible %d built %d off %.1f m spacing %.1f | lakes %d (%d visible, %d trims) | ripples %s max h %.3f foam %.2f | min reflect %.3f | hidden water %d lakes %d"),

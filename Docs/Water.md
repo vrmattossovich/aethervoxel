@@ -207,3 +207,30 @@ the ripple texture), `AV.Water.RippleNormals`, `AV.Water.RippleFoam`, `AV.Water.
 (scales; FoamOpacity defaults to 0) and `AV.Water.DebugFlat <emissive>` (paints the ocean and lakes flat glowing
 magenta, to see where the water mesh is drawn). The water test's dive cycles toggle one each and
 take a pitch -45 shot beside every t01. The material has no ripple vertex offset.
+
+## The wake's look
+
+Kanpeki, be0a01c: with foam moved to scattering, the wake read as a broad milky pale-green wash
+rather than a narrow trail of white froth, no rings showed in the wake close-up or the splash
+shot, and in one cycle glowing red-orange blobs sat along the frame's bottom edge.
+
+- **Froth, not haze.** Thin foam (0.05-0.2) spread over a wake and fed straight to the volume's
+  scattering tints metres of water. The material now thresholds the foam amount against a
+  drifting bubble-cell pattern (~0.15-0.6 m): foam under ~0.1 leaves clear water, ~0.3 covers a
+  third of the area in white patches, 0.6 and up is solid white, all with sharp edges.
+  `AV.Water.FoamCrisp 0` gives the old smooth field back.
+- **Narrow trail.** A body's froth is laid under a narrower Gaussian than its push
+  (`AV.Water.WakeFoamWidth`, 0.45 of the push radius), with the same foam per metre of track,
+  so the strip is as white but narrower; the rings still spread from the full push.
+- **Rings.** `AV.Water.WakePush` scales the ring height a body makes and `AV.Water.RippleNormals`
+  the shading of the slope. Both stay at 1 until a Kanpeki run picks values; the trace line
+  logs the field's steepest slope to size them.
+- **Spray at the lens.** Spray clumps are drawn 10x their drops' size. A clump a hand's width
+  from the eye filled the edge of the frame. Clumps nearer than `AV.Water.SprayNearFade`
+  (0.6 m) are not drawn, and beyond that none is wider than ~7 degrees of view.
+
+The water test's cycles now compare these: `control`, `foam_smooth`, `rings_x3`
+(RippleNormals 3), `push_x3` (WakePush 3), `spray_off` and `control_again`. Each cycle shoots
+the fresh wake at pitch -45 (`cycle_N_label_wake`). An extra `AVWater trace` line gives spray
+near the eye (count within 1 m, nearest), the ripple field's steepest slope and its foam
+coverage above 0.1 and 0.4.

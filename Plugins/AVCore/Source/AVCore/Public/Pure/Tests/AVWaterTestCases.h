@@ -441,6 +441,17 @@ namespace AV::Tests::Water
 		R.True("A sprinting wader's wake foam stays light (< 0.35)", TrailFoam > 0.02f && TrailFoam < 0.35f);
 		R.True("Wake foam is a narrow trail, not a sheet (< 2 % of the field)", FoamyCells < Wk.N * Wk.N / 50);
 
+		// A narrower foam radius keeps the push (the rings) and pulls the froth in toward the track.
+		RippleField Fw, Fn;
+		Fw.Init(48, 0.25);
+		Fn.Init(48, 0.25);
+		Fw.AddDisturbance(Fw.CentreX(), Fw.CentreY(), 0.6, 0.02, 0.5);
+		Fn.AddDisturbance(Fn.CentreX(), Fn.CentreY(), 0.6, 0.02, 0.5, 0.25);
+		R.Near("A narrow foam radius leaves the push alone", std::fabs(Fn.HeightAtCell(27, 24) - Fw.HeightAtCell(27, 24)), 1e-7);
+		R.True("A narrow foam radius keeps the froth near the track", Fn.FoamAtCell(27, 24) < 0.25f * Fw.FoamAtCell(27, 24) && Fn.FoamAtCell(24, 24) > 0.25f);
+		R.True("Foam diagnostics see the froth", Fw.FoamCoverage(0.1f) > 0.0 && Fw.FoamCoverage(0.1f) < 0.05);
+		R.True("A flat field has no slope", RippleField().MaxSlope() == 0.0);
+
 		// Fixed-step accumulator: frame rate does not change the result.
 		RippleField A1, A2;
 		A1.Init(48, 0.25);

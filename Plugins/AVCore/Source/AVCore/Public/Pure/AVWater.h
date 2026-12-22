@@ -609,16 +609,21 @@ namespace AV::Water
 		/**
 		 * Push the surface down (Displacement > 0) under a Gaussian of the given radius at (X, Y)
 		 * metres, adding foam. A body moving through the surface calls this every frame.
+		 * FoamRadius (> 0) lays the foam under a narrower Gaussian than the push: a wake's froth is
+		 * the churned strip right behind the body, its rings spread far wider (Kanpeki, PR 28: foam
+		 * under the full push radius read as a broad milky wash). <= 0 uses Radius.
 		 */
-		void AddDisturbance(double X, double Y, double Radius, double Displacement, double FoamAmount = 0.0)
+		void AddDisturbance(double X, double Y, double Radius, double Displacement, double FoamAmount = 0.0, double FoamRadius = 0.0)
 		{
 			if (!IsInitialised() || !std::isfinite(X) || !std::isfinite(Y) || !std::isfinite(Radius)
-				|| !std::isfinite(Displacement) || !std::isfinite(FoamAmount))
+				|| !std::isfinite(Displacement) || !std::isfinite(FoamAmount) || !std::isfinite(FoamRadius))
 			{
 				++RejectedDisturbances; // a NaN here would spread over the whole field in seconds
 				return;
 			}
 			const double R = std::max(Radius, 0.5 * Cell);
+			const double Rf = FoamRadius > 0.0 ? std::max(std::min(FoamRadius, R), 0.5 * Cell) : R;
+			const double InvRf2 = (Cell * Cell) / (Rf * Rf);
 			const double Cx = X / Cell - static_cast<double>(OriginX);
 			const double Cy = Y / Cell - static_cast<double>(OriginY);
 			const double Rc = R / Cell;
@@ -633,12 +638,17 @@ namespace AV::Water
 				{
 					const double Dx = (I + 0.5) - Cx;
 					const double Dy = (J + 0.5) - Cy;
-					const double W = std::exp(-(Dx * Dx + Dy * Dy) / (Rc * Rc));
+					const double D2 = Dx * Dx + Dy * Dy;
+					const double W = std::exp(-D2 / (Rc * Rc));
 					const size_t K = Index(I, J);
 					// Displace both time levels: an impulse with zero initial velocity (no shock).
 					H[K] -= static_cast<float>(Displacement * W);
 					Prev[K] -= static_cast<float>(Displacement * W);
-					Foam[K] = static_cast<float>(std::min(1.0, Foam[K] + FoamAmount * W));
+					if (FoamAmount > 0.0)
+					{
+						const double Wf = std::exp(-D2 * InvRf2);
+						Foam[K] = static_cast<float>(std::min(1.0, Foam[K] + FoamAmount * Wf));
+					}
 				}
 			}
 		}
@@ -781,6 +791,37 @@ namespace AV::Water
 				}
 			}
 			return E;
+		}
+
+		/** Steepest ripple slope in the field (dimensionless), for diagnostics. */
+		double MaxSlope() const
+		{
+			double Best = 0.0;
+			for (int J = 0; J < N && IsInitialised(); ++J)
+			{
+				for (int I = 0; I < N; ++I)
+				{
+					float Gx = 0.0f, Gy = 0.0f;
+					GradientAtCell(I, J, Gx, Gy);
+					Best = std::max(Best, std::sqrt(double(Gx) * Gx + double(Gy) * Gy));
+				}
+			}
+			return Best;
+		}
+
+		/** Fraction of the field's cells with foam above Threshold, for diagnostics. */
+		double FoamCoverage(float Threshold) const
+		{
+			if (Foam.empty())
+			{
+				return 0.0;
+			}
+			size_t Count = 0;
+			for (float F : Foam)
+			{
+				Count += F > Threshold ? 1u : 0u;
+			}
+			return static_cast<double>(Count) / static_cast<double>(Foam.size());
 		}
 
 		const std::vector<float>& Heights() const { return H; }

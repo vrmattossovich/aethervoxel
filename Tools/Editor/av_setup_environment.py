@@ -678,14 +678,17 @@ def build_water():
     scat = node(mat, unreal.MaterialExpressionVectorParameter, -1600, 2000, parameter_name="ScatteringCoefficients",
                 default_value=unreal.LinearColor(0.0025, 0.010, 0.014, 1.0))
     dbgflat = node(mat, unreal.MaterialExpressionScalarParameter, -1600, 1900, parameter_name="DebugFlat", default_value=0.0)
+    # AV.Water.FoamCrisp: foam as crisp froth (1) or the old smooth haze (0).
+    crisp = node(mat, unreal.MaterialExpressionScalarParameter, -1600, 2100, parameter_name="FoamCrisp", default_value=1.0)
     c = custom(mat, -900, 200, "AV water waves, ripples and foam (world-space normal)", av_water_hlsl.water_shade_hlsl(),
                ["LocalCm", "Org", "N", "T", "Depth", "Chop", "Rough", "WP", "RipC", "RipAX", "RipAY", "RipInv", "RipOn", "RipTex", "Vcam", "MinReflectUp",
-                "RipNrm", "RipFoamS", "FoamOpS", "DebugFlat", "ScatBase"], F3,
+                "RipNrm", "RipFoamS", "FoamOpS", "DebugFlat", "ScatBase", "FoamCrisp"], F3,
                [("BaseOut", F3), ("RoughOut", F1), ("OpacityOut", F1), ("EmissiveOut", F3), ("ScatterOut", F3)])
     for n, src in (("LocalCm", local), ("Org", org), ("N", nrm), ("T", t), ("Depth", depth), ("Chop", chop),
                    ("Rough", rough), ("WP", wp), ("RipC", ripc), ("RipAX", ripx), ("RipAY", ripy),
                    ("RipInv", ripinv), ("RipOn", ripon), ("RipTex", riptex), ("Vcam", camv), ("MinReflectUp", minup),
-                   ("RipNrm", ripnrm), ("RipFoamS", ripfoam), ("FoamOpS", foamop), ("DebugFlat", dbgflat), ("ScatBase", scat)):
+                   ("RipNrm", ripnrm), ("RipFoamS", ripfoam), ("FoamOpS", foamop), ("DebugFlat", dbgflat), ("ScatBase", scat),
+                   ("FoamCrisp", crisp)):
         link(src, "", c, n)
     to_prop(c, "", unreal.MaterialProperty.MP_NORMAL)
     to_prop(c, "BaseOut", unreal.MaterialProperty.MP_BASE_COLOR)

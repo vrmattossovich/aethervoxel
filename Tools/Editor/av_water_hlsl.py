@@ -105,6 +105,22 @@ if (RipOn > 0.5)
     Foam = Rp.a * RipFoamS;
 }
 Foam = saturate(Foam + smoothstep(0.55, 0.95, H / max(Hmax, 1e-3)) * saturate(Chop - 0.9) * 0.7);
+// Foam is froth: white bubble patches with clear water between them, not a haze. Fed straight to
+// the scattering, thin foam spread over a wake (0.05-0.2) tinted metres of water a milky pale green
+// (Kanpeki, PR 28 follow-up). Threshold the foam amount against a drifting bubble-cell pattern
+// (~0.15-0.6 m): thin foam leaves a few streaks, thick foam closes into white, edges are sharp.
+// FoamCrisp (AV.Water.FoamCrisp) blends back to the smooth field for A/B.
+if (FoamCrisp > 0.0)
+{
+    float3 Q = Pm * 7.0 + float3(0.31, 0.17, 0.0) * T;
+    float Cells = sin(Q.x + 1.9 * sin(Q.y * 0.71 + 0.4 * T)) * sin(Q.y * 1.13 + 1.6 * sin(Q.z * 0.83 + Q.x * 0.37))
+                * sin(Q.z * 1.07 + 1.3 * sin(Q.x * 0.59 - 0.3 * T));
+    float3 Q2 = Pm * 2.3 - float3(0.11, 0.23, 0.0) * T;
+    float Streak = sin(Q2.x + 1.4 * sin(Q2.y * 0.9)) * sin(Q2.y * 1.2 + 1.1 * sin(Q2.z * 0.8 + Q2.x * 0.5));
+    float Pat = saturate(0.5 + 0.35 * Cells + 0.25 * Streak);
+    float Froth = saturate((Foam * 1.7 - (1.0 - Pat)) * 7.0);
+    Foam = lerp(Foam, Froth, saturate(FoamCrisp));
+}
 BaseOut = Foam * float3(0.82, 0.86, 0.88);
 // Single Layer Water Opacity is not a foam mask: it sets how much light enters the water volume
 // (Epic: "at Opacity = 1 the water looks dark because no light gets through the surface"). Left

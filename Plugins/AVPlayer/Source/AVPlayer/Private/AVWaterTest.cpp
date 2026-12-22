@@ -293,11 +293,17 @@ namespace AVWaterTestPrivate
 			// opacity (foam_opacity_off alone cured it). Fixed: foam now whitens through scattering
 			// and wading deposits far less of it. foam_opacity_on brings the old term back as the
 			// A/B: it should go dark again, while control is bright from t01.
+			// Wake-look follow-up: the dark sea is fixed (be0a01c), so the cycles now compare the
+			// wake (each cycle shoots it close) and keep the beach's brightness under watch:
+			// foam_smooth = the old smooth foam haze against crisp froth, rings_x3 = ripple normals
+			// three times as strong, push_x3 = wake rings three times as high, spray_off = the
+			// glows at the frame's bottom edge seen in control_again (if they were spray, they go).
 			static const TArray<FCycle> List = {
 				{TEXT("control"), nullptr, nullptr},
-				{TEXT("foam_opacity_on"), TEXT("AV.Water.FoamOpacity"), TEXT("1")},
-				{TEXT("ripple_foam_off"), TEXT("AV.Water.RippleFoam"), TEXT("0")},
-				{TEXT("no_ripples"), TEXT("AV.Water.Ripples"), TEXT("0")},
+				{TEXT("foam_smooth"), TEXT("AV.Water.FoamCrisp"), TEXT("0")},
+				{TEXT("rings_x3"), TEXT("AV.Water.RippleNormals"), TEXT("3")},
+				{TEXT("push_x3"), TEXT("AV.Water.WakePush"), TEXT("3")},
+				{TEXT("spray_off"), TEXT("AV.Water.SprayDraw"), TEXT("0")},
 				{TEXT("control_again"), nullptr, nullptr},
 			};
 			return List;
@@ -912,6 +918,7 @@ namespace AVWaterTestPrivate
 				RunSplash(P, Dt);
 				if (PhaseTime > 1.35)
 				{
+					LogState(TEXT("splash"));
 					Shot();
 					SplashFrameMs[0] = SplashFrames > 0 ? SplashSeconds * 1000.0 / SplashFrames : 0.0;
 					Enter(bShots ? EPhase::Diag : EPhase::Done);
@@ -1040,22 +1047,24 @@ namespace AVWaterTestPrivate
 					P->FaceDirection(-ShoreDir);
 					CycleShot = 0;
 					bDownShot = false;
+					bWakeShot = false;
 					Enter(EPhase::CycleWatch);
 				}
 				break;
 			case EPhase::CycleWatch:
 			{
 				Input(FVector2D::ZeroVector, 0.0f, false);
-				// First cycle: one close look down at the fresh wake (ripples and white foam must
-				// still show there with foam moved from opacity to scattering), then -12 degrees.
-				const bool bWakeLook = CycleIndex == 0 && PhaseTime < 0.8;
+				// Every cycle: one close look down at the fresh wake (rings and froth, per variant),
+				// then -12 degrees.
+				const bool bWakeLook = PhaseTime < 0.8;
 				P->SetViewPitchDegrees(bWakeLook ? -45.0f : -12.0f);
 				if (bWakeLook && PhaseTime > 0.5 && !bWakeShot)
 				{
 					bWakeShot = true;
 					bShotTaken = false;
-					LogState(TEXT("wake_close"));
-					Shot(TEXT("wake_close"));
+					const FString Wake = FString::Printf(TEXT("cycle_%d_%s_wake"), CycleIndex, Cycles()[CycleIndex].Label);
+					LogState(*Wake);
+					Shot(*Wake);
 				}
 				// Beside t01: the same moment looking down at the near water (pitch -45).
 				// (held until +0.6 s so the screenshot, taken a frame or two later, still looks down)
