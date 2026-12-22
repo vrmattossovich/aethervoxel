@@ -398,6 +398,23 @@ namespace AV::Tests::Water
 			}
 			R.True("Two minutes after a splash the field is exactly flat (calm water goes idle)", bFlat);
 			R.True("A flat field has no curvature", D.MaxCurvature() == 0.0);
+			R.True("Dispersive ripples stay stable stepped at 30 Hz (AV.Water.RippleStepHz 30)", []
+			{
+				RippleField H30;
+				H30.StepSeconds = 1.0 / 30.0;
+				H30.Init(96, 0.25);
+				H30.AddDisturbance(H30.CentreX(), H30.CentreY(), 0.48, 0.2, 0.0);
+				double Early = 0.0, Late = 0.0;
+				for (int Sn = 0; Sn < 30 * 40; ++Sn)
+				{
+					H30.StepOnce(H30.StepSeconds);
+					for (float Hv : H30.Heights())
+					{
+						(Sn < 30 ? Early : Late) = std::fmax(Sn < 30 ? Early : Late, std::fabs(Hv));
+					}
+				}
+				return std::isfinite(Late) && Late < Early;
+			}());
 
 			// Rings bend the surface enough for the caustics to show: a wader at a walk (push 1.6)
 			// curves the water by > 0.5 /m near the body, which on a 0.8 m bed is a > 10 % caustic band.

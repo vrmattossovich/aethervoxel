@@ -65,6 +65,8 @@ static TAutoConsoleVariable<int32> CVarRippleModel(TEXT("AV.Water.RippleModel"),
 static TAutoConsoleVariable<float> CVarRippleCaustics(TEXT("AV.Water.RippleCaustics"), 2.0f,
 	TEXT("Gain of the ripple caustics on the bed seen through the water (crests gather the sun into bright bands, troughs spread it): how rings show in clear shallows. ")
 	TEXT("1 = the thin-lens estimate on the simulated field; the default 2 stands in for the curvature of ripples shorter than the 25 cm cells, which the field cannot hold. 0 = off."));
+static TAutoConsoleVariable<float> CVarRippleStepHz(TEXT("AV.Water.RippleStepHz"), 60.0f,
+	TEXT("Ripple field steps per second (30-120). 30 halves the step's cost (the dispersive scheme stays stable to ~100 ms steps); the ripples then move in 33 ms jumps."));
 static TAutoConsoleVariable<int32> CVarCausticPath(TEXT("AV.Water.CausticPath"), 2,
 	TEXT("How the ripple caustics reach the bed: 0 = Single Layer Water's Color Scale Behind Water, 1 = emissive bright bands, 2 = both."));
 static TAutoConsoleVariable<float> CVarDebugCaustics(TEXT("AV.Water.DebugCaustics"), 0.0f,
@@ -903,6 +905,7 @@ void UAVWaterSubsystem::UpdateRipples(float DeltaTime, const AV::DVec3& Cam)
 	double X = 0.0, Y = 0.0;
 	RipplePlane(Cam, X, Y);
 	Ripples.Recentre(X, Y);
+	Ripples.StepSeconds = 1.0 / FMath::Clamp(double(CVarRippleStepHz.GetValueOnGameThread()), 30.0, 120.0);
 	if (Ripples.Step(DeltaTime) > 0)
 	{
 		bRippleDirty = true;
