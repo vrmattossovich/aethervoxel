@@ -51,9 +51,15 @@ static TAutoConsoleVariable<float> CVarVegThinning(TEXT("AV.Vegetation.Thinning"
 	TEXT("Distant chunks are coarse, so they keep fewer, slightly larger trees (0.35: same look as 0.5 on the ground, 2 km view 58 -> 80 fps on Kanpeki)."));
 static TAutoConsoleVariable<int32> CVarVegShadowLod(TEXT("AV.Vegetation.ShadowMaxLod"), 4,
 	TEXT("Coarsest chunk LOD whose vegetation casts shadows (distant forests are shaded by the terrain's AO and the sky)."));
+static TAutoConsoleVariable<int32> CVarVegSmallShadowLod(TEXT("AV.Vegetation.SmallShadowMaxLod"), -1,
+	TEXT("Coarsest chunk LOD whose small plants (shrubs, ferns, grass, flowers, fungi: every kind but trees, rocks, cacti,\n")
+	TEXT("crystals, coral and kelp) cast shadows. -1 = AV.Vegetation.ShadowMaxLod (today's behaviour). Trees and rocks are unchanged."));
+static TAutoConsoleVariable<int32> CVarVegRayTracingMaxLod(TEXT("AV.Vegetation.RayTracingMaxLod"), 1,
+	TEXT("With AV.Vegetation.RayTracing 3: coarsest chunk LOD whose trees and rocks stay in the ray-tracing scene."));
 static TAutoConsoleVariable<int32> CVarVegRayTracing(TEXT("AV.Vegetation.RayTracing"), 2,
 	TEXT("Which vegetation enters the ray-tracing scene (Lumen GI and reflections): 0 none, 1 shadow casters out to ")
-	TEXT("AV.Vegetation.ShadowMaxLod, 2 every shadow caster (default). 1 halves the ray tracing instances in a dense ")
+	TEXT("AV.Vegetation.ShadowMaxLod, 2 every shadow caster (default), 3 by kind: trees and rocks (see SmallShadowMaxLod) out to\n")
+	TEXT("AV.Vegetation.RayTracingMaxLod, no small plants. RayTracing 0 saves ~1.0 ms GPU on Kanpeki but Lumen then misses the forest. 1 halves the ray tracing instances in a dense ")
 	TEXT("forest but, measured on the test PC, did not change the frame time: the render thread is bound by InitViews."));
 static TAutoConsoleVariable<int32> CVarVegClusterChunks(TEXT("AV.Vegetation.ClusterChunks"), 4,
 	TEXT("Chunks per side of one vegetation cluster (one instanced component per mesh per cluster). Larger = fewer components ")
@@ -519,6 +525,8 @@ void UAVVegetationSubsystem::ResolveVisuals()
 		V.bCollision = Def.bCollision;
 		// Ground cover casts no shadow by default: thousands of tiny casters cost VSM pages for
 		// contact detail that screen-space shadows already give.
+		V.bSmall = Type.Kind != EAVVegetationKind::Tree && Type.Kind != EAVVegetationKind::Rock && Type.Kind != EAVVegetationKind::Cactus
+			&& Type.Kind != EAVVegetationKind::Crystal && Type.Kind != EAVVegetationKind::Coral && Type.Kind != EAVVegetationKind::Kelp;
 		V.bCastShadow = Type.Kind != EAVVegetationKind::Grass && Type.Kind != EAVVegetationKind::Flower && Type.Kind != EAVVegetationKind::Fungus;
 
 		if (UStaticMesh* Own = Type.Mesh.LoadSynchronous())
@@ -1053,7 +1061,7 @@ void UAVVegetationSubsystem::Report() const
 	}
 	// Per chunk LOD: components, how many keep swaying shadows (Auto), their instances, mean bounds width and farthest Auto.
 	{
-		struct FLodRow { int32 Comps = 0, Auto = 0, Instances = 0, AutoInstances = 0; double SumWidthM = 0.0, FarAutoM = 0.0; };
+		struct FLodRow { int32 Comps = 0, Auto = 0, Instances = 0, AutoInstances = 0, Shadow = 0, RayTraced = 0; double SumWidthM = 0.0, FarAutoM = 0.0; };
 		TMap<int32, FLodRow> ByLod;
 		for (const TPair<uint64, FCluster>& C : Clusters)
 		{
@@ -1069,6 +1077,8 @@ void UAVVegetationSubsystem::Report() const
 				const FBox B = P.Value->Bounds.GetBox();
 				L.Comps += 1;
 				L.Instances += N;
+				L.Shadow += P.Value->CastShadow ? 1 : 0;
+				L.RayTraced += P.Value->bVisibleInRayTracing ? 1 : 0;
 				L.SumWidthM += FMath::Max(B.GetSize().X, B.GetSize().Y) / AV::MetresToUU;
 				if (P.Value->ShadowCacheInvalidationBehavior != EShadowCacheInvalidationBehavior::Rigid)
 				{
@@ -1082,14 +1092,15 @@ void UAVVegetationSubsystem::Report() const
 			}
 		}
 		ByLod.KeySort([](int32 A, int32 B) { return A < B; });
-		UE_LOG(LogAetherVoxel, Display, TEXT("AV veg ring: ShadowCache %d, ShadowSwayDistance %.0f m, ClusterChunks %d, ClusterChunksLod0 %d"),
-			CVarVegShadowCache.GetValueOnGameThread(), CVarVegShadowSwayDistance.GetValueOnGameThread(), AppliedClusterChunks, AppliedClusterChunksLod0);
+		UE_LOG(LogAetherVoxel, Display, TEXT("AV veg ring: ShadowCache %d, ShadowSwayDistance %.0f m, ClusterChunks %d, ClusterChunksLod0 %d, ShadowMaxLod %d, SmallShadowMaxLod %d, RayTracing %d, RayTracingMaxLod %d"),
+			CVarVegShadowCache.GetValueOnGameThread(), CVarVegShadowSwayDistance.GetValueOnGameThread(), AppliedClusterChunks, AppliedClusterChunksLod0,
+			CVarVegShadowLod.GetValueOnGameThread(), CVarVegSmallShadowLod.GetValueOnGameThread(), CVarVegRayTracing.GetValueOnGameThread(), CVarVegRayTracingMaxLod.GetValueOnGameThread());
 		for (const TPair<int32, FLodRow>& L : ByLod)
 		{
-			UE_LOG(LogAetherVoxel, Display, TEXT("AV veg ring  LOD %d: %5d comps (%4d Auto), %7d instances (%6d Auto, %4.1f%%), mean comp width %5.0f m, farthest Auto box %4.0f m"),
+			UE_LOG(LogAetherVoxel, Display, TEXT("AV veg ring  LOD %d: %5d comps (%4d Auto), %7d instances (%6d Auto, %4.1f%%), mean comp width %5.0f m, farthest Auto box %4.0f m, %5d casting, %5d ray traced"),
 				L.Key, L.Value.Comps, L.Value.Auto, L.Value.Instances, L.Value.AutoInstances,
 				L.Value.Instances ? 100.0 * L.Value.AutoInstances / L.Value.Instances : 0.0,
-				L.Value.Comps ? L.Value.SumWidthM / L.Value.Comps : 0.0, L.Value.FarAutoM);
+				L.Value.Comps ? L.Value.SumWidthM / L.Value.Comps : 0.0, L.Value.FarAutoM, L.Value.Shadow, L.Value.RayTraced);
 		}
 	}
 	Rows.Sort([](const FRow& A, const FRow& B) { return A.Instances > B.Instances; });
@@ -1121,19 +1132,27 @@ int32 UAVVegetationSubsystem::GetComponentCount() const
 
 void UAVVegetationSubsystem::ApplyRenderSettings(UInstancedStaticMeshComponent* C, const FTypeVisual& V, int32 ClusterLod) const
 {
-	const bool bShadowLod = ClusterLod <= CVarVegShadowLod.GetValueOnGameThread();
+	const int32 ShadowLod = CVarVegShadowLod.GetValueOnGameThread();
+	const int32 SmallShadowLod = CVarVegSmallShadowLod.GetValueOnGameThread();
+	const bool bShadowLod = ClusterLod <= ShadowLod;
+	const bool bCasts = ClusterLod <= (V.bSmall && SmallShadowLod >= 0 ? FMath::Min(SmallShadowLod, ShadowLod) : ShadowLod);
 	const float Cull = V.CullDistance * CVarVegDensity.GetValueOnGameThread() * float(AV::MetresToUU);
 	if (C->InstanceStartCullDistance != int32(Cull * 0.8f) || C->InstanceEndCullDistance != int32(Cull))
 	{
 		C->SetCullDistances(int32(Cull * 0.8f), int32(Cull));
 	}
-	C->SetCastShadow(V.bCastShadow && bShadowLod);
+	C->SetCastShadow(V.bCastShadow && bCasts);
 	// Foliage sway (weather wind) only near the camera.
 	C->SetWorldPositionOffsetDisableDistance(int32(CVarWindDistance.GetValueOnGameThread() * float(AV::MetresToUU)));
 	ApplyShadowCache(C);
 	// Trees and rocks feed Lumen; ground cover stays out of the BVH, and so do distant chunks unless asked.
 	const int32 RayTracing = CVarVegRayTracing.GetValueOnGameThread();
-	C->SetVisibleInRayTracing(V.bCastShadow && (RayTracing >= 2 || (RayTracing == 1 && bShadowLod)));
+	bool bRayTraced = V.bCastShadow && (RayTracing == 2 || (RayTracing == 1 && bShadowLod));
+	if (RayTracing >= 3)
+	{
+		bRayTraced = V.bCastShadow && !V.bSmall && ClusterLod <= CVarVegRayTracingMaxLod.GetValueOnGameThread();
+	}
+	C->SetVisibleInRayTracing(bRayTraced);
 }
 
 void UAVVegetationSubsystem::ApplyShadowCache(UInstancedStaticMeshComponent* C) const
@@ -1193,6 +1212,8 @@ uint32 UAVVegetationSubsystem::RenderSettingsHash() const
 	H = HashCombine(H, GetTypeHash(CVarVegDensity.GetValueOnGameThread()));
 	H = HashCombine(H, GetTypeHash(CVarWindDistance.GetValueOnGameThread()));
 	H = HashCombine(H, GetTypeHash(CVarVegRayTracing.GetValueOnGameThread()));
+	H = HashCombine(H, GetTypeHash(CVarVegSmallShadowLod.GetValueOnGameThread()));
+	H = HashCombine(H, GetTypeHash(CVarVegRayTracingMaxLod.GetValueOnGameThread()));
 	return H;
 }
 

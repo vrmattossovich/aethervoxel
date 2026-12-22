@@ -173,6 +173,9 @@ Paid or licensed packs (Fab, Marketplace) must never be committed: the repositor
   `AV.Vegetation.ShadowMaxLod` / every shadow caster. On the test PC with a dense licensed forest,
   1 with ShadowMaxLod 2 cut ray tracing instances from 15.9k to 8.7k without changing the frame
   time; the render thread there is bound by InitViews (about 14 ms).
+  3 = by kind: trees and rocks out to `AV.Vegetation.RayTracingMaxLod` (1), no small plants.
+  With Nanite trees the GPU is the limit; RayTracing 0 saved ~1.0 ms there but Lumen then misses
+  the forest (brighter, flatter floor under the canopy; trees gone from off-screen reflections).
 
 ## Rendering config
 
@@ -208,6 +211,8 @@ needs DX12 with SM6 and an editor restart. GPUs without ray tracing fall back to
 | `AV.Vegetation.HoldSeconds` | 1.5 | longest no-pop handover |
 | `AV.Vegetation.Thinning` | 0.35 | share kept per LOD step past full density |
 | `AV.Vegetation.ShadowMaxLod` | 4 | coarsest chunk LOD whose vegetation casts shadows |
+| `AV.Vegetation.SmallShadowMaxLod` | -1 | coarsest LOD whose small plants (all kinds but trees, rocks, cacti, crystals, coral, kelp) cast shadows; -1 = ShadowMaxLod |
+| `AV.Vegetation.RayTracingMaxLod` | 1 | with RayTracing 3 (by kind): coarsest LOD whose trees and rocks stay in the ray-tracing scene; small plants never |
 | `AV.Vegetation.ShadowCache` | 2 | 0 engine default (swaying foliage re-renders its cached shadow pages every frame), 1 rigid everywhere (shadows stop swaying), 2 rigid outside a ring round the camera |
 | `AV.Vegetation.ShadowSwayDistance` | 25 | ring radius (m) for ShadowCache 2; components re-test after 2 m of movement, with 10 m of hysteresis |
 | `AV.Vegetation.ClusterChunksLod0` | -1 | chunks per cluster side at LOD 0 only (-1 = ClusterChunks); smaller lets the sway ring freeze more of the near forest |

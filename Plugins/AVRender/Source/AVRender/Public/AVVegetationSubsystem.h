@@ -93,6 +93,7 @@ private:
 		float SinkDepth = 0.1f;
 		bool bCastShadow = true;
 		bool bCollision = false;
+		bool bSmall = false;                                       // ground cover and shrubs: shorter shadow and no ray tracing by kind
 		int32 FirstSlot = 0;                                       // index of Meshes[0] in the slot table
 	};
 
