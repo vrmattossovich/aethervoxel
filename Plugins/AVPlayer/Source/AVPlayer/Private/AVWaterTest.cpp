@@ -3,7 +3,7 @@
 // AVWaterTest.cpp — scripted swim and dive checks that need no keyboard or mouse, so a tester can
 // run them from -ExecCmds or the console while someone else is at the PC.
 //
-//   AV.Player.WaterTest [MinDepthM=30] [Shots=1]   full sequence (below), then stops by itself
+//   AV.Player.WaterTest [MinDepthM=12] [Shots=1]   full sequence (below), then stops by itself
 //   AV.Player.WaterTest stop                       abort and release the inputs
 //   AV.Player.Input <Fwd> <Right> <Up> <Sprint> <Seconds>   hold movement input for a while
 //   AV.Player.Look <PitchDeg> [YawDeltaDeg]       set the view pitch, turn by a yaw
@@ -25,6 +25,7 @@
 #include "Contracts/AVPlanetSurface.h"
 #include "Contracts/AVWeatherQuery.h"
 #include "Contracts/AVWaterQuery.h"
+#include "Pure/AVSolar.h"
 #include "Camera/PlayerCameraManager.h"
 #include "Components/PrimitiveComponent.h"
 #include "Engine/Engine.h"
@@ -37,9 +38,6 @@
 #include "Services/AVServiceRegistry.h"
 #include "UnrealClient.h"
 
-static TAutoConsoleVariable<float> CVarWaterTestTime(TEXT("AV.Player.WaterTestTime"), 12.1f,
-	TEXT("Local solar time (hours) AV.Player.WaterTest sets at the site, so runs see the same sun (round 6 ran at sun +0.3 deg into glitter). Negative: leave the clock."));
-
 namespace AVWaterTestPrivate
 {
 	AAVPlayerCharacter* FindPlayer(UWorld* World)
@@ -47,6 +45,14 @@ namespace AVWaterTestPrivate
 		APlayerController* PC = World ? World->GetFirstPlayerController() : nullptr;
 		return PC ? Cast<AAVPlayerCharacter>(PC->GetPawn()) : nullptr;
 	}
+
+	static TAutoConsoleVariable<float> CVarWaterTestTime(TEXT("AV.Player.WaterTestTime"), 12.1f,
+		TEXT("Local solar time (hours) AV.Player.WaterTest sets once the player floats at the site, so runs see the same sun. Negative: leave the clock."));
+	// The beach of every dark-sea run (PR 28/29 Kanpeki, overlay "rebase origin (-482394, -4096, 133120) m"
+	// on HomePlanet). Runs that searched for a site by the sun went elsewhere (once to a polar sea at
+	// sun +0.3 deg) and never showed the dark sea, so the test pins this one.
+	static TAutoConsoleVariable<FString> CVarWaterTestSite(TEXT("AV.Player.WaterTestSite"), TEXT("15.4267 -179.5135"),
+		TEXT("\"<lat> <lon>\" degrees: AV.Player.WaterTest starts in the nearest water MinDepth deep (with a shore within 600 m) to this point. Empty: search the planet for the sunniest site, as before."));
 
 	/** Scripted input held for a while (AV.Player.Input), independent of the full sequence. */
 	struct FHeldInput
@@ -120,7 +126,7 @@ namespace AVWaterTestPrivate
 			ShotIndex = 0;
 			PeakDepth = 0.0;
 			AV::DVec3 Site;
-			if (FindSite(Site))
+			if (FindPinnedSite(Site) || FindSite(Site))
 			{
 				if (!P->PlaceOnWater(Site, 0.5))
 				{
@@ -135,13 +141,6 @@ namespace AVWaterTestPrivate
 					UE_LOG(LogAVPlayer, Warning, TEXT("AVWaterTest: FAILED, no water %.0f m deep nearby."), MinDepth);
 					return;
 				}
-			}
-			// Same sun every run: the dark-sea A/B numbers only compare at the same sun height.
-			const float Hours = CVarWaterTestTime.GetValueOnGameThread();
-			if (Hours >= 0.0f && GEngine)
-			{
-				GEngine->Exec(P->GetWorld(), *FString::Printf(TEXT("AV.Sky.SetTime %.3f"), Hours));
-				UE_LOG(LogAVPlayer, Log, TEXT("AVWaterTest: local time set to %.2f h (AV.Player.WaterTestTime)."), Hours);
 			}
 			Enter(EPhase::Arrive);
 			Handle = FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateLambda([this](float Dt) { return Tick(Dt); }));
@@ -437,6 +436,127 @@ namespace AVWaterTestPrivate
 			}
 		}
 
+		/** Latitude, longitude (deg) and frame-local position of the player. */
+		bool PlayerLatLon(AV::DVec3& OutPos, double& OutLat, double& OutLon) const
+		{
+			const AAVPlayerCharacter* P = Player.Get();
+			const UAVFrameSubsystem* Frames = P ? UAVFrameSubsystem::Get(P) : nullptr;
+			if (!Frames)
+			{
+				return false;
+			}
+			OutPos = Frames->EngineToFrameLocal(P->GetActorLocation());
+			const AV::DVec3 U = OutPos.Normalized();
+			OutLat = FMath::RadiansToDegrees(FMath::Asin(FMath::Clamp(U.Z, -1.0, 1.0)));
+			OutLon = FMath::RadiansToDegrees(FMath::Atan2(U.Y, U.X));
+			return true;
+		}
+
+		/**
+		 * One line that pins the view for comparing runs: where (lat/lon), which way the camera
+		 * looks (compass heading, pitch), the sun (elevation, azimuth, local solar time) and the
+		 * shore the climb-out headed for.
+		 */
+		void LogState(const TCHAR* Label) const
+		{
+			const AAVPlayerCharacter* P = Player.Get();
+			const UAVFrameSubsystem* Frames = P ? UAVFrameSubsystem::Get(P) : nullptr;
+			const APlayerController* PC = P ? Cast<APlayerController>(P->GetController()) : nullptr;
+			AV::DVec3 Pos;
+			double Lat = 0.0, Lon = 0.0;
+			if (!Frames || !PC || !PC->PlayerCameraManager || !PlayerLatLon(Pos, Lat, Lon))
+			{
+				return;
+			}
+			const AV::DVec3 Up = Pos.Normalized();
+			const AV::DVec3 Axis{0.0, 0.0, 1.0};
+			AV::DVec3 East = AV::Cross(Axis, Up);
+			East = East.Length() > 1e-9 ? East.Normalized() : AV::DVec3{1.0, 0.0, 0.0};
+			const AV::DVec3 North = AV::Cross(Up, East);
+			auto Compass = [&](const AV::DVec3& D)
+			{
+				const double H = FMath::RadiansToDegrees(FMath::Atan2(AV::Dot(D, East), AV::Dot(D, North)));
+				return H < 0.0 ? H + 360.0 : H;
+			};
+			const FVector CamE = PC->PlayerCameraManager->GetCameraLocation();
+			const FVector FwdE = PC->PlayerCameraManager->GetCameraRotation().Vector();
+			const AV::DVec3 Fwd = (Frames->EngineToFrameLocal(CamE + FwdE * 100.0) - Frames->EngineToFrameLocal(CamE)).Normalized();
+			const double Pitch = FMath::RadiansToDegrees(FMath::Asin(FMath::Clamp(AV::Dot(Fwd, Up), -1.0, 1.0)));
+			const AV::DVec3 Sun = AV::Solar::StarDirectionLocal(Frames->GetActiveFrameState(), Pos);
+			const double SunEl = FMath::RadiansToDegrees(AV::Solar::Elevation(Pos, Sun));
+			const double Hours = AV::Solar::LocalSolarHours(Pos, Sun);
+			const AV::DVec3 ShoreL = (Frames->EngineToFrameLocal(CamE + ShoreDir * 100.0) - Frames->EngineToFrameLocal(CamE)).Normalized();
+			UE_LOG(LogAVPlayer, Log, TEXT("AVWaterTest: state [%s] site %.4f %.4f | view heading %.0f deg pitch %+.0f | sun %+.1f deg azimuth %.0f, local %.2f h | shore heading %.0f deg"),
+				Label, Lat, Lon, Compass(Fwd), Pitch, SunEl, Compass(Sun), Hours, Compass(ShoreL));
+		}
+
+		/** Nearest water MinDepth deep, with dry ground within 600 m, to AV.Player.WaterTestSite. */
+		bool FindPinnedSite(AV::DVec3& OutDir) const
+		{
+			TArray<FString> Parts;
+			CVarWaterTestSite.GetValueOnGameThread().ParseIntoArrayWS(Parts);
+			if (Parts.Num() < 2)
+			{
+				return false;
+			}
+			const AAVPlayerCharacter* P = Player.Get();
+			UAVFrameSubsystem* Frames = UAVFrameSubsystem::Get(P);
+			const UAVServiceRegistry* Registry = UAVServiceRegistry::Get(P);
+			const IAVPlanetSurface* Surface = (Frames && Registry) ? Cast<IAVPlanetSurface>(Registry->GetRaw(UAVPlanetSurface::StaticClass(), Frames->GetActiveFrameId())) : nullptr;
+			if (!Surface)
+			{
+				return false;
+			}
+			const double Lat = FMath::DegreesToRadians(FCString::Atod(*Parts[0]));
+			const double Lon = FMath::DegreesToRadians(FCString::Atod(*Parts[1]));
+			const AV::DVec3 Up{FMath::Cos(Lat) * FMath::Cos(Lon), FMath::Cos(Lat) * FMath::Sin(Lon), FMath::Sin(Lat)};
+			const AV::DVec3 Axis = FMath::Abs(Up.Z) < 0.9 ? AV::DVec3{0, 0, 1} : AV::DVec3{1, 0, 0};
+			const AV::DVec3 East = AV::Cross(Axis, Up).Normalized();
+			const AV::DVec3 North = AV::Cross(Up, East);
+			const double R = Surface->GetMeanRadius();
+			auto At = [&](const AV::DVec3& From, const AV::DVec3& T, double D) { return (From * FMath::Cos(D / R) + T * FMath::Sin(D / R)).Normalized(); };
+			auto Deep = [&](const AV::DVec3& Q)
+			{
+				const FAVSurfacePoint S = Surface->QuerySurface(FVector3d(Q.X, Q.Y, Q.Z), 0);
+				return S.bUnderwater && S.WaterSurfaceHeight - S.Height >= MinDepth;
+			};
+			// Rings 100 m apart out to 8 km, 36 spokes, in a fixed order: the same terrain gives the
+			// same site every run.
+			for (double Ring = 0.0; Ring <= 8000.0; Ring += 100.0)
+			{
+				const int32 Spokes = Ring <= 0.0 ? 1 : 36;
+				for (int32 I = 0; I < Spokes; ++I)
+				{
+					const double A = UE_DOUBLE_TWO_PI * I / Spokes;
+					const AV::DVec3 Q = Ring <= 0.0 ? Up : At(Up, East * FMath::Cos(A) + North * FMath::Sin(A), Ring);
+					if (!Deep(Q))
+					{
+						continue;
+					}
+					const AV::DVec3 QAxis = FMath::Abs(Q.Z) < 0.9 ? AV::DVec3{0, 0, 1} : AV::DVec3{1, 0, 0};
+					const AV::DVec3 QE = AV::Cross(QAxis, Q).Normalized();
+					const AV::DVec3 QN = AV::Cross(Q, QE);
+					for (int32 K = 0; K < 8; ++K)
+					{
+						const double B = UE_DOUBLE_TWO_PI * K / 8.0;
+						for (double D = 50.0; D <= 600.0; D += 50.0)
+						{
+							const AV::DVec3 Dry = At(Q, QE * FMath::Cos(B) + QN * FMath::Sin(B), D);
+							if (!Surface->QuerySurface(FVector3d(Dry.X, Dry.Y, Dry.Z), 0).bUnderwater)
+							{
+								OutDir = Q;
+								UE_LOG(LogAVPlayer, Log, TEXT("AVWaterTest: pinned site %.0f m from %s, %.0f m deep water, shore %.0f m away."),
+									Ring, *CVarWaterTestSite.GetValueOnGameThread(), MinDepth, D);
+								return true;
+							}
+						}
+					}
+				}
+			}
+			UE_LOG(LogAVPlayer, Warning, TEXT("AVWaterTest: no %.0f m deep water with a shore within 8 km of %s; searching by the sun."), MinDepth, *CVarWaterTestSite.GetValueOnGameThread());
+			return false;
+		}
+
 		/**
 		 * A test site: water at least MinDepth deep, in daylight (sun above 20 degrees, so the
 		 * underwater light and Snell's window are judged in sun, not at a polar dawn), with dry
@@ -595,6 +715,16 @@ namespace AVWaterTestPrivate
 				if ((bSwimming && PhaseTime > 2.0 && Depth < 0.0) || PhaseTime > 30.0)
 				{
 					Report(bSwimming ? (Depth < 0.0 ? TEXT("arrived, floating head-out") : TEXT("swimming but still under after 30 s")) : TEXT("FAILED to enter swim mode in 30 s"));
+					// Same sun every run. Set here, not in Start: AV.Sky.SetTime reads the local time
+					// at the camera, which was still at the old place on the frame of the teleport
+					// (round 7: "12.10 h" set, base read 11:35 and sun +0.3 deg).
+					const float Hours = CVarWaterTestTime.GetValueOnGameThread();
+					if (Hours >= 0.0f && GEngine)
+					{
+						GEngine->Exec(P->GetWorld(), *FString::Printf(TEXT("AV.Sky.SetTime %.3f"), Hours));
+						UE_LOG(LogAVPlayer, Log, TEXT("AVWaterTest: local time set to %.2f h at the site (AV.Player.WaterTestTime)."), Hours);
+					}
+					LogState(TEXT("site"));
 					Enter(EPhase::Float);
 				}
 				break;
@@ -746,6 +876,7 @@ namespace AVWaterTestPrivate
 				{
 					if (DiagIndex == 0)
 					{
+						LogState(TEXT("base"));
 						Probe();
 					}
 					SetDiagCVar(Step.CVar, Step.Value);
@@ -786,7 +917,7 @@ namespace AVWaterTestPrivate
 		FTSTicker::FDelegateHandle Handle;
 		EPhase Phase = EPhase::Done;
 		double PhaseTime = 0.0;
-		double MinDepth = 30.0;
+		double MinDepth = 12.0;
 		double PeakDepth = 0.0;
 		bool bShots = true;
 		bool bShotTaken = false;
@@ -804,7 +935,7 @@ namespace AVWaterTestPrivate
 
 static FAutoConsoleCommandWithWorldAndArgs GAVPlayerWaterTestCmd(
 	TEXT("AV.Player.WaterTest"),
-	TEXT("AV.Player.WaterTest [MinDepthM=30] [Shots=1] | stop — scripted swim/dive/climb-out check with screenshots (no input needed)."),
+	TEXT("AV.Player.WaterTest [MinDepthM=12] [Shots=1] | stop — scripted swim/dive/climb-out check with screenshots (no input needed)."),
 	FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& Args, UWorld* World)
 	{
 		using namespace AVWaterTestPrivate;
@@ -819,7 +950,7 @@ static FAutoConsoleCommandWithWorldAndArgs GAVPlayerWaterTestCmd(
 			UE_LOG(LogAVPlayer, Warning, TEXT("AVWaterTest: no AetherVoxel player pawn."));
 			return;
 		}
-		GWaterTest.Start(Player, Args.Num() > 0 ? FCString::Atod(*Args[0]) : 30.0, Args.Num() > 1 ? FCString::Atoi(*Args[1]) != 0 : true);
+		GWaterTest.Start(Player, Args.Num() > 0 ? FCString::Atod(*Args[0]) : 12.0, Args.Num() > 1 ? FCString::Atoi(*Args[1]) != 0 : true);
 	}));
 
 static FAutoConsoleCommandWithWorldAndArgs GAVPlayerInputCmd(

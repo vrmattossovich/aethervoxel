@@ -161,7 +161,7 @@ and a roar of entrained air below. Bubbles ring at their Minnaert frequency,
 * Pure: `AV::Tests::Water::RunAll` (Tools/CoreMathTests, editor `AetherVoxel.Core.Water`),
   player suit-underwater cases, `AV::AudioTests::WaterSounds`.
 * `Plugins/AVAudio/Tests --render <dir>` writes `water_swim_splash_dive.wav`.
-* Scripted, no input needed (works from `-ExecCmds`): `AV.Player.WaterTest [MinDepthM=30] [Shots=1]`
+* Scripted, no input needed (works from `-ExecCmds`): `AV.Player.WaterTest [MinDepthM=12] [Shots=1]`
   sets the local time to `AV.Player.WaterTestTime` (12.1 h; negative leaves the clock) so every run sees the same sun,
   picks a sunlit site (sun above 20 degrees) at least MinDepth deep with a shore within 500 m,
   then floats, looks down at the surface, swims, sprints, dives to 20 m, holds still, looks up
