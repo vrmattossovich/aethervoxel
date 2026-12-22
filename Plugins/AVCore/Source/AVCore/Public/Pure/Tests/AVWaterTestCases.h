@@ -448,10 +448,11 @@ namespace AV::Tests::Water
 		};
 		float WalkPeak = 0.0f, SprintPeak = 0.0f;
 		int WalkFoamy = 0, SprintFoamy = 0, Cells = 1;
-		WadeTrail(1.4, WalkPeak, WalkFoamy, Cells);
-		WadeTrail(3.2, SprintPeak, SprintFoamy, Cells);
-		R.True("A walking wader leaves sparse froth (0.1-0.35)", WalkPeak > 0.1f && WalkPeak < 0.35f);
-		R.True("A sprinting wader leaves a white trail (0.4-0.9)", SprintPeak > 0.4f && SprintPeak < 0.9f);
+		WadeTrail(1.5, WalkPeak, WalkFoamy, Cells);   // wading walk at the knee (Kanpeki: 1.50 m/s)
+		WadeTrail(2.6, SprintPeak, SprintFoamy, Cells); // wading sprint (Kanpeki: 2.47-2.66 m/s)
+		R.True("A walking wader leaves light flecks (0.06-0.25)", WalkPeak > 0.06f && WalkPeak < 0.25f);
+		R.True("A sprinting wader leaves a white trail (0.35-0.9)", SprintPeak > 0.35f && SprintPeak < 0.9f);
+		R.True("A walk leaves clearly less foam than a sprint (< 40 %)", WalkPeak < 0.4f * SprintPeak);
 		R.True("Wake foam is a narrow trail, not a sheet (< 2 % of the field)", SprintFoamy > 0 && SprintFoamy < Cells / 50);
 		// It lingers: after 3 s on its own the sprint trail still has froth to show (> 0.1).
 		R.True("Wake froth lingers a few seconds", SprintPeak * std::exp(-RippleField().FoamDecay * 3.0) > 0.1);

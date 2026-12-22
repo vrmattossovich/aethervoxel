@@ -1328,6 +1328,7 @@ namespace AVWaterTestPrivate
 						bWadeReady = true;
 						PhaseTime = 0.0;
 						WadeStopShotAt = -1.0;
+						WadeStartPos = P->GetActorLocation();
 						if (WadeStep == 2)
 						{
 							// Round 2's rings, for comparison. Saved apart from DiagSaved: the held foam
@@ -1360,7 +1361,11 @@ namespace AVWaterTestPrivate
 				}
 				else
 				{
-					P->FaceDirection(-Along);
+					// Look back the way it came (round 4: the walk strafed toward -Along, so facing
+					// -Along looked ahead, away from its trail).
+					FVector Back = WadeStartPos - P->GetActorLocation();
+					Back -= UpA * (Back | UpA);
+					P->FaceDirection(Back.SizeSquared() > 100.0 ? Back.GetSafeNormal() : -Along);
 					P->SetViewPitchDegrees(-35.0f);
 					Input(FVector2D::ZeroVector, 0.0f, false);
 				}
@@ -1462,6 +1467,7 @@ namespace AVWaterTestPrivate
 		int32 WadeStep = 0;
 		bool bWadeReady = false;
 		double WadeStopShotAt = -1.0;
+		FVector WadeStartPos = FVector::ZeroVector;
 		FString SavedPush;
 		bool bImpactShot = false;
 		bool bImpactLateShot = false;

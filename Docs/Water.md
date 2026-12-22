@@ -303,3 +303,17 @@ whitened scattering. Round 4:
 - **Glows**: in round 3 none showed with or without the roughness floor, so the floor is unproven.
   The soft orange spot left in `ripple_shading_off` sits where flat water mirrors the 74 degree
   sun when looking 45 degrees down. That points to the sun's reflection under the eye.
+
+Round 4 (4637325) froth read as foam, and the sprint wake and splash foam were accepted. Round 5:
+
+- Near the eye, merged patches clipped to white. Sheets now cap at foam 0.75, so holes stay open.
+  Froth albedo is 0.6 (`AV.Water.FoamAlbedo`), and the froth goes matte (roughness 0.95), so no
+  sun highlight sits on top.
+- A walk left almost as much foam as a sprint (0.74 against 0.98). `WakeFoamPerSecond` now rises
+  with the square of speed: 9 x ((v - 0.8) / 2.2)^2. In the field a wading walk peaks ~0.13 and a
+  sprint ~0.5; in game it is about twice that. The walk now leaves sparse flecks.
+- The test's stopped shots now look back along the path actually travelled. Round 4's walk had
+  looked ahead, away from its trail.
+- Rings are not solved, and move to a follow-up: at push 1-1.6 they don't show, and a push of
+  3 breaks the reflections. They probably need the bed refracted through the ripples, or cells
+  finer than 0.25 m.

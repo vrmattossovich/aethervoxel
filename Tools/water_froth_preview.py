@@ -4,7 +4,7 @@
 Mirrors the froth block of av_water_hlsl.water_shade_hlsl(): the same sine hash (cell indices
 mod 289), Voronoi scales (0.22 m holes, 0.045 m bubbles), thresholds and distance fade. It draws
 a foam field (a wake trail or a splash's blob) on flat water, 1 m below the eye, and shades it in
-relative radiance: sunlit white froth = albedo 0.75, sunlit dry sand = 0.40, the water over a
+relative radiance: sunlit froth = AV.Water.FoamAlbedo (0.6), sunlit dry sand = 0.40, the water over a
 sandy bed ~0.30 teal. So froth can be judged for bubble size, holes, edges and brightness
 before a Kanpeki run. Usage: water_froth_preview.py out.png
 """
@@ -12,6 +12,9 @@ import sys
 
 import numpy as np
 from PIL import Image
+
+
+ALBEDO = 0.6  # AV.Water.FoamAlbedo
 
 
 def hash2(px, py):
@@ -41,7 +44,7 @@ def froth(u, v, foam, dist):
     b1, b2 = vor(u / 0.045 + 3.7, v / 0.045 + 1.3)
     e = a2 - a1
     lacy = e + 0.35 * (b1 - 0.4)
-    sheet = np.clip((-0.15 + 0.85 * foam - lacy) / 0.06, 0, 1)
+    sheet = np.clip((-0.15 + 0.85 * np.minimum(foam, 0.75) - lacy) / 0.06, 0, 1)
     fleck = np.clip((0.12 + 0.35 * foam - b1) / 0.08, 0, 1) * np.clip((0.15 + 0.6 * foam - e) / 0.2, 0, 1)
     fr = np.maximum(sheet, fleck) * np.clip(foam * 5, 0, 1) * (0.85 + 0.15 * np.clip((b2 - b1) * 3, 0, 1))
     far = np.clip((dist - 8) / 20, 0, 1)
@@ -63,7 +66,7 @@ def render(pitch_deg, field, w=800, h=450, eye=1.0, fov_deg=90.0):
     foam = np.where(hit, field(u, v), 0)
     fr = froth(u, v, foam, dist)[..., None]
     water = np.array([0.10, 0.30, 0.30])
-    img = water * (1 - fr) + 0.75 * fr
+    img = water * (1 - fr) + ALBEDO * fr
     img = np.where(hit[..., None], img, np.array([0.5, 0.65, 0.9]))
     img[h - 60:h - 10, 10:110] = 0.40  # sunlit dry sand, for brightness
     img[h - 60:h - 10, 120:220] = 0.75  # a white diffuse card in the same sun
@@ -82,9 +85,9 @@ def trail(peak, width=0.2, length=8.0, speed=2.8):
 def main():
     out = sys.argv[1] if len(sys.argv) > 1 else "froth_preview.png"
     views = [
-        render(-35, trail(0.6)),   # walk at the knee, looking back down the trail
-        render(-35, trail(0.9)),   # sprint
-        render(-45, lambda u, v: 0.9 * np.exp(-((u - 0.3) ** 2 + (v - 1.5) ** 2) / 1.2)),  # splash blob
+        render(-35, trail(0.25)),  # wading walk (Kanpeki-scale peak), looking back down the trail
+        render(-35, trail(0.9)),   # wading sprint
+        render(-45, lambda u, v: 1.0 * np.exp(-((u - 0.2) ** 2 + (v - 1.2) ** 2) / 1.5)),  # merged thick foam near the eye
     ]
     Image.fromarray(np.concatenate(views, 0)).save(out)
     print("wrote", out)

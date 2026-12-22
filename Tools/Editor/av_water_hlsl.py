@@ -149,7 +149,9 @@ if (FoamCrisp > 0.0 && Foam > 0.002)
     float2 B = AVFoam.Vor(Fuv / 0.045 + float2(3.7, 1.3));
     float E = A.y - A.x;
     float Lacy = E + 0.35 * (B.x - 0.4);
-    float Sheet = saturate((-0.15 + 0.85 * Foam - Lacy) / 0.06);
+    // Sheets close the cells as foam thickens, but never all of them: foam is capped at 0.75 here
+    // so merged patches keep holes (round 4: near the eye thick foam merged into one white mass).
+    float Sheet = saturate((-0.15 + 0.85 * min(Foam, 0.75) - Lacy) / 0.06);
     float Fleck = saturate((0.12 + 0.35 * Foam - B.x) / 0.08) * saturate((0.15 + 0.6 * Foam - E) / 0.2);
     float Froth = max(Sheet, Fleck) * saturate(Foam * 5.0) * (0.85 + 0.15 * saturate((B.y - B.x) * 3.0));
     Froth = lerp(Froth, saturate(Foam * 0.5), saturate((Dist - 8.0) / 20.0));
@@ -171,7 +173,7 @@ ScatterOut = lerp(ScatBase, float3(1.6, 1.7, 1.8), saturate(Foam) * (FoamMode > 
 // sandy bed it barely changed anything (Kanpeki, PR 34 round 2: foam 0.9 in the field, no white).
 // FoamMode (AV.Water.FoamMode): 0 = scattering only; 1 = also the surface's base colour through
 // opacity (Epic's way; cream and dim here); 2 (default) = the froth covers the water (opacity) and
-// is drawn as a white diffuse skin, albedo 0.75, lit by the sun and sky passed in FoamLight
+// is drawn as a white diffuse skin, albedo FoamAlbedo (AV.Water.FoamAlbedo), lit by the sun and sky passed in FoamLight
 // (irradiance / pi, unshadowed) as emissive with no base colour, so it is exactly as bright as a
 // white surface in the same light and never brighter (round 3 added emissive on top of the lit
 // water and whitened scattering: a glaring blown-out patch).
@@ -206,6 +208,8 @@ RoughOut = lerp(Rough + 0.07 * saturate(Dist / 350.0), 0.55, Foam);
 // (Kanpeki, PR 34 round 2: gone only with bloom off). A small roughness floor spreads the glint
 // over a resolvable lobe (MinRough, AV.Water.MinRoughness).
 RoughOut = max(RoughOut, MinRough);
+// Froth is a matte skin: no sun highlight on top of its lit white (round 4 clipped near the eye).
+RoughOut = lerp(RoughOut, 0.95, saturate(Foam) * (FoamMode > 1.5 ? 1.0 : 0.0));
 // Never hand the renderer a NaN normal: Lumen's and TSR's histories would keep it (as black) for
 // as long as the water stays on screen.
 if (!all(isfinite(Nw)) || !isfinite(RoughOut) || !isfinite(OpacityOut))
@@ -219,7 +223,7 @@ if (!all(isfinite(ScatterOut)))
 {
     ScatterOut = ScatBase;
 }
-EmissiveOut = saturate(Foam) * 0.75 * FoamLight * (FoamMode > 1.5 ? 1.0 : 0.0);
+EmissiveOut = saturate(Foam) * FoamAlbedo * FoamLight * (FoamMode > 1.5 ? 1.0 : 0.0);
 if (!all(isfinite(BaseOut)) || !all(isfinite(EmissiveOut)))
 {
     BaseOut = 0;

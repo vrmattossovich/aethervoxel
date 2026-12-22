@@ -540,16 +540,21 @@ namespace AV::Water
 	 * Foam a body cutting the surface adds per second at a point under it (0..1 units of foam),
 	 * from its speed across the water. It is laid under a narrow strip (AVRender: 0.45 of the push
 	 * radius, with the rate scaled up to keep foam per metre of track), so a cell sees it for only
-	 * ~2 strip radii / speed. Targets for a wader: a slow walk ~0.1-0.3 (sparse streaks), a
-	 * sprint ~0.4-0.8 (a white trail), which lingers a few seconds (RippleField::FoamDecay).
-	 * History, Kanpeki PR 28: 0.25 per frame under the whole actor's width drove the water's
+	 * ~2 strip radii / speed. The rate rises with the square of speed above a slow walk: churning
+	 * grows with the energy put into the water, and a walk must leave clearly less than a sprint.
+	 * In this field a wading walk (1.5 m/s) peaks ~0.13 and a wading sprint (2.6 m/s) ~0.5; in game,
+	 * where the player's bounds are wider, Kanpeki measured roughly twice that. Foam decays at
+	 * RippleField::FoamDecay, so a sprint's trail lingers a few seconds.
+	 * History, Kanpeki PR 28/34: 0.25 per frame under the whole actor's width drove the water's
 	 * opacity into an unlit sheet; then 1.2/s from 1.5 m/s left a sprint ~0.08 (0.25 m cells blur a
-	 * 0.14 m strip), below the froth threshold, so no wake showed. Foam no longer touches opacity.
+	 * 0.14 m strip), below the froth threshold; then a linear 8/s ramp left a walk (0.74) almost as
+	 * white as a sprint (0.98).
 	 */
 	inline double WakeFoamPerSecond(double SpeedMs)
 	{
-		const double T = (SpeedMs - 0.9) / 2.3;
-		return 8.0 * (T < 0.0 ? 0.0 : (T > 1.0 ? 1.0 : T));
+		double T = (SpeedMs - 0.8) / 2.2;
+		T = T < 0.0 ? 0.0 : (T > 1.0 ? 1.0 : T);
+		return 9.0 * T * T;
 	}
 
 	/** Wake froth strip radius as a fraction of the push radius (AVRender, AV.Water.WakeFoamWidth). */
