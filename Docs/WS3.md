@@ -145,6 +145,35 @@ listings before shipping; we do not restate legal terms here.
 Fantasy types (Balloon Tree, Glowcap, Spore Puff, Crystal Cluster, Floating Grass) have no scanned
 equivalent. They fall back to their kind's binding until custom meshes exist.
 
+### Licensed packs stay machine-local
+
+Paid or licensed packs (Fab, Marketplace) must never be committed: the repository is public.
+
+* Put them under `Content/ThirdParty/` (gitignored). Import a pack where the launcher puts it, then
+  move its folder there inside the editor (`EditorAssetLibrary.rename_directory`) so internal
+  references follow.
+* Bind them with `av_bind_vegetation.py --local --keywords <pack>.json`. This writes
+  `/Game/ThirdParty/AVLocal/DA_AVVegetationLibrary_Local`, which only scans `/Game/ThirdParty`.
+  Only the types the keyword file lists are replaced, with no kind fallbacks unless it lists
+  `"kinds"`. Keep the keyword file next to the pack, not in the repo. A type may set `scale`,
+  `cull` (m) and `sink` (m).
+* `UAVRenderSettings::LocalVegetationLibrary` points at that asset. AVRender looks a type up
+  by name in the local library, then by name in the shared one, then by kind in each. A missing
+  asset or mesh falls through to the shared library and the placeholders, so CI and public clones
+  behave as before. `AV.Vegetation.UseLocalLibrary 0` turns it off for A/B tests (read when a
+  body's vegetation is resolved, so pass it with `-dpcvars`).
+* A pack's own wind and snow parameter collections can follow the AetherVoxel weather. The
+  keyword file's `"pack"` block fills `FAVPackParameters` (wind direction, strength and speed
+  parameter names and scales, plus a snow amount driven by the local ground snow cover). The
+  shared library never refers to a licensed collection.
+* The shared run (no `--local`) skips `/Game/ThirdParty`, so the committed library can never
+  point at licensed content.
+* Ray tracing: ground cover never enters the ray-tracing scene (hardware Lumen); shadow casters
+  do. `AV.Vegetation.RayTracing` 0 / 1 / 2 (default) = none / shadow casters out to
+  `AV.Vegetation.ShadowMaxLod` / every shadow caster. On the test PC with a dense licensed forest,
+  1 with ShadowMaxLod 2 cut ray tracing instances from 15.9k to 8.7k without changing the frame
+  time; the render thread there is bound by InitViews (about 14 ms).
+
 ## Rendering config
 
 `r.AllowStaticLighting=False`: lighting is fully dynamic (Lumen, a moving sun, streamed
@@ -179,6 +208,11 @@ needs DX12 with SM6 and an editor restart. GPUs without ray tracing fall back to
 | `AV.Vegetation.HoldSeconds` | 1.5 | longest no-pop handover |
 | `AV.Vegetation.Thinning` | 0.35 | share kept per LOD step past full density |
 | `AV.Vegetation.ShadowMaxLod` | 4 | coarsest chunk LOD whose vegetation casts shadows |
+| `AV.Vegetation.ShadowCache` | 2 | 0 engine default (swaying foliage re-renders its cached shadow pages every frame), 1 rigid everywhere (shadows stop swaying), 2 rigid outside a ring round the camera |
+| `AV.Vegetation.ShadowSwayDistance` | 25 | ring radius (m) for ShadowCache 2; components re-test after 2 m of movement, with 10 m of hysteresis |
+| `AV.Vegetation.ClusterChunksLod0` | -1 | chunks per cluster side at LOD 0 only (-1 = ClusterChunks); smaller lets the sway ring freeze more of the near forest |
+| `AV.Vegetation.TreeFullDensityLod` | 3 | finest LOD at which trees thin nothing; changing it re-scatters |
+| `AV.Vegetation.Report` | command | per mesh slot: kind, Nanite, instances, components, shadow, cull, Auto (swaying-shadow) components and instances; per LOD ("AV veg ring"): Auto share, mean component width, farthest Auto box |
 | `AV.Voxel.GameThreadBudgetMs` | 1.0 | upload time slice (the total including the swap stays near 1.5 ms) |
 | `AV.Atmosphere.Enable` | 1 | planet-centred SkyAtmosphere, hide flat height fog |
 | `AV.Atmosphere.KeepHeightFog` | 0 | keep ExponentialHeightFog on bodies |

@@ -30,9 +30,30 @@ public:
 	UPROPERTY(Config, EditAnywhere, Category = "Water")
 	TSoftObjectPtr<UMaterialInterface> IceMaterial = TSoftObjectPtr<UMaterialInterface>(FSoftObjectPath(TEXT("/Game/AVRender/Materials/M_AVIce.M_AVIce")));
 
+	/** Underwater view: post-process (absorption, Snell's window, caustics, light shafts, wet visor). */
+	UPROPERTY(Config, EditAnywhere, Category = "Water")
+	TSoftObjectPtr<UMaterialInterface> UnderwaterMaterial = TSoftObjectPtr<UMaterialInterface>(FSoftObjectPath(TEXT("/Game/AVRender/Materials/M_AVUnderwater.M_AVUnderwater")));
+
+	/** Splash droplets: camera-facing quads streamed in one procedural mesh (UV 0..1 per quad, vertex alpha = fade). */
+	UPROPERTY(Config, EditAnywhere, Category = "Water")
+	TSoftObjectPtr<UMaterialInterface> SprayMaterial = TSoftObjectPtr<UMaterialInterface>(FSoftObjectPath(TEXT("/Game/AVRender/Materials/M_AVSpray.M_AVSpray")));
+
+	/** Unused since the spray became streamed quads; kept so existing config still loads. */
+	UPROPERTY(Config, EditAnywhere, Category = "Water")
+	TSoftObjectPtr<UStaticMesh> SprayMesh = TSoftObjectPtr<UStaticMesh>(FSoftObjectPath(TEXT("/Engine/BasicShapes/Sphere.Sphere")));
+
 	/** Meshes per vegetation type name and per kind (bound by Tools/Editor/av_bind_vegetation.py). */
 	UPROPERTY(Config, EditAnywhere, Category = "Vegetation")
 	TSoftObjectPtr<UAVVegetationLibrary> VegetationLibrary = TSoftObjectPtr<UAVVegetationLibrary>(FSoftObjectPath(TEXT("/Game/AVRender/Vegetation/DA_AVVegetationLibrary.DA_AVVegetationLibrary")));
+
+	/**
+	 * Optional machine-local library for licensed third-party packs (Fab/Marketplace) kept under the
+	 * gitignored Content/ThirdParty/ folder (Tools/Editor/av_bind_vegetation.py --local writes it).
+	 * Its bindings win over VegetationLibrary; when the asset is absent (CI, public clones) the
+	 * shared library and placeholders are used unchanged.
+	 */
+	UPROPERTY(Config, EditAnywhere, Category = "Vegetation")
+	TSoftObjectPtr<UAVVegetationLibrary> LocalVegetationLibrary = TSoftObjectPtr<UAVVegetationLibrary>(FSoftObjectPath(TEXT("/Game/ThirdParty/AVLocal/DA_AVVegetationLibrary_Local.DA_AVVegetationLibrary_Local")));
 
 	/** With no mesh bound for a type, show engine primitives (cones for trees, spheres for shrubs and rocks). */
 	UPROPERTY(Config, EditAnywhere, Category = "Vegetation")
@@ -56,7 +77,16 @@ public:
 	UPROPERTY(Config, EditAnywhere, Category = "Weather")
 	TSoftObjectPtr<UMaterialInterface> PrecipitationMaterial = TSoftObjectPtr<UMaterialInterface>(FSoftObjectPath(TEXT("/Game/AVRender/Materials/M_AVPrecipitation.M_AVPrecipitation")));
 
+	/** Meteor streaks during showers (additive, unlit; vertex colour = hue and brightness). */
+	UPROPERTY(Config, EditAnywhere, Category = "Hazards")
+	TSoftObjectPtr<UMaterialInterface> MeteorMaterial = TSoftObjectPtr<UMaterialInterface>(FSoftObjectPath(TEXT("/Game/AVRender/Materials/M_AVMeteor.M_AVMeteor")));
+
+	/** Eruption columns, cryovolcanic plumes and haboob dust walls (lit translucent, billowing; vertex
+	 *  colour = albedo and density, UV1 = height fraction and lava glow). */
+	UPROPERTY(Config, EditAnywhere, Category = "Hazards")
+	TSoftObjectPtr<UMaterialInterface> HazardVolumeMaterial = TSoftObjectPtr<UMaterialInterface>(FSoftObjectPath(TEXT("/Game/AVRender/Materials/M_AVHazardVolume.M_AVHazardVolume")));
+
 	/** Bodies that can light the night (moonlight, or planetshine seen from a moon). The brightest one wins. */
 	UPROPERTY(Config, EditAnywhere, Category = "Sky")
-	TArray<FName> NightLightBodies = {TEXT("Moon"), TEXT("HomePlanet")};
+	TArray<FName> NightLightBodies = {TEXT("Moon"), TEXT("HomePlanet"), TEXT("CloudGiant")};
 };

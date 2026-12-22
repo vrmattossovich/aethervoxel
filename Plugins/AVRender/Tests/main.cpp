@@ -568,6 +568,70 @@ namespace
 		}
 		Check(Max - Min > 100, "atlas fill: cover varies across the planet");
 	}
+
+	/** Climate eras and disasters fold into the weather (AVCore Pure/AVHazards.h). */
+	void HazardOverlay()
+	{
+		W::WorldParams P = TemperateParams();
+		const DVec3 Vent = DVec3{1, 0.2, 0.3}.Normalized();
+		W::Climate C;
+		C.Moisture = 0.3;
+		C.TemperatureC = 20.0;
+		// No events, no era: exactly the old model.
+		const W::Cell Plain = W::Evaluate(P, Vent, C, 5000.0);
+		const W::Cell Nat = W::EvaluateNatural(P, Vent, C, 5000.0);
+		Check(Plain.Coverage == Nat.Coverage && Plain.Dust == Nat.Dust && Plain.WindEast == Nat.WindEast, "hazards: no events leave the weather unchanged");
+
+		AV::Hazard::Event E;
+		E.Type = AV::Hazard::Kind::Eruption;
+		E.Center = Vent;
+		DVec3 East, North;
+		AV::Hazard::LocalAxes(Vent, East, North);
+		E.Heading = North;
+		E.Start = 1000.0;
+		E.Duration = 7200.0;
+		E.Radius = 60000.0;
+		E.Severity = 0.9;
+		P.Hazards.push_back(E);
+		const W::Cell Col = W::Evaluate(P, Vent, C, 4000.0);
+		Check(Col.Ash > 0.7 && Col.Dust >= Col.Ash && Col.Convection > 0.8 && Col.Coverage > 0.8 && Col.Storm > 0.3,
+			"hazards: an eruption column over the vent (ash, towering cloud, lightning)");
+		Check(W::Evaluate(P, Vent, C, 500.0).Ash == 0.0, "hazards: nothing before the eruption");
+		Check(W::Evaluate(P, DVec3{-1, 0, 0}, C, 4000.0).Ash == 0.0, "hazards: nothing on the far side of the world");
+		W::Atlas A;
+		A.FaceSize = 128;
+		std::vector<uint8_t> Rgba(size_t(A.Width()) * size_t(A.Height()) * 4u);
+		W::FillAtlasRows(A, P, 4000.0, [&](int) { return C; }, 0, A.Height(), Rgba.data());
+		double X = 0.0, Y = 0.0;
+		A.DirectionToTexel(Vent, X, Y);
+		const size_t I = (size_t(Y) * size_t(A.Width()) + size_t(X)) * 4u;
+		Check(Rgba[I + 3] > 150 && Rgba[I] > 200, "hazards: the clouds see the eruption (atlas dust and cover)");
+
+		// An ice storm snows at any temperature and raises the wind.
+		W::WorldParams Q = TemperateParams();
+		AV::Hazard::Event S;
+		S.Type = AV::Hazard::Kind::IceStorm;
+		S.Center = Vent;
+		S.Heading = North;
+		S.Start = 0.0;
+		S.Duration = 3600.0;
+		S.Radius = 40000.0;
+		S.Severity = 1.0;
+		Q.Hazards.push_back(S);
+		const W::Cell Calm = W::EvaluateNatural(Q, Vent, C, 1800.0);
+		const W::Cell Bliz = W::Evaluate(Q, Vent, C, 1800.0);
+		Check(Bliz.bSnow && Bliz.Precipitation > 0.7 && Bliz.Icing > 0.7, "hazards: ice storm snows and glazes");
+		Check(std::hypot(Bliz.WindEast, Bliz.WindNorth) > 2.0 * std::hypot(Calm.WindEast, Calm.WindNorth), "hazards: ice storm gales");
+
+		// A cold era turns rain to snow.
+		W::WorldParams Cold = TemperateParams();
+		W::Climate Mild;
+		Mild.TemperatureC = 4.0;
+		Mild.Moisture = 0.6;
+		Check(!W::Evaluate(Cold, Vent, Mild, 0.0).bSnow, "era: +4 C is above freezing");
+		Cold.TemperatureOffsetC = -8.0;
+		Check(W::Evaluate(Cold, Vent, Mild, 0.0).bSnow, "era: a cold era brings snow");
+	}
 } // namespace
 
 namespace
@@ -589,6 +653,38 @@ namespace
 		}
 		Check(bMonotonic, "fade is monotonic and within 0..1");
 	}
+	void DropTrianglesClipsOnlyFlaggedVertices()
+	{
+		SphereCapParams P;
+		P.Centre = DVec3{0, 0, 1};
+		P.Radius = 500000.0;
+		P.Extent = 300.0;
+		P.InnerSpacing = 10.0;
+		P.Rings = 8;
+		P.Segments = 16;
+		SphereCapMesh M;
+		BuildSphereCap(P, M);
+		const size_t Tris = M.Indices.size() / 3;
+		std::vector<uint8_t> Keep(static_cast<size_t>(M.NumVertices()), 1);
+		Check(DropTriangles(M, Keep) == 0 && M.Indices.size() / 3 == Tris, "trim: all kept keeps every triangle");
+		// Reject the outer ring's first vertex: exactly the triangles using it go.
+		const uint32_t V = 1u + static_cast<uint32_t>((P.Rings - 1) * P.Segments);
+		size_t Using = 0;
+		for (size_t T = 0; T < M.Indices.size(); T += 3)
+		{
+			Using += (M.Indices[T] == V || M.Indices[T + 1] == V || M.Indices[T + 2] == V) ? 1 : 0;
+		}
+		Keep[V] = 0;
+		const size_t Removed = DropTriangles(M, Keep);
+		bool bNone = true;
+		for (uint32_t I : M.Indices)
+		{
+			bNone &= I != V;
+		}
+		Check(Removed == Using && Using > 0, "trim: removes exactly the triangles touching a rejected vertex");
+		Check(bNone && M.Indices.size() % 3 == 0, "trim: no index to a rejected vertex remains");
+	}
+
 }
 
 namespace
@@ -1314,6 +1410,7 @@ int main()
 	const std::pair<const char*, std::function<void()>> Tests[] = {
 		{"OceanCoversHorizon", OceanCoversHorizon},
 		{"LakeCap", LakeCap},
+		{"DropTrianglesClipsOnlyFlaggedVertices", DropTrianglesClipsOnlyFlaggedVertices},
 		{"PolarCentre", PolarCentre},
 		{"AtlasMapping", AtlasMapping},
 		{"WeatherDeterminismAndRange", WeatherDeterminismAndRange},
@@ -1324,6 +1421,7 @@ int main()
 		{"WindGustsAndStorms", WindGustsAndStorms},
 		{"ForceZone", ForceZone},
 		{"AtlasFillSmoke", AtlasFillSmoke},
+		{"HazardOverlay", HazardOverlay},
 		{"PrecipitationStopsAboveTheClouds", PrecipitationStopsAboveTheClouds},
 		{"TrailMaterialTable", TrailMaterialTable},
 		{"TrailSinkFractions", TrailSinkFractions},

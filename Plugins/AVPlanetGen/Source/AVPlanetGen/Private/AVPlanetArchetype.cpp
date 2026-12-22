@@ -6,6 +6,10 @@
 
 #define LOCTEXT_NAMESPACE "AVPlanetArchetype"
 
+static_assert(int(EAVHazardKind::Superstorm) == int(AV::Hazard::Kind::Superstorm) && int(EAVHazardKind::None) == AV::Hazard::KindCount, "EAVHazardKind mirrors AV::Hazard::Kind");
+static_assert(int(EAVLandmarkKind::Volcano) == int(AV::PlanetGen::LandmarkKind::Volcano), "EAVLandmarkKind mirrors LandmarkKind");
+static_assert(int(EAVPlanetPreset::FrozenMoon) + 1 == int(AV::PlanetGen::Presets::Id::Count), "EAVPlanetPreset mirrors Presets::Id");
+
 namespace
 {
 	namespace PG = AV::PlanetGen;
@@ -296,6 +300,38 @@ void UAVPlanetArchetype::ToPure(PG::PlanetArchetype& O) const
 	W.Turbulence = World.Turbulence;
 	W.RadioReception = World.RadioReception;
 	W.RadioInterference = World.RadioInterference;
+
+	PG::HazardProfileDef& Hp = O.HazardProfile;
+	Hp.ClimateClass = ToStd(HazardProfile.ClimateClass);
+	Hp.Cycle.BaselineSeverity = HazardProfile.BaselineSeverity;
+	Hp.Cycle.SeverityAmplitude = HazardProfile.SeverityAmplitude;
+	Hp.Cycle.PeriodHours = HazardProfile.PeriodHours;
+	Hp.Cycle.TemperatureSwingC = HazardProfile.TemperatureSwingC;
+	Hp.Cycle.MoistureSwing = HazardProfile.MoistureSwing;
+	Hp.VentLandmarkLayer = HazardProfile.VentLandmarkLayer;
+	for (const FAVHazardDef& U : HazardProfile.Hazards)
+	{
+		if (U.Kind == EAVHazardKind::None)
+		{
+			continue;
+		}
+		AV::Hazard::HazardDef H;
+		H.Type = static_cast<AV::Hazard::Kind>(U.Kind);
+		H.MeanIntervalHours = U.MeanIntervalHours;
+		H.DurationMin = U.DurationMin;
+		H.DurationMax = U.DurationMax;
+		H.RadiusMin = U.RadiusMin;
+		H.RadiusMax = U.RadiusMax;
+		H.SeverityMin = U.SeverityMin;
+		H.SeverityMax = U.SeverityMax;
+		H.LatitudeMinDeg = U.LatitudeMinDeg;
+		H.LatitudeMaxDeg = U.LatitudeMaxDeg;
+		H.MoveSpeed = U.MoveSpeed;
+		H.WarningLead = U.WarningLead;
+		H.bCryo = U.bCryo;
+		H.Ringing = U.Ringing;
+		Hp.Hazards.push_back(H);
+	}
 }
 
 void UAVPlanetArchetype::FromPure(const PG::PlanetArchetype& In)
@@ -518,6 +554,34 @@ void UAVPlanetArchetype::FromPure(const PG::PlanetArchetype& In)
 	World.Turbulence = In.World.Turbulence;
 	World.RadioReception = In.World.RadioReception;
 	World.RadioInterference = In.World.RadioInterference;
+
+	const PG::HazardProfileDef& Hp = In.HazardProfile;
+	HazardProfile = FAVHazardProfile();
+	HazardProfile.ClimateClass = ToFString(Hp.ClimateClass);
+	HazardProfile.BaselineSeverity = Hp.Cycle.BaselineSeverity;
+	HazardProfile.SeverityAmplitude = Hp.Cycle.SeverityAmplitude;
+	HazardProfile.PeriodHours = Hp.Cycle.PeriodHours;
+	HazardProfile.TemperatureSwingC = Hp.Cycle.TemperatureSwingC;
+	HazardProfile.MoistureSwing = Hp.Cycle.MoistureSwing;
+	HazardProfile.VentLandmarkLayer = Hp.VentLandmarkLayer;
+	for (const AV::Hazard::HazardDef& H : Hp.Hazards)
+	{
+		FAVHazardDef& U = HazardProfile.Hazards.AddDefaulted_GetRef();
+		U.Kind = static_cast<EAVHazardKind>(H.Type);
+		U.MeanIntervalHours = H.MeanIntervalHours;
+		U.DurationMin = H.DurationMin;
+		U.DurationMax = H.DurationMax;
+		U.RadiusMin = H.RadiusMin;
+		U.RadiusMax = H.RadiusMax;
+		U.SeverityMin = H.SeverityMin;
+		U.SeverityMax = H.SeverityMax;
+		U.LatitudeMinDeg = H.LatitudeMinDeg;
+		U.LatitudeMaxDeg = H.LatitudeMaxDeg;
+		U.MoveSpeed = H.MoveSpeed;
+		U.WarningLead = H.WarningLead;
+		U.bCryo = H.bCryo;
+		U.Ringing = H.Ringing;
+	}
 }
 
 PG::PlanetArchetype UAVPlanetArchetype::MakePresetPure(EAVPlanetPreset Preset)

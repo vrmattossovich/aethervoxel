@@ -21,3 +21,8 @@ Build/
 # Python bytecode
 __pycache__/
 *.pyc
+# Licensed third-party content (Fab / Marketplace packs). Stays on the owner's machine only:
+# never commit it. Code that uses it must fall back to the procedural/placeholder assets.
+Content/ThirdParty/
+# Packs whose assets must keep their original folder (e.g. Megaplants' Nanite Assembly parts).
+Content/Megaplant_Library/

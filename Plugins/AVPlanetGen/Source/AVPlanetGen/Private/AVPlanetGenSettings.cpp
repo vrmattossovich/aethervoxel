@@ -34,4 +34,19 @@ UAVPlanetGenSettings::UAVPlanetGenSettings()
 	Giant.Seed = static_cast<int64>(AV::PlanetGen::Presets::CloudGiantSeed);
 	Giant.RadiusOverride = 2400000.0;
 	Planets.Add(Giant);
+
+	// Wave 5: the volcanic inner world and the gas giant's ice moon (climate and disasters).
+	FAVPlanetBinding Cinder;
+	Cinder.BodyId = TEXT("Cinder");
+	Cinder.FallbackPreset = EAVPlanetPreset::VolcanicWorld;
+	Cinder.Seed = static_cast<int64>(AV::PlanetGen::Presets::CinderSeed);
+	Cinder.RadiusOverride = 420000.0;
+	Planets.Add(Cinder);
+
+	FAVPlanetBinding Rime;
+	Rime.BodyId = TEXT("Rime");
+	Rime.FallbackPreset = EAVPlanetPreset::FrozenMoon;
+	Rime.Seed = static_cast<int64>(AV::PlanetGen::Presets::RimeSeed);
+	Rime.RadiusOverride = 260000.0;
+	Planets.Add(Rime);
 }

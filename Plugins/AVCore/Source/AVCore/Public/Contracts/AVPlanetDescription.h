@@ -9,6 +9,7 @@
 //                per frame; this gives the body-wide constants and the scale of gusts)
 //   * AVPlayer — breathable air, hazards (suit warnings)
 //   * AVUI     — the planet card in the map and navigation UI
+//   * AVRender — the hazard subsystem runs the climate eras and disasters from HazardProfile
 //   * AVCore   — frame sources build their AV::BodyEnvironmentModel from it (MakeEnvironmentModel)
 //
 // What it deliberately does not repeat (no duplicated sources of truth):
@@ -25,6 +26,7 @@
 #include "CoreMinimal.h"
 #include "UObject/Interface.h"
 #include "Pure/AVEnvironmentModel.h"
+#include "Pure/AVHazards.h"
 #include "AVPlanetDescription.generated.h"
 
 /** The air itself (the sky's look lives in FAVAtmosphereInfo on IAVPlanetSurface). */
@@ -115,6 +117,13 @@ struct AVCORE_API FAVPlanetDescriptionInfo
 	/** e.g. "Caving", "Gliding", "Fishing". */
 	UPROPERTY(BlueprintReadOnly, Category = "AetherVoxel|Planet") TArray<FName> Activities;
 	UPROPERTY(BlueprintReadOnly, Category = "AetherVoxel|Planet") TArray<FAVResourceInfo> Resources;
+	/** Climate class shown on the planet card ("Barren", "Arid", "Volcanic", ...); empty = calm world. */
+	UPROPERTY(BlueprintReadOnly, Category = "AetherVoxel|Planet") FString ClimateClass;
+	/**
+	 * Climate eras and natural disasters (AVCore Pure/AVHazards.h): cycle, hazard list, air column
+	 * and eruption vents. Null or Empty() for calm worlds. Immutable and shared, safe on any thread.
+	 */
+	TSharedPtr<const AV::Hazard::BodyProfile, ESPMode::ThreadSafe> HazardProfile;
 };
 
 namespace AV

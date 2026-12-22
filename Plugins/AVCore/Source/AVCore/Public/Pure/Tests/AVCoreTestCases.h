@@ -677,6 +677,12 @@ namespace AV::Tests
 		R.True("GasGiantLook: hand-off opacity rises smoothly", bMono);
 	}
 
+} // namespace AV::Tests
+
+#include "AVHazardTestCases.h"
+
+namespace AV::Tests
+{
 	inline void RunAll(Reporter& R)
 	{
 		UniverseAccumulation(R);
@@ -694,6 +700,7 @@ namespace AV::Tests
 		SolarTime(R);
 		GasGiantDeepAtmosphere(R);
 		GasGiantWinds(R);
+		RunHazardTests(R);
 		GasGiantLook(R);
 	}
 } // namespace AV::Tests

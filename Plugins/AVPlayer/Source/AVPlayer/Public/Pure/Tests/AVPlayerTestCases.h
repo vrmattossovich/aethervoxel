@@ -10,10 +10,12 @@
 #pragma once
 
 #include "Pure/AVPlayerMath.h"
+#include "Pure/AVShotMetrics.h"
 #include "Pure/AVEnvironmentModel.h"
 #include "Pure/Tests/AVCoreTestCases.h" // AV::Tests::Reporter
 
 #include <cmath>
+#include <vector>
 
 namespace AV::Tests::Player
 {
@@ -248,6 +250,29 @@ namespace AV::Tests::Player
 
 	// --- Suit -------------------------------------------------------------------------------
 
+	inline void SuitUnderwaterCases(Reporter& R)
+	{
+		SuitParams P;
+		SuitState S;
+		SuitWater W;
+		W.bSubmerged = true;
+		W.DepthM = 10.0;
+		W.Density = 1025.0;
+		SuitReadoutValues A = S.Step(P, 9.81, 101325.0, 288.15, 60.0, 1.3, W);
+		R.True("Suit: under water the helmet seals even beneath breathable air", A.bHelmetSealed && !A.bBreathable);
+		R.Near("Suit: 60 s swimming (x1.3) burns 78 s of O2", std::fabs(S.O2Seconds - (P.O2CapacitySeconds - 78.0)), 1e-9);
+		R.Near("Suit: 10 m of sea water reads ~201.9 kPa", std::fabs(A.PressureKPa - (101.325 + 1025.0 * 9.81 * 10.0 / 1000.0)), 1e-9);
+		R.True("Suit: submerged flag and depth reported", A.bSubmerged && std::fabs(A.DepthM - 10.0) < 1e-12);
+		R.True("Suit: no depth warning at 10 m", !A.bDepthWarning);
+		W.DepthM = 0.85 * P.MaxDepthM;
+		A = S.Step(P, 9.81, 101325.0, 288.15, 0.1, 1.0, W);
+		R.True("Suit: depth warning past 80% of the rating", A.bDepthWarning);
+		const double Before = S.O2Seconds;
+		A = S.Step(P, 9.81, 101325.0, 288.15, 5.0, 1.0); // surfaced
+		R.True("Suit: surfacing in breathable air opens the helmet and refills", A.bBreathable && !A.bHelmetSealed && S.O2Seconds > Before);
+		R.True("Suit: surfaced readout clears the water fields", !A.bSubmerged && A.DepthM == 0.0 && !A.bDepthWarning);
+	}
+
 	inline void SuitCases(Reporter& R)
 	{
 		const BodyEnvironmentModel Home;
@@ -301,6 +326,138 @@ namespace AV::Tests::Player
 		R.True("Ladder: below bottom", SegmentParameter(Bottom, Top, DVec3{0, 0, -1}) < 0.0);
 	}
 
+	/** Image checks used by the disaster self-test on its screenshots (synthetic frames). */
+	inline void ShotMetricsCases(Reporter& R)
+	{
+		const int W = 320, H = 180;
+		std::vector<uint8_t> Px(static_cast<size_t>(W * H * 4));
+		auto Fill = [&](uint8_t B, uint8_t G, uint8_t Rr)
+		{
+			for (size_t I = 0; I < Px.size(); I += 4)
+			{
+				Px[I] = B; Px[I + 1] = G; Px[I + 2] = Rr; Px[I + 3] = 255;
+			}
+		};
+		auto Put = [&](int X, int Y, uint8_t B, uint8_t G, uint8_t Rr)
+		{
+			if (X < 0 || Y < 0 || X >= W || Y >= H) { return; }
+			uint8_t* P = &Px[(static_cast<size_t>(Y) * W + static_cast<size_t>(X)) * 4];
+			P[0] = B; P[1] = G; P[2] = Rr;
+		};
+		const Shot::Image Img{Px.data(), W, H};
+		const Shot::Region All;
+
+		// Night sky: 60 single-pixel stars, then one 3 px wide streak 80 px long.
+		Fill(6, 5, 5);
+		for (int K = 0; K < 60; ++K) { Put((K * 37) % W, (K * 53) % H, 220, 220, 220); }
+		// Bloomed bright stars: 5x5 blobs, which a 2x2 block count took for streaks (Kanpeki round 3).
+		for (int K = 0; K < 12; ++K)
+		{
+			for (int Dy = -2; Dy <= 2; ++Dy) { for (int Dx = -2; Dx <= 2; ++Dx) { Put(20 + K * 24 + Dx, 150 + Dy, 200, 200, 200); } }
+		}
+		R.True("Shot: stars, even bloomed ones, are not streaks", Shot::Streaks(Img, All).Count == 0);
+		for (int T = 0; T < 80; ++T)
+		{
+			for (int Wd = 0; Wd < 3; ++Wd) { Put(100 + T, 40 + T / 2 + Wd, 200, 230, 210); }
+		}
+		const Shot::StreakResult Sr = Shot::Streaks(Img, All);
+		R.True("Shot: a 3 px meteor streak is one streak, 80 px long", Sr.Count == 1 && Sr.Longest >= 78);
+
+		// A meteor seen by day-lit haze (Kanpeki round 4): a bloomed 9x9 head and a 1 px tail 40 px
+		// long on a grey sky; the old pixel-count thinness test dropped it. A dense star field of
+		// touching pairs and a ring (HUD dial) stay out.
+		Fill(130, 128, 125);
+		for (int K = 0; K < 400; ++K) { Put((K * 37) % W, (K * 53) % H, 200, 200, 200); Put((K * 37) % W + 1, (K * 53) % H, 200, 200, 200); }
+		for (int K = 0; K < 360; K += 2)
+		{
+			const double A = K * 3.14159265358979 / 180.0;
+			Put(60 + static_cast<int>(std::lround(20.0 * std::cos(A))), 90 + static_cast<int>(std::lround(20.0 * std::sin(A))), 230, 230, 230);
+		}
+		R.True("Shot: a dense star field and a ring are not streaks", Shot::Streaks(Img, All).Count == 0);
+		for (int Dy = -4; Dy <= 4; ++Dy) { for (int Dx = -4; Dx <= 4; ++Dx) { Put(250 + Dx, 120 + Dy, 255, 255, 255); } }
+		for (int T = 5; T < 45; ++T) { Put(250 - T, 120 - T / 3, 200, 205, 200); }
+		const Shot::StreakResult Sh = Shot::Streaks(Img, All);
+		R.True("Shot: a streak with a bloomed head counts", Sh.Count == 1 && Sh.Longest >= 40);
+		// Inside its own box, a short fat dash counts without the elongation test.
+		Fill(5, 5, 5);
+		for (int Dy = -4; Dy <= 4; ++Dy) { for (int Dx = -8; Dx <= 8; ++Dx) { Put(160 + Dx, 90 + Dy, 255, 255, 255); } }
+		const Shot::Region Dash{140.0 / W, 75.0 / H, 180.0 / W, 105.0 / H};
+		R.True("Shot: a fat dash fails the elongation test but counts in its box",
+			Shot::Streaks(Img, Dash).Count == 0 && Shot::Streaks(Img, Dash, 24.0, 4, false).Longest == 17);
+
+		// Blow-out: a fifth of the frame clipped.
+		Fill(90, 110, 130);
+		for (int Y = 0; Y < H; ++Y) { for (int X = 0; X < W / 5; ++X) { Put(X, Y, 255, 255, 255); } }
+		R.Near("Shot: blown fraction", std::fabs(Shot::BlownFraction(Img, All) - 0.2), 1e-9);
+		R.True("Shot: a region away from the clipped band has none", Shot::BlownFraction(Img, Shot::Region{0.5, 0.0, 1.0, 1.0}) == 0.0);
+
+		// Snow: dark blobs on a grey sky score; light ones do not.
+		Fill(120, 120, 120);
+		R.True("Shot: a flat sky has no specks", Shot::DarkSpeckFraction(Img, All) == 0.0);
+		for (int K = 0; K < 200; ++K)
+		{
+			const int Cx = (K * 41) % W, Cy = (K * 23) % H;
+			for (int Dy = -1; Dy <= 1; ++Dy) { for (int Dx = -1; Dx <= 1; ++Dx) { Put(Cx + Dx, Cy + Dy, 25, 25, 25); } }
+		}
+		const double Dark = Shot::DarkSpeckFraction(Img, All);
+		Fill(120, 120, 120);
+		for (int K = 0; K < 200; ++K)
+		{
+			const int Cx = (K * 41) % W, Cy = (K * 23) % H;
+			for (int Dy = -1; Dy <= 1; ++Dy) { for (int Dx = -1; Dx <= 1; ++Dx) { Put(Cx + Dx, Cy + Dy, 235, 235, 235); } }
+		}
+		R.True("Shot: dark flakes on a grey sky are specks, white flakes are not", Dark > 0.02 && Shot::DarkSpeckFraction(Img, All) == 0.0);
+
+		// Contrast: a striped field loses most of it under a uniform veil (dust wall).
+		for (int Y = 0; Y < H; ++Y) { for (int X = 0; X < W; ++X) { const uint8_t V = (X / 8) % 2 ? 200 : 60; Put(X, Y, V, V, V); } }
+		const double Clear = Shot::Stats(Img, All).Contrast();
+		for (int Y = 0; Y < H; ++Y) { for (int X = 0; X < W; ++X) { const uint8_t V = (X / 8) % 2 ? 150 : 129; Put(X, Y, V, V, V); } }
+		R.True("Shot: a veil cuts RMS contrast", Clear > 0.5 && Shot::Stats(Img, All).Contrast() < 0.2 * Clear);
+
+		// Lava: orange pixels counted, grey and blue sky not.
+		Fill(150, 140, 130);
+		for (int Y = 0; Y < H / 10; ++Y) { for (int X = 0; X < W; ++X) { Put(X, H - 1 - Y, 20, 90, 230); } }
+		R.True("Shot: lava-lit band is orange", std::fabs(Shot::OrangeFraction(Img, All) - 0.1) < 0.01);
+
+		// Debug paint and the inside/outside split (where a volume is, and whether it shows there).
+		{
+			std::vector<uint8_t> Mk(Px.size());
+			const Shot::Image Mask{Mk.data(), W, H};
+			for (size_t I = 0; I < Mk.size(); I += 4) { Mk[I] = 40; Mk[I + 1] = 60; Mk[I + 2] = 80; Mk[I + 3] = 255; }
+			// A painted column 20 px wide, x 150..170, y 40..140 (tonemapped magenta: 250, 70, 245).
+			for (int Y = 40; Y < 140; ++Y) { for (int X = 150; X < 170; ++X) { uint8_t* Q = &Mk[(static_cast<size_t>(Y) * W + static_cast<size_t>(X)) * 4]; Q[0] = 245; Q[1] = 70; Q[2] = 250; } }
+			const uint8_t White[4] = {250, 250, 250, 255}, Pink[4] = {200, 160, 230, 255};
+			R.True("Shot: white and a pale pink sky are not paint", !Shot::IsPaint(White) && !Shot::IsPaint(Pink));
+			// Paint the tonemapper paled (round 6: a filled column read 1.3%, a visible ring 0%).
+			const uint8_t PalePaint[4] = {255, 200, 255, 255}, DimPaint[4] = {120, 30, 125, 255}, RedBanner[4] = {60, 70, 230, 255};
+			R.True("Shot: pale and dim paint count, a red banner does not", Shot::IsPaint(PalePaint) && Shot::IsPaint(DimPaint) && !Shot::IsPaint(RedBanner));
+			const Shot::Region ColBox{150.0 / W, 40.0 / H, 170.0 / W, 140.0 / H};
+			R.Near("Shot: painted box is all paint", std::fabs(Shot::PaintFraction(Mask, ColBox) - 1.0), 1e-9);
+			R.True("Shot: no paint elsewhere", Shot::PaintFraction(Mask, Shot::Region{0.0, 0.0, 0.4, 1.0}) == 0.0);
+			// Normal frame: a sky of 150 with the column at 90 where painted -> it shows.
+			Fill(150, 150, 150);
+			for (int Y = 40; Y < 140; ++Y) { for (int X = 150; X < 170; ++X) { Put(X, Y, 90, 90, 90); } }
+			const Shot::SplitResult Sp = Shot::SplitByPaint(Img, Mask, Shot::Region{0.3, 0.1, 0.7, 0.9});
+			R.True("Shot: a dark column against the sky differs inside its paint mask", Sp.NIn == 2000 && Sp.Difference() > 0.3);
+			// Same mask on a frame where nothing is drawn there -> no difference.
+			Fill(150, 150, 150);
+			R.True("Shot: an empty view does not", Shot::SplitByPaint(Img, Mask, Shot::Region{0.3, 0.1, 0.7, 0.9}).Difference() < 1e-9);
+			for (int Y = 40; Y < 140; ++Y) { for (int X = 150; X < 170; ++X) { Put(X, Y, 90, 90, 90); } }
+			const Shot::SplitResult Br = Shot::SplitBoxRing(Img, ColBox, Shot::Region{100.0 / W, 20.0 / H, 220.0 / W, 160.0 / H});
+			R.True("Shot: box vs ring", Br.NIn == 2000 && std::fabs(Br.MeanIn - 90.0) < 1.0 && std::fabs(Br.MeanOut - 150.0) < 1.0);
+			// Edge step: the column at 90 on a 150 sky steps by 60 at its edge; on a flat frame, none.
+			long long En = 0;
+			R.True("Shot: a silhouette steps at its paint edge", std::fabs(Shot::EdgeStep(Img, Mask, Shot::Region{0.3, 0.1, 0.7, 0.9}, 2, &En) - 60.0) < 1.0 && En > 0);
+			Fill(150, 150, 150);
+			R.True("Shot: no step where nothing is drawn", Shot::EdgeStep(Img, Mask, Shot::Region{0.3, 0.1, 0.7, 0.9}, 2) < 1e-9);
+			// Banner red: warning text counts, a sunset orange and the amber caution do not.
+			for (int X = 100; X < 200; ++X) { Put(X, 20, 40, 50, 230); }
+			R.True("Shot: banner red counts", Shot::WarningRedFraction(Img, Shot::Region{100.0 / W, 20.0 / H, 200.0 / W, 21.0 / H}) > 0.99);
+			for (int X = 100; X < 200; ++X) { Put(X, 20, 60, 140, 240); Put(X, 21, 40, 200, 255); }
+			R.True("Shot: orange and amber do not", Shot::WarningRedFraction(Img, Shot::Region{100.0 / W, 20.0 / H, 200.0 / W, 22.0 / H}) == 0.0);
+		}
+	}
+
 	inline void RunAll(Reporter& R)
 	{
 		MinimalRotationCases(R);
@@ -312,6 +469,8 @@ namespace AV::Tests::Player
 		JumpAssistCases(R);
 		MoveStateCases(R);
 		SuitCases(R);
+		SuitUnderwaterCases(R);
 		LadderMath(R);
+		ShotMetricsCases(R);
 	}
 } // namespace AV::Tests::Player

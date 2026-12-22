@@ -275,6 +275,31 @@ void UAVWeatherBedComponent::SetParams(const WeatherBedParams& P)
 	Post<WeatherBed>([P](WeatherBed& G) { G.SetParams(P); });
 }
 
+// --- Water -------------------------------------------------------------------------------------------
+
+UAVWaterSoundComponent::UAVWaterSoundComponent(const FObjectInitializer& ObjectInitializer)
+	: Super(ObjectInitializer)
+{
+}
+
+TSharedPtr<IGenerator, ESPMode::ThreadSafe> UAVWaterSoundComponent::CreateGenerator(int32 SampleRate)
+{
+	auto G = MakeShared<WaterSound, ESPMode::ThreadSafe>(static_cast<double>(SampleRate), 0xB0BBu);
+	G->SetParams(Params);
+	return G;
+}
+
+void UAVWaterSoundComponent::SetParams(const WaterSoundParams& P)
+{
+	Params = P;
+	Post<WaterSound>([P](WaterSound& G) { G.SetParams(P); });
+}
+
+void UAVWaterSoundComponent::TriggerSplash(const SplashSound& S)
+{
+	Post<WaterSound>([S](WaterSound& G) { G.TriggerSplash(S); });
+}
+
 // --- Wormhole -----------------------------------------------------------------------------------------
 
 UAVWormholeSoundComponent::UAVWormholeSoundComponent(const FObjectInitializer& ObjectInitializer)
