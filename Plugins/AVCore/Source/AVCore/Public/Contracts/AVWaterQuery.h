@@ -58,6 +58,16 @@ struct AVCORE_API FAVWaterSample
 	bool IsSubmerged() const { return bHasWater && Depth > 0.0; }
 };
 
+/** The interactive surface around a point (diagnostics and tests). Negative values: unknown. */
+struct FAVWaterSurfaceStats
+{
+	float MaxFoam = -1.0f;      // 0..1
+	float FoamCover = -1.0f;    // share of the area with foam above 0.1 (0..1)
+	float MaxSlope = -1.0f;     // steepest ripple slope (rise over run)
+	float MaxHeight = -1.0f;    // largest ripple height, metres
+};
+
+
 UINTERFACE(MinimalAPI, meta = (CannotImplementInterfaceInBlueprint))
 class UAVWaterQuery : public UInterface
 {
@@ -79,4 +89,10 @@ public:
 	 */
 	virtual void DisturbWater(const FVector& EnginePosition, float RadiusM, float DisplacementM, float FoamAmount,
 		const FVector& VelocityCmS, float SplashSpeedMs) = 0;
+
+	/** Foam and ripples within RadiusM of EnginePosition (for tests: is there a wake to look at?). */
+	virtual FAVWaterSurfaceStats SampleSurfaceStats(const FVector& EnginePosition, float RadiusM) const
+	{
+		return FAVWaterSurfaceStats();
+	}
 };

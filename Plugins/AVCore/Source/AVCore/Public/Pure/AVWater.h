@@ -34,6 +34,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <initializer_list>
 #include <vector>
 
 namespace AV::Water
@@ -470,6 +471,27 @@ namespace AV::Water
 		return V;
 	}
 
+	// --- Wading -------------------------------------------------------------------------------
+
+	/**
+	 * Top ground speed through water WadeDepth metres deep over the soles, as a fraction of the
+	 * dry-land speed. Each stride shoves the submerged legs (and at depth the hips) through water:
+	 * drag grows with speed squared times the submerged frontal area, so for the same effort the
+	 * speed falls steeply with depth. 1 / (1 + 3.5 d^1.5): ankle-deep (0.2 m) 0.76, knee-deep
+	 * (0.5 m) 0.41, thigh (0.7 m) 0.31, waist (1.0 m) 0.22 - a 4.2 m/s walk becomes ~1.7 m/s at
+	 * the knee and ~0.9 m/s at the waist, a 7.2 m/s run ~2.9 and ~1.6 m/s, close to measured
+	 * wading speeds. Kanpeki, PR 34: with no wading drag the player walked 4.2 m/s in 1.1 m of water.
+	 */
+	inline double WadeSpeedFactor(double WadeDepth)
+	{
+		if (!(WadeDepth > 0.0))
+		{
+			return 1.0;
+		}
+		const double D = WadeDepth < 1.5 ? WadeDepth : 1.5;
+		return 1.0 / (1.0 + 3.5 * D * std::sqrt(D));
+	}
+
 	// --- Swim mode ----------------------------------------------------------------------------
 
 	struct SwimModeParams
@@ -515,6 +537,30 @@ namespace AV::Water
 	// --- Ripples ------------------------------------------------------------------------------
 
 	/**
+	 * Foam a body cutting the surface adds per second at a point under it (0..1 units of foam),
+	 * from its speed across the water. It is laid under a narrow strip (AVRender: 0.45 of the push
+	 * radius, with the rate scaled up to keep foam per metre of track), so a cell sees it for only
+	 * ~2 strip radii / speed. The rate rises with the square of speed above a slow walk: churning
+	 * grows with the energy put into the water, and a walk must leave clearly less than a sprint.
+	 * In this field a wading walk (1.5 m/s) peaks ~0.13 and a wading sprint (2.6 m/s) ~0.5; in game,
+	 * where the player's bounds are wider, Kanpeki measured roughly twice that. Foam decays at
+	 * RippleField::FoamDecay, so a sprint's trail lingers a few seconds.
+	 * History, Kanpeki PR 28/34: 0.25 per frame under the whole actor's width drove the water's
+	 * opacity into an unlit sheet; then 1.2/s from 1.5 m/s left a sprint ~0.08 (0.25 m cells blur a
+	 * 0.14 m strip), below the froth threshold; then a linear 8/s ramp left a walk (0.74) almost as
+	 * white as a sprint (0.98).
+	 */
+	inline double WakeFoamPerSecond(double SpeedMs)
+	{
+		double T = (SpeedMs - 0.8) / 2.2;
+		T = T < 0.0 ? 0.0 : (T > 1.0 ? 1.0 : T);
+		return 9.0 * T * T;
+	}
+
+	/** Wake froth strip radius as a fraction of the push radius (AVRender, AV.Water.WakeFoamWidth). */
+	constexpr double WakeFoamWidthDefault = 0.45;
+
+	/**
 	 * Interactive ripples: a damped 2D wave equation on an N x N grid of Cell-metre cells in a
 	 * tangent plane (X, Y metres from an anchor). The grid follows the camera by scrolling in
 	 * whole cells, so ripples stay put in the world. A sponge band absorbs waves at the edges.
@@ -532,7 +578,8 @@ namespace AV::Water
 		double WaveSpeed = 1.4;      // m/s (gravity-capillary ripples of ~1 m)
 		double Damping = 0.35;       // 1/s
 		double FoamDecay = 0.25;     // 1/s
-		double FoamFromSlope = 0.35; // slope above which crests whiten
+		double FoamFromSlope = 0.55; // slope above which crests whiten (breaking, ~1/7 steepness);
+		                             // 0.35 whitened a wading wake's ordinary rings (Kanpeki, PR 28)
 		int Sponge = 12;             // cells
 		double MaxHeight = 1.5;      // m; ripples never exceed this
 		uint64_t NonFiniteCells = 0;       // cells reset because they went NaN/Inf (diagnostics)
@@ -594,16 +641,21 @@ namespace AV::Water
 		/**
 		 * Push the surface down (Displacement > 0) under a Gaussian of the given radius at (X, Y)
 		 * metres, adding foam. A body moving through the surface calls this every frame.
+		 * FoamRadius (> 0) lays the foam under a narrower Gaussian than the push: a wake's froth is
+		 * the churned strip right behind the body, its rings spread far wider (Kanpeki, PR 28: foam
+		 * under the full push radius read as a broad milky wash). <= 0 uses Radius.
 		 */
-		void AddDisturbance(double X, double Y, double Radius, double Displacement, double FoamAmount = 0.0)
+		void AddDisturbance(double X, double Y, double Radius, double Displacement, double FoamAmount = 0.0, double FoamRadius = 0.0)
 		{
 			if (!IsInitialised() || !std::isfinite(X) || !std::isfinite(Y) || !std::isfinite(Radius)
-				|| !std::isfinite(Displacement) || !std::isfinite(FoamAmount))
+				|| !std::isfinite(Displacement) || !std::isfinite(FoamAmount) || !std::isfinite(FoamRadius))
 			{
 				++RejectedDisturbances; // a NaN here would spread over the whole field in seconds
 				return;
 			}
 			const double R = std::max(Radius, 0.5 * Cell);
+			const double Rf = FoamRadius > 0.0 ? std::max(std::min(FoamRadius, R), 0.5 * Cell) : R;
+			const double InvRf2 = (Cell * Cell) / (Rf * Rf);
 			const double Cx = X / Cell - static_cast<double>(OriginX);
 			const double Cy = Y / Cell - static_cast<double>(OriginY);
 			const double Rc = R / Cell;
@@ -618,12 +670,17 @@ namespace AV::Water
 				{
 					const double Dx = (I + 0.5) - Cx;
 					const double Dy = (J + 0.5) - Cy;
-					const double W = std::exp(-(Dx * Dx + Dy * Dy) / (Rc * Rc));
+					const double D2 = Dx * Dx + Dy * Dy;
+					const double W = std::exp(-D2 / (Rc * Rc));
 					const size_t K = Index(I, J);
 					// Displace both time levels: an impulse with zero initial velocity (no shock).
 					H[K] -= static_cast<float>(Displacement * W);
 					Prev[K] -= static_cast<float>(Displacement * W);
-					Foam[K] = static_cast<float>(std::min(1.0, Foam[K] + FoamAmount * W));
+					if (FoamAmount > 0.0)
+					{
+						const double Wf = std::exp(-D2 * InvRf2);
+						Foam[K] = static_cast<float>(std::min(1.0, Foam[K] + FoamAmount * Wf));
+					}
 				}
 			}
 		}
@@ -677,7 +734,16 @@ namespace AV::Water
 			}
 			Prev.swap(H);
 			H.swap(Next);
-			// Foam: decay, plus whitening where the ripples are steep.
+			// Foam: decay, plus whitening where the ripples are steep. The outer ring has no
+			// central difference, but still decays (it never did, so foam scrolled into it stayed).
+			for (int I = 0; I < N; ++I)
+			{
+				for (int J : {0, N - 1})
+				{
+					Foam[Index(I, J)] = static_cast<float>(Foam[Index(I, J)] * FoamKeep);
+					Foam[Index(J, I)] = static_cast<float>(Foam[Index(J, I)] * FoamKeep);
+				}
+			}
 			const double InvTwoCell = 0.5 / Cell;
 			for (int J = 1; J < N - 1; ++J)
 			{
@@ -757,6 +823,37 @@ namespace AV::Water
 				}
 			}
 			return E;
+		}
+
+		/** Steepest ripple slope in the field (dimensionless), for diagnostics. */
+		double MaxSlope() const
+		{
+			double Best = 0.0;
+			for (int J = 0; J < N && IsInitialised(); ++J)
+			{
+				for (int I = 0; I < N; ++I)
+				{
+					float Gx = 0.0f, Gy = 0.0f;
+					GradientAtCell(I, J, Gx, Gy);
+					Best = std::max(Best, std::sqrt(double(Gx) * Gx + double(Gy) * Gy));
+				}
+			}
+			return Best;
+		}
+
+		/** Fraction of the field's cells with foam above Threshold, for diagnostics. */
+		double FoamCoverage(float Threshold) const
+		{
+			if (Foam.empty())
+			{
+				return 0.0;
+			}
+			size_t Count = 0;
+			for (float F : Foam)
+			{
+				Count += F > Threshold ? 1u : 0u;
+			}
+			return static_cast<double>(Count) / static_cast<double>(Foam.size());
 		}
 
 		const std::vector<float>& Heights() const { return H; }

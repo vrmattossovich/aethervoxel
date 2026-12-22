@@ -1147,6 +1147,23 @@ void AAVAircraft::UpdateCockpitState()
 	CockpitState.AssistMode = AssistName(C.Assist);
 }
 
+void AAVAircraft::SetScriptedInput(float InThrottle, float InYaw, float InBrake, float Seconds)
+{
+	ScriptedThrottle = FMath::Clamp(InThrottle, 0.0f, 1.0f);
+	ScriptedYaw = FMath::Clamp(InYaw, -1.0f, 1.0f);
+	ScriptedBrake = FMath::Clamp(InBrake, 0.0f, 1.0f);
+	ScriptedSeconds = FMath::Max(0.0f, Seconds);
+	AV::Flight::Controls& C = FlightMovement->GetControls();
+	if (ScriptedSeconds > 0.0f && C.bParkingBrake && ScriptedThrottle > 0.0f)
+	{
+		C.bParkingBrake = false;
+	}
+	if (ScriptedSeconds > 0.0f && !IsCrashed())
+	{
+		C.bEngineOn = true;
+	}
+}
+
 // --- Per frame -------------------------------------------------------------------------------------
 
 void AAVAircraft::Tick(float DeltaSeconds)
@@ -1155,6 +1172,20 @@ void AAVAircraft::Tick(float DeltaSeconds)
 	AV_SCOPE_CYCLE(STAT_AV_FlightAircraftTick, AetherVoxel_FlightAircraftTick);
 
 	AV::Flight::Controls& C = FlightMovement->GetControls();
+	if (ScriptedSeconds > 0.0f)
+	{
+		ScriptedSeconds -= DeltaSeconds;
+		const bool bEnded = ScriptedSeconds <= 0.0f || !Occupant.IsValid();
+		Throttle = bEnded ? 0.0f : ScriptedThrottle;
+		ThrottleInput = 0.0f;
+		YawInput = bEnded ? 0.0f : ScriptedYaw;
+		BrakeInput = bEnded ? 1.0f : ScriptedBrake;
+		if (bEnded)
+		{
+			ScriptedSeconds = 0.0f;
+			UE_LOG(LogAVFlight, Log, TEXT("AV.Flight.Input: scripted input ended (%s)."), Occupant.IsValid() ? TEXT("time") : TEXT("pilot left"));
+		}
+	}
 	if (Occupant.IsValid())
 	{
 		Throttle = FMath::Clamp(Throttle + ThrottleInput * ThrottleRate * DeltaSeconds, 0.0f, 1.0f);

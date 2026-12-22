@@ -56,6 +56,39 @@ static TAutoConsoleVariable<int32> CVarReflectionHitLighting(TEXT("AV.Water.Refl
 	TEXT("2 = always. The voxel terrain has no Lumen surface cache cards, so with surface-cache lighting the ")
 	TEXT("far-water reflection rays that hit terrain could come back dark. Off by default: Kanpeki round 4 found it ")
 	TEXT("did not change the black far field at the beach and cost ~35 fps there (render-thread Draw time)."));
+// Dark-beach hunt (Kanpeki, PR 28): split what the water material reads from the ripple texture.
+static TAutoConsoleVariable<bool> CVarRippleShading(TEXT("AV.Water.RippleShading"), true,
+	TEXT("Let the water material read the ripple texture at all (0: the simulation runs, the surface ignores it)."));
+static TAutoConsoleVariable<float> CVarRippleNormals(TEXT("AV.Water.RippleNormals"), 1.0f, TEXT("Scale of the ripple texture's slope on the water's normals (0 = off)."));
+static TAutoConsoleVariable<float> CVarRippleFoam(TEXT("AV.Water.RippleFoam"), 1.0f, TEXT("Scale of the ripple texture's foam on the water (0 = off)."));
+static TAutoConsoleVariable<float> CVarFoamOpacity(TEXT("AV.Water.FoamOpacity"), 0.0f,
+	TEXT("A/B only: scale of the old foam -> Single Layer Water opacity term (1 = as before PR 28's fix). Opacity shuts the water volume off, so wake foam made the beach sea unlit; foam now whitens through scattering."));
+static TAutoConsoleVariable<float> CVarDebugFlat(TEXT("AV.Water.DebugFlat"), 0.0f,
+	TEXT("Debug: paint the ocean and lakes flat glowing magenta at this emissive strength (e.g. 20000; 0 = off), to see where the water mesh is drawn."));
+// Wake look (Kanpeki, PR 28 follow-up): the wake read as a broad milky wash with no rings.
+static TAutoConsoleVariable<float> CVarFoamCrisp(TEXT("AV.Water.FoamCrisp"), 1.0f,
+	TEXT("Break foam up into crisp froth (1) instead of a smooth haze (0): thin foam leaves clear water, thick foam is white patches."));
+static TAutoConsoleVariable<float> CVarWakeFoamWidth(TEXT("AV.Water.WakeFoamWidth"), float(AV::Water::WakeFoamWidthDefault),
+	TEXT("Wake froth radius as a fraction of the push radius (1 = as wide as the rings' source; foam per metre of track is kept)."));
+static TAutoConsoleVariable<float> CVarWakePush(TEXT("AV.Water.WakePush"), 1.6f,
+	TEXT("Scale of the push a body cutting the surface gives the ripples (ring height). Kanpeki, PR 34 round 2: 1 left rings too faint to see (slope ~0.05), 3 broke the reflections up into dark blotches (slope ~0.15)."));
+static TAutoConsoleVariable<int32> CVarFoamMode(TEXT("AV.Water.FoamMode"), 1,
+	TEXT("How froth whitens the water: 0 = scattering only (beige over sand), 1 = the froth covers the water (opacity) as base colour lit by the engine (default: ")
+	TEXT("no clipping, holes kept; Kanpeki PR 34 round 5), 2 = covered and drawn as emissive lit by an estimate of sun + sky (clipped near the eye: the estimate ran brighter than the engine's lighting)."));
+static TAutoConsoleVariable<float> CVarWaterSpecular(TEXT("AV.Water.Specular"), 0.25f,
+	TEXT("Water specular (UE Specular; 0.25 = F0 0.02, water's real reflectance at normal incidence). It was 0.5 (F0 0.04), which doubled the sun's glint under the eye."));
+static TAutoConsoleVariable<float> CVarFoamAlbedo(TEXT("AV.Water.FoamAlbedo"), 0.6f,
+	TEXT("Albedo of the froth in FoamMode 2 (lit by the sun and sky). Kanpeki, PR 34 round 4: 0.75 clipped to white near the eye."));
+static TAutoConsoleVariable<float> CVarDebugFoam(TEXT("AV.Water.DebugFoam"), 0.0f,
+	TEXT("Debug: draw the water as unlit, exposure-independent foam colours - red = the field's foam, green = the froth drawn, dark blue = none (1 = on)."));
+static TAutoConsoleVariable<float> CVarMinRoughness(TEXT("AV.Water.MinRoughness"), 0.08f,
+	TEXT("Roughness floor on the water: below it the sun's glint off ripples under the eye drew a few pixels at the sun's radiance, which bloom smeared into red-orange half-discs (PR 34)."));
+static TAutoConsoleVariable<float> CVarSprayNearFade(TEXT("AV.Water.SprayNearFade"), 0.6f,
+	TEXT("Spray clumps closer to the eye than this (m) are not drawn, and nearer ones are kept small on screen: a 10x clump a hand's width from the lens filled the frame's edge."));
+static TAutoConsoleVariable<float> CVarWetVisorDraw(TEXT("AV.Water.WetVisorDraw"), 1.0f,
+	TEXT("Scale of the drops drawn running off the visor after surfacing (0 = none; elimination switch for the pale ovals)."));
+static TAutoConsoleVariable<float> CVarMeniscusAbove(TEXT("AV.Water.MeniscusAbove"), 1.0f,
+	TEXT("With the eye above the water, let the underwater view draw where the near view ray dips under a wave (the waterline across the lens; 0 = never)."));
 static TAutoConsoleVariable<bool> CVarSpray(TEXT("AV.Water.Spray"), true, TEXT("Splash droplets."));
 static TAutoConsoleVariable<bool> CVarUnderwater(TEXT("AV.Water.Underwater"), true, TEXT("Underwater post-process (absorption, caustics, light shafts, Snell's window)."));
 static TAutoConsoleVariable<float> CVarForceChop(TEXT("AV.Water.ForceChop"), -1.0f, TEXT("Override the sea state (wave amplitude scale, 1 = moderate sea); -1 = follow the wind."));
@@ -644,6 +677,7 @@ void UAVWaterSubsystem::UpdateOcean(const AV::DVec3& Cam)
 	OceanBuiltSpacing = P.InnerSpacing;
 	OceanOrigin = Mesh.Origin;
 	bOceanBuilt = true;
+	++OceanBuilds;
 	LastOceanBuildMs = (FPlatformTime::Seconds() - T0) * 1000.0;
 }
 
@@ -885,7 +919,9 @@ void UAVWaterSubsystem::UpdateRipples(float DeltaTime, const AV::DVec3& Cam)
 				delete Regions;
 			});
 	}
-	LastRippleMs = (FPlatformTime::Seconds() - T0) * 1000.0;
+	// Averaged: at 90+ fps a third of the frames run no 60 Hz step and cost ~0 ms, so a single
+	// frame's value read "0.00 ms" in a screenshot while the field was running (PR 29 round 5).
+	LastRippleMs += ((FPlatformTime::Seconds() - T0) * 1000.0 - LastRippleMs) * 0.1;
 }
 
 void UAVWaterSubsystem::UpdatePawns(float DeltaTime)
@@ -922,7 +958,10 @@ void UAVWaterSubsystem::UpdatePawns(float DeltaTime)
 		const FVector UpE = W.Up;
 		// Half-height along the water's up, and width across the surface, of the bounding box.
 		const double Half = (FMath::Abs(UpE.X) * Extent.X + FMath::Abs(UpE.Y) * Extent.Y + FMath::Abs(UpE.Z) * Extent.Z) * 0.01;
-		const double Width = FMath::Clamp(2.0 * FMath::Max3(Extent.X, Extent.Y, Extent.Z) * 0.01, 0.3, 40.0);
+		// Width across the surface: the bounds' extent with the part along up taken out (the old
+		// 2 x largest extent read a standing player as ~1.8 m, a wake twice too wide).
+		const double ExtSq = Extent.SizeSquared() - FMath::Square(Half * 100.0);
+		const double Width = FMath::Clamp(2.0 * FMath::Sqrt(FMath::Max(ExtSq, 0.0) * 0.5) * 0.01, 0.3, 40.0);
 		const double CentreDepth = W.Depth + ((Loc - Origin) | UpE) * 0.01; // depth of the bounds centre
 		const double Bottom = CentreDepth + Half;
 		const double Top = CentreDepth - Half;
@@ -949,9 +988,13 @@ void UAVWaterSubsystem::UpdatePawns(float DeltaTime)
 			double X = 0.0, Y = 0.0;
 			RipplePlane(Frames->EngineToFrameLocal(Loc), X, Y);
 			const double Radius = FMath::Clamp(0.35 * Width, 0.3, 4.0);
-			const double Push = FMath::Min(0.0012 * (VHor + FMath::Abs(VUp)) * DeltaTime * 60.0 * FMath::Sqrt(Width), 0.05);
-			const double Foam = FMath::Clamp((VHor - 1.0) / 6.0, 0.0, 1.0) * 0.25 * DeltaTime * 60.0;
-			Ripples.AddDisturbance(X, Y, Radius, Push, Foam);
+			const double PushScale = FMath::Clamp(CVarWakePush.GetValueOnGameThread(), 0.0f, 10.0f);
+			const double Push = FMath::Min(0.0012 * (VHor + FMath::Abs(VUp)) * DeltaTime * 60.0 * FMath::Sqrt(Width) * PushScale, 0.05 * FMath::Max(PushScale, 1.0));
+			// The froth sits in a narrower strip than the push; the same foam per metre of track,
+			// so a narrower strip is as white, not fainter.
+			const double FoamR = Radius * FMath::Clamp(CVarWakeFoamWidth.GetValueOnGameThread(), 0.1f, 1.0f);
+			const double Foam = AV::Water::WakeFoamPerSecond(VHor) * DeltaTime * (Radius / FoamR);
+			Ripples.AddDisturbance(X, Y, Radius, Push, FMath::Min(Foam, 0.5), FoamR);
 			bRippleDirty = true;
 		}
 		State.BottomDepth = Bottom;
@@ -1190,6 +1233,7 @@ void UAVWaterSubsystem::UpdateSpray(float DeltaTime)
 	}
 	const int32 Live = int32(Spray.Num());
 	const double VisualScale = FMath::Max(1.0f, CVarSprayVisualScale.GetValueOnGameThread());
+	const double NearCm = FMath::Max(0.0f, CVarSprayNearFade.GetValueOnGameThread()) * 100.0;
 	// One anchor per burst (re-taken after an origin rebase moves it far): moving the component
 	// every frame made the renderer update its transform and bounds every frame.
 	const FVector FirstE = Frames->FrameLocalToEngine(Spray.Droplets()[0].Position);
@@ -1218,9 +1262,18 @@ void UAVWaterSubsystem::UpdateSpray(float DeltaTime)
 			const double Speed = Vel.Size();
 			// Each simulated drop stands for a clump of spray: millimetre drops are invisible past a
 			// metre or two (Kanpeki: a 2 m splash showed nothing). AV.Water.SprayVisualScale.
-			const double Diameter = FMath::Max(D.Radius * 200.0 * VisualScale, 6.0); // cm; tiny quads vanish under TSR
+			// Near the eye a clump stands for drops on and just off the visor: not drawn inside
+			// NearCm, and no wider than ~7 degrees of view beyond it (Kanpeki, PR 28: glowing
+			// blobs along the frame's bottom edge after climbing out).
+			const double DistCam = FVector::Dist(Pos, CamE);
+			if (NearCm > 0.0 && DistCam < NearCm)
+			{
+				continue;
+			}
+			const double MaxOnScreen = NearCm > 0.0 ? FMath::Max(DistCam * 0.12, 1.0) : 1e9;
+			const double Diameter = FMath::Min(FMath::Max(D.Radius * 200.0 * VisualScale, 6.0), MaxOnScreen); // cm; tiny quads vanish under TSR
 			const double Fade = FMath::Clamp(1.0 - (D.Age - (D.Life - 0.4)) / 0.4, 0.0, 1.0);
-			const double Streak = FMath::Max(Diameter, Speed * 100.0 / 60.0 * 0.6);
+			const double Streak = FMath::Min(FMath::Max(Diameter, Speed * 100.0 / 60.0 * 0.6), FMath::Max(MaxOnScreen * 3.0, Diameter));
 			const FVector ToCam = (CamE - Pos).GetSafeNormal(UE_SMALL_NUMBER, FVector::UpVector);
 			FVector Along = Speed > 1e-3 ? Vel / Speed : FVector::UpVector;
 			FVector Side = FVector::CrossProduct(Along, ToCam);
@@ -1343,6 +1396,24 @@ void UAVWaterSubsystem::UpdateMaterialParameters()
 	{
 		return;
 	}
+	// Light on froth (FoamMode 2): a white diffuse skin facing up, lit by the sun and the sky,
+	// as emissive radiance = irradiance / pi. Not shadowed: froth in a cliff's shadow glows a little.
+	FLinearColor FoamLight = FLinearColor::Black;
+	if (const UWorld* World = GetWorld())
+	{
+		const APlayerController* PC = World->GetFirstPlayerController();
+		const UAVSkySubsystem* Sky = World->GetSubsystem<UAVSkySubsystem>();
+		const UDirectionalLightComponent* Sun = Sky ? Sky->GetSunLight() : nullptr;
+		if (Sun && PC && PC->PlayerCameraManager)
+		{
+			const FVector Up = AV::ToFVector(Frames->EngineToFrameLocal(PC->PlayerCameraManager->GetCameraLocation()).Normalized());
+			const FLinearColor SunE = Sun->GetLightColor() * Sun->Intensity * (Sun->IsVisible() ? 1.0f : 0.0f);
+			const float SunUp = FMath::Max(0.0f, float(FVector::DotProduct(-Sun->GetDirection(), Up)));
+			const FLinearColor SkyE = FLinearColor(0.55f, 0.75f, 1.0f) * (0.18f * FMath::Max(SunE.GetLuminance(), 1.0f) + 0.6f) * FMath::Max(Sky->GetDaylight(), 0.002f);
+			FoamLight = (SunE * SunUp + SkyE) * (1.0f / PI);
+			FoamLight.A = 0.0f;
+		}
+	}
 	const bool bRipples = bRippleAnchored && CVarRipples.GetValueOnGameThread();
 	FVector CentreE = FVector::ZeroVector;
 	if (bRipples)
@@ -1357,7 +1428,18 @@ void UAVWaterSubsystem::UpdateMaterialParameters()
 			return;
 		}
 		M->SetScalarParameterValue(TEXT("Choppiness"), float(Chop));
-		M->SetScalarParameterValue(TEXT("RippleStrength"), bRipples ? 1.0f : 0.0f);
+		M->SetScalarParameterValue(TEXT("RippleStrength"), (bRipples && CVarRippleShading.GetValueOnGameThread()) ? 1.0f : 0.0f);
+		M->SetScalarParameterValue(TEXT("RippleNormalScale"), CVarRippleNormals.GetValueOnGameThread());
+		M->SetScalarParameterValue(TEXT("RippleFoamScale"), CVarRippleFoam.GetValueOnGameThread());
+		M->SetScalarParameterValue(TEXT("FoamOpacityScale"), CVarFoamOpacity.GetValueOnGameThread());
+		M->SetScalarParameterValue(TEXT("FoamCrisp"), FMath::Clamp(CVarFoamCrisp.GetValueOnGameThread(), 0.0f, 1.0f));
+		M->SetScalarParameterValue(TEXT("FoamMode"), float(FMath::Clamp(CVarFoamMode.GetValueOnGameThread(), 0, 2)));
+		M->SetScalarParameterValue(TEXT("DebugFoam"), FMath::Max(0.0f, CVarDebugFoam.GetValueOnGameThread()));
+		M->SetScalarParameterValue(TEXT("MinRoughness"), FMath::Clamp(CVarMinRoughness.GetValueOnGameThread(), 0.0f, 1.0f));
+		M->SetVectorParameterValue(TEXT("FoamLight"), FoamLight);
+		M->SetScalarParameterValue(TEXT("FoamAlbedo"), FMath::Clamp(CVarFoamAlbedo.GetValueOnGameThread(), 0.0f, 1.0f));
+		M->SetScalarParameterValue(TEXT("WaterSpecular"), FMath::Clamp(CVarWaterSpecular.GetValueOnGameThread(), 0.0f, 1.0f));
+		M->SetScalarParameterValue(TEXT("DebugFlat"), FMath::Max(0.0f, CVarDebugFlat.GetValueOnGameThread()));
 		M->SetVectorParameterValue(TEXT("RippleCentre"), ToLinear(CentreE));
 		M->SetVectorParameterValue(TEXT("RippleAxisX"), ToLinear(RippleAxisX));
 		M->SetVectorParameterValue(TEXT("RippleAxisY"), ToLinear(RippleAxisY));
@@ -1429,6 +1511,7 @@ void UAVWaterSubsystem::UpdateUnderwater(float DeltaTime)
 	const AV::DVec3 CamL = Frames->EngineToFrameLocal(CamE);
 	const AV::DVec3 Up = CamL.Normalized();
 	const double MeanDepth = W.bHasWater ? W.MeanDepth : -10.0;
+	LastMeanDepth = MeanDepth;
 	const double Chop = W.bHasWater ? W.Chop : OceanChop;
 
 	FVector SunDir = FVector(0.3, 0.2, 0.93).GetSafeNormal();
@@ -1445,6 +1528,9 @@ void UAVWaterSubsystem::UpdateUnderwater(float DeltaTime)
 	}
 	// Sky light on the water: a fraction of the clear-day sun, fading at night.
 	const FLinearColor SkyE = FLinearColor(0.55f, 0.75f, 1.0f) * (0.18f * FMath::Max(SunE.GetLuminance(), 1.0f) + 0.6f) * FMath::Max(Daylight, 0.002f);
+	LastSunLum = SunE.GetLuminance();
+	LastSkyLum = SkyE.GetLuminance();
+	LastDaylight = Daylight;
 	// Sunlight refracts into the water: steeper below the surface (Snell).
 	AV::DVec3 SunW = -Up;
 	AV::Water::Refract(-AV::ToDVec(SunDir), Up, 1.0, AV::Water::RefractiveIndex, SunW);
@@ -1468,7 +1554,8 @@ void UAVWaterSubsystem::UpdateUnderwater(float DeltaTime)
 	M->SetVectorParameterValue(TEXT("SkyE"), SkyE);
 	M->SetVectorParameterValue(TEXT("Absorption"), ToLinear(O.Absorption));
 	M->SetVectorParameterValue(TEXT("Scattering"), ToLinear(O.Scattering));
-	M->SetScalarParameterValue(TEXT("WetVisor"), WetVisor);
+	M->SetScalarParameterValue(TEXT("WetVisor"), WetVisor * FMath::Clamp(CVarWetVisorDraw.GetValueOnGameThread(), 0.0f, 1.0f));
+	M->SetScalarParameterValue(TEXT("MeniscusAbove"), FMath::Clamp(CVarMeniscusAbove.GetValueOnGameThread(), 0.0f, 1.0f));
 	M->SetVectorParameterValue(TEXT("CamRight"), ToLinear(CamRight));
 	M->SetVectorParameterValue(TEXT("CamUp"), ToLinear(CamUp));
 	M->SetVectorParameterValue(TEXT("RippleCentreRel"), ToLinear(RipCentreRel));
@@ -1477,6 +1564,108 @@ void UAVWaterSubsystem::UpdateUnderwater(float DeltaTime)
 	M->SetScalarParameterValue(TEXT("RippleInvSize"), float(1.0 / (Ripples.N * Ripples.Cell * 100.0)));
 	M->SetScalarParameterValue(TEXT("RippleStrength"), bRippleAnchored ? 1.0f : 0.0f);
 }
+
+FAVWaterSurfaceStats UAVWaterSubsystem::SampleSurfaceStats(const FVector& EnginePosition, float RadiusM) const
+{
+	FAVWaterSurfaceStats Out;
+	const UAVFrameSubsystem* Frames = UAVFrameSubsystem::Get(this);
+	if (!Frames || !bRippleAnchored || !Ripples.IsInitialised())
+	{
+		return Out;
+	}
+	double X = 0.0, Y = 0.0;
+	RipplePlane(Frames->EngineToFrameLocal(EnginePosition), X, Y);
+	const double Cell = Ripples.Cell;
+	const int32 Ci = int32(FMath::FloorToDouble(X / Cell) - double(Ripples.GetOriginX()));
+	const int32 Cj = int32(FMath::FloorToDouble(Y / Cell) - double(Ripples.GetOriginY()));
+	const int32 Span = FMath::Clamp(int32(FMath::CeilToDouble(FMath::Max(RadiusM, 0.0f) / Cell)), 0, Ripples.N);
+	int32 Count = 0, Foamy = 0;
+	Out.MaxFoam = Out.MaxSlope = Out.MaxHeight = 0.0f;
+	for (int32 J = FMath::Max(Cj - Span, 0); J <= FMath::Min(Cj + Span, Ripples.N - 1); ++J)
+	{
+		for (int32 I = FMath::Max(Ci - Span, 0); I <= FMath::Min(Ci + Span, Ripples.N - 1); ++I)
+		{
+			if (FMath::Square(I - Ci) + FMath::Square(J - Cj) > Span * Span)
+			{
+				continue;
+			}
+			float Gx = 0.0f, Gy = 0.0f;
+			Ripples.GradientAtCell(I, J, Gx, Gy);
+			const float F = Ripples.FoamAtCell(I, J);
+			Out.MaxFoam = FMath::Max(Out.MaxFoam, F);
+			Out.MaxSlope = FMath::Max(Out.MaxSlope, FMath::Sqrt(Gx * Gx + Gy * Gy));
+			Out.MaxHeight = FMath::Max(Out.MaxHeight, FMath::Abs(Ripples.HeightAtCell(I, J)));
+			Foamy += F > 0.1f ? 1 : 0;
+			++Count;
+		}
+	}
+	Out.FoamCover = Count > 0 ? float(Foamy) / float(Count) : 0.0f;
+	return Out;
+}
+
+void UAVWaterSubsystem::TraceState(const FString& Label) const
+{
+	const UAVFrameSubsystem* Frames = UAVFrameSubsystem::Get(this);
+	const UWorld* World = GetWorld();
+	const APlayerController* PC = World ? World->GetFirstPlayerController() : nullptr;
+	if (!Frames || !PC || !PC->PlayerCameraManager)
+	{
+		return;
+	}
+	const FVector CamE = PC->PlayerCameraManager->GetCameraLocation();
+	// Ripple field: strongest height, slope-free foam and how far its centre trails the camera.
+	float MaxH = 0.0f, MaxFoam = 0.0f;
+	for (int32 J = 0; J < Ripples.N && Ripples.IsInitialised(); ++J)
+	{
+		for (int32 I = 0; I < Ripples.N; ++I)
+		{
+			MaxH = FMath::Max(MaxH, FMath::Abs(Ripples.HeightAtCell(I, J)));
+			MaxFoam = FMath::Max(MaxFoam, Ripples.FoamAtCell(I, J));
+		}
+	}
+	const double OceanOff = bOceanBuilt ? (Frames->EngineToFrameLocal(CamE).Normalized() * SeaRadius - OceanBuiltAt).Length() : -1.0;
+	int32 LakesVisible = 0;
+	for (const auto& It : Lakes)
+	{
+		LakesVisible += (It.Value.Component && It.Value.Component->IsVisible()) ? 1 : 0;
+	}
+	// Spray near the eye (the glow hunt) and the ripple field's steepest slope and froth (the wake look).
+	int32 SprayNear = 0;
+	double SprayNearest = -1.0;
+	for (const AV::Water::Droplet& D : Spray.Droplets())
+	{
+		const double Dm = FVector::Dist(Frames->FrameLocalToEngine(D.Position), CamE) * 0.01;
+		SprayNear += Dm < 1.0 ? 1 : 0;
+		SprayNearest = SprayNearest < 0.0 ? Dm : FMath::Min(SprayNearest, Dm);
+	}
+	UE_LOG(LogAetherVoxel, Log,
+		TEXT("AVWater trace [%s] spray %d live, %d within 1 m, nearest %.2f m (near fade %.2f m, draw %d) | ripple slope max %.3f, foam > 0.1 on %.2f %%, > 0.4 on %.2f %% | foam crisp %.2f width %.2f push %.2f normals %.2f"),
+		*Label, int32(Spray.Num()), SprayNear, SprayNearest, CVarSprayNearFade.GetValueOnGameThread(), CVarSprayDraw.GetValueOnGameThread() ? 1 : 0,
+		Ripples.MaxSlope(), Ripples.FoamCoverage(0.1f) * 100.0, Ripples.FoamCoverage(0.4f) * 100.0,
+		CVarFoamCrisp.GetValueOnGameThread(), CVarWakeFoamWidth.GetValueOnGameThread(), CVarWakePush.GetValueOnGameThread(), CVarRippleNormals.GetValueOnGameThread());
+	const FAVWaterSample W = QueryWater(CamE);
+	UE_LOG(LogAetherVoxel, Log,
+		TEXT("AVWater trace [%s] cam depth %+.3f mean %+.3f wave %+.3f | underwater pp %s weight %.2f wet visor %.2f | chop ocean %.3f lake %.3f wind %.2f | sun %.1f sky %.2f daylight %.2f | ocean %s visible %d built %d off %.1f m spacing %.1f | lakes %d (%d visible, %d trims) | ripples %s max h %.3f foam %.2f | min reflect %.3f | hidden water %d lakes %d"),
+		*Label, CameraDepth, LastMeanDepth, W.bHasWater ? W.Depth - W.MeanDepth : 0.0,
+		CVarUnderwater.GetValueOnGameThread() ? TEXT("on") : TEXT("off"), UnderwaterVolume ? UnderwaterVolume->BlendWeight : -1.0f, WetVisor,
+		OceanChop, LakeChop, WindAtCamera, LastSunLum, LastSkyLum, LastDaylight,
+		bOceanBuilt ? TEXT("built") : TEXT("none"), (Ocean && Ocean->IsVisible()) ? 1 : 0, OceanBuilds, OceanOff, OceanBuiltSpacing,
+		Lakes.Num(), LakesVisible, LakeTrims.Num(),
+		bRippleAnchored ? TEXT("anchored") : TEXT("off"), MaxH, MaxFoam,
+		FMath::Sin(FMath::DegreesToRadians(FMath::Clamp(CVarMinReflectDeg.GetValueOnGameThread(), 0.0f, 30.0f))),
+		bWaterHidden ? 1 : 0, bLakesHidden ? 1 : 0);
+}
+
+static FAutoConsoleCommandWithWorldAndArgs GAVWaterTraceCmd(
+	TEXT("AV.Water.TraceNow"),
+	TEXT("AV.Water.TraceNow [label] — log one line with every time-dependent input of the water's look."),
+	FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& Args, UWorld* World)
+	{
+		if (const UAVWaterSubsystem* Water = UAVWaterSubsystem::Get(World))
+		{
+			Water->TraceState(Args.Num() > 0 ? Args[0] : FString(TEXT("-")));
+		}
+	}));
 
 void UAVWaterSubsystem::CollectOverlay(TArray<FString>& Lines) const
 {

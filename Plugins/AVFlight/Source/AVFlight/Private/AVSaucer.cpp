@@ -1735,6 +1735,31 @@ bool AAVSaucer::SampleGasLayer(FAVSaucerLayerReadout& Out) const
 
 // --- Per frame -----------------------------------------------------------------------------------
 
+void AAVSaucer::SetScriptedInput(float InForward, float InStrafe, float InYaw, float InCollective, float Seconds)
+{
+	ScriptedForward = FMath::Clamp(InForward, -1.0f, 1.0f);
+	ScriptedStrafe = FMath::Clamp(InStrafe, -1.0f, 1.0f);
+	ScriptedYaw = FMath::Clamp(InYaw, -1.0f, 1.0f);
+	ScriptedCollective = FMath::Clamp(InCollective, -1.0f, 1.0f);
+	ScriptedSeconds = FMath::Max(0.0f, Seconds);
+	ScriptedHoverM = 0.0;
+}
+
+void AAVSaucer::SetScriptedHover(double HeightM, float Seconds)
+{
+	SetScriptedInput(0.0f, 0.0f, 0.0f, 0.0f, Seconds);
+	ScriptedHoverM = FMath::Max(0.5, HeightM);
+	if (SaucerMovement->GetControls().Assist != AV::Saucer::SaucerAssist::Station)
+	{
+		SetAssist(AV::Saucer::SaucerAssist::Station);
+	}
+}
+
+double AAVSaucer::GetGroundDistance() const
+{
+	return SaucerMovement ? SaucerMovement->GetGroundDistance() : 1.0e9;
+}
+
 void AAVSaucer::Tick(float DeltaSeconds)
 {
 	Super::Tick(DeltaSeconds);
@@ -1746,6 +1771,26 @@ void AAVSaucer::Tick(float DeltaSeconds)
 	}
 
 	AV::Saucer::SaucerControls& C = SaucerMovement->GetControls();
+	if (ScriptedSeconds > 0.0f)
+	{
+		ScriptedSeconds -= DeltaSeconds;
+		const bool bEnded = ScriptedSeconds <= 0.0f || !Occupant.IsValid();
+		ForwardInput = bEnded ? 0.0f : ScriptedForward;
+		StrafeInput = bEnded ? 0.0f : ScriptedStrafe;
+		YawInput = bEnded ? 0.0f : ScriptedYaw;
+		CollectiveInput = bEnded ? 0.0f : ScriptedCollective;
+		if (!bEnded && ScriptedHoverM > 0.0)
+		{
+			// Station: collective is a climb-rate demand, so a proportional loop on height settles.
+			const double Agl = GetGroundDistance();
+			CollectiveInput = Agl < 1.0e8 ? float(FMath::Clamp((ScriptedHoverM - Agl) * 0.35, -1.0, 1.0)) : -0.3f;
+		}
+		if (bEnded)
+		{
+			ScriptedSeconds = 0.0f;
+			ScriptedHoverM = 0.0;
+		}
+	}
 	if (Occupant.IsValid())
 	{
 		C.Pitch = -ForwardInput; // stick forward = move forward (Vector: nose down)

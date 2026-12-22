@@ -90,6 +90,8 @@ private:
 	void UpdateGroundProbe(const UAVFrameSubsystem& Frames);
 	void PlaceActor(float Alpha);
 	double PadDepth() const;
+	/** Pad imprints, hull gouges and field outwash for snow, sand and grass (IAVSurfaceTrails). */
+	void EmitSurfaceTrails(const UAVFrameSubsystem& Frames);
 
 	AV::Saucer::SaucerSpec Spec;
 	AV::Saucer::SaucerControls Controls;
