@@ -91,6 +91,7 @@ private:
 		float SinkDepth = 0.1f;
 		bool bCastShadow = true;
 		bool bCollision = false;
+		bool bSmall = false;                                       // ground cover / low plant (AV.Vegetation.Small*)
 		int32 FirstSlot = 0;                                       // index of Meshes[0] in the slot table
 	};
 
@@ -147,7 +148,11 @@ private:
 	/** Re-groups every displayed chunk after a cluster/instancer setting changed (no re-scatter). */
 	void Recluster();
 	bool WantsIsm(const UStaticMesh* Mesh) const;
-	UInstancedStaticMeshComponent* AcquireComponent(const FTypeVisual& Visual, UStaticMesh* Mesh, bool bCollide, bool bShadowLod);
+	UInstancedStaticMeshComponent* AcquireComponent(const FTypeVisual& Visual, UStaticMesh* Mesh, bool bCollide, int32 ClusterLod);
+	/** Shadow, cull, sway, shadow-cache and ray-tracing settings from the live cvars. */
+	void ApplyRenderSettings(UInstancedStaticMeshComponent* C, const FTypeVisual& Visual, int32 ClusterLod) const;
+	uint32 RenderSettingsHash() const;
+	void ReapplyRenderSettings();
 	void ReleaseComponent(UInstancedStaticMeshComponent* C);
 	void CancelJobs();
 	void CollectOverlay(TArray<FString>& Lines) const;
@@ -163,6 +168,7 @@ private:
 	int32 AppliedClusterChunks = 4;
 	int32 AppliedClusterGrowLod = -1;
 	int32 AppliedInstancer = 0;
+	uint32 AppliedRenderHash = 0;
 	UPROPERTY() TArray<TObjectPtr<UMaterialInterface>> PlaceholderMaterials;
 	UPROPERTY() TObjectPtr<UMaterialParameterCollection> PackWind;
 	UPROPERTY() TObjectPtr<UMaterialParameterCollection> PackSnow;

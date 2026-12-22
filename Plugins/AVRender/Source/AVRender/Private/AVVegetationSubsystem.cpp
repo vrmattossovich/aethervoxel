@@ -62,6 +62,18 @@ static TAutoConsoleVariable<int32> CVarVegInstancer(TEXT("AV.Vegetation.Instance
 	TEXT("Instanced component type: 0 HISM for every mesh (CPU cluster tree, the old behaviour), 1 ISM for every mesh, ")
 	TEXT("2 ISM for Nanite meshes and HISM for the rest (default). Nanite does its own per-cluster culling and LOD on the GPU, ")
 	TEXT("so a HISM tree only adds render-thread work there; non-Nanite meshes keep HISM for per-instance LOD."));
+// GPU levers for dense foliage (all applied live to every displayed component, so one run can price each).
+static TAutoConsoleVariable<int32> CVarVegShadowCache(TEXT("AV.Vegetation.ShadowCache"), 0,
+	TEXT("0 engine default: swaying (WPO) foliage re-renders its cached virtual shadow map pages every frame. 1 rigid: ")
+	TEXT("cached shadow pages ignore the sway and refresh only when instances change (shadows stop swaying with the leaves)."));
+static TAutoConsoleVariable<float> CVarVegSmallHeight(TEXT("AV.Vegetation.SmallHeight"), 2.5f,
+	TEXT("Plants shorter than this (m, from mesh bounds and scale), and all grass, flowers and fungi, count as small (read when a body's vegetation is resolved)."));
+static TAutoConsoleVariable<int32> CVarVegSmallShadowLod(TEXT("AV.Vegetation.SmallShadowMaxLod"), -1,
+	TEXT("Coarsest chunk LOD whose small plants cast shadows (-1 = same as AV.Vegetation.ShadowMaxLod)."));
+static TAutoConsoleVariable<float> CVarVegSmallCull(TEXT("AV.Vegetation.SmallCullScale"), 1.0f,
+	TEXT("Extra cull-distance scale for small plants (on top of AV.Vegetation.CullScale)."));
+static TAutoConsoleVariable<float> CVarVegSmallWind(TEXT("AV.Vegetation.SmallWindDistance"), -1.0f,
+	TEXT("Sway distance for small plants (m); -1 = same as AV.Vegetation.WindDistance."));
 static TAutoConsoleVariable<float> CVarVegHoldSeconds(TEXT("AV.Vegetation.HoldSeconds"), 1.5f,
 	TEXT("Longest time a replaced chunk keeps its vegetation while the new chunks scatter."));
 
@@ -480,6 +492,7 @@ void UAVVegetationSubsystem::ResolveVisuals()
 	NumSlots = 0;
 	MaxScatterLod = -1;
 	int32 Placeholders = 0;
+	int32 SmallTypes = 0;
 	TArray<FString> PlaceholderNames;
 	for (int32 T = 0; T < Types.Num(); ++T)
 	{
@@ -530,6 +543,17 @@ void UAVVegetationSubsystem::ResolveVisuals()
 				PlaceholderNames.Add(Type.Name.ToString());
 			}
 		}
+		// Small plants (ground cover, low shrubs) get their own shadow, cull and sway limits.
+		{
+			const bool bGroundCover = Type.Kind == EAVVegetationKind::Grass || Type.Kind == EAVVegetationKind::Flower || Type.Kind == EAVVegetationKind::Fungus;
+			double HeightM = double(Def.Size.Z);
+			if (!V.Meshes.IsEmpty() && V.Meshes[0])
+			{
+				HeightM = 2.0 * V.Meshes[0]->GetBounds().BoxExtent.Z / AV::MetresToUU * V.PlaceholderSize.Z * V.ScaleMultiplier * double(Type.MaxScale > 0.0f ? Type.MaxScale : 1.0f);
+			}
+			V.bSmall = bGroundCover || HeightM < double(CVarVegSmallHeight.GetValueOnGameThread());
+			SmallTypes += V.bSmall ? 1 : 0;
+		}
 		V.FirstSlot = NumSlots;
 		NumSlots += V.Meshes.Num();
 		for (UStaticMesh* M : V.Meshes)
@@ -547,8 +571,8 @@ void UAVVegetationSubsystem::ResolveVisuals()
 	{
 		NaniteSlots += (Slot.Key && Slot.Key->HasValidNaniteData()) ? 1 : 0;
 	}
-	UE_LOG(LogAetherVoxel, Log, TEXT("AVRender: body %s has %d vegetation types (%d placeholders) in %d mesh slots (%d Nanite), scattered up to LOD %d."),
-		*ActiveBody.ToString(), Types.Num(), Placeholders, SlotMeshes.Num(), NaniteSlots, MaxScatterLod);
+	UE_LOG(LogAetherVoxel, Log, TEXT("AVRender: body %s has %d vegetation types (%d placeholders, %d small) in %d mesh slots (%d Nanite), scattered up to LOD %d."),
+		*ActiveBody.ToString(), Types.Num(), Placeholders, SmallTypes, SlotMeshes.Num(), NaniteSlots, MaxScatterLod);
 	if (Placeholders > 0)
 	{
 		UE_LOG(LogAetherVoxel, Verbose, TEXT("AVRender: placeholder shapes for: %s"), *FString::Join(PlaceholderNames, TEXT(", ")));
@@ -631,6 +655,11 @@ void UAVVegetationSubsystem::Tick(float DeltaTime)
 		|| FMath::Clamp(CVarVegInstancer.GetValueOnGameThread(), 0, 2) != AppliedInstancer)
 	{
 		Recluster();
+	}
+	if (const uint32 H = RenderSettingsHash(); H != AppliedRenderHash)
+	{
+		AppliedRenderHash = H;
+		ReapplyRenderSettings();
 	}
 	AdoptResults();
 	ProcessDeferredRemovals(false);
@@ -951,8 +980,7 @@ void UAVVegetationSubsystem::RebuildCluster(uint64 ClusterKey, FCluster& Cluster
 		else
 		{
 			const int32 ClusterLod = int32(ClusterKey >> 56);
-			C = AcquireComponent(Visuals[SlotMeshes[Slot].Value], SlotMeshes[Slot].Key, (P.Key & 1) != 0,
-				ClusterLod <= CVarVegShadowLod.GetValueOnGameThread());
+			C = AcquireComponent(Visuals[SlotMeshes[Slot].Value], SlotMeshes[Slot].Key, (P.Key & 1) != 0, ClusterLod);
 			if (!C)
 			{
 				continue;
@@ -976,6 +1004,67 @@ int32 UAVVegetationSubsystem::GetComponentCount() const
 	return N;
 }
 
+void UAVVegetationSubsystem::ApplyRenderSettings(UInstancedStaticMeshComponent* C, const FTypeVisual& V, int32 ClusterLod) const
+{
+	const bool bShadowLod = ClusterLod <= CVarVegShadowLod.GetValueOnGameThread();
+	const int32 SmallLod = CVarVegSmallShadowLod.GetValueOnGameThread();
+	const bool bCastLod = V.bSmall && SmallLod >= 0 ? ClusterLod <= SmallLod : bShadowLod;
+
+	const float CullScale = CVarVegDensity.GetValueOnGameThread() * (V.bSmall ? FMath::Max(0.05f, CVarVegSmallCull.GetValueOnGameThread()) : 1.0f);
+	const float Cull = V.CullDistance * CullScale * float(AV::MetresToUU);
+	if (C->InstanceStartCullDistance != int32(Cull * 0.8f) || C->InstanceEndCullDistance != int32(Cull))
+	{
+		C->SetCullDistances(int32(Cull * 0.8f), int32(Cull));
+	}
+	C->SetCastShadow(V.bCastShadow && bCastLod);
+	// Foliage sway (weather wind) only near the camera: WPO on Nanite invalidates cached virtual
+	// shadow map pages every frame (unless AV.Vegetation.ShadowCache 1), which a whole forest cannot afford.
+	const float SmallWind = CVarVegSmallWind.GetValueOnGameThread();
+	const float Wind = V.bSmall && SmallWind >= 0.0f ? SmallWind : CVarWindDistance.GetValueOnGameThread();
+	C->SetWorldPositionOffsetDisableDistance(int32(Wind * float(AV::MetresToUU)));
+	const EShadowCacheInvalidationBehavior Cache = CVarVegShadowCache.GetValueOnGameThread() == 1 ? EShadowCacheInvalidationBehavior::Rigid : EShadowCacheInvalidationBehavior::Auto;
+	if (C->ShadowCacheInvalidationBehavior != Cache)
+	{
+		C->ShadowCacheInvalidationBehavior = Cache;
+		C->MarkRenderStateDirty();
+	}
+	// Trees and rocks feed Lumen; ground cover stays out of the BVH, and so do distant chunks unless asked.
+	const int32 RayTracing = CVarVegRayTracing.GetValueOnGameThread();
+	C->SetVisibleInRayTracing(V.bCastShadow && (RayTracing >= 2 || (RayTracing == 1 && bShadowLod)));
+}
+
+uint32 UAVVegetationSubsystem::RenderSettingsHash() const
+{
+	uint32 H = GetTypeHash(CVarVegShadowLod.GetValueOnGameThread());
+	H = HashCombine(H, GetTypeHash(CVarVegSmallShadowLod.GetValueOnGameThread()));
+	H = HashCombine(H, GetTypeHash(CVarVegDensity.GetValueOnGameThread()));
+	H = HashCombine(H, GetTypeHash(CVarVegSmallCull.GetValueOnGameThread()));
+	H = HashCombine(H, GetTypeHash(CVarWindDistance.GetValueOnGameThread()));
+	H = HashCombine(H, GetTypeHash(CVarVegSmallWind.GetValueOnGameThread()));
+	H = HashCombine(H, GetTypeHash(CVarVegShadowCache.GetValueOnGameThread()));
+	H = HashCombine(H, GetTypeHash(CVarVegRayTracing.GetValueOnGameThread()));
+	return H;
+}
+
+void UAVVegetationSubsystem::ReapplyRenderSettings()
+{
+	int32 N = 0;
+	for (TPair<uint64, FCluster>& It : Clusters)
+	{
+		const int32 ClusterLod = int32(It.Key >> 56);
+		for (TPair<int32, TObjectPtr<UInstancedStaticMeshComponent>>& P : It.Value.Components)
+		{
+			const int32 Slot = P.Key / 2;
+			if (P.Value && SlotMeshes.IsValidIndex(Slot) && Visuals.IsValidIndex(SlotMeshes[Slot].Value))
+			{
+				ApplyRenderSettings(P.Value, Visuals[SlotMeshes[Slot].Value], ClusterLod);
+				++N;
+			}
+		}
+	}
+	UE_LOG(LogAetherVoxel, Log, TEXT("AVRender: vegetation render settings re-applied to %d components."), N);
+}
+
 bool UAVVegetationSubsystem::WantsIsm(const UStaticMesh* Mesh) const
 {
 	switch (AppliedInstancer)
@@ -986,7 +1075,7 @@ bool UAVVegetationSubsystem::WantsIsm(const UStaticMesh* Mesh) const
 	}
 }
 
-UInstancedStaticMeshComponent* UAVVegetationSubsystem::AcquireComponent(const FTypeVisual& V, UStaticMesh* Mesh, bool bCollide, bool bShadowLod)
+UInstancedStaticMeshComponent* UAVVegetationSubsystem::AcquireComponent(const FTypeVisual& V, UStaticMesh* Mesh, bool bCollide, int32 ClusterLod)
 {
 	const bool bIsm = WantsIsm(Mesh);
 	TArray<TObjectPtr<UInstancedStaticMeshComponent>>& Pool = bIsm ? PoolIsm : PoolHism;
@@ -1015,15 +1104,7 @@ UInstancedStaticMeshComponent* UAVVegetationSubsystem::AcquireComponent(const FT
 	{
 		C->SetMaterial(0, V.OverrideMaterial);
 	}
-	const float Cull = V.CullDistance * CVarVegDensity.GetValueOnGameThread() * float(AV::MetresToUU);
-	C->SetCullDistances(int32(Cull * 0.8f), int32(Cull));
-	C->SetCastShadow(V.bCastShadow && bShadowLod);
-	// Foliage sway (weather wind) only near the camera: WPO on Nanite invalidates cached virtual
-	// shadow map pages every frame, which a whole forest cannot afford.
-	C->SetWorldPositionOffsetDisableDistance(int32(CVarWindDistance.GetValueOnGameThread() * float(AV::MetresToUU)));
-	// Trees and rocks feed Lumen; ground cover stays out of the BVH, and so do distant chunks unless asked.
-	const int32 RayTracing = CVarVegRayTracing.GetValueOnGameThread();
-	C->SetVisibleInRayTracing(V.bCastShadow && (RayTracing >= 2 || (RayTracing == 1 && bShadowLod)));
+	ApplyRenderSettings(C, V, ClusterLod);
 	C->SetCollisionEnabled(bCollide ? ECollisionEnabled::QueryAndPhysics : ECollisionEnabled::NoCollision);
 	if (bCollide)
 	{
