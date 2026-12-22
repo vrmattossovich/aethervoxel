@@ -371,4 +371,66 @@ namespace AV::Shot
 		Out.MeanOut = Out.NOut > 0 ? SOut / static_cast<double>(Out.NOut) : 0.0;
 		return Out;
 	}
+
+	/**
+	 * Mean absolute luma step across a paint mask's edge: for each painted pixel whose neighbour
+	 * Gap px away (left, right, up, down) is unpainted, |I(inside) - I(outside)|. A silhouette shows
+	 * as a step at its edge even where the region around it is as bright on average (a column
+	 * against cumulus, 95 vs 96 mean luma, Kanpeki round 7). Returns the mean step and the count.
+	 */
+	inline double EdgeStep(const Image& I, const Image& Mask, const Region& R, int Gap, long long* OutCount = nullptr)
+	{
+		const PixelBox B = Box(I, R);
+		if (OutCount) { *OutCount = 0; }
+		if (!I.Valid() || !Mask.Valid() || Mask.W != I.W || Mask.H != I.H || B.Empty() || Gap < 1)
+		{
+			return 0.0;
+		}
+		double S = 0.0;
+		long long N = 0;
+		static const int Dx[4] = {1, -1, 0, 0}, Dy[4] = {0, 0, 1, -1};
+		for (int Y = B.Y0; Y < B.Y1; ++Y)
+		{
+			for (int X = B.X0; X < B.X1; ++X)
+			{
+				if (!IsPaint(Mask.At(X, Y)))
+				{
+					continue;
+				}
+				for (int K = 0; K < 4; ++K)
+				{
+					const int Ox = X + Dx[K] * Gap, Oy = Y + Dy[K] * Gap;
+					if (Ox < 0 || Oy < 0 || Ox >= I.W || Oy >= I.H || IsPaint(Mask.At(Ox, Oy)))
+					{
+						continue;
+					}
+					// The step from just inside the edge to just outside it.
+					S += std::fabs(I.Luma(X, Y) - I.Luma(Ox, Oy));
+					++N;
+				}
+			}
+		}
+		if (OutCount) { *OutCount = N; }
+		return N > 0 ? S / static_cast<double>(N) : 0.0;
+	}
+
+	/** Share of a region's pixels in the HUD's warning red (banner text): red well above green and blue. */
+	inline double WarningRedFraction(const Image& I, const Region& R)
+	{
+		const PixelBox B = Box(I, R);
+		if (!I.Valid() || B.Empty())
+		{
+			return 0.0;
+		}
+		long long N = 0;
+		for (int Y = B.Y0; Y < B.Y1; ++Y)
+		{
+			for (int X = B.X0; X < B.X1; ++X)
+			{
+				const uint8_t* P = I.At(X, Y);
+				N += (P[2] >= 100 && P[2] >= 2 * P[1] && P[2] >= 2 * P[0]) ? 1 : 0;
+			}
+		}
+		return static_cast<double>(N) / static_cast<double>(B.Count());
+	}
 } // namespace AV::Shot

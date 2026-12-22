@@ -422,6 +422,16 @@ namespace AV::Tests::Player
 			for (int Y = 40; Y < 140; ++Y) { for (int X = 150; X < 170; ++X) { Put(X, Y, 90, 90, 90); } }
 			const Shot::SplitResult Br = Shot::SplitBoxRing(Img, ColBox, Shot::Region{100.0 / W, 20.0 / H, 220.0 / W, 160.0 / H});
 			R.True("Shot: box vs ring", Br.NIn == 2000 && std::fabs(Br.MeanIn - 90.0) < 1.0 && std::fabs(Br.MeanOut - 150.0) < 1.0);
+			// Edge step: the column at 90 on a 150 sky steps by 60 at its edge; on a flat frame, none.
+			long long En = 0;
+			R.True("Shot: a silhouette steps at its paint edge", std::fabs(Shot::EdgeStep(Img, Mask, Shot::Region{0.3, 0.1, 0.7, 0.9}, 2, &En) - 60.0) < 1.0 && En > 0);
+			Fill(150, 150, 150);
+			R.True("Shot: no step where nothing is drawn", Shot::EdgeStep(Img, Mask, Shot::Region{0.3, 0.1, 0.7, 0.9}, 2) < 1e-9);
+			// Banner red: warning text counts, a sunset orange and the amber caution do not.
+			for (int X = 100; X < 200; ++X) { Put(X, 20, 40, 50, 230); }
+			R.True("Shot: banner red counts", Shot::WarningRedFraction(Img, Shot::Region{100.0 / W, 20.0 / H, 200.0 / W, 21.0 / H}) > 0.99);
+			for (int X = 100; X < 200; ++X) { Put(X, 20, 60, 140, 240); Put(X, 21, 40, 200, 255); }
+			R.True("Shot: orange and amber do not", Shot::WarningRedFraction(Img, Shot::Region{100.0 / W, 20.0 / H, 200.0 / W, 22.0 / H}) == 0.0);
 		}
 	}
 

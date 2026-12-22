@@ -511,15 +511,26 @@ namespace AVHazardTestPrivate
 		FBox MarkerBox(const FAVHazardMarker& M, const FVector& Base, const FVector& Top) const
 		{
 			FBox B;
-			const APlayerController* PC = World() ? World()->GetFirstPlayerController() : nullptr;
-			const FVector Right = PC && PC->PlayerCameraManager ? FRotationMatrix(PC->PlayerCameraManager->GetCameraRotation()).GetUnitAxis(EAxis::Y) : FVector::RightVector;
-			const FVector W = Right * (double(M.RadiusM) * AV::MetresToUU);
+			// A cylinder around the marker's axis, sampled all round: a wide flat element seen obliquely
+			// (the storm's eyewall) spreads vertically on screen, which a camera-right-only width missed
+			// (Kanpeki round 7: the painted ring fell outside the box).
+			FVector Axis = (Top - Base).GetSafeNormal();
+			if (Axis.IsNearlyZero())
+			{
+				Axis = LocalUp();
+			}
+			const FVector E1 = FVector::CrossProduct(Axis, FMath::Abs(Axis.Z) < 0.9 ? FVector::UpVector : FVector::ForwardVector).GetSafeNormal();
+			const FVector E2 = FVector::CrossProduct(Axis, E1);
+			const double Rr = double(M.RadiusM) * AV::MetresToUU;
 			for (int32 K = 0; K <= 8; ++K)
 			{
 				const FVector Q = FMath::Lerp(Base, Top, K / 8.0);
 				B.Add(Project(Q));
-				B.Add(Project(Q + W));
-				B.Add(Project(Q - W));
+				for (int32 A = 0; A < 8 && Rr > 0.0; ++A)
+				{
+					const double Ang = A * (UE_DOUBLE_PI / 4.0);
+					B.Add(Project(Q + (E1 * FMath::Cos(Ang) + E2 * FMath::Sin(Ang)) * Rr));
+				}
 			}
 			return B;
 		}
@@ -706,7 +717,15 @@ namespace AVHazardTestPrivate
 			const FString Key = P.StageName + TEXT("/") + Base;
 			const AV::Shot::Region Box = P.Box.Region();
 			const AV::Shot::Region Around = P.Box.Padded(FMath::Max(0.05, 0.5 * (P.Box.X1 - P.Box.X0)), FMath::Max(0.05, 0.5 * (P.Box.Y1 - P.Box.Y0))).Region();
-			if (P.StageName == TEXT("meteors") && P.Variant == EShotVariant::Normal)
+			if (P.Variant == EShotVariant::Normal && (P.StageName == TEXT("cryo") || P.StageName == TEXT("eruption"))
+				&& P.Tag != TEXT("before") && P.Tag != TEXT("warning_countdown") && P.Tag != TEXT("blast"))
+			{
+				// The banner as drawn (red text under the compass), not only the alert list (round 7:
+				// CRYOVOLCANO was listed but no screenshot showed it).
+				const double Red = AV::Shot::WarningRedFraction(Img, {0.3, 0.10, 0.7, 0.18});
+				Result(Key + TEXT(": warning banner drawn"), Red >= 0.005, FString::Printf(TEXT("%.2f%% banner-red pixels under the compass"), 100.0 * Red));
+			}
+			if (P.StageName == TEXT("meteors") && P.Variant == EShotVariant::Normal && P.Tag != TEXT("before"))
 			{
 				if (P.MeteorLenPx <= 0.0)
 				{
@@ -756,8 +775,14 @@ namespace AVHazardTestPrivate
 					{
 						const AV::Shot::Image NImg{reinterpret_cast<const uint8_t*>(Normal->GetData()), Img.W, Img.H};
 						const AV::Shot::SplitResult Sp = AV::Shot::SplitByPaint(NImg, Img, Around);
-						Result(Key + TEXT(": visible where it is drawn"), Sp.NIn >= 150 && Sp.Difference() >= 0.08,
-							FString::Printf(TEXT("normal frame: mean luma %.0f on the %lld painted pixels vs %.0f around them (%.0f%% apart)"), Sp.MeanIn, Sp.NIn, Sp.MeanOut, 100.0 * Sp.Difference()));
+						// Or a step at the silhouette's edge: against cumulus of the same mean brightness
+						// the column read 95 vs 96 (round 7). Tested on the round-6 frames: 6.4-24 luma
+						// levels on real silhouettes, at most 4.4 with the mask on an unrelated frame.
+						long long EdgeN = 0;
+						const double Edge = AV::Shot::EdgeStep(NImg, Img, Around, FMath::Max(1, Img.W / 530), &EdgeN);
+						Result(Key + TEXT(": visible where it is drawn"), Sp.NIn >= 150 && (Sp.Difference() >= 0.08 || (EdgeN >= 100 && Edge >= 6.0)),
+							FString::Printf(TEXT("normal frame: mean luma %.0f on the %lld painted pixels vs %.0f around them (%.0f%% apart); edge step %.1f over %lld"),
+								Sp.MeanIn, Sp.NIn, Sp.MeanOut, 100.0 * Sp.Difference(), Edge, EdgeN));
 					}
 				}
 				return;
