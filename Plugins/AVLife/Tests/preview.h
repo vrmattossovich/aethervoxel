@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <fstream>
 #include <string>
 
 namespace Preview
@@ -78,10 +79,10 @@ namespace Preview
 
 	inline void Save(const Image& Im, int Ss, const std::string& Path)
 	{
-		FILE* F = std::fopen(Path.c_str(), "wb");
+		std::ofstream F(Path, std::ios::binary);
 		if (!F) return;
 		const int W = Im.W / Ss, H = Im.H / Ss;
-		std::fprintf(F, "P6\n%d %d\n255\n", W, H);
+		F << "P6\n" << W << ' ' << H << "\n255\n";
 		std::vector<unsigned char> Row(static_cast<size_t>(W) * 3);
 		for (int Y = 0; Y < H; ++Y)
 		{
@@ -96,9 +97,8 @@ namespace Preview
 				for (int K = 0; K < 3; ++K)
 					Row[static_cast<size_t>(X * 3 + K)] = static_cast<unsigned char>(255.0f * std::pow(Saturate(C[K]), 1.0f / 2.2f) + 0.5f);
 			}
-			std::fwrite(Row.data(), 1, Row.size(), F);
+			F.write(reinterpret_cast<const char*>(Row.data()), static_cast<std::streamsize>(Row.size()));
 		}
-		std::fclose(F);
 	}
 
 	inline void RenderAll(const std::string& Dir)
