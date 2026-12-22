@@ -23,7 +23,7 @@ while the booster separates; the booster becomes a debris actor with its own sim
 
 **Guidance.** Hold, Prograde, Retrograde, Vertical, Ascent (gravity turn to a circular orbit with
 apoapsis + circularisation burn), Land (deorbit burn, 70° belly-flop entry on the flaps, flip at
-6 s, hover-slam with a profile feed-forward, engine cut on leg contact). Below 1.5 km the game picks a clear, level, dry spot within 120 m of the predicted touchdown from the planet's own vegetation scatter and slope, and the landing burn diverts to it (log "Rocket landing site: ..., clear N m around"). Candidates are scored by the width of their clearing (up to 30 m) less 0.15 m per metre of divert, so a wide clearing beats a 6 m gap under the prediction. The search runs on a worker task (≈0.4 s), never on the game thread.
+6 s, hover-slam with a profile feed-forward, engine cut on leg contact). Below 1.5 km the game picks a clear, level, dry spot within 120 m of the predicted touchdown from the planet's own vegetation scatter and slope, and the landing burn diverts to it (log "Rocket landing site: ..., clear N m around"). A site needs slope ≤ 4°, ≤ 0.6 m of height spread over the pads' circle (4.5 m) and 7 m clearance. Candidates are scored by the width of their clearing (up to 30 m) less 0.15 m per metre of divert, so a wide clearing beats a 6 m gap under the prediction. The search runs on a worker task (≈0.4 s), never on the game thread.
 
 **Deorbit planning** (`Pure/AVRocketPlanner.h`). On a world with oceans, LAND first flies the whole
 profile once at a coarse step (≈60 ms, ≈1 km from the real flight) to find where it comes down, then
@@ -82,7 +82,7 @@ warp.
 | `AV.Rocket.AutoSpawn`, `AV.Rocket.Class`, `AV.Rocket.PseudoForces`, `AV.Rocket.FlipWinding` | cvars |
 
 Mission PASS rules: ascent needs a closed orbit with PE > 0.75·target (0.6 airless) and AP < 1.4·target + 20 km
-within 1500 s; landing needs 3 s at rest on the legs, tilt < 12° from the local vertical (slope included) and touchdown < 3 m/s within 3000 s.
+within 1500 s; landing needs 15 s at rest on the legs, tilt < 10° from the local vertical (slope included) and touchdown < 3 m/s within 3000 s.
 
 ## 6. Assets
 
@@ -107,3 +107,16 @@ auto-spawn only see rockets on the current body, so each world gets its own.
 **Lights and the floating origin.** A world-origin shift moves render-scene lights without marking the
 GPU scene's light data dirty, which trips the GPUScene `LightData` compare ensure. AVCore re-registers
 point, spot and rect lights after every shift (`AV.Frames.RefreshLightsOnRebase`, default 1).
+
+**Legs and slopes.** Landing upright on a slope, the uphill pads touch first and the ship pivots onto
+the rest; the swing carries on over the downhill edge if the stance is narrow. The shuttle's four legs
+splay at 45° (pads 4 m from the axis, the pads' edge 2.9 m: the centre of mass passes it at ~17° of
+tilt) with 6 cm static sag. They hold 6° (tests `Rocket/Legs`); sites take 4° at most. The contact
+solver eases in a sudden jump of the ground under a resting foot (a terrain LOD swap) at 0.3 m/s
+instead of kicking the ship, and limits foot friction by the rotational effective mass so the wide
+feet cannot spin the slender ship up in roll. At touchdown the log gives the distance from the deorbit
+plan's point and the biome there ("Rocket touchdown ground: ...").
+
+**AV.Rocket.BodyTest [Body]** (default Moon): leaves the nearest rocket (or a new one) here, travels to
+Body, checks the first stays hidden and unboardable and that Body gets its own rocket, returns and checks
+the first is back where it stood. Logs "Rocket body test: PASS/FAIL ..." and a final PASSED/FAILED.
