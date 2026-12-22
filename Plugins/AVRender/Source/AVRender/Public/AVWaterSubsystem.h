@@ -98,6 +98,8 @@ private:
 
 	bool CameraFrameLocal(AV::DVec3& Out) const;
 	void ResetBody();
+	/** Ask every sky light for a fresh capture (logged with the reason). */
+	void RecaptureSkyLight(const TCHAR* Why);
 	void UpdateOcean(const AV::DVec3& Cam);
 	void UpdateLakes(const AV::DVec3& Cam);
 	void UpdateSeaState(float DeltaTime);
@@ -214,6 +216,7 @@ private:
 	UPROPERTY() TObjectPtr<UMaterialInstanceDynamic> UnderwaterMID;
 	float WetVisor = 0.0f;
 	bool bCameraWasUnder = false;
+	double LastSkyRecaptureS = -1.0e9;
 	double CameraDepth = -1.0e9;
 
 	FDelegateHandle OverlayHandle;

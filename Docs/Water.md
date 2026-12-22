@@ -162,13 +162,14 @@ and a roar of entrained air below. Bubbles ring at their Minnaert frequency,
   player suit-underwater cases, `AV::AudioTests::WaterSounds`.
 * `Plugins/AVAudio/Tests --render <dir>` writes `water_swim_splash_dive.wav`.
 * Scripted, no input needed (works from `-ExecCmds`): `AV.Player.WaterTest [MinDepthM=30] [Shots=1]`
+  sets the local time to `AV.Player.WaterTestTime` (12.1 h; negative leaves the clock) so every run sees the same sun,
   picks a sunlit site (sun above 20 degrees) at least MinDepth deep with a shore within 500 m,
   then floats, looks down at the surface, swims, sprints, dives to 20 m, holds still, looks up
   (Snell's window) and down (caustics), surfaces, swims to the nearest shore and climbs out, then
   splashes. It logs an `AVWaterTest:` line per phase and saves `AVWaterTest_<nn>_<phase>.png` to
   Saved/Screenshots. With Shots=1 a diagnostic pass follows at the beach: `AVWaterTest: probe`
   lines list the lakes within 3 km (distance, disc size, level against the sea) and say what view rays across the lower screen hit (component, distance, where they enter
-  the water, column depth), then `AVWaterTest_<nn>_diag_<feature>.png` shots: the base view; then, inside the ~20 s after climbing out while the far sea is still unlit, `diag_w_<feature>` shots with one suspect off for 0.8 s (Lumen reflections, Single Layer Water reflection, clouds, virtual shadow maps, underwater post-process), each followed by `diag_w_after_<feature>` once it is restored (a lit `w_after` means the toggle rebuilt a stale cache); base again after 20 s and 40 s; the view right after a
+  the water, column depth), then `AVWaterTest_<nn>_diag_<feature>.png` shots: the base view; then, inside the ~20 s after climbing out while the far sea is still unlit, `diag_w_<feature>` shots with one suspect off for 0.8 s (Lumen reflections, Single Layer Water reflection, sky light real-time capture and its time slicing, clouds, virtual shadow maps, underwater post-process), each followed by `diag_w_after_<feature>` once it is restored (a lit `w_after` means the toggle rebuilt a stale cache); base again after 20 s and 40 s; the view right after a
   camera cut (drops the temporal history, so a value stuck in history shows up as a difference)
   and 1.5 s later, then each with one suspect off for 1.5 s and restored before the next (every
   restore is logged) (water meshes, underwater post-process, clouds, Lumen reflections,

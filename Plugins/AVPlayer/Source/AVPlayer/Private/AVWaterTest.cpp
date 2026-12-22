@@ -37,6 +37,9 @@
 #include "Services/AVServiceRegistry.h"
 #include "UnrealClient.h"
 
+static TAutoConsoleVariable<float> CVarWaterTestTime(TEXT("AV.Player.WaterTestTime"), 12.1f,
+	TEXT("Local solar time (hours) AV.Player.WaterTest sets at the site, so runs see the same sun (round 6 ran at sun +0.3 deg into glitter). Negative: leave the clock."));
+
 namespace AVWaterTestPrivate
 {
 	AAVPlayerCharacter* FindPlayer(UWorld* World)
@@ -132,6 +135,13 @@ namespace AVWaterTestPrivate
 					UE_LOG(LogAVPlayer, Warning, TEXT("AVWaterTest: FAILED, no water %.0f m deep nearby."), MinDepth);
 					return;
 				}
+			}
+			// Same sun every run: the dark-sea A/B numbers only compare at the same sun height.
+			const float Hours = CVarWaterTestTime.GetValueOnGameThread();
+			if (Hours >= 0.0f && GEngine)
+			{
+				GEngine->Exec(P->GetWorld(), *FString::Printf(TEXT("AV.Sky.SetTime %.3f"), Hours));
+				UE_LOG(LogAVPlayer, Log, TEXT("AVWaterTest: local time set to %.2f h (AV.Player.WaterTestTime)."), Hours);
 			}
 			Enter(EPhase::Arrive);
 			Handle = FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateLambda([this](float Dt) { return Tick(Dt); }));
@@ -271,6 +281,13 @@ namespace AVWaterTestPrivate
 				{TEXT("w_after_lumen_reflections"), nullptr, nullptr, false, 0.6},
 				{TEXT("w_no_slw_reflection"), TEXT("r.Water.SingleLayer.Reflection"), TEXT("0"), false, 0.8},
 				{TEXT("w_after_slw_reflection"), nullptr, nullptr, false, 0.6},
+				// Round 6: r.Water.SingleLayer.Reflection 0 gives the same black far sea as the dark
+				// base, while Lumen reflections, screen traces and SSR barely matter: the water's
+				// reflection comes from the sky light's cubemap. Test that path in the window.
+				{TEXT("w_no_realtime_sky_capture"), TEXT("r.SkyLight.RealTimeReflectionCapture"), TEXT("0"), false, 0.8},
+				{TEXT("w_after_realtime_sky_capture"), nullptr, nullptr, false, 0.6},
+				{TEXT("w_sky_capture_no_timeslice"), TEXT("r.SkyLight.RealTimeReflectionCapture.TimeSlice"), TEXT("0"), false, 0.8},
+				{TEXT("w_after_sky_capture_timeslice"), nullptr, nullptr, false, 0.6},
 				{TEXT("w_no_clouds"), TEXT("AV.Clouds.Enable"), TEXT("0"), false, 0.8},
 				{TEXT("w_after_clouds"), nullptr, nullptr, false, 0.6},
 				{TEXT("w_no_vsm"), TEXT("r.Shadow.Virtual.Enable"), TEXT("0"), false, 0.8},
