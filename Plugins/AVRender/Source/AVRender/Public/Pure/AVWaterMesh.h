@@ -119,6 +119,35 @@ namespace AV::Render
 	}
 
 	/** Distance to the horizon from altitude H above a sphere of radius R. */
+	/**
+	 * Drop every triangle that touches a vertex with Keep[v] == 0 (vertices stay, so indices and
+	 * the upload layout are unchanged). Used to clip a lake's disc where it would spill over lower
+	 * ground outside its basin, such as a beach of the sea next to a lake above sea level.
+	 * Returns the number of triangles removed.
+	 */
+	inline size_t DropTriangles(SphereCapMesh& M, const std::vector<uint8_t>& Keep)
+	{
+		size_t Out = 0, Removed = 0;
+		for (size_t T = 0; T + 2 < M.Indices.size(); T += 3)
+		{
+			const uint32_t A = M.Indices[T], B = M.Indices[T + 1], C = M.Indices[T + 2];
+			const bool bKeep = A < Keep.size() && B < Keep.size() && C < Keep.size() && Keep[A] && Keep[B] && Keep[C];
+			if (bKeep)
+			{
+				M.Indices[Out] = A;
+				M.Indices[Out + 1] = B;
+				M.Indices[Out + 2] = C;
+				Out += 3;
+			}
+			else
+			{
+				++Removed;
+			}
+		}
+		M.Indices.resize(Out);
+		return Removed;
+	}
+
 	inline double HorizonDistance(double R, double H)
 	{
 		H = H > 0.0 ? H : 0.0;
