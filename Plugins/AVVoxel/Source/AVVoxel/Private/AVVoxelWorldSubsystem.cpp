@@ -90,7 +90,7 @@ static TAutoConsoleVariable<int32> CVarMeshCacheMB(TEXT("AV.Voxel.MeshCacheMB"),
 static TAutoConsoleVariable<int32> CVarSampleCacheMB(TEXT("AV.Voxel.SampleCacheMB"), 256, TEXT("Compressed sample grid cache cap (MB)."));
 static TAutoConsoleVariable<int32> CVarGpuBudgetMB(TEXT("AV.Voxel.GpuBudgetMB"), 1536, TEXT("GPU mesh budget (MB); above it the pixel error is raised."));
 static TAutoConsoleVariable<bool> CVarFlipWinding(TEXT("AV.Voxel.FlipWinding"), true, TEXT("Reverse triangle order for Unreal's front-face convention."));
-static TAutoConsoleVariable<bool> CVarFreeze(TEXT("AV.Voxel.Freeze"), false, TEXT("Freeze LOD selection (inspect the current leaf set)."));
+static TAutoConsoleVariable<bool> CVarFreeze(TEXT("AV.Voxel.Freeze"), false, TEXT("Freeze LOD selection and commits: the terrain on screen stays exactly as it is (inspect the current leaf set; A/B tests at a fixed terrain)."));
 static TAutoConsoleVariable<bool> CVarRayTracing(TEXT("AV.Voxel.RayTracing"), true,
 	TEXT("Displayed terrain chunks are visible to hardware ray tracing (Lumen HWRT). Staged and pooled chunks never are."));
 static TAutoConsoleVariable<FString> CVarMaterial(TEXT("AV.Voxel.Material"), TEXT("/Game/AVRender/Materials/M_AVTerrain.M_AVTerrain"),
@@ -1512,9 +1512,9 @@ void UAVVoxelWorldSubsystem::MaybeBeginVoxelCommit()
 {
 	// Building the item list and diffing it against the display costs a few thousand lookups:
 	// only when something it depends on changed since the last check.
-	if (!bVoxelCommitDirty || !VoxelLayer->IsIdle())
+	if (!bVoxelCommitDirty || !VoxelLayer->IsIdle() || CVarFreeze.GetValueOnGameThread())
 	{
-		return;
+		return; // (frozen: the display stays exactly as it is, no pending target swaps in)
 	}
 	bVoxelCommitDirty = false;
 	if (Target.IsEmpty() || PendingMeshes > 0 || !TargetTree)
