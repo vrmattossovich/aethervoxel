@@ -641,8 +641,60 @@ namespace AV::Tests::Saucer
 		R.True(Name, D > 5.0 * DegToRad && D < Pi);
 	}
 
+	/** Kanpeki: AV.Saucer.Hover 80 15 climbed to 160 m, then dived into the ground at -28 m/s. The
+	 *  flare floor asked for more braking than the vertical loop has, so full collective down from
+	 *  150 m or more also hit the ground at ~20 m/s. */
+	inline void FlareFromHeight(Reporter& R)
+	{
+		const SaucerSpec S = MakeGasGiantSaucerSpec();
+		const SaucerWorld W = Home();
+		bool bAllSoft = true;
+		double Worst = 0.0;
+		for (const double Start : {80.0, 150.0, 300.0, 390.0})
+		{
+			SaucerState St = MakeHovering(S, W, Start, 0.0);
+			SaucerControls C;
+			C.Collective = -1.0;
+			C.bLegsDown = true;
+			double Vtd = 0.0;
+			for (int I = 0; I < 120 * 60 && St.Phase == SaucerPhase::Airborne; ++I)
+			{
+				Vtd = Dot(St.Velocity, St.Position.Normalized());
+				Run(S, W, C, St, Dt);
+			}
+			const bool bSoft = St.Phase == SaucerPhase::Grounded && St.Hull.Integrity > 0.999;
+			bAllSoft = bAllSoft && bSoft;
+			Worst = -Vtd > Worst ? -Vtd : Worst;
+		}
+		R.True("Saucer: full collective down from 80-390 m lands intact (flare within the braking it has)", bAllSoft);
+		R.True("Saucer: ...touching down under 2 m/s", Worst < 2.0);
+		std::printf("    flare: worst touchdown %.2f m/s\n", Worst);
+		R.True("Saucer: the flare limit never needs more than half the vertical acceleration",
+			FlareSinkLimit(S.Fbw, 400.0) <= std::sqrt(S.Fbw.TouchdownSink * S.Fbw.TouchdownSink + S.Fbw.MaxVertAccel * 400.0) + 1e-9
+			&& std::fabs(FlareSinkLimit(S.Fbw, 0.0) - S.Fbw.TouchdownSink) < 1e-12);
+
+		// The scripted hover's law (AAVSaucer::SetScriptedHover): 0.5 m/s of climb per metre of error.
+		SaucerState St = MakeOnGround(S, W);
+		SaucerControls C;
+		C.bLegsDown = true;
+		double MaxAgl = 0.0;
+		for (int I = 0; I < 25 * 60; ++I)
+		{
+			const double Agl = W.At(St.Position, St.Time).GroundDistance;
+			MaxAgl = Agl > MaxAgl ? Agl : MaxAgl;
+			const double Cmd = 0.5 * (80.0 - Agl) / S.Fbw.MaxClimb;
+			C.Collective = Cmd > 1.0 ? 1.0 : (Cmd < -1.0 ? -1.0 : Cmd);
+			Run(S, W, C, St, Dt);
+		}
+		const double EndAgl = W.At(St.Position, St.Time).GroundDistance;
+		R.True("Saucer: scripted hover to 80 m settles there (no overshoot past 90 m, ends within 5 m)",
+			St.Phase == SaucerPhase::Airborne && MaxAgl < 90.0 && std::fabs(EndAgl - 80.0) < 5.0);
+		std::printf("    hover 80 m: peak %.1f m, end %.1f m\n", MaxAgl, EndAgl);
+	}
+
 	inline void RunAll(Reporter& R)
 	{
+		FlareFromHeight(R);
 		DiscAerodynamics(R);
 		LiftOffHoverAndLand(R);
 		HardLandingDestroys(R);
