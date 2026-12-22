@@ -145,6 +145,35 @@ listings before shipping; we do not restate legal terms here.
 Fantasy types (Balloon Tree, Glowcap, Spore Puff, Crystal Cluster, Floating Grass) have no scanned
 equivalent. They fall back to their kind's binding until custom meshes exist.
 
+### Licensed packs stay machine-local
+
+Paid or licensed packs (Fab, Marketplace) must never be committed: the repository is public.
+
+* Put them under `Content/ThirdParty/` (gitignored). Import a pack where the launcher puts it, then
+  move its folder there inside the editor (`EditorAssetLibrary.rename_directory`) so internal
+  references follow.
+* Bind them with `av_bind_vegetation.py --local --keywords <pack>.json`. This writes
+  `/Game/ThirdParty/AVLocal/DA_AVVegetationLibrary_Local`, which only scans `/Game/ThirdParty`.
+  Only the types the keyword file lists are replaced, with no kind fallbacks unless it lists
+  `"kinds"`. Keep the keyword file next to the pack, not in the repo. A type may set `scale`,
+  `cull` (m) and `sink` (m).
+* `UAVRenderSettings::LocalVegetationLibrary` points at that asset. AVRender looks a type up
+  by name in the local library, then by name in the shared one, then by kind in each. A missing
+  asset or mesh falls through to the shared library and the placeholders, so CI and public clones
+  behave as before. `AV.Vegetation.UseLocalLibrary 0` turns it off for A/B tests (read when a
+  body's vegetation is resolved, so pass it with `-dpcvars`).
+* A pack's own wind and snow parameter collections can follow the AetherVoxel weather. The
+  keyword file's `"pack"` block fills `FAVPackParameters` (wind direction, strength and speed
+  parameter names and scales, plus a snow amount driven by the local ground snow cover). The
+  shared library never refers to a licensed collection.
+* The shared run (no `--local`) skips `/Game/ThirdParty`, so the committed library can never
+  point at licensed content.
+* Ray tracing: ground cover never enters the ray-tracing scene (hardware Lumen); shadow casters
+  do. `AV.Vegetation.RayTracing` 0 / 1 / 2 (default) = none / shadow casters out to
+  `AV.Vegetation.ShadowMaxLod` / every shadow caster. On the test PC with a dense licensed forest,
+  1 with ShadowMaxLod 2 cut ray tracing instances from 15.9k to 8.7k without changing the frame
+  time; the render thread there is bound by InitViews (about 14 ms).
+
 ## Rendering config
 
 `r.AllowStaticLighting=False`: lighting is fully dynamic (Lumen, a moving sun, streamed
