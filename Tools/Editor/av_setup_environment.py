@@ -47,6 +47,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 if HERE not in sys.path:
     sys.path.insert(0, HERE)
 import av_mpc  # noqa: E402  (shared sky/weather parameters: wetness and snow cover)
+import av_trails  # noqa: E402  (footprints, tracks and trampled grass; assets from av_setup_trails.py)
 MAT_DIR = "/Game/AVRender/Materials"
 TEX_DIR = "/Game/AVRender/Textures"
 ARRAY_NAMES = {"BaseColor": "TA_AVTerrain_BaseColor", "Normal": "TA_AVTerrain_Normal", "ORM": "TA_AVTerrain_ORM"}
@@ -514,11 +515,53 @@ def build_terrain(layers):
     link(centre, "", w, "Centre")
     link(weather, "", w, "Weather")
 
-    to_prop(w, "", unreal.MaterialProperty.MP_BASE_COLOR)
-    to_prop(w, "RoughOut", unreal.MaterialProperty.MP_ROUGHNESS)
-    to_prop(c, "NormalWS", unreal.MaterialProperty.MP_NORMAL)
-    to_prop(c, "AO", unreal.MaterialProperty.MP_AMBIENT_OCCLUSION)
+    # Footprints, wheel tracks and scour in snow and sand (UAVSurfaceTrailSubsystem). Needs the
+    # render targets from av_setup_trails.py; without them the terrain is built as before.
+    targets = av_trails.load_targets()
+    if targets:
+        t = build_terrain_trails(mat, mpc, layers, targets, w, c, wp, centre, weather, local, org, vc, vca, uv0, uv1, palette)
+        to_prop(t, "", unreal.MaterialProperty.MP_BASE_COLOR)
+        to_prop(t, "RoughOut", unreal.MaterialProperty.MP_ROUGHNESS)
+        to_prop(t, "NormalOut", unreal.MaterialProperty.MP_NORMAL)
+        to_prop(t, "AOOut", unreal.MaterialProperty.MP_AMBIENT_OCCLUSION)
+        log("terrain: footprints and tracks on (trail render targets found)")
+    else:
+        warn("terrain: no trail render targets (run av_setup_trails.py first): footprints and tracks are off")
+        to_prop(w, "", unreal.MaterialProperty.MP_BASE_COLOR)
+        to_prop(w, "RoughOut", unreal.MaterialProperty.MP_ROUGHNESS)
+        to_prop(c, "NormalWS", unreal.MaterialProperty.MP_NORMAL)
+        to_prop(c, "AO", unreal.MaterialProperty.MP_AMBIENT_OCCLUSION)
     finish(mat)
+
+
+def build_terrain_trails(mat, mpc, layers, targets, w, c, wp, centre, weather, local, org, vc, vca, uv0, uv1, palette):
+    """The trail node after the weather node: depressions, rims, parallax, ripples (av_trails.py)."""
+    inputs = (["BaseColor", "Rough", "NormalWS", "AO", "WP", "Centre", "Weather", "VC", "W45", "W67"] +
+              ["P%d" % k for k in range(8)] + ["LocalCm", "Org", "CamPos", "Drift"] +
+              [p for p, _ in av_trails.TERRAIN_MPC_INPUTS] + ["T0", "T1", "T2"])
+    t = custom(mat, 0, 300, "AV footprints and tracks", av_trails.terrain_trail_hlsl(layers), inputs, F3,
+               [("RoughOut", F1), ("NormalOut", F3), ("AOOut", F1)])
+    link(w, "", t, "BaseColor")
+    link(w, "RoughOut", t, "Rough")
+    link(c, "NormalWS", t, "NormalWS")
+    link(c, "AO", t, "AO")
+    link(wp, "", t, "WP")
+    link(centre, "", t, "Centre")
+    link(weather, "", t, "Weather")
+    link(vca, "", t, "VC")
+    link(uv0, "", t, "W45")
+    link(uv1, "", t, "W67")
+    for k in range(8):
+        link(palette[k], "", t, "P%d" % k)
+    link(local, "", t, "LocalCm")
+    link(org, "", t, "Org")
+    link(node(mat, unreal.MaterialExpressionCameraPositionWS, -300, 1300), "", t, "CamPos")
+    link(av_mpc.collection_param(MEL, mat, mpc, "TrailDrift", -300, 1380), "", t, "Drift")
+    for i, (pin, param) in enumerate(av_trails.TERRAIN_MPC_INPUTS):
+        link(av_mpc.collection_param(MEL, mat, mpc, param, -300, 1460 + 80 * i), "", t, pin)
+    for i, pin in enumerate(["T0", "T1", "T2"]):
+        link(node(mat, unreal.MaterialExpressionTextureObject, -300, 2100 + 120 * i, texture=targets[i]), "", t, pin)
+    return t
 
 
 TERRAIN_WEATHER_HLSL = r"""
@@ -796,7 +839,20 @@ def build_vegetation_placeholder():
         link(op, "", sway, "Obj")
         link(t, "", sway, "T")
         link(wind, "", sway, "Wind")
-        to_prop(sway, "", unreal.MaterialProperty.MP_WORLD_POSITION_OFFSET)
+        # Trampling, parting around the player and downwash (MF_AVGrassInteraction from
+        # av_setup_trails.py): added to the wind sway when the function exists.
+        mf_path = av_trails.TRAIL_DIR + "/MF_AVGrassInteraction"
+        if EAL.does_asset_exist(mf_path):
+            call = node(mat, unreal.MaterialExpressionMaterialFunctionCall, -500, 800)
+            call.set_material_function(EAL.load_asset(mf_path))
+            add = node(mat, unreal.MaterialExpressionAdd, -250, 600)
+            link(sway, "", add, "A")
+            link(call, "WPO", add, "B")
+            to_prop(add, "", unreal.MaterialProperty.MP_WORLD_POSITION_OFFSET)
+            log("vegetation placeholder: grass interaction on")
+        else:
+            warn("vegetation placeholder: MF_AVGrassInteraction missing (run av_setup_trails.py first)")
+            to_prop(sway, "", unreal.MaterialProperty.MP_WORLD_POSITION_OFFSET)
     except Exception as e:
         warn("foliage sway skipped (%s)" % e)
     finish(mat)
