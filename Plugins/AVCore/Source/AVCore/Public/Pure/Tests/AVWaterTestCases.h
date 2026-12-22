@@ -254,6 +254,11 @@ namespace AV::Tests::Water
 	inline void SwimMode(Reporter& R)
 	{
 		R.True("Knee-deep water: keep walking", !ShouldSwim(false, 0.5, true));
+		R.Near("Dry ground: no wading drag", WadeSpeedFactor(0.0) - 1.0, 0.0);
+		R.True("Knee-deep wading: a 4.2 m/s walk drops to 1.4-2.0 m/s", 4.2 * WadeSpeedFactor(0.5) > 1.4 && 4.2 * WadeSpeedFactor(0.5) < 2.0);
+		R.True("Waist-deep wading: under 1.1 m/s walking", 4.2 * WadeSpeedFactor(1.0) < 1.1);
+		R.True("Wading drag grows with depth", WadeSpeedFactor(0.2) > WadeSpeedFactor(0.5) && WadeSpeedFactor(0.5) > WadeSpeedFactor(1.0));
+		R.True("Wading drag is finite for NaN depth", WadeSpeedFactor(std::nan("")) == 1.0);
 		R.True("Chest-deep water: start swimming", ShouldSwim(false, 1.3, true));
 		R.True("In the hysteresis band a swimmer keeps swimming", ShouldSwim(true, 1.15, true));
 		R.True("In the band a walker keeps walking", !ShouldSwim(false, 1.15, true));
@@ -417,29 +422,51 @@ namespace AV::Tests::Water
 		}
 		R.True("A wader's gentle rings leave no foam", GentleFoam < 0.001f);
 
-		// A wader sprinting 3.2 m/s for 3 s (0.68 m wide, the player's capsule) leaves a light
-		// trail, not a white sheet; walking leaves none.
-		R.Near("Walking through water makes no foam", WakeFoamPerSecond(1.4), 0.0);
-		RippleField Wk;
-		Wk.Init(96, 0.25);
-		for (int I = 0; I < 180; ++I)
+		// A wader (the player's capsule: push radius 0.3 m, froth strip 0.45 of that, rate scaled to
+		// keep foam per metre) leaves a visible trail: sparse at a walk, white at a sprint, and it
+		// stays a narrow strip, not a sheet. Below ~0.1 the material's froth shows nothing.
+		R.Near("Standing in water makes no foam", WakeFoamPerSecond(0.5), 0.0);
+		auto WadeTrail = [](double Speed, float& TrailPeak, int& Foamy, int& N2)
 		{
-			const double WadeX = Wk.CentreX() - 4.8 + 3.2 * I / 60.0;
-			Wk.AddDisturbance(WadeX, Wk.CentreY(), 0.3, 0.0, WakeFoamPerSecond(3.2) / 60.0);
-			Wk.StepOnce(Wk.StepSeconds);
-		}
-		float TrailFoam = 0.0f;
-		int FoamyCells = 0;
-		for (int J = 0; J < Wk.N; ++J)
-		{
-			for (int K = 0; K < Wk.N; ++K)
+			RippleField Wk;
+			Wk.Init(96, 0.25);
+			const double Radius = 0.3, FoamR = Radius * WakeFoamWidthDefault;
+			for (int I = 0; I < 180; ++I)
 			{
-				TrailFoam = std::fmax(TrailFoam, Wk.FoamAtCell(K, J));
-				FoamyCells += Wk.FoamAtCell(K, J) > 0.1f ? 1 : 0;
+				const double WadeX = Wk.CentreX() - 0.5 * Speed * 3.0 + Speed * I / 60.0;
+				Wk.AddDisturbance(WadeX, Wk.CentreY(), Radius, 0.0, WakeFoamPerSecond(Speed) / 60.0 * (Radius / FoamR), FoamR);
+				Wk.StepOnce(Wk.StepSeconds);
 			}
-		}
-		R.True("A sprinting wader's wake foam stays light (< 0.35)", TrailFoam > 0.02f && TrailFoam < 0.35f);
-		R.True("Wake foam is a narrow trail, not a sheet (< 2 % of the field)", FoamyCells < Wk.N * Wk.N / 50);
+			TrailPeak = 0.0f;
+			Foamy = 0;
+			for (float Fv : Wk.FoamValues())
+			{
+				TrailPeak = std::fmax(TrailPeak, Fv);
+				Foamy += Fv > 0.1f ? 1 : 0;
+			}
+			N2 = Wk.N * Wk.N;
+		};
+		float WalkPeak = 0.0f, SprintPeak = 0.0f;
+		int WalkFoamy = 0, SprintFoamy = 0, Cells = 1;
+		WadeTrail(1.5, WalkPeak, WalkFoamy, Cells);   // wading walk at the knee (Kanpeki: 1.50 m/s)
+		WadeTrail(2.6, SprintPeak, SprintFoamy, Cells); // wading sprint (Kanpeki: 2.47-2.66 m/s)
+		R.True("A walking wader leaves light flecks (0.06-0.25)", WalkPeak > 0.06f && WalkPeak < 0.25f);
+		R.True("A sprinting wader leaves a white trail (0.35-0.9)", SprintPeak > 0.35f && SprintPeak < 0.9f);
+		R.True("A walk leaves clearly less foam than a sprint (< 40 %)", WalkPeak < 0.4f * SprintPeak);
+		R.True("Wake foam is a narrow trail, not a sheet (< 2 % of the field)", SprintFoamy > 0 && SprintFoamy < Cells / 50);
+		// It lingers: after 3 s on its own the sprint trail still has froth to show (> 0.1).
+		R.True("Wake froth lingers a few seconds", SprintPeak * std::exp(-RippleField().FoamDecay * 3.0) > 0.1);
+
+		// A narrower foam radius keeps the push (the rings) and pulls the froth in toward the track.
+		RippleField Fw, Fn;
+		Fw.Init(48, 0.25);
+		Fn.Init(48, 0.25);
+		Fw.AddDisturbance(Fw.CentreX(), Fw.CentreY(), 0.6, 0.02, 0.5);
+		Fn.AddDisturbance(Fn.CentreX(), Fn.CentreY(), 0.6, 0.02, 0.5, 0.25);
+		R.Near("A narrow foam radius leaves the push alone", std::fabs(Fn.HeightAtCell(27, 24) - Fw.HeightAtCell(27, 24)), 1e-7);
+		R.True("A narrow foam radius keeps the froth near the track", Fn.FoamAtCell(27, 24) < 0.25f * Fw.FoamAtCell(27, 24) && Fn.FoamAtCell(24, 24) > 0.25f);
+		R.True("Foam diagnostics see the froth", Fw.FoamCoverage(0.1f) > 0.0 && Fw.FoamCoverage(0.1f) < 0.05);
+		R.True("A flat field has no slope", RippleField().MaxSlope() == 0.0);
 
 		// Fixed-step accumulator: frame rate does not change the result.
 		RippleField A1, A2;

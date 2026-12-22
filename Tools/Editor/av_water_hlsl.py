@@ -60,6 +60,33 @@ def water_shade_hlsl():
     # Normal from the analytic wave gradient plus the interactive ripple texture (height, slope,
     # foam from AVRender's ripple field), and foam: churned water plus whitecaps in high seas.
     return waves_hlsl_arrays() + r"""
+struct AVFoamFns
+{
+    float2 Hash2(float2 p)
+    {
+        p = fmod(p, 289.0); // keep the sine hash's argument small (cell indices of a world-wide grid)
+        return frac(sin(float2(dot(p, float2(127.1, 311.7)), dot(p, float2(269.5, 183.3)))) * 43758.5453);
+    }
+    // Distances to the nearest and second-nearest Voronoi points (cell units).
+    float2 Vor(float2 P)
+    {
+        float2 I = floor(P);
+        float2 Fr = P - I;
+        float F1 = 9.0, F2 = 9.0;
+        [unroll] for (int y = -1; y <= 1; ++y)
+        {
+            [unroll] for (int x = -1; x <= 1; ++x)
+            {
+                float2 O = float2(x, y);
+                float D = length(O + Hash2(I + O) - Fr);
+                F2 = D < F1 ? F1 : min(F2, D);
+                F1 = min(F1, D);
+            }
+        }
+        return float2(F1, F2);
+    }
+};
+AVFoamFns AVFoam;
 float3 Pm = LocalCm * 0.01 + Org;
 float3 Nv = normalize(N);
 float Dist = Depth * 0.01;
@@ -105,6 +132,31 @@ if (RipOn > 0.5)
     Foam = Rp.a * RipFoamS;
 }
 Foam = saturate(Foam + smoothstep(0.55, 0.95, H / max(Hmax, 1e-3)) * saturate(Chop - 0.9) * 0.7);
+// Foam is froth: white bubble patches with clear water between them, not a haze. Fed straight to
+// the scattering, thin foam spread over a wake tinted metres of water a milky pale green (Kanpeki,
+// PR 34 round 1); a sine pattern of ~0.5 m cells drew soft white blobs (round 3). The froth is now
+// built at bubble scale and checked offline from the wader's eye before Kanpeki
+// (Docs/Water.md, "The wake's look"): holes are the interiors of ~0.22 m Voronoi cells, their
+// rims roughened by ~4.5 cm bubbles; foam over ~0.25 closes the cells into sheets with holes,
+// thinner foam leaves flecks clustered along the cell rims, and under ~0.05 nothing. Past ~8 m
+// the bubbles are under a pixel, so it fades to an even, sparser coverage. FoamCrisp
+// (AV.Water.FoamCrisp) blends back to the smooth field for A/B.
+float RawFoam = Foam;
+if (FoamCrisp > 0.0 && Foam > 0.002)
+{
+    float2 Fuv = float2(dot(Pm, RipAX), dot(Pm, RipAY)) + float2(0.013, 0.007) * T;
+    float2 A = AVFoam.Vor(Fuv / 0.22);
+    float2 B = AVFoam.Vor(Fuv / 0.045 + float2(3.7, 1.3));
+    float E = A.y - A.x;
+    float Lacy = E + 0.35 * (B.x - 0.4);
+    // Sheets close the cells as foam thickens, but never all of them: foam is capped at 0.75 here
+    // so merged patches keep holes (round 4: near the eye thick foam merged into one white mass).
+    float Sheet = saturate((-0.15 + 0.85 * min(Foam, 0.75) - Lacy) / 0.06);
+    float Fleck = saturate((0.12 + 0.35 * Foam - B.x) / 0.08) * saturate((0.15 + 0.6 * Foam - E) / 0.2);
+    float Froth = max(Sheet, Fleck) * saturate(Foam * 5.0) * (0.85 + 0.15 * saturate((B.y - B.x) * 3.0));
+    Froth = lerp(Froth, saturate(Foam * 0.5), saturate((Dist - 8.0) / 20.0));
+    Foam = lerp(Foam, Froth, saturate(FoamCrisp));
+}
 BaseOut = Foam * float3(0.82, 0.86, 0.88);
 // Single Layer Water Opacity is not a foam mask: it sets how much light enters the water volume
 // (Epic: "at Opacity = 1 the water looks dark because no light gets through the surface"). Left
@@ -116,7 +168,21 @@ BaseOut = Foam * float3(0.82, 0.86, 0.88);
 // for A/B only.
 OpacityOut = saturate(Foam * 0.9) * FoamOpS;
 // Bubbles scatter light hard and nearly white: blend the water's scattering toward that with foam.
-ScatterOut = lerp(ScatBase, float3(1.6, 1.7, 1.8), saturate(Foam));
+ScatterOut = lerp(ScatBase, float3(1.6, 1.7, 1.8), saturate(Foam) * (FoamMode > 1.5 ? 0.25 : 1.0));
+// Froth is an opaque white skin on the surface, which scattering alone cannot draw: over a pale
+// sandy bed it barely changed anything (Kanpeki, PR 34 round 2: foam 0.9 in the field, no white).
+// FoamMode (AV.Water.FoamMode): 0 = scattering only; 1 = also the surface's base colour through
+// opacity (Epic's way; cream and dim here); 2 (default) = the froth covers the water (opacity) and
+// is drawn as a white diffuse skin, albedo FoamAlbedo (AV.Water.FoamAlbedo), lit by the sun and sky passed in FoamLight
+// (irradiance / pi, unshadowed) as emissive with no base colour, so it is exactly as bright as a
+// white surface in the same light and never brighter (round 3 added emissive on top of the lit
+// water and whitened scattering: a glaring blown-out patch).
+float FoamCover = Foam * (FoamMode > 0.5 ? 1.0 : 0.0);
+OpacityOut = max(OpacityOut, saturate(FoamCover * 0.95));
+if (FoamMode > 1.5)
+{
+    BaseOut = 0;
+}
 // Distant water looks rougher: wave facets smaller than a pixel blur the sky's reflection.
 // Keep every reflection a few degrees above the horizon. At grazing angles (a swimmer's or
 // wader's eye, the sea seen from a beach) the reflected rays run almost level over the water and
@@ -137,6 +203,13 @@ float3 Vc = normalize(Vcam);
     }
 }
 RoughOut = lerp(Rough + 0.07 * saturate(Dist / 350.0), 0.55, Foam);
+// The sun's glint off tilted ripples right under the eye drew a few pixels at the sun's radiance
+// (half-float range), which bloom turned into red-orange half-discs along the frame's bottom edge
+// (Kanpeki, PR 34 round 2: gone only with bloom off). A small roughness floor spreads the glint
+// over a resolvable lobe (MinRough, AV.Water.MinRoughness).
+RoughOut = max(RoughOut, MinRough);
+// Froth is a matte skin: no sun highlight on top of its lit white (round 4 clipped near the eye).
+RoughOut = lerp(RoughOut, 0.95, saturate(Foam) * (FoamMode > 1.5 ? 1.0 : 0.0));
 // Never hand the renderer a NaN normal: Lumen's and TSR's histories would keep it (as black) for
 // as long as the water stays on screen.
 if (!all(isfinite(Nw)) || !isfinite(RoughOut) || !isfinite(OpacityOut))
@@ -150,8 +223,27 @@ if (!all(isfinite(ScatterOut)))
 {
     ScatterOut = ScatBase;
 }
+EmissiveOut = saturate(Foam) * FoamAlbedo * FoamLight * (FoamMode > 1.5 ? 1.0 : 0.0);
+if (!all(isfinite(BaseOut)) || !all(isfinite(EmissiveOut)))
+{
+    BaseOut = 0;
+    EmissiveOut = 0;
+}
+// Specular: water's F0 is 0.02 (UE Specular 0.25; it was 0.5, F0 0.04, which doubled the sun's
+// glint under the eye - Kanpeki PR 34 round 5's bottom-centre glow, the mirror image of the 74 degree
+// sun when looking 45 degrees down, which stayed even in the unlit debug view). AV.Water.Specular.
+SpecOut = WaterSpec;
+// Debug (AV.Water.DebugFoam): foam as unlit colour that ignores exposure (ExpInv, the eye
+// adaptation inverse) - red = the field's foam, green = the froth drawn, dark blue = water with
+// none - so the view can be trusted (round 3's lit debug blew out yellow everywhere).
+if (DebugFoam > 0.0)
+{
+    BaseOut = 0;
+    OpacityOut = 1;
+    SpecOut = 0; // no reflections over the debug colours (round 5: the sun's glint showed through)
+    EmissiveOut = float3(saturate(RawFoam), saturate(Foam), 0.12) * ExpInv * saturate(DebugFoam);
+}
 // Debug (AV.Water.DebugFlat): the surface as a flat glowing magenta, to see where the mesh is.
-EmissiveOut = 0;
 if (DebugFlat > 0.0)
 {
     Nw = Nv;
@@ -267,6 +359,8 @@ if (CamDepth < -3.0)
 float3 Near = V * 0.12;
 float NearDepth = CamDepth - dot(Near, Up) + F.Wave(C0 + Near).x;
 float Under = saturate(NearDepth * 40.0 + 0.5);
+// AV.Water.MeniscusAbove: elimination switch for the waterline across the lens with the eye above water.
+Under *= CamDepth < 0.0 ? MeniscusAbove : 1.0;
 if (Under <= 0.0)
 {
     return Above;
@@ -392,7 +486,7 @@ return lerp(Above, Result, Under);
 
 
 UNDERWATER_SCALARS = (("CamDepth", -10.0), ("Chop", 0.25), ("WetVisor", 0.0), ("RippleInvSize", 1.0 / 4800.0),
-                      ("RippleStrength", 0.0))
+                      ("RippleStrength", 0.0), ("MeniscusAbove", 1.0))
 UNDERWATER_VECTORS = (("WaterUp", (0.0, 0.0, 1.0)), ("TexOrigin", (0.0, 0.0, 0.0)), ("SunDir", (0.3, 0.2, 0.93)),
                       ("SunDirWater", (0.2, 0.1, -0.97)), ("SunE", (100000.0, 98000.0, 95000.0)),
                       ("SkyE", (12000.0, 16000.0, 22000.0)), ("Absorption", (0.35, 0.065, 0.035)),

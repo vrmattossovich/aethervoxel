@@ -678,14 +678,35 @@ def build_water():
     scat = node(mat, unreal.MaterialExpressionVectorParameter, -1600, 2000, parameter_name="ScatteringCoefficients",
                 default_value=unreal.LinearColor(0.0025, 0.010, 0.014, 1.0))
     dbgflat = node(mat, unreal.MaterialExpressionScalarParameter, -1600, 1900, parameter_name="DebugFlat", default_value=0.0)
+    # AV.Water.FoamCrisp: foam as crisp froth (1) or the old smooth haze (0).
+    crisp = node(mat, unreal.MaterialExpressionScalarParameter, -1600, 2100, parameter_name="FoamCrisp", default_value=1.0)
+    # AV.Water.FoamMode / DebugFoam / MinRoughness; FoamLight = sun + sky irradiance / pi (set each frame).
+    foammode = node(mat, unreal.MaterialExpressionScalarParameter, -1600, 2200, parameter_name="FoamMode", default_value=1.0)
+    dbgfoam = node(mat, unreal.MaterialExpressionScalarParameter, -1600, 2300, parameter_name="DebugFoam", default_value=0.0)
+    minrough = node(mat, unreal.MaterialExpressionScalarParameter, -1600, 2400, parameter_name="MinRoughness", default_value=0.08)
+    foamlight = node(mat, unreal.MaterialExpressionVectorParameter, -1600, 2500, parameter_name="FoamLight",
+                     default_value=unreal.LinearColor(0.0, 0.0, 0.0, 0.0))
+    foamalb = node(mat, unreal.MaterialExpressionScalarParameter, -1600, 2700, parameter_name="FoamAlbedo", default_value=0.6)
+    wspec = node(mat, unreal.MaterialExpressionScalarParameter, -1600, 2800, parameter_name="WaterSpecular", default_value=0.25)
+    foamlight_rgb = node(mat, unreal.MaterialExpressionComponentMask, -1400, 2500, r=True, g=True, b=True, a=False)
+    link_any(foamlight, "", foamlight_rgb, ["", "Input"])
+    # Eye-adaptation inverse: makes the foam debug view unlit and independent of exposure.
+    try:
+        expinv = node(mat, unreal.MaterialExpressionEyeAdaptationInverse, -1600, 2600)
+    except Exception as e:  # older engines: the debug view follows exposure
+        warn("water: EyeAdaptationInverse unavailable (%s); the foam debug view follows exposure" % e)
+        expinv = node(mat, unreal.MaterialExpressionConstant, -1600, 2600, r=1.0)
     c = custom(mat, -900, 200, "AV water waves, ripples and foam (world-space normal)", av_water_hlsl.water_shade_hlsl(),
                ["LocalCm", "Org", "N", "T", "Depth", "Chop", "Rough", "WP", "RipC", "RipAX", "RipAY", "RipInv", "RipOn", "RipTex", "Vcam", "MinReflectUp",
-                "RipNrm", "RipFoamS", "FoamOpS", "DebugFlat", "ScatBase"], F3,
-               [("BaseOut", F3), ("RoughOut", F1), ("OpacityOut", F1), ("EmissiveOut", F3), ("ScatterOut", F3)])
+                "RipNrm", "RipFoamS", "FoamOpS", "DebugFlat", "ScatBase", "FoamCrisp", "FoamMode", "DebugFoam", "MinRough", "FoamLight", "ExpInv", "FoamAlbedo", "WaterSpec"], F3,
+               [("BaseOut", F3), ("RoughOut", F1), ("OpacityOut", F1), ("EmissiveOut", F3), ("ScatterOut", F3), ("SpecOut", F1)])
     for n, src in (("LocalCm", local), ("Org", org), ("N", nrm), ("T", t), ("Depth", depth), ("Chop", chop),
                    ("Rough", rough), ("WP", wp), ("RipC", ripc), ("RipAX", ripx), ("RipAY", ripy),
                    ("RipInv", ripinv), ("RipOn", ripon), ("RipTex", riptex), ("Vcam", camv), ("MinReflectUp", minup),
-                   ("RipNrm", ripnrm), ("RipFoamS", ripfoam), ("FoamOpS", foamop), ("DebugFlat", dbgflat), ("ScatBase", scat)):
+                   ("RipNrm", ripnrm), ("RipFoamS", ripfoam), ("FoamOpS", foamop), ("DebugFlat", dbgflat), ("ScatBase", scat),
+                   ("FoamCrisp", crisp), ("FoamMode", foammode), ("DebugFoam", dbgfoam), ("MinRough", minrough),
+                   ("FoamLight", foamlight_rgb), ("ExpInv", expinv),
+                   ("FoamAlbedo", foamalb), ("WaterSpec", wspec)):
         link(src, "", c, n)
     to_prop(c, "", unreal.MaterialProperty.MP_NORMAL)
     to_prop(c, "BaseOut", unreal.MaterialProperty.MP_BASE_COLOR)
@@ -693,8 +714,7 @@ def build_water():
     # Must be connected: Single Layer Water treats an unconnected Opacity as 1 (opaque, dark).
     to_prop(c, "OpacityOut", unreal.MaterialProperty.MP_OPACITY)
     to_prop(c, "EmissiveOut", unreal.MaterialProperty.MP_EMISSIVE_COLOR)
-    spec = node(mat, unreal.MaterialExpressionConstant, -400, 20, r=0.5)
-    to_prop(spec, "", unreal.MaterialProperty.MP_SPECULAR)
+    to_prop(c, "SpecOut", unreal.MaterialProperty.MP_SPECULAR)
 
     out = node(mat, unreal.MaterialExpressionSingleLayerWaterMaterialOutput, -200, 300)
     absn = node(mat, unreal.MaterialExpressionVectorParameter, -500, 400, parameter_name="AbsorptionCoefficients",
