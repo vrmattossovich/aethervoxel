@@ -74,6 +74,8 @@ public:
 	int32 GetInstanceCount() const { return TotalInstances; }
 	int32 GetChunkCount() const { return Chunks.Num(); }
 	int32 GetComponentCount() const;
+	/** AV.Vegetation.Report: per mesh slot, instances, components, Nanite, shadows and cull, largest first. */
+	void Report() const;
 
 protected:
 	virtual bool DoesSupportWorldType(const EWorldType::Type WorldType) const override;
@@ -91,7 +93,6 @@ private:
 		float SinkDepth = 0.1f;
 		bool bCastShadow = true;
 		bool bCollision = false;
-		bool bSmall = false;                                       // ground cover / low plant (AV.Vegetation.Small*)
 		int32 FirstSlot = 0;                                       // index of Meshes[0] in the slot table
 	};
 
