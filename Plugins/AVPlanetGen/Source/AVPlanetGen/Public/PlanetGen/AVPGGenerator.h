@@ -1891,16 +1891,20 @@ namespace AV::PlanetGen
 				const BiomeDef& B = Arch.Biomes[I];
 				const double DT = (S.TemperatureC - B.TempCenterC) / B.TempRangeC;
 				const double DM = (S.Moisture - B.MoistureCenter) / B.MoistureRange;
-				double Out = 0.0;
+				double Past = 0.0, Fade = 0.0; // metres outside the altitude band
 				if (H < B.MinAltitude)
 				{
-					Out = (B.MinAltitude - H) / Soft;
+					Past = B.MinAltitude - H;
+					Fade = B.MinAltitudeFade;
 				}
 				else if (H > B.MaxAltitude)
 				{
-					Out = (H - B.MaxAltitude) / Soft;
+					Past = H - B.MaxAltitude;
+					Fade = B.MaxAltitudeFade;
 				}
-				const double Score = DT * DT + DM * DM + Out * Out + (Out > 0.0 ? 1.0 : 0.0);
+				const double Out = Past / Soft;
+				const double Outside = Past >= Fade ? (Past > 0.0 ? 1.0 : 0.0) : Past / Fade;
+				const double Score = DT * DT + DM * DM + Out * Out + Outside;
 				if (Score < Best)
 				{
 					Second = Best;

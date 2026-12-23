@@ -229,6 +229,7 @@ namespace AV::PlanetGen::Presets
 
 		BiomeDef Ocean = Biome("Ocean", {28, 70, 140}, 15.0, 40.0, 0.5, 1.0, Mat::Silt, Mat::Sand, Mat::Rock);
 		Ocean.MaxAltitude = -8.0;
+		Ocean.MaxAltitudeFade = 5.0; // silt runs into the beach's sand; with a hard limit it drew a stepped line on the reef
 		// Warm shallows grow coral reefs, cool ones kelp forests; seagrass meadows fill the sand between.
 		// The shelf crosses from the Beach biome into the Ocean biome, so both carry the same plants.
 		constexpr double ReefSize = 55.0, KelpSize = 90.0;
@@ -250,6 +251,7 @@ namespace AV::PlanetGen::Presets
 
 		BiomeDef Beach = Biome("Beach", {226, 210, 160}, 18.0, 30.0, 0.5, 1.0, Mat::Sand, Mat::Sand, Mat::Rock);
 		Beach.MinAltitude = -6.0;
+		Beach.MinAltitudeFade = 5.0;
 		Beach.MaxAltitude = 3.0;
 		Beach.Vegetation = {Veg("Beach Palm", VK::Tree, 0.08, 0.3, 0.8, 1.2, 1.0, 5.0)};
 		Beach.Vegetation.insert(Beach.Vegetation.end(), SeaFloor.begin(), SeaFloor.end());

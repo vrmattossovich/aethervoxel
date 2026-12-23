@@ -166,6 +166,8 @@ void UAVPlanetArchetype::ToPure(PG::PlanetArchetype& O) const
 		P.MoistureRange = B.MoistureRange;
 		P.MinAltitude = B.MinAltitude;
 		P.MaxAltitude = B.MaxAltitude;
+		P.MinAltitudeFade = B.MinAltitudeFade;
+		P.MaxAltitudeFade = B.MaxAltitudeFade;
 		P.SurfaceMaterial = B.SurfaceMaterial;
 		P.SubsurfaceMaterial = B.SubsurfaceMaterial;
 		P.CliffMaterial = B.CliffMaterial;
@@ -419,6 +421,8 @@ void UAVPlanetArchetype::FromPure(const PG::PlanetArchetype& In)
 		U.MoistureRange = B.MoistureRange;
 		U.MinAltitude = B.MinAltitude;
 		U.MaxAltitude = B.MaxAltitude;
+		U.MinAltitudeFade = B.MinAltitudeFade;
+		U.MaxAltitudeFade = B.MaxAltitudeFade;
 		U.SurfaceMaterial = B.SurfaceMaterial;
 		U.SubsurfaceMaterial = B.SubsurfaceMaterial;
 		U.CliffMaterial = B.CliffMaterial;

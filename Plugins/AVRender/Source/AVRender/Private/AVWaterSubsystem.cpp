@@ -3,6 +3,7 @@
 #include "AVWaterSubsystem.h"
 #include "AVRenderSettings.h"
 #include "AVSkySubsystem.h"
+#include "Pure/AVUnderwaterLook.h"
 #include "Pure/AVWaterMesh.h"
 
 #include "AVCoreConversions.h"
@@ -120,7 +121,9 @@ static TAutoConsoleVariable<bool> CVarSpray(TEXT("AV.Water.Spray"), true, TEXT("
 static TAutoConsoleVariable<bool> CVarUnderwater(TEXT("AV.Water.Underwater"), true, TEXT("Underwater post-process (absorption, caustics, light shafts, Snell's window)."));
 static TAutoConsoleVariable<float> CVarForceChop(TEXT("AV.Water.ForceChop"), -1.0f, TEXT("Override the sea state (wave amplitude scale, 1 = moderate sea); -1 = follow the wind."));
 static TAutoConsoleVariable<float> CVarColourBalance(TEXT("AV.Water.ColourBalance"), 1.0f,
-	TEXT("How far the suit visor makes up for the colours water swallows, red above all, and thins the veil of scattered light (0 = the bare eye: everything turns blue-green within a few metres, 1 = full). Underwater view only."));
+	TEXT("How far the suit visor makes up for the colours water swallows, red above all, and thins the veil of scattered light (0 = the bare eye: everything turns blue-green within a few metres, 1 = full). It fades below 12 m, where no red is left to restore. Underwater view only."));
+static TAutoConsoleVariable<float> CVarDepthDarkening(TEXT("AV.Water.DepthDarkening"), 0.4f,
+	TEXT("Share of the daylight lost below 8 m that stays lost to the eye (0 = automatic exposure makes every depth equally bright, 1 = no adaptation)."));
 
 namespace
 {
@@ -1686,10 +1689,15 @@ void UAVWaterSubsystem::UpdateUnderwater(float DeltaTime)
 	M->SetVectorParameterValue(TEXT("SunE"), SunE);
 	M->SetVectorParameterValue(TEXT("SkyE"), SkyE);
 	// Like a diver's red filter, but in the visor: less of each colour is lost on the way to the eye.
-	const double Balance = FMath::Clamp(double(CVarColourBalance.GetValueOnGameThread()), 0.0, 1.0);
-	const AV::DVec3 Seen{O.Absorption.X * FMath::Lerp(1.0, 0.2, Balance), O.Absorption.Y * FMath::Lerp(1.0, 0.7, Balance), O.Absorption.Z * FMath::Lerp(1.0, 0.9, Balance)};
-	M->SetVectorParameterValue(TEXT("Absorption"), ToLinear(Seen));
-	M->SetVectorParameterValue(TEXT("Scattering"), ToLinear(O.Scattering * FMath::Lerp(1.0, 0.45, Balance)));
+	const double Balance = FMath::Clamp(double(CVarColourBalance.GetValueOnGameThread()), 0.0, 1.0) * AV::Render::Underwater::BalanceAtDepth(MeanDepth);
+	const AV::Render::Underwater::Medium Seen = AV::Render::Underwater::SeenThroughVisor(O, Balance);
+	M->SetVectorParameterValue(TEXT("Absorption"), ToLinear(Seen.Absorption));
+	M->SetVectorParameterValue(TEXT("Scattering"), ToLinear(Seen.Scattering));
+	// This volume outranks the sky's, so it repeats the sky's own bias. Zero change at the surface.
+	const UAVSkySubsystem* SkyForExposure = World->GetSubsystem<UAVSkySubsystem>();
+	UnderwaterVolume->Settings.bOverride_AutoExposureBias = SkyForExposure && SkyForExposure->ControlsExposure();
+	UnderwaterVolume->Settings.AutoExposureBias = (SkyForExposure ? SkyForExposure->GetExposureBias() : 0.0f)
+		+ float(AV::Render::Underwater::DarkenEv(O, MeanDepth, CVarDepthDarkening.GetValueOnGameThread()));
 	M->SetScalarParameterValue(TEXT("WetVisor"), WetVisor * FMath::Clamp(CVarWetVisorDraw.GetValueOnGameThread(), 0.0f, 1.0f));
 	M->SetScalarParameterValue(TEXT("MeniscusAbove"), FMath::Clamp(CVarMeniscusAbove.GetValueOnGameThread(), 0.0f, 1.0f));
 	M->SetScalarParameterValue(TEXT("ViewEdgeClamp"), CVarViewEdgeClamp.GetValueOnGameThread() > 0.5f ? 1.0f : 0.0f);

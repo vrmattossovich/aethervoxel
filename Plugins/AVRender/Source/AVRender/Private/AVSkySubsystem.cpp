@@ -800,6 +800,16 @@ void UAVSkySubsystem::UpdateSkyLight(const FVector& CamEngine)
 	}
 }
 
+bool UAVSkySubsystem::ControlsExposure() const
+{
+	return PostVolume && PostVolume->bEnabled;
+}
+
+float UAVSkySubsystem::GetExposureBias() const
+{
+	return PostVolume ? PostVolume->Settings.AutoExposureBias : 0.0f;
+}
+
 void UAVSkySubsystem::UpdatePostProcess(double Daylight)
 {
 	if (!PostVolume)

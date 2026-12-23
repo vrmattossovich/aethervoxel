@@ -70,6 +70,9 @@ public:
 	UDirectionalLightComponent* GetSunLight() const { return Sun.Get(); }
 	/** 0 at night .. 1 in full day, as last applied to the sky. */
 	float GetDaylight() const { return LastDaylight; }
+	/** Whether the sky's post-process volume sets exposure (AV.Sky.Exposure), and the bias it uses now, in stops. */
+	bool ControlsExposure() const;
+	float GetExposureBias() const;
 	float GetLocalSolarHours() const { return LocalHours; }
 	/** True while the volumetric cloud layer is drawn (the hazard volumes then ride in it). */
 	bool AreCloudsDrawn() const { return CloudQuality > 0.0f; }

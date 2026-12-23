@@ -103,3 +103,19 @@ grey, does not swim, and the log says so.
 ## Not included yet
 
 Corals have no collision. Animals make no sound. Only the home world has a fauna list.
+
+## The look at depth
+
+The camera's automatic exposure would make 35 m as bright as 8 m, so `UAVWaterSubsystem` lowers it with depth:
+`AV.Water.DepthDarkening` (0.4) is the share of the daylight lost below 8 m that stays lost. The visor's colour
+balance fades from 12 m to 40 m, because no red is left to restore, so the water turns deep blue. Light scattered
+toward the eye is integrated along each view ray (`Pure/AVUnderwaterLook.h`, the same formula in the shader).
+
+`AV.Player.SeaTest shadows` holds you still where you float and saves one shot per suspect (shadow cache, page
+pool, resolution, plants, clouds, ocean and so on), to find what causes a fault in the shadows. `AV.Player.SeaTest shadows
+route` first swims to the stepped shade seen on the warm reef, stops dead there and saves shots over 8 s, which
+show whether the shade stays or fades by itself.
+
+That stepped "shade" was no shadow. It was the line where the Beach biome's sand met the Ocean biome's silt: both
+had hard altitude limits (-6 m and -8 m), so the ground changed within one voxel. `MinAltitudeFade` and
+`MaxAltitudeFade` (5 m on these two) make a biome give way over a depth range instead; the default 0 keeps a hard limit.
