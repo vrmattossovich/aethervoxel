@@ -103,3 +103,13 @@ grey, does not swim, and the log says so.
 ## Not included yet
 
 Corals have no collision. Animals make no sound. Only the home world has a fauna list.
+
+## The look at depth
+
+The camera's automatic exposure would make 35 m as bright as 8 m, so `UAVWaterSubsystem` lowers it with depth:
+`AV.Water.DepthDarkening` (0.4) is the share of the daylight lost below 8 m that stays lost. The visor's colour
+balance fades from 12 m to 40 m, because no red is left to restore, so the water turns deep blue. Light scattered
+toward the eye is integrated along each view ray (`Pure/AVUnderwaterLook.h`, the same formula in the shader).
+
+`AV.Player.SeaTest shadows` holds you still where you float and saves one shot per suspect (shadow cache, page
+pool, resolution, plants, clouds, ocean and so on), to find what causes a fault in the shadows.

@@ -5,6 +5,7 @@
 #include "Pure/AVWaterMesh.h"
 #include "Pure/AVWeatherModel.h"
 #include "Pure/AVSurfaceTrails.h"
+#include "Pure/AVUnderwaterLook.h"
 #include "Pure/AVVegetationRange.h"
 
 #include <chrono>
@@ -755,6 +756,63 @@ namespace
 		}
 	}
 
+	void UnderwaterDepthLook()
+	{
+		namespace UW = AV::Render::Underwater;
+		const AV::Water::Optics O;
+		// The closed form against a fine sum, looking up, level and down, for every channel's numbers.
+		bool bExact = true;
+		for (double Ext : {0.03, 0.08, 0.35})
+		{
+			for (double Kd : {0.04, 0.1, 0.42})
+			{
+				for (double Up : {-0.9, -0.2, 0.0, 0.2, 0.75, 1.0})
+				{
+					const double Depth = 30.0, L = Up > 0.0 ? std::min(200.0, Depth / Up) : 200.0;
+					double Sum = 0.0;
+					const int N = 20000;
+					for (int I = 0; I < N; ++I)
+					{
+						const double S = (I + 0.5) / N * L;
+						Sum += std::exp(-Kd * (Depth - Up * S)) * std::exp(-Ext * S) * L / N;
+					}
+					const double P = UW::InscatterPath(Ext, Kd, Depth, Up, L);
+					bExact = bExact && std::fabs(P - Sum) < 1e-3 * Sum;
+				}
+			}
+		}
+		Check(bExact, "in-scatter along a ray matches a brute-force sum");
+		Check(std::fabs(UW::InscatterPath(0.05, 0.05, 0.0, 1.0, 10.0) - 10.0) < 1e-6, "no loss along the ray: its full length");
+
+		// The horizon is not an edge: just above and just below it look alike at 35 m.
+		const UW::Medium Deep = UW::SeenThroughVisor(O, UW::BalanceAtDepth(35.0));
+		const AV::DVec3 DeepExt = Deep.Absorption + Deep.Scattering, DeepKd = UW::DaylightAttenuation(Deep.Absorption, Deep.Scattering);
+		const double Above = UW::InscatterPath(DeepExt.Y, DeepKd.Y, 35.0, 0.05, 400.0), Below = UW::InscatterPath(DeepExt.Y, DeepKd.Y, 35.0, -0.05, 400.0);
+		Check(Above > Below && Above < 1.25 * Below, "no hard edge at the horizon");
+
+		// What the eye sees of level water: exposure adapts to it, less the bias, so its brightness is 2^bias.
+		bool bDarker = true, bBluer = true;
+		double LastEv = 1.0, LastBlue = 0.0;
+		for (double D : {8.0, 15.0, 20.0, 27.6, 35.0, 60.0})
+		{
+			const double Ev = UW::DarkenEv(O, D, 0.4);
+			const UW::Medium M = UW::SeenThroughVisor(O, UW::BalanceAtDepth(D));
+			const AV::DVec3 Ext = M.Absorption + M.Scattering, Kd = UW::DaylightAttenuation(M.Absorption, M.Scattering);
+			const double Green = M.Scattering.Y * UW::InscatterPath(Ext.Y, Kd.Y, D, 0.0, 400.0);
+			const double Blue = M.Scattering.Z * UW::InscatterPath(Ext.Z, Kd.Z, D, 0.0, 400.0) / Green;
+			bDarker = bDarker && Ev < LastEv;
+			bBluer = bBluer && Blue > LastBlue;
+			LastEv = Ev;
+			LastBlue = Blue;
+		}
+		Check(bDarker, "deeper is always darker");
+		Check(bBluer, "deeper is always bluer");
+		Check(UW::DarkenEv(O, 5.0, 0.4) == 0.0 && UW::DarkenEv(O, -2.0, 0.4) == 0.0, "the shallow reef and the surface keep their exposure");
+		Check(UW::BalanceAtDepth(8.0) == 1.0, "the shallow reef keeps its colours");
+		Check(UW::DarkenEv(O, 35.0, 0.4) < -0.8 && UW::DarkenEv(O, 5000.0, 0.4) == -UW::MaxDarkenEv, "35 m is clearly darker, the abyss still readable");
+		Check(UW::DarkenEv(O, 35.0, 0.0) == 0.0, "share 0 is the old exposure");
+	}
+
 	void VegetationRange()
 	{
 		namespace VG = AV::Vegetation;
@@ -1457,6 +1515,7 @@ int main()
 		{"TrailMaterialTable", TrailMaterialTable},
 		{"TrailSinkFractions", TrailSinkFractions},
 		{"VegetationRange", VegetationRange},
+		{"UnderwaterDepthLook", UnderwaterDepthLook},
 		{"TrailClocksAirlessNeverFill", TrailClocksAirlessNeverFill},
 		{"TrailBlizzardFillsTracks", TrailBlizzardFillsTracks},
 		{"TrailSaltationThreshold", TrailSaltationThreshold},

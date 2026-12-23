@@ -463,16 +463,17 @@ bool bSurf = Tsurf < Dist;
 float L = min(min(Dist, Tsurf), 400.0);
 float3 Trans = exp(-Ext * L);
 
-// In-scatter: daylight left at the mid-path depth, single-scattered toward the eye.
-float DepthMid = max(CamDepth - Vup * L * 0.5, 0.0);
-float3 Ed = (Esun + Esky) * exp(-Kd * DepthMid);
-float3 Albedo = Scattering / Ext;
-float3 Glow = Ed * Albedo * 0.0796;
-float3 Inscatter = Glow * (1.0 - Trans);
+// In-scatter: daylight reaching each point of the ray, single-scattered toward the eye, integrated
+// exactly (AV::Render::Underwater::InscatterPath). Daylight at the mid-path depth, used before, lit
+// level views at 35 m as if from 17 m, with a hard bright edge at the horizon (Kanpeki, main 61ca948).
+float3 PathX = (Ext - Kd * Vup) * L;
+float3 PathSafe = PathX + 2e-3 * (1.0 - step(1e-3, abs(PathX))); // never 0; the ratio below is 1 there
+float3 Path = exp(-Kd * max(CamDepth, 0.0)) * L * (1.0 - exp(-PathSafe)) / PathSafe;
+float3 Inscatter = (Esun + Esky) * Scattering * 0.0796 * Path;
 float CosS = dot(V, -SunDirWater);
 const float Gp = 0.8; // water scatters strongly forward
 float Hg = (1.0 - Gp * Gp) / pow(max(1.0 + Gp * Gp - 2.0 * Gp * CosS, 1e-4), 1.5) * 0.0796;
-Inscatter += Esun * exp(-Kd * DepthMid) * Scattering * Hg * (1.0 - Trans) / Ext;
+Inscatter += Esun * Scattering * Hg * Path;
 
 // Light shafts: the caustic pattern projected along the refracted sun is constant along each
 // ray of light, so sampling it along the view ray draws shafts that sway with the waves.
@@ -514,7 +515,8 @@ if (bSurf)
     }
     float CosI = saturate(dot(V, N));
     float Sin2T = 1.333 * 1.333 * (1.0 - CosI * CosI);
-    float3 Deep = Glow * 1.2;
+    // The depths mirrored in the surface: the same integral, looking down from depth 0 forever.
+    float3 Deep = (Esun + Esky) * Scattering * (0.0796 * 1.2) / (Ext + Kd * max(Vup, 0.0));
     if (Sin2T >= 1.0)
     {
         Seen = Deep;
@@ -545,7 +547,8 @@ else
     float Dp = max(CamDepth - Vup * Dist, 0.0);
     float Cw = F.Caustic(float2(dot(Pw, T1), dot(Pw, T2)) * 0.7);
     float Lit = saturate(dot(normalize(SceneN), SunDir));
-    float Shallow = exp(-Dp * 0.035) * saturate(Dp * 3.0);
+    // Crisp down to ~15 m, half gone at 20 m, a trace at 35 m, where the waves' focus has long spread out.
+    float Shallow = exp(-Dp * Dp / 576.0) * saturate(Dp * 3.0);
     // Caustics are sharp near the surface and blur with depth (the focus spreads). The pattern
     // redistributes light (bright filaments, darker cells) rather than only adding it, which is
     // what makes it read on a bed 20 m down (Kanpeki round 4: faint lines on plain blue).
