@@ -167,7 +167,11 @@ namespace AV::PlanetGen
 		return SmoothStep(Cut - 0.07, Cut + 0.07, N);
 	}
 
-	/** Coral reef and kelp forest cover (0..1) of the bed at a point, from the biome's own plants. */
+	/**
+	 * Coral reef and kelp forest cover (0..1) of the bed at a point: the share of the biome's coral
+	 * (or kelp) density that really grows here. Weighted, so water where only a few hardy sponges
+	 * survive does not count as a reef.
+	 */
 	inline void SeaCover(const PlanetGenerator& G, const SurfaceInfo& S, const DVec3& Dir, double& OutReef, double& OutKelp)
 	{
 		OutReef = OutKelp = 0.0;
@@ -175,18 +179,30 @@ namespace AV::PlanetGen
 		{
 			return;
 		}
+		double All[2] = {0.0, 0.0}, Here[2] = {0.0, 0.0};
+		const VegetationEntry* Last = nullptr; // neighbours in the list usually share their patches
+		double LastCover = 0.0;
 		for (const VegetationEntry& V : G.Archetype().Biomes[static_cast<size_t>(S.Biome)].Vegetation)
 		{
-			const bool bCoral = V.Kind == VegetationKind::Coral;
-			double& Out = bCoral ? OutReef : OutKelp;
-			if ((!bCoral && V.Kind != VegetationKind::Kelp) || V.DensityPer100m2 <= 0.0 || S.Height < V.MinAltitude || S.Height > V.MaxAltitude
-				|| S.TemperatureC < V.MinTempC || S.TemperatureC > V.MaxTempC || Out >= 1.0)
+			if ((V.Kind != VegetationKind::Coral && V.Kind != VegetationKind::Kelp) || V.DensityPer100m2 <= 0.0)
 			{
 				continue;
 			}
-			const double Here = PatchCoverAt(G, V, Dir);
-			Out = Here > Out ? Here : Out;
+			const int K = V.Kind == VegetationKind::Coral ? 0 : 1;
+			All[K] += V.DensityPer100m2;
+			if (S.Height < V.MinAltitude || S.Height > V.MaxAltitude || S.TemperatureC < V.MinTempC || S.TemperatureC > V.MaxTempC)
+			{
+				continue;
+			}
+			if (!Last || Last->PatchSize != V.PatchSize || Last->PatchCover != V.PatchCover || Last->PatchSalt != V.PatchSalt)
+			{
+				LastCover = PatchCoverAt(G, V, Dir);
+				Last = &V;
+			}
+			Here[K] += V.DensityPer100m2 * LastCover;
 		}
+		OutReef = All[0] > 0.0 ? Here[0] / All[0] : 0.0;
+		OutKelp = All[1] > 0.0 ? Here[1] / All[1] : 0.0;
 	}
 
 	/** Pick an entry of the pass from List proportionally to density (U in [0, 1)). -1 if none. */

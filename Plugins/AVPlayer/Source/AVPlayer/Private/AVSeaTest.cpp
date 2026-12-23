@@ -73,7 +73,7 @@ namespace AVSeaTestPrivate
 			const AV::DVec3 D{Rr * FMath::Cos(Phi), Rr * FMath::Sin(Phi), Z};
 			const double Near = AV::Dot(D, Here);
 			double Depth = 0.0;
-			if (Near <= Best || Cover(D, Depth) < 0.8 || Depth < 7.0 || Depth > 15.0)
+			if (Near <= Best || Cover(D, Depth) < (bKelp ? 0.8 : 0.95) || Depth < 7.0 || Depth > 15.0)
 			{
 				continue;
 			}
@@ -86,7 +86,7 @@ namespace AVSeaTestPrivate
 				double Around = 0.0;
 				Sum += Cover((D + (E * FMath::Cos(A) + N * FMath::Sin(A)) * (12.0 / R)).Normalized(), Around) / 8.0;
 			}
-			if (Sum > 0.55)
+			if (Sum > (bKelp ? 0.55 : 0.8))
 			{
 				Best = Near;
 				OutDir = D;
@@ -137,6 +137,10 @@ namespace AVSeaTestPrivate
 			{
 				Move(P, 0.0f);
 				Run(TEXT("AV.Sea.Clear"));
+				if (Step == 11 && bDone) // stopped during the colour comparison
+				{
+					Run(*FString::Printf(TEXT("AV.Water.ColourBalance %f"), Balance));
+				}
 			}
 			UE_LOG(LogAVPlayer, Log, TEXT("AVSea: test stopped (%s), %d sites failed."), Why, Failures);
 		}
@@ -147,19 +151,20 @@ namespace AVSeaTestPrivate
 			const TCHAR* Name;
 			const TCHAR* Spawn;
 			double WatchSeconds;
+			int32 Early; // shots soon after the call, while the guest is still ahead (several = a burst that shows motion)
 		};
 		static const TArray<FGuest>& Guests()
 		{
 			static const TArray<FGuest> List = {
-				{TEXT("sardines"), TEXT("AV.Sea.Spawn Sardine 7 200"), 6.0},
-				{TEXT("reef_sharks"), TEXT("AV.Sea.Spawn ReefShark 14 2"), 16.0},
-				{TEXT("hammerhead"), TEXT("AV.Sea.Spawn Hammerhead 12 1"), 12.0},
-				{TEXT("great_white"), TEXT("AV.Sea.Spawn GreatWhite 16 1"), 14.0},
-				{TEXT("manta"), TEXT("AV.Sea.Spawn MantaRay 9 2"), 5.0},
-				{TEXT("turtle"), TEXT("AV.Sea.Spawn GreenTurtle 4 1"), 4.0},
-				{TEXT("whale_shark"), TEXT("AV.Sea.Spawn WhaleShark 14 1"), 6.0},
-				{TEXT("jellyfish"), TEXT("AV.Sea.Spawn MoonJelly 3 8"), 5.0},
-				{TEXT("clownfish"), TEXT("AV.Sea.Spawn Clownfish 1.6 3"), 3.0},
+				{TEXT("sardines"), TEXT("AV.Sea.Spawn Sardine 5 200"), 6.0, 1},
+				{TEXT("reef_sharks"), TEXT("AV.Sea.Spawn ReefShark 7 2"), 16.0, 4},
+				{TEXT("hammerhead"), TEXT("AV.Sea.Spawn Hammerhead 8 1"), 12.0, 1},
+				{TEXT("great_white"), TEXT("AV.Sea.Spawn GreatWhite 10 1"), 14.0, 4},
+				{TEXT("manta"), TEXT("AV.Sea.Spawn MantaRay 7 2"), 5.0, 1},
+				{TEXT("turtle"), TEXT("AV.Sea.Spawn GreenTurtle 3.5 1"), 4.0, 1},
+				{TEXT("whale_shark"), TEXT("AV.Sea.Spawn WhaleShark 13 1"), 6.0, 1},
+				{TEXT("jellyfish"), TEXT("AV.Sea.Spawn MoonJelly 3 8"), 5.0, 0},
+				{TEXT("clownfish"), TEXT("AV.Sea.Spawn Clownfish 1.6 3"), 3.0, 1},
 			};
 			return List;
 		}
@@ -202,6 +207,7 @@ namespace AVSeaTestPrivate
 			Time = 0.0;
 			Frames = 0;
 			bDone = false;
+			Early = 0;
 		}
 
 		void Shot(const TCHAR* Label)
@@ -234,7 +240,7 @@ namespace AVSeaTestPrivate
 			Time += Dt;
 			++Frames;
 			const FAVWaterSample& W = P->GetGravityMovement()->GetWaterAtEye();
-			constexpr int32 FirstLook = 3, Looks = 4, FirstGuest = 20;
+			constexpr int32 FirstLook = 3, Looks = 4, ColourStep = 11, FirstGuest = 20;
 			if (Step == 0) // arrive: sun, terrain, plants
 			{
 				P->SetViewPitchDegrees(-15.0f);
@@ -280,11 +286,37 @@ namespace AVSeaTestPrivate
 					}
 					else if (Site == 0)
 					{
-						Next(FirstGuest);
+						Next(ColourStep);
 					}
 					else
 					{
 						return Finish();
+					}
+				}
+			}
+			else if (Step == ColourStep) // the same view with the bare eye's colours
+			{
+				HoldDepth(P, W);
+				if (!bDone)
+				{
+					bDone = true;
+					if (const IConsoleVariable* V = IConsoleManager::Get().FindConsoleVariable(TEXT("AV.Water.ColourBalance")))
+					{
+						Balance = V->GetFloat();
+					}
+					Run(TEXT("AV.Water.ColourBalance 0"));
+				}
+				if (Time > 1.5)
+				{
+					if (Early == 0)
+					{
+						Early = 1;
+						Shot(TEXT("bare_eye_colours"));
+					}
+					else if (Time > 2.0) // the shot is taken at the end of its frame
+					{
+						Run(*FString::Printf(TEXT("AV.Water.ColourBalance %f"), Balance));
+						Next(FirstGuest);
 					}
 				}
 			}
@@ -297,6 +329,11 @@ namespace AVSeaTestPrivate
 					bDone = true;
 					P->SetViewPitchDegrees(5.0f);
 					Run(G.Spawn);
+				}
+				if (Early < G.Early && Time > 1.5 + 0.3 * Early)
+				{
+					++Early;
+					Shot(*FString::Printf(TEXT("%s_early%d"), G.Name, Early));
 				}
 				if (Time > G.WatchSeconds)
 				{
@@ -339,6 +376,8 @@ namespace AVSeaTestPrivate
 		int32 Site = 0;
 		int32 Step = 0;
 		int32 Frames = 0;
+		int32 Early = 0;
+		float Balance = 0.8f;
 		double Time = 0.0;
 		double TargetDepth = 5.0;
 	};

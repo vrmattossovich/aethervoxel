@@ -731,7 +731,10 @@ def build_underwater():
     """M_AVUnderwater: post-process for the camera near or under water (see av_water_hlsl.py)."""
     mat = fresh_material("M_AVUnderwater")
     mat.set_editor_property("material_domain", unreal.MaterialDomain.MD_POST_PROCESS)
-    for name in ("BL_SCENE_COLOR_BEFORE_BLOOM", "BL_BEFORE_BLOOM", "BL_SCENE_COLOR_AFTER_DOF"):
+    # Before temporal upscaling: this view fogs by scene depth, which is jittered and unfiltered. Run after
+    # TSR (as "before bloom" does) every edge against open water is stair-stepped and dithered jellyfish
+    # show their dots (Kanpeki, sea life round 1).
+    for name in ("BL_SCENE_COLOR_AFTER_DOF", "BL_SCENE_COLOR_BEFORE_DOF", "BL_SCENE_COLOR_BEFORE_BLOOM"):
         loc = getattr(unreal.BlendableLocation, name, None)
         if loc is not None and try_set(mat, "blendable_location", loc):
             break

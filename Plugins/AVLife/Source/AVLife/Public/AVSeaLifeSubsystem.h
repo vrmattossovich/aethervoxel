@@ -49,6 +49,8 @@ struct FAVSeaSpeciesVisual
 	TArray<FTransform> Previous[NumLods];
 	TArray<float> Data[NumLods];
 	int32 Capacity[NumLods] = {0, 0, 0};
+	int32 Drawn[NumLods] = {0, 0, 0}; // animals, without the hidden spares
+	float FacingDot = 0.0f;           // running mean of nose direction . direction travelled (1 = right)
 };
 
 /** Sea bed samples made on a worker, with the frame they are expressed in. */

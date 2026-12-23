@@ -246,7 +246,7 @@ namespace AV::Life
 				S.Turn = 0.7f; S.Roam = 70.0f; S.MinAbove = 2.0f; S.MaxAbove = 14.0f; S.bPredator = true; S.Gills = 1.0f; S.BeatPerLength = 0.8f; S.BeatAmp = 0.085f; S.Spacing = 3.0f;
 			}
 			{
-				FishShape F = SharkBody(1.3f);
+				FishShape F = SharkBody(1.08f);
 				F.Outline[0] = {0.0f, 0.03f, 0.022f, 0.082f}; F.Outline[1] = {0.03f, 0.043f, 0.036f, 0.098f}; F.Outline[2] = {0.1f, 0.064f, 0.056f, 0.108f};
 				F.Square = 0.85f; F.Paint = Pattern::Spots; F.Back = {0.05f, 0.075f, 0.09f}; F.Accent = {0.62f, 0.66f, 0.66f}; F.ShadeAt = -0.35f; F.EyeS = 0.05f; F.EyeH = 0.0f; F.EyeR = 0.005f; F.DorsalA = 0.48f; F.DorsalB = 0.6f; F.DorsalH = 0.085f;
 				Species& S = Add("Whale Shark", Habit::Glider, F, 8.5f, 1.1f, 2.5f);
@@ -311,6 +311,8 @@ namespace AV::Life
 	inline const std::vector<ReefType>& ReefLibrary()
 	{
 		static const std::vector<ReefType> List = {
+			{"Reef Head", &BuildHead, {{{0.42f, 0.27f, 0.11f}, {0.80f, 0.74f, 0.55f}}, {{0.16f, 0.16f, 0.46f}, {0.60f, 0.62f, 0.88f}}, {{0.36f, 0.42f, 0.14f}, {0.78f, 0.82f, 0.50f}}, {{0.50f, 0.22f, 0.26f}, {0.88f, 0.66f, 0.66f}}}, 0.05f, false, 130.0f, true},
+			{"Coral Garden", &BuildGarden, {{{0.36f, 0.42f, 0.14f}, {0.78f, 0.82f, 0.50f}}, {{0.42f, 0.27f, 0.11f}, {0.80f, 0.74f, 0.55f}}, {{0.20f, 0.18f, 0.48f}, {0.62f, 0.62f, 0.90f}}, {{0.50f, 0.22f, 0.26f}, {0.88f, 0.66f, 0.66f}}}, 0.04f, false, 70.0f, true},
 			{"Staghorn Coral", &BuildStaghorn, {{{0.42f, 0.27f, 0.11f}, {0.80f, 0.74f, 0.55f}}, {{0.16f, 0.16f, 0.46f}, {0.60f, 0.62f, 0.88f}}, {{0.36f, 0.42f, 0.14f}, {0.78f, 0.82f, 0.50f}}}, 0.0f, false, 80.0f, true},
 			{"Table Coral", &BuildTable, {{{0.36f, 0.25f, 0.13f}, {0.72f, 0.64f, 0.46f}}, {{0.24f, 0.33f, 0.21f}, {0.62f, 0.72f, 0.50f}}, {{0.38f, 0.22f, 0.30f}, {0.78f, 0.60f, 0.72f}}}, 0.0f, false, 110.0f, true},
 			{"Brain Coral", &BuildBrain, {{{0.30f, 0.24f, 0.08f}, {0.52f, 0.47f, 0.20f}}, {{0.13f, 0.27f, 0.13f}, {0.50f, 0.42f, 0.24f}}, {{0.30f, 0.20f, 0.14f}, {0.56f, 0.44f, 0.34f}}}, 0.0f, false, 90.0f, true},

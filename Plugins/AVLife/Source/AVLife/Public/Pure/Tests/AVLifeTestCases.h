@@ -157,7 +157,9 @@ namespace AV::LifeTests
 						R.True(At + ": reaches its nominal height", Hi.Z > 0.92f * KelpHeight && Hi.Z < 1.12f * KelpHeight);
 					}
 				}
-				R.True(N + ": budgets", T.Build(Seed, 0, T.Forms[0]).Triangles() < 26000 && T.Build(Seed, 1, T.Forms[0]).Triangles() < 6500 && T.Build(Seed, 2, T.Forms[0]).Triangles() < 1500);
+				// A pile carries some twenty colonies in one instance.
+				const size_t Piled = T.Build == &BuildHead || T.Build == &BuildGarden ? 4 : 1;
+				R.True(N + ": budgets", T.Build(Seed, 0, T.Forms[0]).Triangles() < 26000 * Piled && T.Build(Seed, 1, T.Forms[0]).Triangles() < 6500 * Piled && T.Build(Seed, 2, T.Forms[0]).Triangles() < 2600);
 			}
 		}
 	}

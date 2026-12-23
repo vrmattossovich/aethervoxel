@@ -124,7 +124,7 @@ namespace Preview
 		{
 			const std::vector<ReefType>& L = ReefLibrary();
 			const int Cw = 520 * Ss, Ch = 420 * Ss;
-			Image Im(3 * Cw, 3 * Ch);
+			Image Im(3 * Cw, static_cast<int>((L.size() + 2) / 3) * Ch);
 			for (size_t I = 0; I < L.size(); ++I)
 			{
 				const Mesh M = L[I].Build(1000 + I, 0, L[I].Forms[0]);

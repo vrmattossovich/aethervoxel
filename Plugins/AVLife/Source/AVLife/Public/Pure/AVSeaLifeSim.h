@@ -198,6 +198,9 @@ namespace AV::Life
 		int32_t MaxAnimals = 1400;
 		float InRadius = 85.0f;   // groups whose home comes this close appear
 		float OutRadius = 115.0f; // and vanish past this
+		// Small fish are invisible past a few dozen metres of water, so the crowd is kept to where it shows.
+		float SmallRadius = 48.0f; // InRadius of animals shorter than SmallLength
+		float SmallLength = 0.45f;
 		float HideRadius = 34.0f; // new groups never appear closer than this, except at arrival
 		float Density = 1.0f;
 	};
@@ -266,6 +269,19 @@ namespace AV::Life
 			return Temp * Lerp(1.0f, W.Reef, F.Reef) * Lerp(1.0f, W.Kelp, F.Kelp);
 		}
 
+		/** A distance limit, shortened for schools of small fish. Travelling schools (sardines) read from afar. */
+		float RadiusOf(int32_t SpeciesIndex, float Full) const
+		{
+			const std::vector<Species>& Lib = SpeciesLibrary();
+			if (SpeciesIndex < 0 || SpeciesIndex >= static_cast<int32_t>(Lib.size()))
+			{
+				return Full;
+			}
+			const Species& S = Lib[static_cast<size_t>(SpeciesIndex)];
+			const bool bSmall = S.Length < Config.SmallLength && (S.HabitKind == Habit::Shoal || S.HabitKind == Habit::Loner);
+			return bSmall ? Full * (Config.SmallRadius / Config.InRadius) : Full;
+		}
+
 		/** Bring in the groups that live near Focus and let distant ones go. Call a few times a second. */
 		void Populate(const Vec3& Focus, const Anchor& Frame, const CellGrid& Grid, uint64_t Seed)
 		{
@@ -276,7 +292,7 @@ namespace AV::Life
 			for (Group& G : Groups)
 			{
 				const float D = std::hypot(G.Home.X - Focus.X, G.Home.Y - Focus.Y), Dc = std::hypot(G.Centre.X - Focus.X, G.Centre.Y - Focus.Y);
-				G.bLeaving = !G.bPinned && std::fmin(D, Dc) > Config.OutRadius;
+				G.bLeaving = !G.bPinned && std::fmin(D, Dc) > RadiusOf(G.Species, Config.OutRadius);
 			}
 			Groups.erase(std::remove_if(Groups.begin(), Groups.end(), [](const Group& G) { return G.bLeaving && G.Fade <= 0.0f; }), Groups.end());
 
@@ -314,7 +330,7 @@ namespace AV::Life
 						const uint64_t Id = R.Next() | 1ull;
 						Vec3 P = Frame.ToLocal(Grid.Point(K, A, B) * Frame.Radius);
 						const float D = std::hypot(P.X - Focus.X, P.Y - Focus.Y);
-						if (D > Config.InRadius || !Bed.Covers(P.X, P.Y) || (bArrived && D < Config.HideRadius) || Has(Id))
+						if (D > RadiusOf(F.Species, Config.InRadius) || !Bed.Covers(P.X, P.Y) || (bArrived && D < Config.HideRadius) || Has(Id))
 						{
 							continue;
 						}

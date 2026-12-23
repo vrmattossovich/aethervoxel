@@ -11,6 +11,7 @@
 #include "Frames/AVFrameSubsystem.h"
 #include "Services/AVServiceRegistry.h"
 
+#include "Async/ParallelFor.h"
 #include "Camera/PlayerCameraManager.h"
 #include "Components/InstancedStaticMeshComponent.h"
 #include "Engine/StaticMesh.h"
@@ -408,6 +409,7 @@ void UAVSeaLifeSubsystem::Render(const AV::Life::Vec3& Camera)
 			P.Value.Current[L].Reset();
 			P.Value.Previous[L].Reset();
 			P.Value.Data[L].Reset();
+			P.Value.Drawn[L] = 0;
 		}
 	}
 
@@ -462,8 +464,18 @@ void UAVSeaLifeSubsystem::Render(const AV::Life::Vec3& Camera)
 			{
 				continue;
 			}
-			const int32 Lod = Distance < FMath::Max(1.2f, 6.0f * A.Size) * LodScale ? 0 : (Distance < FMath::Max(6.0f, 24.0f * A.Size) * LodScale ? 1 : 2);
+			const int32 Lod = Distance < FMath::Max(2.5f, 12.0f * A.Size) * LodScale ? 0 : (Distance < FMath::Max(11.0f, 40.0f * A.Size) * LodScale ? 1 : 2);
 			Visual.Current[Lod].Add(T);
+			++Visual.Drawn[Lod];
+			if (Last && Last->IsValidIndex(I) && S.HabitKind != AV::Life::Habit::Drifter)
+			{
+				// Self-check for the report: does the nose point where the body really went?
+				const FVector Went = T.GetTranslation() - (*Last)[I].GetTranslation();
+				if (Went.SizeSquared() > 0.01)
+				{
+					Visual.FacingDot = FMath::Lerp(Visual.FacingDot, float(FVector::DotProduct(Went.GetSafeNormal(), T.GetUnitAxis(EAxis::X))), 0.01f);
+				}
+			}
 			Visual.Previous[Lod].Add(Last && Last->IsValidIndex(I) ? (*Last)[I] : T);
 			const FVector WorldSide = HostRotation.RotateVector(Side), WorldUp = HostRotation.RotateVector(U);
 			Visual.Data[Lod].Append({A.Phase, A.Amp, A.Bend, A.Tint, float(WorldSide.X), float(WorldSide.Y), float(WorldSide.Z), float(WorldUp.X), float(WorldUp.Y), float(WorldUp.Z), Size});
@@ -635,15 +647,18 @@ bool UAVSeaLifeSubsystem::GetVegetationMeshes(const FAVVegetationType& Type, FAV
 		M->SetScalarParameterValue(TEXT("Sway"), R.Sway);
 		KeepMaterials.Add(M);
 		TArray<int32>& Mine = ReefMeshIndex.Add(Index);
+		// Growing is pure code: every form and level at once on the worker threads.
+		const bool bPile = R.Build == &AV::Life::BuildHead || R.Build == &AV::Life::BuildGarden;
+		std::vector<AV::Life::Mesh> Grown(R.Forms.size() * 3);
+		ParallelFor(int32(Grown.size()), [&Grown, &R](int32 I)
+		{
+			Grown[size_t(I)] = R.Build(uint64(I / 3) * 7 + 3, I % 3, R.Forms[size_t(I / 3)]);
+		});
 		// Every colour form in its own shape; a scattered plant picks one.
 		for (size_t F = 0; F < R.Forms.size(); ++F)
 		{
-			std::vector<AV::Life::Mesh> Lods;
-			for (int32 L = 0; L < 3; ++L)
-			{
-				Lods.push_back(R.Build(uint64(F) * 7 + 3, L, R.Forms[F]));
-			}
-			const TArray<float> Switch = bKelp ? TArray<float>{0.0f, 9.0f, 28.0f} : TArray<float>{0.0f, 6.0f, 20.0f};
+			std::vector<AV::Life::Mesh> Lods(Grown.begin() + ptrdiff_t(F) * 3, Grown.begin() + ptrdiff_t(F) * 3 + 3);
+			const TArray<float> Switch = bKelp ? TArray<float>{0.0f, 9.0f, 28.0f} : (bPile ? TArray<float>{0.0f, 7.0f, 20.0f} : TArray<float>{0.0f, 6.0f, 20.0f});
 			if (UStaticMesh* Mesh = AV::Life::BuildStaticMesh(this, FString::Printf(TEXT("SM_Reef_%s_%d"), *Name, int32(F)), Lods, Switch, M, R.Sway * 1.5f))
 			{
 				Mine.Add(ReefMeshes.Add(Mesh));
@@ -715,6 +730,7 @@ void UAVSeaLifeSubsystem::Report() const
 	UE_LOG(LogAVLife, Log, TEXT("AVSea: body %s, %s, %d animals in %d groups, %d of %d bed nodes under water, materials %s"), *ActiveBody.ToString(),
 		bActive ? TEXT("active") : TEXT("idle (no open water near)"), Sim.NumAnimals(), int32(Sim.Groups.size()), WetNodes, BedNodes * BedNodes, bMaterialsMissing ? TEXT("MISSING") : TEXT("ok"));
 	UE_LOG(LogAVLife, Log, TEXT("AVSea: sim %.2f ms, draw %.2f ms (game thread), bed job %.0f ms (worker), meshes built in %.0f ms"), LastSimMs, LastRenderMs, LastBedMs, MeshBuildMs);
+	AV::Life::Vec3 Eye;
 	if (Sim.Bed.Valid())
 	{
 		AV::DVec3 Camera;
@@ -722,6 +738,7 @@ void UAVSeaLifeSubsystem::Report() const
 		if (CameraFrameLocal(Camera, Forward))
 		{
 			const AV::Life::Vec3 C = Frame.ToLocal(Camera);
+			Eye = C;
 			const AV::Life::BedField::Node N = Sim.Bed.Sample(C.X, C.Y);
 			UE_LOG(LogAVLife, Log, TEXT("AVSea: here depth %.1f m of %.1f m, %.1f C, reef %.2f, kelp %.2f"), N.Water - C.Z, N.Water - N.Bed, N.TempC, N.Reef, N.Kelp);
 		}
@@ -730,16 +747,21 @@ void UAVSeaLifeSubsystem::Report() const
 	for (int32 I = 0; I < int32(Lib.size()); ++I)
 	{
 		int32 Groups = 0, Animals = 0;
+		float Nearest = 1.0e6f;
 		for (const AV::Life::Group& G : Sim.Groups)
 		{
 			Groups += G.Species == I ? 1 : 0;
 			Animals += G.Species == I ? int32(G.Members.size()) : 0;
+			for (size_t K = 0; G.Species == I && K < G.Members.size(); ++K)
+			{
+				Nearest = FMath::Min(Nearest, (G.Members[K].P - Eye).Length());
+			}
 		}
 		if (Groups > 0)
 		{
 			const FAVSeaSpeciesVisual* V = Visuals.Find(I);
-			UE_LOG(LogAVLife, Log, TEXT("AVSea:   %-16hs %4d in %2d groups, drawn %d / %d / %d by detail"), Lib[size_t(I)].Name, Animals, Groups,
-				V ? V->Data[0].Num() / DataFloats : 0, V ? V->Data[1].Num() / DataFloats : 0, V ? V->Data[2].Num() / DataFloats : 0);
+			UE_LOG(LogAVLife, Log, TEXT("AVSea:   %-16hs %4d in %2d groups, drawn %d / %d / %d (near / mid / far detail), nearest %.1f m, faces its travel %.2f"), Lib[size_t(I)].Name, Animals, Groups,
+				V ? V->Drawn[0] : 0, V ? V->Drawn[1] : 0, V ? V->Drawn[2] : 0, Nearest, V ? V->FacingDot : 0.0f);
 		}
 	}
 }

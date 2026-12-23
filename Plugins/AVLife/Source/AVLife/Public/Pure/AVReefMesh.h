@@ -81,7 +81,7 @@ namespace AV::Life
 		const float Rad = R.Range(0.8f, 1.15f), H = R.Range(0.32f, 0.5f);
 		const int32_t Rings = Lod == 0 ? 14 : (Lod == 1 ? 7 : 4), Sides = Lod == 0 ? 56 : (Lod == 1 ? 24 : 12);
 		const Vec3 TiltDir{R.Signed() * 0.12f, R.Signed() * 0.12f, 1.0f};
-		AddTube(M, {{{0.0f, 0.0f, -0.12f}, 0.17f, C.Skin * 0.5f, 0.0f}, {{0.02f, 0.0f, H * 0.35f}, 0.1f, C.Skin * 0.55f, 0.0f}, {{0.0f, 0.02f, H * 0.7f}, 0.14f, C.Skin * 0.6f, 0.0f}, {{0.0f, 0.0f, H}, 0.42f, C.Skin * 0.6f, 0.0f}},
+		AddTube(M, {{{0.0f, 0.0f, -0.12f}, 0.17f, C.Skin * 0.5f, 0.0f}, {{0.02f, 0.0f, H * 0.35f}, 0.1f, C.Skin * 0.55f, 0.0f}, {{0.0f, 0.02f, H * 0.6f}, 0.14f, C.Skin * 0.6f, 0.0f}, {{0.0f, 0.0f, H - 0.09f}, 0.38f, C.Skin * 0.6f, 0.0f}},
 			Lod == 0 ? 14 : 7, 0.0f, false);
 		auto Edge = [&](float Th) { return Rad * (1.0f + 0.16f * ValueNoise({std::cos(Th) * 1.6f, std::sin(Th) * 1.6f, 0.0f}, Ns) + 0.06f * ValueNoise({std::cos(Th) * 7.0f, std::sin(Th) * 7.0f, 1.0f}, Ns)); };
 		auto Top = [&](float X, float Y) { return H + 0.09f * (X * X + Y * Y) / (Rad * Rad) - (TiltDir.X * X + TiltDir.Y * Y) + 0.03f * ValueNoise({X * 3.0f, Y * 3.0f, 2.0f}, Ns); };
@@ -448,4 +448,151 @@ namespace AV::Life
 		M.Clean();
 		return M;
 	}
+
+	/** Copy Part into M: scaled, turned about its own up axis, stood on At along Up. Flex goes with it. */
+	inline void Append(Mesh& M, const Mesh& Part, const Vec3& At, const Vec3& Up, float Yaw, float Scale, float Tone = 1.0f)
+	{
+		const Vec3 Z = Up.Normalized();
+		const Vec3 X0 = Cross(std::fabs(Z.Y) < 0.9f ? Vec3{0.0f, 1.0f, 0.0f} : Vec3{1.0f, 0.0f, 0.0f}, Z).Normalized(), Y0 = Cross(Z, X0);
+		const Vec3 X = X0 * std::cos(Yaw) + Y0 * std::sin(Yaw), Y = Cross(Z, X);
+		const uint32_t Base = static_cast<uint32_t>(M.Vertices.size());
+		for (Vertex V : Part.Vertices)
+		{
+			V.P = At + (X * V.P.X + Y * V.P.Y + Z * V.P.Z) * Scale;
+			V.N = X * V.N.X + Y * V.N.Y + Z * V.N.Z;
+			V.Colour = V.Colour * Tone;
+			M.Vertices.push_back(V);
+		}
+		for (const uint32_t I : Part.Indices)
+		{
+			M.Indices.push_back(Base + I);
+		}
+	}
+
+	/** Shape of a mixed colony: a mound of old reef rock and how much grows on it. */
+	struct ReefPile
+	{
+		float Radius = 1.8f, Height = 1.3f; // m
+		int32_t Colonies = 20;
+		float MinScale = 0.55f, MaxScale = 1.0f;
+		float Steep = 1.0f; // 1 a pillar with sheer flanks, 0 a gentle swelling of the bed
+	};
+
+	/**
+	 * A piece of real reef: limestone built by dead coral, crusted with algae, and living colonies of
+	 * every kind crowded over it. One instance carries a whole community, so a dense reef needs few
+	 * of them. Colonies use the next coarser level of their own models;
+	 * the far level turns them into tufts of colour.
+	 */
+	inline Mesh BuildPile(uint64_t Seed, int32_t Lod, const ReefColours& C, const ReefPile& Pile)
+	{
+		// Skin and tip of the other colonies; C colours the staghorn, which dominates.
+		static const ReefColours Palette[] = {
+			{{0.36f, 0.25f, 0.13f}, {0.74f, 0.66f, 0.46f}}, {{0.55f, 0.24f, 0.07f}, {0.88f, 0.62f, 0.32f}}, {{0.30f, 0.13f, 0.36f}, {0.70f, 0.50f, 0.80f}},
+			{{0.16f, 0.34f, 0.16f}, {0.52f, 0.74f, 0.44f}}, {{0.58f, 0.14f, 0.20f}, {0.88f, 0.46f, 0.50f}}, {{0.34f, 0.28f, 0.08f}, {0.66f, 0.58f, 0.24f}},
+			{{0.70f, 0.48f, 0.05f}, {0.90f, 0.74f, 0.22f}}, {{0.08f, 0.28f, 0.44f}, {0.30f, 0.58f, 0.72f}}};
+		constexpr int32_t NumPalette = 8;
+		Mesh M;
+		Rng R(Seed * 977 + 13);
+		const uint32_t Ns = static_cast<uint32_t>(Seed & 0xFFFF) + 71u;
+		const float Stretch = R.Range(0.72f, 1.0f);
+		// Distance from the axis and height of the mound in direction Th at T (0 top .. 1 foot).
+		auto Rock = [&](float Th, float T)
+		{
+			const float Ph = 0.5f * PiF * T;
+			const Vec3 D{std::sin(Ph) * std::cos(Th), std::sin(Ph) * std::sin(Th), std::cos(Ph)};
+			const float Lump = 1.0f + 0.30f * ValueNoise(D * 2.1f, Ns) + 0.13f * ValueNoise(D * 5.3f, Ns + 1u) + (Lod < 2 ? 0.05f * ValueNoise(D * 12.0f, Ns + 2u) : 0.0f);
+			// Steep, slightly undercut flanks: reef heads are pillars more than domes.
+			const float Rr = Pile.Radius * std::pow(std::sin(Ph), Lerp(1.0f, 0.75f, Pile.Steep)) * Lump * (1.0f - 0.10f * Smooth(0.75f, 1.0f, T));
+			const float Z = Pile.Height * std::pow(std::fmax(std::cos(Ph), 0.0f), Lerp(1.3f, 0.7f, Pile.Steep)) * (0.75f + 0.25f * Lump) - Lerp(0.1f, 0.22f, Pile.Steep) * Smooth(0.85f, 1.0f, T);
+			return Vec3{Rr * std::cos(Th), Rr * std::sin(Th) * Stretch, Z};
+		};
+		const int32_t Rings = Lod == 0 ? 34 : (Lod == 1 ? 15 : 7), Sides = Lod == 0 ? 72 : (Lod == 1 ? 32 : 14);
+		for (int32_t I = 0; I <= Rings; ++I)
+		{
+			for (int32_t K = 0; K < Sides; ++K)
+			{
+				Vertex V;
+				V.P = Rock(2.0f * PiF * static_cast<float>(K) / static_cast<float>(Sides), static_cast<float>(I) / static_cast<float>(Rings));
+				// Coralline pink, turf olive and bare grey in patches.
+				const float A = Smooth(-0.15f, 0.3f, ValueNoise(V.P * 2.6f, Ns + 3u)), B = Smooth(0.0f, 0.4f, ValueNoise(V.P * 4.1f, Ns + 4u));
+				V.Colour = Lerp(Lerp({0.23f, 0.21f, 0.17f}, {0.40f, 0.19f, 0.24f}, A), {0.17f, 0.19f, 0.07f}, 0.7f * B);
+				V.U = V.P.X;
+				V.V = V.P.Y;
+				M.Add(V);
+			}
+		}
+		const uint32_t N = static_cast<uint32_t>(Sides);
+		for (uint32_t I = 0; I < static_cast<uint32_t>(Rings); ++I)
+		{
+			for (uint32_t K = 0; K < N; ++K)
+			{
+				const uint32_t K1 = (K + 1) % N;
+				M.Quad(I * N + K, (I + 1) * N + K, (I + 1) * N + K1, I * N + K1);
+			}
+		}
+		M.SmoothNormals(0, 0);
+		const int32_t Sub = Lod == 0 ? 1 : 2;
+		for (int32_t I = 0; I < Pile.Colonies; ++I)
+		{
+			// Every random number is drawn at every level, so the colonies stay put as detail changes.
+			const float U = (static_cast<float>(I) + 0.5f) / static_cast<float>(Pile.Colonies);
+			const float T = 0.06f + 0.88f * std::pow(U, Lerp(0.5f, 0.62f, Pile.Steep)), Th = 2.39996f * static_cast<float>(I) + 0.35f * R.Signed();
+			const float Pick = R.Unit(), Yaw = R.Unit() * 2.0f * PiF, Size = R.Range(Pile.MinScale, Pile.MaxScale), Tone = R.Range(0.85f, 1.12f);
+			const ReefColours& Tint = Palette[R.Int(0, NumPalette - 1)];
+			const uint64_t Shape = R.Next() % 1000;
+			const Vec3 P = Rock(Th, T), Pu = Rock(Th, std::fmax(T - 0.06f, 0.0f)), Pd = Rock(Th, std::fmin(T + 0.06f, 1.0f)), Ps = Rock(Th + 0.08f, T), Pt = Rock(Th - 0.08f, T);
+			Vec3 Nr = Cross(Pd - Pu, Ps - Pt).Normalized();
+			Nr = Nr.Z < 0.0f ? -Nr : Nr;
+			// Colonies grow from the rock toward the light.
+			const Vec3 Up = (Nr * 0.7f + Vec3{0.0f, 0.0f, 0.8f}).Normalized();
+			const Vec3 At = P - Up * (0.11f * Size);
+			const bool bTop = T < 0.55f;
+			if (Lod == 2)
+			{
+				// Past some 20 m of water a colony is a tuft of colour: a few triangles each.
+				const bool bStag = Pick < (bTop ? 0.36f : 0.16f);
+				const ReefColours& Far = bStag ? C : Tint;
+				const float H = bStag ? 0.42f : 0.24f;
+				AddEllipsoid(M, At + Up * (H * Size), {0.46f * Size, 0.46f * Size, (H + 0.06f) * Size}, 5, 7, Lerp(Far.Skin, Far.Tip, 0.35f) * (0.8f * Tone), 0.0f);
+				continue;
+			}
+			if (Pick < (bTop ? 0.36f : 0.16f))
+			{
+				Append(M, BuildStaghorn(Shape, Sub, C), At, Up, Yaw, Size, Tone);
+			}
+			else if (Pick < (bTop ? 0.54f : 0.22f))
+			{
+				Append(M, BuildTable(Shape, Sub, Tint), At, {0.12f * Nr.X, 0.12f * Nr.Y, 1.0f}, Yaw, Size * 0.62f, Tone);
+			}
+			else if (Pick < (bTop ? 0.68f : 0.50f))
+			{
+				Append(M, BuildPlates(Shape, Sub, Tint), At, Up, Yaw, Size * 0.7f, Tone);
+			}
+			else if (Pick < (bTop ? 0.84f : 0.68f))
+			{
+				Append(M, BuildBrain(Shape, Sub, Tint), At - Up * 0.08f, Up, Yaw, Size * 0.72f, Tone);
+			}
+			else if (Pick < (bTop ? 0.90f : 0.80f))
+			{
+				Append(M, BuildFan(Shape, Sub, Tint), At, Up, Yaw, Size * 0.75f, Tone);
+			}
+			else if (Pick < 0.92f)
+			{
+				Append(M, BuildSponge(Shape, Sub, Tint), At, Up, Yaw, Size * 0.6f, Tone);
+			}
+			else
+			{
+				Append(M, BuildAnemone(Shape, Sub, Tint), At, Up, Yaw, Size, Tone);
+			}
+		}
+		M.Clean();
+		return M;
+	}
+
+	/** Reef head: a pillar of reef about 3.5 m across and 2 m tall, overgrown on all sides. */
+	inline Mesh BuildHead(uint64_t Seed, int32_t Lod, const ReefColours& C) { return BuildPile(Seed, Lod, C, {1.45f, 1.3f, 30, 0.5f, 0.95f, 1.0f}); }
+
+	/** Coral garden: a low crowded carpet of young colonies, about 2.5 m across and knee high. */
+	inline Mesh BuildGarden(uint64_t Seed, int32_t Lod, const ReefColours& C) { return BuildPile(Seed, Lod, C, {1.15f, 0.22f, 28, 0.32f, 0.66f, 0.0f}); }
 } // namespace AV::Life

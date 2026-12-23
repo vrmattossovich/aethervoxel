@@ -27,8 +27,10 @@ that the library knows every name. A world without a `Fauna` list has an empty s
 A vegetation entry now has a temperature band, a patch size and cover (fractal noise cut at a level;
 entries with the same size and salt share patches, which is how nine species build one reef), an
 "aquatic" flag, and a height at scale 1. A plant is scaled down so that its tip stays 0.8 m under the
-surface, or left out where that would stunt it. On the home world: corals above 20.5 C between 2 and
-32 m, giant kelp between 3 and 17.5 C from 4.5 to 28 m, seagrass on sand to 12 m, boulders anywhere.
+surface, or left out where that would stunt it. The reef itself is made of reef heads and
+coral gardens: single meshes that carry a piece of old limestone and some thirty colonies of every
+kind, so a crowded reef needs few instances. A place counts as reef (`ReefCover`) by the share of the
+coral density that grows there. On the home world: corals above 19.5 C between 2 and 32 m, giant kelp between 3 and 17.5 C from 4.5 to 28 m, seagrass on sand to 12 m, boulders anywhere.
 Reef plants load the scatter no more than the rainforest does. Terrain is unchanged (same golden hashes).
 
 ## The animals
@@ -36,7 +38,8 @@ Reef plants load the scatter no more than the rainforest does. Terrain is unchan
 **Who is there.** The planet is tiled with fixed 60 m cells. Each hashes its own groups from the fauna
 list and is filtered by the water at each group's home, so a reef keeps its residents: leave, come
 back, and the same school is home. Groups within 85 m exist; they grow in over about a second and never
-appear within 34 m of the camera, except when you arrive. Large animals are placed before crowds, so the
+appear within 34 m of the camera, except when you arrive. Small reef fish only exist within 48 m, where they
+can be seen. Large animals are placed before crowds, so the
 animal limit never removes the sharks.
 
 **How they move.** Schools use separation, alignment and cohesion; the neighbour sums are refreshed for
@@ -58,7 +61,8 @@ Each species has three instanced meshes, one per level of detail, and an animal 
 its distance in body lengths. Previous transforms are supplied, so motion vectors are right. Swimming is
 vertex animation driven by per-instance data (phase, strength, bend, axes): a body wave, wing beats,
 flipper strokes or a bell pulse. Jellyfish are dithered rather than translucent because the underwater
-fog reads depth. Only animals longer than 0.9 m cast shadows. Nothing here enters the ray tracing scene.
+fog reads depth. The underwater view runs before temporal upscaling (`M_AVUnderwater`), or edges against
+open water would be jagged. `AV.Water.ColourBalance` (0.8) is the suit visor making up for lost reds. Only animals longer than 0.9 m cast shadows. Nothing here enters the ray tracing scene.
 
 Reef plants go through AVRender's vegetation. Order: the archetype's mesh, a library binding for the exact
 name, the generated mesh, a binding for the kind, a placeholder.
