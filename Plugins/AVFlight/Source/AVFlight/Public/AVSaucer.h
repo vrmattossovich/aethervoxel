@@ -185,6 +185,9 @@ public:
 	float GetSecondsSinceJump() const { return SecondsSinceJump; }
 	FName GetLastJumpTarget() const { return LastJumpTarget; }
 
+	/** Start building the generated detail on a worker, so spawning only uploads it. */
+	static void PrewarmGeometry();
+
 	UAVSaucerMovementComponent* GetSaucerMovement() const { return SaucerMovement; }
 
 	/** Rebuild the generated hull (after AV.Saucer.FlipWinding or a change of segment count). */
@@ -195,6 +198,8 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "AetherVoxel|Saucer|Look") TSoftObjectPtr<UMaterialInterface> HullMaterial;
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "AetherVoxel|Saucer|Look") TSoftObjectPtr<UMaterialInterface> GlassMaterial;
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "AetherVoxel|Saucer|Look") TSoftObjectPtr<UMaterialInterface> GlowMaterial;
+	/** Hatches, legs and cabin (Pure/AVSaucerDetailMesh.h): the vehicle material of Tools/Editor/av_setup_vehicles.py. */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "AetherVoxel|Saucer|Look") TSoftObjectPtr<UMaterialInterface> DetailMaterial;
 	/** Wormhole materials (Tools/Editor/av_setup_saucer.py). Missing ones fall back to the glow material. */
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "AetherVoxel|Saucer|Look") TSoftObjectPtr<UMaterialInterface> WormholeRingMaterial;
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "AetherVoxel|Saucer|Look") TSoftObjectPtr<UMaterialInterface> WormholeThroatMaterial;
@@ -277,7 +282,10 @@ protected:
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AetherVoxel|Saucer") TObjectPtr<USpotLightComponent> BellyLight;
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AetherVoxel|Saucer") TObjectPtr<UPointLightComponent> CabinLight;
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AetherVoxel|Saucer") TArray<TObjectPtr<UPointLightComponent>> NavLights;
-	/** One procedural mesh per landing leg (strut + foot pad), moved with its compression. */
+	/** Hatches, louvres, thruster pods and lamps on the hull, and the leg bays (open or closed). */
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AetherVoxel|Saucer") TObjectPtr<UProceduralMeshComponent> DetailMesh;
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AetherVoxel|Saucer") TObjectPtr<UProceduralMeshComponent> BayMesh;
+	/** One procedural mesh per landing leg, moved with its compression. */
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AetherVoxel|Saucer") TArray<TObjectPtr<UProceduralMeshComponent>> Legs;
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AetherVoxel|Saucer") TObjectPtr<UProceduralMeshComponent> Interior;
 	/** The wormhole: a glowing mouth (torus) and its throat (thin lens), hidden until a jump charges. */
@@ -305,6 +313,8 @@ private:
 	UTextRenderComponent* MakeText(FName Name, const FVector& LocM, const FRotator& Rot, float SizeCm);
 	UAVCockpitControlComponent* MakeControl(FName Name, EAVCockpitControl Control, const FVector& LocM);
 	void BuildGeometry();
+	void BuildDetail(bool bRightHanded);
+	void UpdateDetail(float SkinHeat, float Frost, float Damage, bool bNavOn);
 	void ApplyMaterials();
 	void BuildDefaultInput();
 	void RegisterServices();
@@ -373,6 +383,8 @@ private:
 	float NavBlink = 0.0f;
 	float InstrumentTimer = 0.0f;
 	int32 BuiltWindingSign = 0;
+	UPROPERTY(Transient) TObjectPtr<UMaterialInstanceDynamic> DetailMID;
+	FIntPoint BayOpenSections = FIntPoint::ZeroValue, BayClosedSections = FIntPoint::ZeroValue; // first, count
 
 	TWeakObjectPtr<AActor> Occupant;
 	bool bExitHeld = false;

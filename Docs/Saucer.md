@@ -280,3 +280,5 @@ jump to the nav target.
      logging PASS/FAIL per leg.
   5. Winding: Unreal's front faces are the mirror of the pure mesh's right-handed convention (Kanpeki,
      UE 5.8), so the hull is built with `(c - a) x (b - a)` outward. `AV.Saucer.FlipWinding 1` swaps it.
+
+Hatches, legs and the cabin are described in `Docs/Vehicles.md`, section 5.

@@ -170,6 +170,14 @@ float weld = 1.0 - smoothstep(0.004, 0.012, toRing);
 float seamA = frac(th * 12.0);
 float toSeamA = min(seamA, 1.0 - seamA) * circ / 12.0;
 float seam = (1.0 - smoothstep(0.0015, 0.004, toSeamA)) * 0.6;
+// Below a pixel's width a seam fades to its average instead of shimmering. The derivative of the
+// profile length and of the skin position skip th's wrap (its jump is a whole turn).
+float px = max(max(length(float3(ddx(s), ddx(x), 0.0)), length(float3(ddy(s), ddy(x), 0.0))), 1e-5);
+float2 dth = float2(ddx(th), ddy(th));
+dth -= round(dth);
+px = max(px, length(dth) * circ);
+seam *= saturate(0.006 / px);
+weld *= saturate(0.018 / px);
 float brush = AVR.noise(float2(p.x * 2.0, p.y * 140.0)) * 0.5 + AVR.noise(float2(p.x * 8.0, p.y * 600.0)) * 0.5;
 float macro = AVR.fbm(p * 0.25 + sec * 3.1);
 float panel = AVR.hash(floor(float2(th * 12.0, x / 1.8)) + sec * 17.0);

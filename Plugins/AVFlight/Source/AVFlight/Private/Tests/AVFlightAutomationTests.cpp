@@ -9,10 +9,13 @@
 
 #include "Misc/AutomationTest.h"
 #include "Pure/Tests/AVFlightTestCases.h"
+#include "Pure/Tests/AVAircraftMeshTestCases.h"
 #include "Pure/Tests/AVSaucerTestCases.h"
 #include "Pure/Tests/AVSaucerHullMeshTestCases.h"
+#include "Pure/Tests/AVSaucerDetailMeshTestCases.h"
 #include "Pure/Tests/AVRocketTestCases.h"
 #include "Pure/Tests/AVRocketMeshTestCases.h"
+#include "Pure/Tests/AVRocketDetailMeshTestCases.h"
 #include "Pure/Tests/AVWormholeFxTestCases.h"
 #include "AVAircraftSpec.h"
 #include "AVCoreConversions.h"
@@ -50,6 +53,15 @@ bool FAVFlightMathTest::RunTest(const FString& Parameters)
 	return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAVFlightAircraftMeshTest, "AetherVoxel.Flight.AircraftMesh", AV_FLIGHT_TEST_FLAGS)
+
+bool FAVFlightAircraftMeshTest::RunTest(const FString& Parameters)
+{
+	FAutomationReporter Reporter(*this);
+	AV::Tests::AircraftMesh::RunAll(Reporter);
+	return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAVFlightSaucerTest, "AetherVoxel.Flight.Saucer", AV_FLIGHT_TEST_FLAGS)
 
 bool FAVFlightSaucerTest::RunTest(const FString& Parameters)
@@ -57,8 +69,10 @@ bool FAVFlightSaucerTest::RunTest(const FString& Parameters)
 	FAutomationReporter Reporter(*this);
 	AV::Tests::Saucer::RunAll(Reporter);
 	AV::Tests::SaucerMesh::RunAll(Reporter);
+	AV::Tests::SaucerDetail::RunAll(Reporter);
 	AV::Tests::Rocket::RunAll(Reporter);
 	AV::Tests::RocketMesh::RunAll(Reporter);
+	AV::Tests::RocketDetail::RunAll(Reporter);
 	AV::Tests::WormholeFx::RunAll(Reporter);
 	return true;
 }

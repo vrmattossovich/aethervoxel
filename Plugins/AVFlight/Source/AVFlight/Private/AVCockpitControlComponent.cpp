@@ -17,6 +17,19 @@ UAVCockpitControlComponent::UAVCockpitControlComponent()
 	CastShadow = false;
 }
 
+void UAVCockpitControlComponent::AddKnob(AActor& Owner, UStaticMesh* Mesh, const FVector& Scale)
+{
+	Knob = Owner.CreateDefaultSubobject<UStaticMeshComponent>(*(GetName() + TEXT("Knob")));
+	Knob->SetupAttachment(this);
+	Knob->SetMobility(EComponentMobility::Movable);
+	Knob->SetStaticMesh(Mesh);
+	Knob->SetUsingAbsoluteScale(true); // the control is scaled to its aiming size
+	Knob->SetRelativeScale3D(Scale);
+	Knob->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+	Knob->SetCanEverAffectNavigation(false);
+	Knob->SetCastShadow(false);
+}
+
 AAVAircraft* UAVCockpitControlComponent::GetAircraft() const
 {
 	return Cast<AAVAircraft>(GetOwner());
@@ -98,7 +111,7 @@ void UAVCockpitControlComponent::SetVisualState(bool bActive, float Travel01)
 	}
 	// Levers and switches move 3 cm along the panel's up axis between their two ends.
 	SetRelativeLocation(RestLocation + FVector(0.0, 0.0, (FMath::Clamp(Travel01, 0.0f, 1.0f) - 0.5f) * 3.0f));
-	if (UMaterialInstanceDynamic* MID = Cast<UMaterialInstanceDynamic>(GetMaterial(0)))
+	if (UMaterialInstanceDynamic* MID = Cast<UMaterialInstanceDynamic>(Knob ? Knob->GetMaterial(0) : GetMaterial(0)))
 	{
 		MID->SetVectorParameterValue(TEXT("Color"), bActive ? FLinearColor(0.1f, 0.9f, 0.2f) : FLinearColor(0.6f, 0.08f, 0.05f));
 	}

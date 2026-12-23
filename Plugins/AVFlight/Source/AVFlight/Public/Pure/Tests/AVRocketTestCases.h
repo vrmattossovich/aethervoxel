@@ -111,6 +111,24 @@ namespace AV::Tests::Rocket
 		return std::acos(Clamp(C, -1.0, 1.0)) * RadToDeg;
 	}
 
+	/** By hand, guidance HOLD: armed at full throttle it leaves the pad; unarmed, or at half throttle, it stays clamped. */
+	inline void ManualLiftOff(Reporter& R)
+	{
+		const RocketSpec S = MakeKestrelSpec();
+		const RocketWorld W = RocketWorld::Home();
+		struct Case { bool bArmed; double Throttle; bool bLeaves; };
+		for (const Case& T : {Case{true, 1.0, true}, Case{false, 1.0, false}, Case{true, 0.5, false}})
+		{
+			RocketState St = OnPad(S, W, {0.0, 0.3, 1.0});
+			RocketControls C;
+			C.bEngineOn = T.bArmed;
+			C.Throttle = T.Throttle;
+			for (int I = 0; I < static_cast<int>(10.0 / Dt); ++I) { Step(S, C, W.At(S, St), W.GroundQuery(), Dt, St); }
+			R.True("Rocket/Manual: engines run only when armed", St.bEngineRunning == T.bArmed);
+			R.True("Rocket/Manual: leaves the pad only at full power", (St.Phase == RocketPhase::Flying && W.At(S, St).GroundDistance > 100.0 && TiltDeg(St) < 3.0) == T.bLeaves);
+		}
+	}
+
 	/** Steps until Done(St) or the time runs out; true if Done was reached. */
 	template <typename FDone>
 	inline bool Fly(const RocketSpec& S, const RocketControls& C, const RocketWorld& W, RocketState& St, double Seconds, FDone&& Done)
@@ -838,6 +856,7 @@ namespace AV::Tests::Rocket
 		DeorbitPlanning(R);
 		SeparationAndDebris(R);
 		HardLandingAndTipOver(R);
+		ManualLiftOff(R);
 		LegsOnSlopes(R);
 		MoonStackLanding(R);
 		QAlphaBreakup(R);

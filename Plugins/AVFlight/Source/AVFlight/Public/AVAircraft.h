@@ -42,6 +42,9 @@ class USpringArmComponent;
 class UStaticMeshComponent;
 class UStaticMesh;
 class UTextRenderComponent;
+class UProceduralMeshComponent;
+class UMaterialInterface;
+class UMaterialInstanceDynamic;
 class USpotLightComponent;
 class UPointLightComponent;
 class UInputAction;
@@ -68,6 +71,7 @@ public:
 	// --- AActor / APawn ------------------------------------------------------------------------
 
 	virtual void PostInitializeComponents() override;
+	virtual void OnConstruction(const FTransform& Transform) override;
 	virtual void BeginPlay() override;
 	virtual void EndPlay(const EEndPlayReason::Type Reason) override;
 	virtual void Tick(float DeltaSeconds) override;
@@ -117,10 +121,11 @@ public:
 
 	/**
 	 * Scripted pilot input for tests and demos with nobody at the keyboard (AV.Flight.Input):
-	 * throttle 0..1 set directly, rudder/nosewheel -1..1 and brake 0..1 held, for Seconds; then
+	 * throttle 0..1 set directly, rudder/nosewheel, pitch (+ = nose up) and roll (+ = right) -1..1
+	 * and brake 0..1 held, for Seconds; then
 	 * throttle idle and brakes on. Needs a pilot aboard (AV.Flight.Board); releases the parking brake.
 	 */
-	void SetScriptedInput(float InThrottle, float InYaw, float InBrake, float Seconds);
+	void SetScriptedInput(float InThrottle, float InYaw, float InBrake, float Seconds, float InPitch = 0.0f, float InRoll = 0.0f);
 	bool IsScriptedInputActive() const { return ScriptedSeconds > 0.0f; }
 
 	UFUNCTION(BlueprintPure, Category = "AetherVoxel|Flight")
@@ -186,6 +191,30 @@ public:
 	/** Registry key for the streaming focus while piloted. */
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "AetherVoxel|Flight") FName StreamingFocusKey = TEXT("Vehicle");
 
+	// --- Look ----------------------------------------------------------------------------------
+
+	/**
+	 * Draw the generated airframe (Pure/AVAircraftMesh.h). Off = show the basic-shape parts, for a
+	 * Blueprint subclass that swaps its own meshes into them.
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "AetherVoxel|Flight|Look") bool bGeneratedAirframe = true;
+	/** Built by Tools/Editor/av_setup_vehicles.py; without them parts get plain tinted materials. */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "AetherVoxel|Flight|Look") TSoftObjectPtr<UMaterialInterface> SurfaceMaterial;
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "AetherVoxel|Flight|Look") TSoftObjectPtr<UMaterialInterface> GlassMaterial;
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "AetherVoxel|Flight|Look") TSoftObjectPtr<UMaterialInterface> PropMaterial;
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "AetherVoxel|Flight|Look") FLinearColor PaintBase = FLinearColor(0.78f, 0.77f, 0.73f);
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "AetherVoxel|Flight|Look") FLinearColor PaintAccent = FLinearColor(0.78f, 0.20f, 0.022f);
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "AetherVoxel|Flight|Look") FLinearColor PaintDark = FLinearColor(0.045f, 0.052f, 0.062f);
+	/** How worn and how dirty the airframe is, 0..1. */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "AetherVoxel|Flight|Look") float WearLevel = 0.45f;
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "AetherVoxel|Flight|Look") float DirtLevel = 0.35f;
+
+	/** Force the weather layers for tests (AV.Flight.Look): each 0..1, negative = back to the weather's own. */
+	void SetLookOverride(float Wet, float Frost, float Snow, float Dust);
+
+	/** Start building the default airframe's geometry on a worker, so spawning only uploads it. */
+	static void PrewarmGeometry();
+
 	/** Its frame anchor: IsAway() while it waits on another body. */
 	UAVFrameAnchorComponent* GetFrameAnchor() const { return FrameAnchor; }
 
@@ -202,7 +231,19 @@ protected:
 	/** Dim panel flood light, on while piloted: gauges stay readable at night and on an orbit's night side. */
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AetherVoxel|Flight") TObjectPtr<UPointLightComponent> PanelLight;
 
-	// Placeholder airframe (engine basic shapes; swap meshes in a Blueprint subclass).
+	// Generated airframe (Pure/AVAircraftMesh.h). The moving parts hang on the hinges below.
+	UPROPERTY(VisibleAnywhere, Category = "AetherVoxel|Flight|Airframe") TObjectPtr<UProceduralMeshComponent> AirframeMesh;
+	UPROPERTY(VisibleAnywhere, Category = "AetherVoxel|Flight|Airframe") TObjectPtr<UProceduralMeshComponent> DetailMesh;
+	UPROPERTY(VisibleAnywhere, Category = "AetherVoxel|Flight|Airframe") TObjectPtr<UProceduralMeshComponent> CockpitMesh;
+	UPROPERTY(VisibleAnywhere, Category = "AetherVoxel|Flight|Airframe") TObjectPtr<UProceduralMeshComponent> WellMesh;
+	UPROPERTY(VisibleAnywhere, Category = "AetherVoxel|Flight|Airframe") TObjectPtr<UProceduralMeshComponent> CanopyMesh;
+	UPROPERTY(VisibleAnywhere, Category = "AetherVoxel|Flight|Airframe") TObjectPtr<UProceduralMeshComponent> PropMesh;
+	/** Elevator, rudder, left and right aileron, left and right flap (AV::Flight::Mesh::SurfaceId). */
+	UPROPERTY(VisibleAnywhere, Category = "AetherVoxel|Flight|Airframe") TArray<TObjectPtr<UProceduralMeshComponent>> SurfaceMeshes;
+	/** Three per leg: fold (upper leg), slide (piston, fork), wheel. */
+	UPROPERTY(VisibleAnywhere, Category = "AetherVoxel|Flight|Airframe") TArray<TObjectPtr<UProceduralMeshComponent>> GearMeshes;
+
+	// Basic shapes: simple collision for the airframe, hidden unless bGeneratedAirframe is off.
 	UPROPERTY(VisibleAnywhere, Category = "AetherVoxel|Flight|Airframe") TObjectPtr<UStaticMeshComponent> Fuselage;
 	UPROPERTY(VisibleAnywhere, Category = "AetherVoxel|Flight|Airframe") TObjectPtr<UStaticMeshComponent> TailBoom;
 	UPROPERTY(VisibleAnywhere, Category = "AetherVoxel|Flight|Airframe") TObjectPtr<UStaticMeshComponent> Wing;
@@ -240,6 +281,9 @@ private:
 
 	// Runtime.
 	void ApplyColours();
+	void BuildGeneratedAirframe();
+	void UpdateGeneratedGear(float DeltaSeconds);
+	void UpdateLook(float DeltaSeconds);
 	void BuildDefaultInput();
 	void RegisterServices();
 	void UnregisterServices();
@@ -286,7 +330,7 @@ private:
 	float PitchInput = 0.0f, RollInput = 0.0f, YawInput = 0.0f, ThrottleInput = 0.0f, BrakeInput = 0.0f;
 	float Throttle = 0.0f;
 	// Scripted input (SetScriptedInput): overrides the pilot's while ScriptedSeconds > 0.
-	float ScriptedThrottle = 0.0f, ScriptedYaw = 0.0f, ScriptedBrake = 0.0f, ScriptedSeconds = 0.0f;
+	float ScriptedThrottle = 0.0f, ScriptedYaw = 0.0f, ScriptedBrake = 0.0f, ScriptedPitch = 0.0f, ScriptedRoll = 0.0f, ScriptedSeconds = 0.0f;
 
 	// View.
 	float HeadYaw = 0.0f, HeadPitch = -6.0f;
@@ -303,6 +347,20 @@ private:
 	bool bLandingLight = false;
 	float PropAngle = 0.0f;
 	float InstrumentTimer = 0.0f;
+
+	// Look: one material instance per kind for the whole aircraft, and the weather it has collected.
+	UPROPERTY(Transient) TObjectPtr<UMaterialInstanceDynamic> SurfaceMID;
+	UPROPERTY(Transient) TObjectPtr<UMaterialInstanceDynamic> GlassMID;
+	UPROPERTY(Transient) TObjectPtr<UMaterialInstanceDynamic> PropMID;
+	int32 BuiltWindingSign = 0;
+	FIntPoint BladeSections = FIntPoint::ZeroValue, DiscSections = FIntPoint::ZeroValue;   // first, count
+	FIntPoint WellOpenSections = FIntPoint::ZeroValue, WellClosedSections = FIntPoint::ZeroValue;
+	FQuat SurfaceRest[6];
+	TArray<float> WheelSpin, WheelRate; // per leg: angle (rad), rate (rad/s)
+	FVector4f LookOverride = FVector4f(-1.0f, -1.0f, -1.0f, -1.0f); // wet, frost, snow, dust
+	float Wet01 = 0.0f, Frost01 = 0.0f, Snow01 = 0.0f, Dust01 = 0.0f;
+	float RainRate = 0.0f, SnowRate = 0.0f, DustRate = 0.0f; // from the weather, sampled once a second
+	float LookTimer = 0.0f, WeatherTimer = 0.0f, BeaconPhase = 0.0f;
 
 	// Seat.
 	TWeakObjectPtr<AActor> Occupant;

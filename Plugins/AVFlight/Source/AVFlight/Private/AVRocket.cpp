@@ -5,6 +5,8 @@
 #include "AVFlightStats.h"
 #include "AVRocketMovementComponent.h"
 #include "AVCoreConversions.h"
+#include "AVHardSurfaceUpload.h"
+#include "Async/Async.h"
 #include "Contracts/AVPlanetSurface.h"
 #include "Contracts/AVSeatOccupant.h"
 #include "Debug/AVDebugSubsystem.h"
@@ -12,6 +14,7 @@
 #include "Events/AVEventBus.h"
 #include "Frames/AVFrameAnchorComponent.h"
 #include "Frames/AVFrameSubsystem.h"
+#include "Pure/AVRocketDetailMesh.h"
 #include "Pure/AVRocketMesh.h"
 #include "Pure/AVRocketPlanner.h"
 #include "Services/AVServiceRegistry.h"
@@ -122,22 +125,31 @@ namespace AVRocketLocal
 		Mesh->AddCollisionConvexMesh(Points);
 	}
 
-	/** The panel's frame in vehicle metres: centre, face direction (toward the pilot's head), up, left. */
-	struct FRocketPanelFrame
-	{
-		AV::DVec3 Centre, Face, Up, Left;
-	};
+	/** The default Kestrel's hull, as below: the first rocket takes it. */
+	TFuture<AV::Rocket::Mesh::RocketMeshSet> RocketHullJob;
+	constexpr int32 RocketHullSegments = 128;
 
-	FRocketPanelFrame RocketPanel(const AV::Rocket::RocketSpec& S)
+	/** The default Kestrel's detail being built on a worker (AAVRocket::PrewarmGeometry), Unreal's winding. */
+	TFuture<AV::Rocket::DetailMesh::RocketDetailSet> RocketDetailJob;
+
+	/** The Kestrel's detail, built once and shared by every rocket and dropped stage. Game thread only. */
+	const AV::Rocket::DetailMesh::RocketDetailSet& RocketDetails(const AV::Rocket::RocketSpec& Spec, bool bRightHanded)
 	{
-		FRocketPanelFrame P;
-		P.Centre = {S.CabinX - 0.34, 0.0, 0.72};
-		const AV::DVec3 HeadM{S.CabinX, 0.0, 0.25};
-		P.Face = (HeadM - P.Centre).Normalized();
-		const AV::DVec3 X{1.0, 0.0, 0.0};
-		P.Up = (X - P.Face * AV::Dot(X, P.Face)).Normalized();
-		P.Left = AV::Cross(P.Up, P.Face); // = +Y: the pilot faces +Z with the nose overhead
-		return P;
+		static AV::Rocket::DetailMesh::RocketDetailSet Cached;
+		static int32 CachedSign = 0;
+		check(IsInGameThread());
+		if (RocketDetailJob.IsValid())
+		{
+			Cached = RocketDetailJob.Consume(); // waits if the worker is still at it: never longer than building here
+			CachedSign = 1;
+		}
+		const int32 Sign = bRightHanded ? -1 : 1;
+		if (CachedSign != Sign)
+		{
+			Cached = AV::Rocket::DetailMesh::BuildRocketDetails(Spec, bRightHanded);
+			CachedSign = Sign;
+		}
+		return Cached;
 	}
 
 	FString RocketDistance(double Metres)
@@ -181,11 +193,12 @@ AAVRocketDebris::AAVRocketDebris(const FObjectInitializer& ObjectInitializer)
 	Mesh->SetCollisionProfileName(UCollisionProfile::BlockAllDynamic_ProfileName);
 	Mesh->SetMobility(EComponentMobility::Movable);
 	Mesh->SetCanEverAffectNavigation(false);
+	Mesh->bVisibleInRayTracing = false; // the procedural proxy cannot restore an evicted BLAS
 	RootComponent = Mesh;
 }
 
 void AAVRocketDebris::Build(const AV::Rocket::RocketSpec& Spec, int32 Stage, bool bRightHanded, UMaterialInterface* HullMaterialIn,
-	UMaterialInterface* NozzleMaterialIn, float Soot01)
+	UMaterialInterface* NozzleMaterialIn, UMaterialInterface* DetailMaterialIn, float Soot01)
 {
 	namespace RM = AV::Rocket::Mesh;
 	const RM::RocketMeshSet M = RM::BuildRocketMeshes(Spec, 64, bRightHanded);
@@ -230,6 +243,29 @@ void AAVRocketDebris::Build(const AV::Rocket::RocketSpec& Spec, int32 Stage, boo
 			MID->SetScalarParameterValue(TEXT("Frost"), 0.0f);
 		}
 	}
+
+	// The same detail as on the vehicle, so nothing vanishes at separation.
+	const AV::Rocket::DetailMesh::RocketDetailSet& Detail = RocketDetails(Spec, bRightHanded);
+	UMaterialInstanceDynamic* DetailMID = DetailMaterialIn ? UMaterialInstanceDynamic::Create(DetailMaterialIn, this) : nullptr;
+	if (DetailMID)
+	{
+		DetailMID->SetScalarParameterValue(TEXT("Wear"), 0.35f);
+		DetailMID->SetScalarParameterValue(TEXT("Dirt"), 0.25f);
+		DetailMID->SetScalarParameterValue(TEXT("Soot"), Soot01);
+	}
+	AVHardSurfaceUpload::AddPart(Mesh, bShip ? Detail.Ship : Detail.Booster, DetailMID, Basic);
+	if (bShip)
+	{
+		AVHardSurfaceUpload::AddPart(Mesh, Detail.ShipLegs, DetailMID, Basic);
+	}
+	AV::HardSurface::Section Bells;
+	for (const AV::DVec3& At : Mounts)
+	{
+		AV::HardSurface::Section Bell = bShip ? Detail.ShipBell : Detail.BoosterBell;
+		RM::Transform(Bell, AV::DQuat(), At);
+		RM::Append(Bells, Bell);
+	}
+	AVHardSurfaceUpload::AddPart(Mesh, Bells, DetailMID, Basic);
 }
 
 // --- Construction --------------------------------------------------------------------------------
@@ -247,6 +283,7 @@ AAVRocket::AAVRocket(const FObjectInitializer& ObjectInitializer)
 	GlassMaterial = TSoftObjectPtr<UMaterialInterface>(FSoftObjectPath(TEXT("/Game/AVFlight/Rocket/M_AVRocketGlass.M_AVRocketGlass")));
 	NozzleMaterial = TSoftObjectPtr<UMaterialInterface>(FSoftObjectPath(TEXT("/Game/AVFlight/Rocket/M_AVRocketNozzle.M_AVRocketNozzle")));
 	PlumeMaterial = TSoftObjectPtr<UMaterialInterface>(FSoftObjectPath(TEXT("/Game/AVFlight/Rocket/M_AVRocketPlume.M_AVRocketPlume")));
+	DetailMaterial = TSoftObjectPtr<UMaterialInterface>(FSoftObjectPath(TEXT("/Game/AVFlight/Vehicles/M_AVVehicleSurface.M_AVVehicleSurface")));
 
 	static ConstructorHelpers::FObjectFinder<UStaticMesh> CubeF(TEXT("/Engine/BasicShapes/Cube.Cube"));
 	const AV::Rocket::RocketSpec Spec = AV::Rocket::MakeKestrelSpec();
@@ -259,6 +296,7 @@ AAVRocket::AAVRocket(const FObjectInitializer& ObjectInitializer)
 	ShipMesh->SetCollisionProfileName(UCollisionProfile::BlockAllDynamic_ProfileName);
 	ShipMesh->SetMobility(EComponentMobility::Movable);
 	ShipMesh->SetCanEverAffectNavigation(false);
+	ShipMesh->bVisibleInRayTracing = false; // the procedural proxy cannot restore an evicted BLAS
 	RootComponent = ShipMesh;
 
 	FrameAnchor = CreateDefaultSubobject<UAVFrameAnchorComponent>(TEXT("FrameAnchor"));
@@ -271,12 +309,24 @@ AAVRocket::AAVRocket(const FObjectInitializer& ObjectInitializer)
 		M->SetupAttachment(Parent);
 		M->SetCollisionEnabled(ECollisionEnabled::NoCollision);
 		M->SetCanEverAffectNavigation(false);
+		M->bVisibleInRayTracing = false;
 		return M;
 	};
 	ShipLegsMesh = MakePart(TEXT("ShipLegsMesh"), ShipMesh);
 	BoosterMesh = MakePart(TEXT("BoosterMesh"), ShipMesh);
 	InteriorMesh = MakePart(TEXT("InteriorMesh"), ShipMesh);
 	InteriorMesh->SetCastShadow(false);
+	InteriorMesh->SetCullDistance(150.0f * RocketUUPerMetre);
+	ShipDetailMesh = MakePart(TEXT("ShipDetailMesh"), ShipMesh);
+	ShipLegDetailMesh = MakePart(TEXT("ShipLegDetailMesh"), ShipLegsMesh);
+	BoosterDetailMesh = MakePart(TEXT("BoosterDetailMesh"), BoosterMesh);
+	for (UProceduralMeshComponent* D : {ShipDetailMesh.Get(), ShipLegDetailMesh.Get(), BoosterDetailMesh.Get()})
+	{
+		D->SetCullDistance(800.0f * RocketUUPerMetre);
+	}
+
+	ShipDetailMesh->SetCastShadow(false); // proud of hulls that cast their own
+	BoosterDetailMesh->SetCastShadow(false);
 
 	// Engines on their gimbal points, a plume hanging from each exit plane.
 	auto MakeEngines = [this, &MakePart](const AV::Rocket::StageSpec& St, const TCHAR* Prefix, TArray<TObjectPtr<UProceduralMeshComponent>>& Out)
@@ -330,7 +380,7 @@ AAVRocket::AAVRocket(const FObjectInitializer& ObjectInitializer)
 	PilotCamera->SetFieldOfView(90.0f);
 	PilotCamera->bUsePawnControlRotation = false;
 
-	const FRocketPanelFrame PF = RocketPanel(Spec);
+	const AV::Rocket::DetailMesh::PanelFrame PF = AV::Rocket::DetailMesh::MakePanelFrame(Spec);
 	Panel = CreateDefaultSubobject<USceneComponent>(TEXT("Panel"));
 	Panel->SetupAttachment(ShipMesh);
 	Panel->SetRelativeLocationAndRotation(RocketUU(PF.Centre),
@@ -371,6 +421,8 @@ AAVRocket::AAVRocket(const FObjectInitializer& ObjectInitializer)
 	for (UAVCockpitControlComponent* C : CockpitControls)
 	{
 		C->SetStaticMesh(CubeF.Object);
+		C->SetHiddenInGame(true); // the aiming target; the knob in the panel's slot is what is seen
+		C->AddKnob(*this, CubeF.Object, FVector(0.026, 0.020, 0.018));
 	}
 
 	LandingLight = CreateDefaultSubobject<USpotLightComponent>(TEXT("LandingLight"));
@@ -433,12 +485,13 @@ UAVCockpitControlComponent* AAVRocket::MakeControl(FName Name, EAVCockpitControl
 void AAVRocket::BuildGeometry()
 {
 	namespace RM = AV::Rocket::Mesh;
-	namespace HM = AV::Saucer::HullMesh;
 	// Unreal's front faces are the mirror of the pure meshes' right-handed convention (Kanpeki, saucer).
 	const bool bRightHanded = CVarRocketFlipWinding.GetValueOnGameThread() != 0;
 	BuiltWindingSign = bRightHanded ? -1 : 1;
 	const AV::Rocket::RocketSpec& Spec = RocketMovement->GetPureSpec();
-	const RM::RocketMeshSet M = RM::BuildRocketMeshes(Spec, FMath::Clamp(MeshSegments, 32, 512), bRightHanded);
+	const int32 Segments = FMath::Clamp(MeshSegments, 32, 512);
+	const bool bPrewarmed = RocketHullJob.IsValid() && Segments == RocketHullSegments && !bRightHanded;
+	const RM::RocketMeshSet M = bPrewarmed ? RocketHullJob.Consume() : RM::BuildRocketMeshes(Spec, Segments, bRightHanded);
 
 	ShipMesh->ClearAllMeshSections();
 	RocketUploadSection(ShipMesh, 0, M.ShipHull);
@@ -471,24 +524,84 @@ void AAVRocket::BuildGeometry()
 		RocketUploadSection(Flaps[I], 0, M.Flaps[I]);
 	}
 
-	// Interior: the panel's backing (behind the displays) and the seat's back and headrest.
-	const FRocketPanelFrame PF = RocketPanel(Spec);
-	const AV::DQuat PanelQ = AV::Rocket::BasisToQuat(PF.Face, PF.Left, PF.Up);
-	HM::Section Backing = HM::RoundedBox("Panel", RM::Cabin, 0.025, 0.47, 0.20, 6.0, 12, bRightHanded);
-	RM::Transform(Backing, PanelQ, PF.Centre - PF.Face * 0.03);
-	HM::Section SeatBack = HM::RoundedBox("SeatBack", RM::Cabin, 0.48, 0.28, 0.06, 6.0, 12, bRightHanded);
-	RM::Transform(SeatBack, AV::DQuat(), AV::DVec3{Spec.CabinX - 0.35, 0.0, -0.42});
-	HM::Section Headrest = HM::RoundedBox("Headrest", RM::Cabin, 0.12, 0.16, 0.06, 6.0, 12, bRightHanded);
-	RM::Transform(Headrest, AV::DQuat(), AV::DVec3{Spec.CabinX + 0.05, 0.0, -0.30});
-	InteriorMesh->ClearAllMeshSections();
-	RocketUploadSection(InteriorMesh, 0, Backing);
-	RM::Section Seats;
-	RM::Append(Seats, SeatBack);
-	RM::Append(Seats, Headrest);
-	RocketUploadSection(InteriorMesh, 1, Seats);
+	BuildDetail(bRightHanded);
 
 	ShownFirstStage = -1; // collision and visibility follow in UpdateStackVisibility
 	UpdateStackVisibility();
+}
+
+void AAVRocket::PrewarmGeometry()
+{
+	check(IsInGameThread());
+	static bool bStarted = false; // once per process: the result is kept
+	if (!bStarted)
+	{
+		bStarted = true;
+		RocketHullJob = Async(EAsyncExecution::ThreadPool, []() { return AV::Rocket::Mesh::BuildRocketMeshes(AV::Rocket::MakeKestrelSpec(), RocketHullSegments, false); });
+		RocketDetailJob = Async(EAsyncExecution::ThreadPool, []() { return AV::Rocket::DetailMesh::BuildRocketDetails(AV::Rocket::MakeKestrelSpec(), false); });
+	}
+}
+
+void AAVRocket::BuildDetail(bool bRightHanded)
+{
+	const double T0 = FPlatformTime::Seconds();
+	RocketDetails(RocketMovement->GetPureSpec(), bRightHanded); // built or taken over now, uploaded below
+	const double T1 = FPlatformTime::Seconds();
+
+	UMaterialInterface* Base = RocketLoadOr(DetailMaterial, nullptr);
+	auto Instance = [this, Base](float Wear, float Dirt) -> UMaterialInstanceDynamic*
+	{
+		UMaterialInstanceDynamic* MID = Base ? UMaterialInstanceDynamic::Create(Base, this) : nullptr;
+		if (MID)
+		{
+			MID->SetScalarParameterValue(TEXT("Wear"), Wear);
+			MID->SetScalarParameterValue(TEXT("Dirt"), Dirt);
+		}
+		return MID;
+	};
+	DetailMID = Instance(0.35f, 0.25f);
+	CabinMID = Instance(0.25f, 0.10f); // never sees weather, soot or entry heat
+	if (!Base)
+	{
+		UE_LOG(LogAVFlight, Warning, TEXT("%s: vehicle material missing (run Tools/Editor/av_setup_vehicles.py); using plain tinted parts."), *GetName());
+	}
+	for (UProceduralMeshComponent* C : {ShipDetailMesh.Get(), ShipLegDetailMesh.Get(), BoosterDetailMesh.Get(), InteriorMesh.Get()})
+	{
+		C->ClearAllMeshSections();
+	}
+	NextDetail = 0;
+	const UWorld* World = GetWorld();
+	if (!World || !World->IsGameWorld())
+	{
+		while (UploadNextDetail()) {}
+	}
+	UE_LOG(LogAVFlight, Log, TEXT("%s: detail geometry %.1f ms, materials %.1f ms; the upload follows, a part per frame."), *GetName(), (T1 - T0) * 1000.0,
+		(FPlatformTime::Seconds() - T1) * 1000.0);
+}
+
+bool AAVRocket::UploadNextDetail()
+{
+	namespace HU = AVHardSurfaceUpload;
+	if (NextDetail < 0)
+	{
+		return false;
+	}
+	const AV::Rocket::DetailMesh::RocketDetailSet& Detail = RocketDetails(RocketMovement->GetPureSpec(), BuiltWindingSign < 0);
+	UMaterialInterface* Plain = RocketBasicMaterial();
+	switch (NextDetail++)
+	{
+	case 0: HU::AddPart(ShipDetailMesh, Detail.Ship, DetailMID, Plain); break;
+	case 1: HU::AddPart(BoosterDetailMesh, Detail.Booster, DetailMID, Plain); break;
+	case 2: HU::AddPart(InteriorMesh, Detail.Cabin, CabinMID, Plain); break;
+	case 3: HU::AddPart(ShipLegDetailMesh, Detail.ShipLegs, DetailMID, Plain); break;
+	default:
+		// Hoops and coolant lines turn with the bells: section 1 onward of each engine.
+		for (UProceduralMeshComponent* E : BoosterEngines) { HU::AddPart(E, Detail.BoosterBell, DetailMID, Plain); }
+		for (UProceduralMeshComponent* E : ShipEngines) { HU::AddPart(E, Detail.ShipBell, DetailMID, Plain); }
+		NextDetail = -1;
+		break;
+	}
+	return NextDetail >= 0;
 }
 
 void AAVRocket::UpdateStackVisibility()
@@ -501,12 +614,12 @@ void AAVRocket::UpdateStackVisibility()
 	}
 	ShownFirstStage = St.FirstStage;
 	const bool bBooster = St.FirstStage == 0 && Spec.ShipIndex() > 0;
-	BoosterMesh->SetVisibility(bBooster);
+	BoosterMesh->SetVisibility(bBooster, true); // with its detail
 	for (UProceduralMeshComponent* E : BoosterEngines)
 	{
 		E->SetVisibility(bBooster, true);
 	}
-	ShipLegsMesh->SetVisibility(!bBooster);
+	ShipLegsMesh->SetVisibility(!bBooster, true);
 
 	// Collision: the shuttle (barrel + ogive), and the booster while it is attached.
 	const AV::Rocket::StageSpec& Ship = Spec.Stages[Spec.ShipIndex()];
@@ -580,8 +693,6 @@ void AAVRocket::ApplyMaterials()
 	{
 		SkinMIDs.Add(Paint(F, 0, HullBase, FLinearColor(0.66f, 0.67f, 0.69f), RM::Flap));
 	}
-	Paint(InteriorMesh, 0, HullBase, FLinearColor(0.035f, 0.037f, 0.04f), RM::Cabin);
-	Paint(InteriorMesh, 1, HullBase, FLinearColor(0.12f, 0.07f, 0.04f), RM::Cabin);
 	for (UProceduralMeshComponent* E : BoosterEngines)
 	{
 		NozzleMIDs.Add(Paint(E, 0, NozzleBase, FLinearColor(0.12f, 0.11f, 0.10f), RM::Nozzle));
@@ -596,7 +707,7 @@ void AAVRocket::ApplyMaterials()
 	}
 	for (UAVCockpitControlComponent* C : CockpitControls)
 	{
-		if (UMaterialInstanceDynamic* MID = Basic ? C->CreateDynamicMaterialInstance(0, Basic) : nullptr)
+		if (UMaterialInstanceDynamic* MID = Basic ? (C->Knob ? C->Knob.Get() : C)->CreateDynamicMaterialInstance(0, Basic) : nullptr)
 		{
 			MID->SetVectorParameterValue(TEXT("Color"), FLinearColor(0.6f, 0.08f, 0.05f));
 		}
@@ -674,7 +785,7 @@ AActor* AAVRocket::SpawnDebris(const AV::Rocket::DebrisState& D)
 	{
 		UMaterialInterface* Basic = RocketBasicMaterial();
 		Debris->Build(RocketMovement->GetPureSpec(), D.Stage, BuiltWindingSign < 0, RocketLoadOr(HullMaterial, Basic),
-			RocketLoadOr(NozzleMaterial, Basic), Soot01);
+			RocketLoadOr(NozzleMaterial, Basic), RocketLoadOr(DetailMaterial, nullptr), Soot01);
 	}
 	UpdateStackVisibility();
 	Flash(TEXT("STAGE SEPARATION"), 3.0f);
@@ -858,10 +969,27 @@ void AAVRocket::OnYaw(const FInputActionValue& V) { YawInput = FMath::Clamp(V.Ge
 void AAVRocket::OnRoll(const FInputActionValue& V) { RollInput = FMath::Clamp(V.Get<float>(), -1.0f, 1.0f); }
 void AAVRocket::OnThrottle(const FInputActionValue& V) { ThrottleInput = FMath::Clamp(V.Get<float>(), -1.0f, 1.0f); }
 
+void AAVRocket::TakeOverOnGround()
+{
+	// After an automatic landing LAND still commands the engines off: the pilot's ignition ends it.
+	AV::Rocket::RocketControls& C = RocketMovement->GetControls();
+	if (RocketMovement->GetState().LegsOnGround > 0 && C.Guidance == AV::Rocket::RocketGuidance::Land)
+	{
+		C.Guidance = AV::Rocket::RocketGuidance::Hold;
+	}
+}
+
 void AAVRocket::OnFullThrottle(const FInputActionValue& V)
 {
-	RocketMovement->GetControls().Throttle = 1.0;
+	AV::Rocket::RocketControls& C = RocketMovement->GetControls();
+	C.Throttle = 1.0;
 	RocketMovement->Unpark();
+	TakeOverOnGround();
+	if (!C.bEngineOn)
+	{
+		C.bEngineOn = true; // full power from cold engines can only mean "go"
+		Flash(TEXT("IGNITION"), 3.0f);
+	}
 }
 
 void AAVRocket::OnCutThrottle(const FInputActionValue& V)
@@ -873,12 +1001,14 @@ void AAVRocket::OnIgniteStage(const FInputActionValue& V)
 {
 	AV::Rocket::RocketControls& C = RocketMovement->GetControls();
 	const AV::Rocket::RocketState& St = RocketMovement->GetState();
-	if (!C.bEngineOn || (!St.bEngineRunning && St.ThrottleActual < 0.05 && C.Throttle < 0.05))
+	const bool bStanding = St.LegsOnGround > 0 || St.Phase == AV::Rocket::RocketPhase::Clamped || St.Phase == AV::Rocket::RocketPhase::Parked;
+	if (!C.bEngineOn || (!St.bEngineRunning && (bStanding || (St.ThrottleActual < 0.05 && C.Throttle < 0.05))))
 	{
 		C.bEngineOn = true;
-		if (C.Throttle < 0.05)
+		TakeOverOnGround();
+		if (C.Throttle < 0.05 || St.Phase == AV::Rocket::RocketPhase::Clamped)
 		{
-			C.Throttle = 1.0;
+			C.Throttle = 1.0; // on the pad always: a part-raised throttle would burn against the clamps
 		}
 		RocketMovement->Unpark();
 		Flash(St.Phase == AV::Rocket::RocketPhase::Clamped ? TEXT("IGNITION - CLAMPS RELEASE AT T/W 1.12") : TEXT("IGNITION"), 3.0f);
@@ -1049,7 +1179,7 @@ void AAVRocket::GetCockpitDisplayMounts(TArray<FAVCockpitDisplayMount>& Out) con
 	// The panel faces the pilot's head (mount +X), with the pilot's up (toward the nose) as +Z and
 	// the pilot's left as +Y: the PFD on the left, the MFD on the right, the radio head between
 	// them in the upper gap, all 1.2 cm proud of the backing.
-	const FRocketPanelFrame PF = RocketPanel(RocketMovement ? RocketMovement->GetPureSpec() : AV::Rocket::MakeKestrelSpec());
+	const AV::Rocket::DetailMesh::PanelFrame PF = AV::Rocket::DetailMesh::MakePanelFrame(RocketMovement ? RocketMovement->GetPureSpec() : AV::Rocket::MakeKestrelSpec());
 	const FQuat Q = FRotationMatrix::MakeFromXZ(AV::ToFVector(PF.Face), AV::ToFVector(PF.Up)).ToQuat();
 	auto Mount = [&](FName MountRole, double YM, double ZM, double WM, double HM)
 	{
@@ -1100,7 +1230,25 @@ void AAVRocket::RemoveCockpitInteractable(UPrimitiveComponent* Control)
 void AAVRocket::PublishCockpitPrompt()
 {
 	UPrimitiveComponent* F = FocusedControl.Get();
-	const FText Prompt = F && F->Implements<UAVInteractable>() ? IAVInteractable::Execute_GetInteractionPrompt(F, this) : FText::GetEmpty();
+	FText Prompt = F && F->Implements<UAVInteractable>() ? IAVInteractable::Execute_GetInteractionPrompt(F, this) : FText::GetEmpty();
+	FText Key = NSLOCTEXT("AVFlight", "RocketClickHint", "LMB");
+	const AV::Rocket::RocketState& St = RocketMovement->GetState();
+	if (Prompt.IsEmpty() && Occupant.IsValid() && Controller && St.Propellant[St.FirstStage] > 0.0
+		&& (St.Phase == AV::Rocket::RocketPhase::Clamped || St.LegsOnGround > 0 || St.Phase == AV::Rocket::RocketPhase::Parked))
+	{
+		// Standing with nothing under the crosshair: say how to leave.
+		if (!St.bEngineRunning)
+		{
+			Prompt = NSLOCTEXT("AVFlight", "RocketIgniteHint", "Light the engines (6: automatic flight to orbit)");
+			Key = NSLOCTEXT("AVFlight", "RocketIgniteKey", "Space");
+		}
+		else if (St.Phase == AV::Rocket::RocketPhase::Clamped && RocketMovement->GetControls().Throttle < 0.95
+			&& RocketMovement->GetControls().Guidance != AV::Rocket::RocketGuidance::Ascent)
+		{
+			Prompt = NSLOCTEXT("AVFlight", "RocketClampHint", "More power: the launch clamps are holding");
+			Key = NSLOCTEXT("AVFlight", "RocketClampKey", "Shift");
+		}
+	}
 	if (Prompt.EqualTo(LastPublishedPrompt))
 	{
 		return;
@@ -1110,7 +1258,7 @@ void AAVRocket::PublishCockpitPrompt()
 	{
 		FAVInteractionPromptEvent E;
 		E.Prompt = Prompt;
-		E.KeyHint = NSLOCTEXT("AVFlight", "RocketClickHint", "LMB");
+		E.KeyHint = Key;
 		E.Source = TEXT("Cockpit");
 		Bus->Publish(E);
 	}
@@ -1153,8 +1301,8 @@ void AAVRocket::UnPossessed()
 	PitchInput = YawInput = RollInput = ThrottleInput = 0.0f;
 	bExitHeld = false;
 	FocusedControl.Reset();
-	PublishCockpitPrompt();
 	Super::UnPossessed();
+	PublishCockpitPrompt(); // after: without a controller there is no prompt
 }
 
 void AAVRocket::RegisterServices()
@@ -1850,6 +1998,8 @@ void AAVRocket::Tick(float DeltaSeconds)
 		RebuildMeshes();
 	}
 
+	UploadNextDetail();
+
 	if (bPilotAboard && !Occupant.IsValid())
 	{
 		bPilotAboard = false;
@@ -2019,6 +2169,19 @@ void AAVRocket::UpdateVisuals(float DeltaSeconds)
 		MID->SetScalarParameterValue(TEXT("Soot"), Soot01);
 		MID->SetScalarParameterValue(TEXT("Frost"), Frost01);
 		MID->SetScalarParameterValue(TEXT("Damage"), Damage);
+	}
+	if (DetailMID)
+	{
+		FVector Up = -RocketMovement->GetEnvironment().Gravity.GetSafeNormal();
+		if (Up.IsNearlyZero())
+		{
+			Up = GetActorForwardVector(); // the nose
+		}
+		DetailMID->SetVectorParameterValue(TEXT("LocalUp"), FLinearColor(Up.X, Up.Y, Up.Z, 0.0f));
+		DetailMID->SetScalarParameterValue(TEXT("SkinHeat"), HeatSteel);
+		DetailMID->SetScalarParameterValue(TEXT("Soot"), Soot01);
+		DetailMID->SetScalarParameterValue(TEXT("Frost"), 0.6f * Frost01);
+		DetailMID->SetScalarParameterValue(TEXT("Damage"), 0.6f * Damage);
 	}
 	const float NozzleHeat = static_cast<float>(FMath::Clamp((St.NozzleTemperature - 300.0) / 1400.0, 0.0, 1.0));
 	for (int32 I = 0; I < NozzleMIDs.Num(); ++I)

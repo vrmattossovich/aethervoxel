@@ -11,6 +11,7 @@
 //               and fins, engine bells on gimbals, four entry flaps on their hinges, landing legs,
 //               exhaust plumes. The actor's origin is the vehicle's reference point (shuttle base).
 //   Materials   /Game/AVFlight/Rocket/M_AVRocketHull, _Glass, _Nozzle, _Plume
+//               and /Game/AVFlight/Vehicles/M_AVVehicleSurface for the detail (av_setup_vehicles.py)
 //               (Tools/Editor/av_setup_rocket.py) as dynamic instances driven by the thermal state:
 //                 HeatTiles 0..1   belly / nose-cap tiles (300 K -> limit: glow)
 //                 HeatSteel 0..1   bare dorsal skin (heat-bluing, then the limit)
@@ -79,7 +80,7 @@ public:
 
 	/** Build the stage's geometry (vehicle coordinates) and paint it. */
 	void Build(const AV::Rocket::RocketSpec& Spec, int32 Stage, bool bRightHanded, UMaterialInterface* HullMaterial,
-		UMaterialInterface* NozzleMaterial, float Soot01);
+		UMaterialInterface* NozzleMaterial, UMaterialInterface* DetailMaterial, float Soot01);
 
 protected:
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AetherVoxel|Rocket") TObjectPtr<UProceduralMeshComponent> Mesh;
@@ -179,6 +180,9 @@ public:
 
 	UAVRocketMovementComponent* GetRocketMovement() const { return RocketMovement; }
 
+	/** Start building the generated geometry on a worker, so spawning only uploads it. */
+	static void PrewarmGeometry();
+
 	/** Rebuild the generated meshes (after AV.Rocket.FlipWinding). */
 	void RebuildMeshes();
 
@@ -188,6 +192,8 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "AetherVoxel|Rocket|Look") TSoftObjectPtr<UMaterialInterface> GlassMaterial;
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "AetherVoxel|Rocket|Look") TSoftObjectPtr<UMaterialInterface> NozzleMaterial;
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "AetherVoxel|Rocket|Look") TSoftObjectPtr<UMaterialInterface> PlumeMaterial;
+	/** Hatches, pods, legs, hoops and cabin: the shared vehicle material (Tools/Editor/av_setup_vehicles.py). */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "AetherVoxel|Rocket|Look") TSoftObjectPtr<UMaterialInterface> DetailMaterial;
 	/** Steps around the axis: 128 keeps a 3 m hull silhouette smooth from the cockpit to the pad. */
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "AetherVoxel|Rocket|Look", meta = (ClampMin = "32", ClampMax = "512")) int32 MeshSegments = 128;
 
@@ -230,6 +236,10 @@ protected:
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AetherVoxel|Rocket") TObjectPtr<UProceduralMeshComponent> ShipLegsMesh;
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AetherVoxel|Rocket") TObjectPtr<UProceduralMeshComponent> BoosterMesh;
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AetherVoxel|Rocket") TObjectPtr<UProceduralMeshComponent> InteriorMesh;
+	/** Hard-surface detail (AV::Rocket::DetailMesh): looks only, no collision. Shown with the part it sits on. */
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AetherVoxel|Rocket") TObjectPtr<UProceduralMeshComponent> ShipDetailMesh;
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AetherVoxel|Rocket") TObjectPtr<UProceduralMeshComponent> ShipLegDetailMesh;
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AetherVoxel|Rocket") TObjectPtr<UProceduralMeshComponent> BoosterDetailMesh;
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AetherVoxel|Rocket") TArray<TObjectPtr<UProceduralMeshComponent>> ShipEngines;
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AetherVoxel|Rocket") TArray<TObjectPtr<UProceduralMeshComponent>> BoosterEngines;
 	/** One per engine, children of the engines (booster plumes first, then the shuttle's). */
@@ -260,11 +270,16 @@ protected:
 	UPROPERTY(Transient) TArray<TObjectPtr<UMaterialInstanceDynamic>> SkinMIDs;
 	UPROPERTY(Transient) TArray<TObjectPtr<UMaterialInstanceDynamic>> NozzleMIDs;
 	UPROPERTY(Transient) TArray<TObjectPtr<UMaterialInstanceDynamic>> PlumeMIDs;
+	UPROPERTY(Transient) TObjectPtr<UMaterialInstanceDynamic> DetailMID;
+	UPROPERTY(Transient) TObjectPtr<UMaterialInstanceDynamic> CabinMID;
 
 private:
 	UTextRenderComponent* MakeText(FName Name, USceneComponent* Parent, const FVector& LocM, const FRotator& Rot, float SizeCm);
 	UAVCockpitControlComponent* MakeControl(FName Name, EAVCockpitControl Control, const FVector& PanelLocM);
 	void BuildGeometry();
+	void BuildDetail(bool bRightHanded);
+	/** Upload the next part of the detail; false when all of it is there. */
+	bool UploadNextDetail();
 	void ApplyMaterials();
 	void BuildDefaultInput();
 	void RegisterServices();
@@ -288,6 +303,7 @@ private:
 	void OnYaw(const FInputActionValue& V);
 	void OnRoll(const FInputActionValue& V);
 	void OnThrottle(const FInputActionValue& V);
+	void TakeOverOnGround();
 	void OnFullThrottle(const FInputActionValue& V);
 	void OnCutThrottle(const FInputActionValue& V);
 	void OnIgniteStage(const FInputActionValue& V);
@@ -337,6 +353,7 @@ private:
 	float Frost01 = 1.0f;
 	float InstrumentTimer = 0.0f;
 	int32 BuiltWindingSign = 0;
+	int32 NextDetail = -1; // next detail part to upload, -1 when done
 	int32 ShownFirstStage = -1;
 	/** Head base rotation: the seat faces the dorsal windows with the nose overhead. */
 	FQuat HeadBase = FQuat::Identity;

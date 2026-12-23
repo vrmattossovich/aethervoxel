@@ -46,6 +46,9 @@ windows. Sections carry a SectionId so one hull material can tell tiles, steel, 
 zones apart. Winding follows the saucer rule: UE front face is the mirror of the pure winding
 (`AV.Rocket.FlipWinding`).
 
+Hatches, thruster pods, struts, engine hoops and the cabin come from `Pure/AVRocketDetailMesh.h`; see
+[Vehicles.md](Vehicles.md) section 6.
+
 ## 3. Unreal side
 
 - `AAVRocket` (pawn): IAVCockpitBus, IAVCockpitDisplayHost (PFD, MFD and radio on the panel),
@@ -56,14 +59,15 @@ zones apart. Winding follows the saucer rule: UE front face is the mirror of the
   ground probe from the lowest foot, sweep-sphere impact test, frame hand-offs, debris stepping
   (at most 4, culled after 600 s / 20 km), parks when unpiloted at rest.
 - `AAVRocketDebris`: spent booster, procedural mesh plus convex collision.
-- `UAVRocketSubsystem`: pad search 60–400 m from the player (level, clear 45 m up, 30 m from other
+- `UAVRocketSubsystem`: pad search 60–400 m from the player (level, dry, clear 45 m up, 30 m from other
   craft), auto-spawn after 6 s standing still, mission checker.
 - `UAVCockpitControlComponent`: adds RCS and stage (press twice) switches.
 - Stats: `STAT_AV_RocketStep`, `STAT_AV_RocketTick` (`stat AetherVoxel`).
 
 ## 4. Controls
 
-W/S pitch, A/D yaw, Q/E roll, Shift/Ctrl throttle, X full, Z cut, Space ignite or stage, T RCS,
+W/S pitch, A/D yaw, Q/E roll, Shift/Ctrl throttle, X full (lights cold engines), Z cut,
+Space ignite or stage (a prompt says so on the pad), T RCS,
 L lights, 1–7 guidance (MANUAL, HOLD, PROGRADE, RETROGRADE, VERTICAL, ASCENT, LAND), V camera,
 C recentre, hold F to exit, LMB clicks panel switches, J/N/U cruise, nav target, autopilot, . and ,
 warp.

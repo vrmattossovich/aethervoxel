@@ -10,6 +10,7 @@
 
 #pragma once
 
+#include "Pure/AVCheckPilot.h"
 #include "Pure/AVFlightModel.h"
 #include "Pure/AVFlightSpawnPlanner.h"
 #include "Pure/AVEnvironmentModel.h"
@@ -455,6 +456,47 @@ namespace AV::Tests::Flight
 		const TakeoffResult TT = FlyTakeoff(S, World(Thin));
 		R.True("Takeoff: thin-air world still flies", TT.RollDistance > 0.0 && !TT.bCrashed);
 		R.True("Takeoff: but needs a longer ground roll than home", TT.RollDistance > T.RollDistance * 1.3);
+	}
+
+	/** AV.Flight.FlightTest's pilot flies the whole check on its own, also across, against and with the wind. */
+	inline void CheckPilotFlies(Reporter& R)
+	{
+		const AircraftSpec S = MakeLightSportSpec();
+		struct Case { double Wind; bool bAlong; };
+		for (const Case& T : {Case{0.0, false}, Case{4.0, false}, Case{5.0, true}, Case{-5.0, true}})
+		{
+			World W;
+			W.EastWind = T.Wind;
+			State St = MakeOnGround(S, W);
+			const DVec3 East = AV::Geo::BasisAt(St.Position).East;
+			if (T.bAlong) { St.Orientation = LevelOrientation(St.Position, East); }
+			const double Tail = Dot(East, St.Orientation.Rotate({1.0, 0.0, 0.0})) * T.Wind;
+			Controls C;
+			CheckPilot P;
+			P.Begin(St);
+			const double Rest = RestingHeight(S, 9.81);
+			double RunOut = 0.0, LiftOff = 0.0;
+			int Held = 0;
+			for (int I = 0; I < static_cast<int>(200.0 / Dt) && P.Phase != CheckPhase::Done; ++I)
+			{
+				P.Update(St, W.Agl(St.Position), Rest, Dt, C);
+				if (P.Phase == CheckPhase::Place)
+				{
+					P.Placement(St, St.Position, St.Velocity, St.Orientation, Tail);
+					St.AngularVelocity = {};
+					if (++Held > 200) { P.Placed(); } // the game holds it until the terrain has streamed in
+				}
+				Step(S, C, W.At(St.Position), &W.Ground, Dt, St);
+				if (P.Phase == CheckPhase::Roll && St.HasWeightOnWheels()) { LiftOff = (St.Position - P.StartPosition).Length(); }
+				RunOut = (St.Position - P.StartPosition).Length();
+			}
+			std::printf("  check pilot, wind %.0f m/s (tail %.0f): %.0f s, top %.0f m, bank right %.0f left %.0f deg, touchdown %.2f m/s, lifts off at %.0f m, stops at %.0f m\n",
+				T.Wind, Tail, P.Total, P.TopHeight, P.MaxBankRight * RadToDeg, P.MaxBankLeft * RadToDeg, P.TouchdownSink, LiftOff, RunOut);
+			R.True("CheckPilot: takes off, retracts, banks both ways and lands", P.Passed(St));
+			R.True("CheckPilot: touches down softly and stops within the take-off run", P.TouchdownSink < 1.5 && RunOut < CheckPilot::StripLength(208.0, StallSpeed(S, S.EmptyMass + S.FuelCapacity, 9.81, 1.225, 1), Tail));
+			R.True("CheckPilot: lifts off within the strip it asks for", LiftOff < CheckPilot::StripLength(208.0, StallSpeed(S, S.EmptyMass + S.FuelCapacity, 9.81, 1.225, 1), Tail) / 1.1);
+			R.True("CheckPilot: stays low and level enough", P.TopHeight < 200.0 && P.MaxBankRight < 1.1 && P.MaxBankLeft < 1.1);
+		}
 	}
 
 	/**
@@ -1091,6 +1133,7 @@ namespace AV::Tests::Flight
 		SettlesOnGear(R);
 		TakeoffOnHomePlanet(R);
 		CrosswindTakeoffHoldsLine(R);
+		CheckPilotFlies(R);
 		RotationProtection(R);
 		RoughFieldRoll(R);
 		LandingOnHomePlanet(R);
