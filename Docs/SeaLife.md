@@ -71,6 +71,10 @@ The reef is bound by draw calls, so stony corals use `M_AVReefStill` (no vertex 
 shadows), only reef heads and kelp cast shadows, each plant has two or three colour forms (each form is an
 instanced mesh of its own) and nothing is drawn past 24 to 90 m. `AV.Vegetation.SeaPlants 0` hides the reef alone.
 
+Plant components that are wholly past their draw distance are hidden (`AV.Vegetation.HideOutOfRange`), and a plant
+listed in several biomes draws through one set of components. `AV.Player.SeaTest bench` dives to the reef and runs
+`AV.Perf.Bench` there, to see what each feature costs under water.
+
 ## Setup
 
 Run once in the editor: `py "<repo>/Tools/Editor/av_setup_sealife.py"`. Without it sea life draws in plain

@@ -94,7 +94,7 @@ private:
 		bool bCastShadow = true;
 		bool bCollision = false;
 		bool bSea = false;                                         // grows under water (AV.Vegetation.SeaPlants)
-		int32 FirstSlot = 0;                                       // index of Meshes[0] in the slot table
+		TArray<int32> Slots;                                       // per mesh, its index in the slot table
 	};
 
 	/** Vegetation of one displayed chunk: its transforms, kept so its cluster can be rebuilt. */
@@ -156,8 +156,14 @@ private:
 	uint32 RenderSettingsHash() const;
 	/** Engine default or rigid shadow-cache invalidation for one component (AV.Vegetation.ShadowCache). */
 	void ApplyShadowCache(UInstancedStaticMeshComponent* C) const;
-	/** Re-tests the sway ring as the camera moves (throttled). */
-	void UpdateShadowRing();
+	/** Draw distance of a type in engine units, with AV.Vegetation.CullScale applied. */
+	static float CullDistanceUU(const FTypeVisual& Visual);
+	/** Hides a component that is wholly past its draw distance, or switched off. */
+	void ApplyVisibility(UInstancedStaticMeshComponent* C, const FTypeVisual& Visual) const;
+	/** The slot for a mesh of this type: an existing one that would draw the same, or a new one. */
+	int32 FindOrAddSlot(UStaticMesh* Mesh, int32 Type);
+	/** Re-tests the sway ring and the draw distances as the camera moves (throttled). */
+	void UpdateCameraRings();
 	void ReapplyRenderSettings();
 	void ReleaseComponent(UInstancedStaticMeshComponent* C);
 	void CancelJobs();
@@ -189,13 +195,12 @@ private:
 	UPROPERTY() TArray<TObjectPtr<UStaticMesh>> LoadedMeshes; // keeps every bound mesh alive while the body is active
 
 	TArray<FTypeVisual> Visuals;      // by FAVScatterInstance::Type
-	int32 NumSlots = 0;               // sum of Meshes over all types
 	int32 MaxScatterLod = -1;         // coarsest LOD any type scatters at
 
 	TMap<uint64, FChunkVegetation> Chunks;
 	TMap<uint64, FCluster> Clusters;
 	TSet<uint64> DirtyClusters;
-	TArray<TPair<UStaticMesh*, int32>> SlotMeshes; // slot -> (mesh, type)
+	TArray<TPair<UStaticMesh*, int32>> SlotMeshes; // slot -> (mesh, first type that uses it)
 	TMap<uint64, FAVTerrainChunkInfo> Wanted;   // displayed chunks that should have vegetation
 	TArray<uint64> PendingLaunch;               // wanted, not yet launched (finest LOD first)
 	TSet<uint64> Launched;                      // job in flight
