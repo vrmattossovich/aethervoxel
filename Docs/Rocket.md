@@ -66,7 +66,8 @@ Hatches, thruster pods, struts, engine hoops and the cabin come from `Pure/AVRoc
 
 ## 4. Controls
 
-W/S pitch, A/D yaw, Q/E roll, Shift/Ctrl throttle, X full, Z cut, Space ignite or stage, T RCS,
+W/S pitch, A/D yaw, Q/E roll, Shift/Ctrl throttle, X full (lights cold engines), Z cut,
+Space ignite or stage (a prompt says so on the pad), T RCS,
 L lights, 1–7 guidance (MANUAL, HOLD, PROGRADE, RETROGRADE, VERTICAL, ASCENT, LAND), V camera,
 C recentre, hold F to exit, LMB clicks panel switches, J/N/U cruise, nav target, autopilot, . and ,
 warp.

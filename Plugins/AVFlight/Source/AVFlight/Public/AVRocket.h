@@ -303,6 +303,7 @@ private:
 	void OnYaw(const FInputActionValue& V);
 	void OnRoll(const FInputActionValue& V);
 	void OnThrottle(const FInputActionValue& V);
+	void TakeOverOnGround();
 	void OnFullThrottle(const FInputActionValue& V);
 	void OnCutThrottle(const FInputActionValue& V);
 	void OnIgniteStage(const FInputActionValue& V);

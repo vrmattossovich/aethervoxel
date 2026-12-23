@@ -969,10 +969,27 @@ void AAVRocket::OnYaw(const FInputActionValue& V) { YawInput = FMath::Clamp(V.Ge
 void AAVRocket::OnRoll(const FInputActionValue& V) { RollInput = FMath::Clamp(V.Get<float>(), -1.0f, 1.0f); }
 void AAVRocket::OnThrottle(const FInputActionValue& V) { ThrottleInput = FMath::Clamp(V.Get<float>(), -1.0f, 1.0f); }
 
+void AAVRocket::TakeOverOnGround()
+{
+	// After an automatic landing LAND still commands the engines off: the pilot's ignition ends it.
+	AV::Rocket::RocketControls& C = RocketMovement->GetControls();
+	if (RocketMovement->GetState().LegsOnGround > 0 && C.Guidance == AV::Rocket::RocketGuidance::Land)
+	{
+		C.Guidance = AV::Rocket::RocketGuidance::Hold;
+	}
+}
+
 void AAVRocket::OnFullThrottle(const FInputActionValue& V)
 {
-	RocketMovement->GetControls().Throttle = 1.0;
+	AV::Rocket::RocketControls& C = RocketMovement->GetControls();
+	C.Throttle = 1.0;
 	RocketMovement->Unpark();
+	TakeOverOnGround();
+	if (!C.bEngineOn)
+	{
+		C.bEngineOn = true; // full power from cold engines can only mean "go"
+		Flash(TEXT("IGNITION"), 3.0f);
+	}
 }
 
 void AAVRocket::OnCutThrottle(const FInputActionValue& V)
@@ -984,12 +1001,14 @@ void AAVRocket::OnIgniteStage(const FInputActionValue& V)
 {
 	AV::Rocket::RocketControls& C = RocketMovement->GetControls();
 	const AV::Rocket::RocketState& St = RocketMovement->GetState();
-	if (!C.bEngineOn || (!St.bEngineRunning && St.ThrottleActual < 0.05 && C.Throttle < 0.05))
+	const bool bStanding = St.LegsOnGround > 0 || St.Phase == AV::Rocket::RocketPhase::Clamped || St.Phase == AV::Rocket::RocketPhase::Parked;
+	if (!C.bEngineOn || (!St.bEngineRunning && (bStanding || (St.ThrottleActual < 0.05 && C.Throttle < 0.05))))
 	{
 		C.bEngineOn = true;
-		if (C.Throttle < 0.05)
+		TakeOverOnGround();
+		if (C.Throttle < 0.05 || St.Phase == AV::Rocket::RocketPhase::Clamped)
 		{
-			C.Throttle = 1.0;
+			C.Throttle = 1.0; // on the pad always: a part-raised throttle would burn against the clamps
 		}
 		RocketMovement->Unpark();
 		Flash(St.Phase == AV::Rocket::RocketPhase::Clamped ? TEXT("IGNITION - CLAMPS RELEASE AT T/W 1.12") : TEXT("IGNITION"), 3.0f);
@@ -1211,7 +1230,25 @@ void AAVRocket::RemoveCockpitInteractable(UPrimitiveComponent* Control)
 void AAVRocket::PublishCockpitPrompt()
 {
 	UPrimitiveComponent* F = FocusedControl.Get();
-	const FText Prompt = F && F->Implements<UAVInteractable>() ? IAVInteractable::Execute_GetInteractionPrompt(F, this) : FText::GetEmpty();
+	FText Prompt = F && F->Implements<UAVInteractable>() ? IAVInteractable::Execute_GetInteractionPrompt(F, this) : FText::GetEmpty();
+	FText Key = NSLOCTEXT("AVFlight", "RocketClickHint", "LMB");
+	const AV::Rocket::RocketState& St = RocketMovement->GetState();
+	if (Prompt.IsEmpty() && Occupant.IsValid() && Controller && St.Propellant[St.FirstStage] > 0.0
+		&& (St.Phase == AV::Rocket::RocketPhase::Clamped || St.LegsOnGround > 0 || St.Phase == AV::Rocket::RocketPhase::Parked))
+	{
+		// Standing with nothing under the crosshair: say how to leave.
+		if (!St.bEngineRunning)
+		{
+			Prompt = NSLOCTEXT("AVFlight", "RocketIgniteHint", "Light the engines (6: automatic flight to orbit)");
+			Key = NSLOCTEXT("AVFlight", "RocketIgniteKey", "Space");
+		}
+		else if (St.Phase == AV::Rocket::RocketPhase::Clamped && RocketMovement->GetControls().Throttle < 0.95
+			&& RocketMovement->GetControls().Guidance != AV::Rocket::RocketGuidance::Ascent)
+		{
+			Prompt = NSLOCTEXT("AVFlight", "RocketClampHint", "More power: the launch clamps are holding");
+			Key = NSLOCTEXT("AVFlight", "RocketClampKey", "Shift");
+		}
+	}
 	if (Prompt.EqualTo(LastPublishedPrompt))
 	{
 		return;
@@ -1221,7 +1258,7 @@ void AAVRocket::PublishCockpitPrompt()
 	{
 		FAVInteractionPromptEvent E;
 		E.Prompt = Prompt;
-		E.KeyHint = NSLOCTEXT("AVFlight", "RocketClickHint", "LMB");
+		E.KeyHint = Key;
 		E.Source = TEXT("Cockpit");
 		Bus->Publish(E);
 	}
@@ -1264,8 +1301,8 @@ void AAVRocket::UnPossessed()
 	PitchInput = YawInput = RollInput = ThrottleInput = 0.0f;
 	bExitHeld = false;
 	FocusedControl.Reset();
-	PublishCockpitPrompt();
 	Super::UnPossessed();
+	PublishCockpitPrompt(); // after: without a controller there is no prompt
 }
 
 void AAVRocket::RegisterServices()
