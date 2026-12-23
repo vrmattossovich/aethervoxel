@@ -294,6 +294,7 @@ void UAVGravityMovementComponent::PhysSwim(float DeltaTime, int32 Iterations)
 	Env.EyeDepth = WaterAtEye.Depth;
 	Env.SurfaceVerticalSpeed = WaterAtEye.SurfaceVerticalSpeed;
 	Env.SurfaceVerticalAccel = WaterAtEye.SurfaceVerticalAccel;
+	Env.SampleTime = DeltaTime; // RefreshWater sampled after the world clock advanced: the step's end
 	Env.Density = WaterAtEye.Density;
 	Env.SurfacePressure = Environment.Pressure > 0.0 ? Environment.Pressure : 101325.0;
 
@@ -306,7 +307,8 @@ void UAVGravityMovementComponent::PhysSwim(float DeltaTime, int32 Iterations)
 	Velocity = AV::ToFVector(NewV) * 100.0;
 
 	const FVector OldLocation = UpdatedComponent->GetComponentLocation();
-	const FVector Delta = Velocity * DeltaTime;
+	// The path the sub-steps took, not the final velocity x DeltaTime (far off over a long frame).
+	const FVector Delta = AV::ToFVector(SwimForces.Displacement) * 100.0;
 	FHitResult Hit(1.0f);
 	SafeMoveUpdatedComponent(Delta, UpdatedComponent->GetComponentQuat(), true, Hit);
 	if (Hit.IsValidBlockingHit())
@@ -322,7 +324,8 @@ void UAVGravityMovementComponent::PhysSwim(float DeltaTime, int32 Iterations)
 		SlideAlongSurface(Delta, 1.0f - Hit.Time, Hit.Normal, Hit, true);
 	}
 	// Velocity is what actually happened, so pushing into a wall or the bed builds nothing up.
-	if (!bJustTeleported)
+	// In open water keep the step's end velocity (the average over a long frame lags the swell).
+	if (!bJustTeleported && Hit.IsValidBlockingHit())
 	{
 		Velocity = (UpdatedComponent->GetComponentLocation() - OldLocation) / DeltaTime;
 	}

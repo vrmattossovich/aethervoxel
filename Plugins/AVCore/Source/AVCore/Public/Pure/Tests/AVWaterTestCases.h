@@ -264,8 +264,9 @@ namespace AV::Tests::Water
 				Er.EyeDepth = Rr + Ws.Height - Z;
 				Er.SurfaceVerticalSpeed = Ws.VerticalSpeed;
 				Er.SurfaceVerticalAccel = Ws.VerticalAccel;
-				Vr = StepSwim(P, Er, SwimInput{}, Vr, Dt);
-				Z += Vr.Z * Dt;
+				SwimForces Fr;
+				Vr = StepSwim(P, Er, SwimInput{}, Vr, Dt, &Fr);
+				Z += Fr.Displacement.Z;
 				if (T > 10.0)
 				{
 					Lo = std::fmin(Lo, Er.EyeDepth);
@@ -277,6 +278,36 @@ namespace AV::Tests::Water
 		R.True("A floater in a moderate sea keeps its float line within 10 cm", RideRange(1.0, 1.0 / 60.0) < 0.1);
 		R.True("A floater in a rough sea keeps its float line within 20 cm", RideRange(2.2, 1.0 / 60.0) < 0.2);
 		R.True("Riding the swell holds at 30 Hz too", RideRange(2.2, 1.0 / 30.0) < 0.25);
+
+		// Long frames (a 0.36 s hitch every second, as a screenshot stalls the game): the water is
+		// sampled at the end of each frame, as the game does. Before, the body was integrated
+		// against a frozen swell and moved by its final velocity: under in ~30 % of frames.
+		{
+			const double Rr = 500000.0;
+			double Z = Rr + 0.22, T = 0.0;
+			DVec3 Vh;
+			int Under = 0, Frames = 0;
+			for (int I = 0; I < 60 * 40; ++I)
+			{
+				const double Dt = (I % 60 == 59) ? 0.36 : 1.0 / 60.0;
+				T += Dt;
+				const WaveSample Ws = SampleWaves(DVec3{0, 0, Rr}, T, 1.0);
+				SwimEnvironment Eh;
+				Eh.EyeDepth = Rr + Ws.Height - Z;
+				Eh.SurfaceVerticalSpeed = Ws.VerticalSpeed;
+				Eh.SurfaceVerticalAccel = Ws.VerticalAccel;
+				Eh.SampleTime = Dt;
+				if (T > 10.0)
+				{
+					Under += Eh.EyeDepth > 0.0 ? 1 : 0;
+					++Frames;
+				}
+				SwimForces Fh;
+				Vh = StepSwim(P, Eh, SwimInput{}, Vh, Dt, &Fh);
+				Z += Fh.Displacement.Z;
+			}
+			R.True("A floater with a long frame every second stays out of the water (under in < 2 % of frames)", Under * 50 < Frames);
+		}
 	}
 
 	// --- Swim mode ----------------------------------------------------------------------------

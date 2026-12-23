@@ -233,6 +233,8 @@ private:
 	int32 OceanBuilds = 0;
 
 	FDelegateHandle OverlayHandle;
+	FDelegateHandle PostActorTickHandle;
+	void OnPostActorTick(UWorld* InWorld, ELevelTick TickType, float DeltaTime);
 	FAVEventHandle HandoffHandle;
 	FAVEventHandle RebaseHandle;
 	FAVEventHandle ServiceHandle;

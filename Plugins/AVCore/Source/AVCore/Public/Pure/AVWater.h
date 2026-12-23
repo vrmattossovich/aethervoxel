@@ -370,6 +370,9 @@ namespace AV::Water
 		double EyeDepth = 1.0;            // m below the (wavy) surface; negative = eye above water
 		double SurfaceVerticalSpeed = 0.0; // m/s, waves lifting the water here
 		double SurfaceVerticalAccel = 0.0; // m/s^2, the water's vertical acceleration (Froude-Krylov)
+		/** When in the step the wave values (and EyeDepth) were sampled, s from its start. A game
+		 *  samples after the world clock has advanced, i.e. at the END of the step (= Dt). */
+		double SampleTime = 0.0;
 		double Density = OceanDensity;
 		double SurfacePressure = 101325.0; // Pa (the air above)
 	};
@@ -387,6 +390,9 @@ namespace AV::Water
 		double BuoyancyAccel = 0.0; // m/s^2 along Up (net of nothing; gravity separate)
 		double NetVerticalAccel = 0.0;
 		double AbsolutePressure = 0.0;
+		/** Where the sub-steps actually took the body over Dt (m): move by this, not by the final
+		 *  velocity x Dt, which over a long frame is far off (the velocity swings with the swell). */
+		DVec3 Displacement;
 	};
 
 	/**
@@ -406,10 +412,18 @@ namespace AV::Water
 		const double H = Dt / Steps;
 		const double G = Env.Gravity.Length();
 		const DVec3 Up = Env.Up;
-		double EyeDepth = Env.EyeDepth;
+		// Eye depth at the step's start: the surface was SampleTime later (second order).
+		const double Ts = std::clamp(Env.SampleTime, 0.0, Dt);
+		double EyeDepth = Env.EyeDepth - Env.SurfaceVerticalSpeed * Ts + 0.5 * Env.SurfaceVerticalAccel * Ts * Ts;
 		SwimForces F;
+		DVec3 Moved;
 		for (int S = 0; S < Steps; ++S)
 		{
+			// The water's vertical speed through the step, from its speed and acceleration at the
+			// start (second-order). Held constant, a long frame (a 0.35 s hitch: a screenshot, a
+			// load) integrated the body against a frozen swell and left it up to half a metre under
+			// the waves (Kanpeki PR 44 round 3: under in 31 % of frames with a hitch every second).
+			const double SurfV = Env.SurfaceVerticalSpeed + Env.SurfaceVerticalAccel * ((S + 0.5) * H - Ts);
 			const double Fraction = BodySubmergedFraction(P, EyeDepth);
 			const double BodyDepth = std::max(EyeDepth + P.BodyBelowEye, 0.0);
 			const double Pabs = PressureAtDepth(Env.SurfacePressure, Env.Density, G, BodyDepth);
@@ -461,7 +475,7 @@ namespace AV::Water
 			V += Force * (H / MassEff);
 
 			// Implicit drag relative to the moving water (waves carry you up and down).
-			const DVec3 Water = Up * (Env.SurfaceVerticalSpeed * Fraction);
+			const DVec3 Water = Up * (SurfV * Fraction);
 			DVec3 Rel = V - Water;
 			const double Kq = 0.5 * Env.Density * P.DragArea * Fraction / MassEff; // 1/m
 			const double Speed = Rel.Length();
@@ -469,13 +483,15 @@ namespace AV::Water
 			Rel = Rel / (1.0 + (Kq * Speed + Kl) * H);
 			V = Rel + Water;
 
-			EyeDepth += (Env.SurfaceVerticalSpeed - Dot(V, Up)) * H;
+			EyeDepth += (SurfV - Dot(V, Up)) * H;
+			Moved += V * H;
 
 			F.SubmergedFraction = Fraction;
 			F.BuoyancyAccel = Env.Density * Vdisp * G / P.Mass;
 			F.NetVerticalAccel = Dot(Force, Up) / MassEff;
 			F.AbsolutePressure = Pabs;
 		}
+		F.Displacement = Moved;
 		if (OutForces)
 		{
 			*OutForces = F;

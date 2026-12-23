@@ -47,6 +47,8 @@ static TAutoConsoleVariable<int32> CVarLakeTrim(TEXT("AV.Water.LakeTrim"), 48,
 	TEXT("surface queries per frame for the check; 0 = off."));
 static TAutoConsoleVariable<int32> CVarCpuWaveTime(TEXT("AV.Water.CpuWaveTime"), 1,
 	TEXT("Water materials take their wave clock from the world time the physics uses (WaveTime parameter) instead of the engine Time node: the drawn surface, the swum surface and the underwater view's side test then cannot drift apart. 0 = engine Time node (before PR 44)."));
+static TAutoConsoleVariable<int32> CVarLateUnderwater(TEXT("AV.Water.LateUnderwater"), 1,
+	TEXT("Set up the underwater view after the camera's final position for the frame (world post-actor tick); 0 = from the water subsystem's tick, which can see the previous frame's camera."));
 static TAutoConsoleVariable<float> CVarLogFrames(TEXT("AV.Water.LogFrames"), 0.0f,
 	TEXT("Log the camera against the water every frame for this many seconds: camera depth (waves and mean), the lens side the underwater view will take, its weight, ocean visibility, world and real time."));
 static TAutoConsoleVariable<float> CVarMinReflectDeg(TEXT("AV.Water.MinReflectDeg"), 5.0f,
@@ -193,6 +195,10 @@ TStatId UAVWaterSubsystem::GetStatId() const
 
 void UAVWaterSubsystem::Initialize(FSubsystemCollectionBase& Collection)
 {
+	// The underwater view is set up after the camera's final position for the frame is known
+	// (after every actor tick and the camera managers' update), not from the subsystem's tick,
+	// which can read the previous frame's camera.
+	PostActorTickHandle = FWorldDelegates::OnWorldPostActorTick.AddUObject(this, &UAVWaterSubsystem::OnPostActorTick);
 	Super::Initialize(Collection);
 	Collection.InitializeDependency<UAVFrameSubsystem>();
 	Collection.InitializeDependency<UAVServiceRegistry>();
@@ -255,6 +261,7 @@ void UAVWaterSubsystem::OnWorldBeginPlay(UWorld& InWorld)
 
 void UAVWaterSubsystem::Deinitialize()
 {
+	FWorldDelegates::OnWorldPostActorTick.Remove(PostActorTickHandle);
 	RestoreReflectionLighting();
 	if (bLakeQueryInFlight)
 	{
@@ -494,8 +501,20 @@ void UAVWaterSubsystem::Tick(float DeltaTime)
 	UpdatePawns(DeltaTime);
 	UpdateSpray(DeltaTime);
 	UpdateMaterialParameters();
-	UpdateUnderwater(DeltaTime);
+	if (!CVarLateUnderwater.GetValueOnGameThread())
+	{
+		UpdateUnderwater(DeltaTime);
+	}
 	UpdateReflectionLighting();
+}
+
+void UAVWaterSubsystem::OnPostActorTick(UWorld* InWorld, ELevelTick TickType, float DeltaTime)
+{
+	if (InWorld != GetWorld() || !CVarLateUnderwater.GetValueOnGameThread() || !CVarWaterEnable.GetValueOnGameThread() || !Surface)
+	{
+		return;
+	}
+	UpdateUnderwater(DeltaTime);
 }
 
 // --- Query -----------------------------------------------------------------------------------

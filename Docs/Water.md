@@ -501,3 +501,18 @@ first.
   - Per-frame logs during the water test's moderate-sea float. `AVWaterTest frame` gives the head and body eye depth, the lens side,
     the vertical speed, the water's speed and acceleration, the submerged fraction and the forces. `AVWater frame` (`AV.Water.LogFrames <s>`)
     gives the camera's depth with waves and mean, the underwater view's switch and weight, the ocean's visibility, and world and real time.
+- **Round 3 on Kanpeki (565ae35): the wave clock was not the cause.** CpuWaveTime 0 and 1 gave nearly identical frames.
+  The frame logs showed two things:
+  - Every screenshot stalls the game, and the next frame has dt 0.33-0.40 s. The swim step integrated that long frame
+    against a frozen swell (the water's speed taken at one instant), and moved the body by its final velocity × dt.
+    The wave values were also sampled at the end of the frame but used as if from its start. With a hitch every
+    second, the floater was under in ~30 % of frames (tester's float: 223 of 720 normal frames with the camera under; the offline repro gives 570 of 1945).
+    `StepSwim` now treats the samples as taken `SampleTime` into the step, follows the water's speed through the step to second order,
+    and reports the path it took (`SwimForces::Displacement`), which the movement component uses. In the offline repro: under in 1 of 1945 frames.
+    Real hitches (loading, a GC pause) benefit too.
+  - The water test's 2 flips both came from switching ForceChop from 0 to 1 in one frame (the sea jumped 0.4 m over the head).
+    Normal frames after that kept the head above water (−0.29 to −0.01 m).
+  - Surface missing while the camera was 15-40 cm above the computed surface: not explained. The ocean was visible on every frame. One
+    candidate is fixed: the underwater view's parameters were set in the water subsystem's tick, which can run before
+    the camera manager's update and so use the previous frame's camera. They are now set after all actor ticks
+    (`AV.Water.LateUnderwater`, 0 = old).
