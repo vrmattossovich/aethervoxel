@@ -45,6 +45,10 @@ static TAutoConsoleVariable<float> CVarSprayVisualScale(TEXT("AV.Water.SprayVisu
 static TAutoConsoleVariable<int32> CVarLakeTrim(TEXT("AV.Water.LakeTrim"), 48,
 	TEXT("Clip lake discs where they would spill over ground lower than the lake outside its basin (a sea beach next to a lake above sea level): ")
 	TEXT("surface queries per frame for the check; 0 = off."));
+static TAutoConsoleVariable<int32> CVarCpuWaveTime(TEXT("AV.Water.CpuWaveTime"), 1,
+	TEXT("Water materials take their wave clock from the world time the physics uses (WaveTime parameter) instead of the engine Time node: the drawn surface, the swum surface and the underwater view's side test then cannot drift apart. 0 = engine Time node (before PR 44)."));
+static TAutoConsoleVariable<float> CVarLogFrames(TEXT("AV.Water.LogFrames"), 0.0f,
+	TEXT("Log the camera against the water every frame for this many seconds: camera depth (waves and mean), the lens side the underwater view will take, its weight, ocean visibility, world and real time."));
 static TAutoConsoleVariable<float> CVarMinReflectDeg(TEXT("AV.Water.MinReflectDeg"), 5.0f,
 	TEXT("Water reflections are kept at least this many degrees above the horizon: near-level rays hit the shore, which has no Lumen ")
 	TEXT("surface cache and reflects black (calm sea seen from a beach)."));
@@ -1456,6 +1460,8 @@ void UAVWaterSubsystem::UpdateMaterialParameters()
 			return;
 		}
 		M->SetScalarParameterValue(TEXT("Choppiness"), float(Chop));
+		M->SetScalarParameterValue(TEXT("WaveTime"), float(WorldTime()));
+		M->SetScalarParameterValue(TEXT("UseWaveTime"), CVarCpuWaveTime.GetValueOnGameThread() ? 1.0f : 0.0f);
 		M->SetScalarParameterValue(TEXT("RippleStrength"), (bRipples && CVarRippleShading.GetValueOnGameThread()) ? 1.0f : 0.0f);
 		M->SetScalarParameterValue(TEXT("RippleNormalScale"), CVarRippleNormals.GetValueOnGameThread());
 		M->SetScalarParameterValue(TEXT("RippleFoamScale"), CVarRippleFoam.GetValueOnGameThread());
@@ -1501,6 +1507,24 @@ void UAVWaterSubsystem::UpdateUnderwater(float DeltaTime)
 	const FAVWaterSample W = QueryWater(CamE);
 	CameraDepth = W.bHasWater ? W.Depth : -1.0e9;
 	const bool bUnder = W.bHasWater && W.Depth > 0.0;
+	// Per-frame log (AV.Water.LogFrames seconds): which of the camera's depth, the underwater
+	// view's switch, the ocean's visibility or the clocks is wrong on a frame where the surface
+	// is missing (Kanpeki PR 44: dry seabed under open sky while floating in a moderate sea).
+	if (LogFramesLeft <= 0.0f && CVarLogFrames.GetValueOnGameThread() > 0.0f)
+	{
+		LogFramesLeft = CVarLogFrames.GetValueOnGameThread();
+		IConsoleManager::Get().FindConsoleVariable(TEXT("AV.Water.LogFrames"))->Set(TEXT("0"), ECVF_SetByConsole);
+	}
+	if (LogFramesLeft > 0.0f)
+	{
+		LogFramesLeft -= DeltaTime;
+		UE_LOG(LogAetherVoxel, Log, TEXT("AVWater frame t %.3f (real %.3f) dt %.4f | cam depth %+.3f mean %+.3f wave %+.3f chop %.2f has %d | underwater active %d weight %.2f wet %.2f | ocean visible %d hidden %d builds %d"),
+			World->GetTimeSeconds(), World->GetRealTimeSeconds(), DeltaTime, W.bHasWater ? W.Depth : -999.0, W.bHasWater ? W.MeanDepth : -999.0,
+			W.bHasWater ? W.Depth - W.MeanDepth : 0.0, W.bHasWater ? W.Chop : 0.0, W.bHasWater ? 1 : 0,
+			(CVarUnderwater.GetValueOnGameThread() && ((W.bHasWater && W.Depth > -2.5) || WetVisor > 0.0f)) ? 1 : 0,
+			UnderwaterVolume ? UnderwaterVolume->BlendWeight : 0.0f, WetVisor,
+			(Ocean && Ocean->IsVisible()) ? 1 : 0, bWaterHidden ? 1 : 0, OceanBuilds);
+	}
 	if (bCameraWasUnder && !bUnder)
 	{
 		WetVisor = 1.0f; // surfaced: water runs off the visor
@@ -1586,6 +1610,8 @@ void UAVWaterSubsystem::UpdateUnderwater(float DeltaTime)
 	M->SetVectorParameterValue(TEXT("WaterUp"), ToLinear(Up));
 	M->SetVectorParameterValue(TEXT("TexOrigin"), FLinearColor(WrapMetres(CamL.X), WrapMetres(CamL.Y), WrapMetres(CamL.Z), 0.0f));
 	M->SetScalarParameterValue(TEXT("Chop"), float(Chop));
+	M->SetScalarParameterValue(TEXT("WaveTime"), float(WorldTime()));
+	M->SetScalarParameterValue(TEXT("UseWaveTime"), CVarCpuWaveTime.GetValueOnGameThread() ? 1.0f : 0.0f);
 	M->SetVectorParameterValue(TEXT("SunDir"), ToLinear(SunDir));
 	M->SetVectorParameterValue(TEXT("SunDirWater"), ToLinear(SunW));
 	M->SetVectorParameterValue(TEXT("SunE"), SunE);

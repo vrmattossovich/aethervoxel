@@ -763,11 +763,29 @@ namespace AVWaterTestPrivate
 					EndPart(TEXT("calm, old nearest-side rule"));
 					if (Hyst) { Hyst->Set(SavedHyst.IsEmpty() ? TEXT("1") : *SavedHyst, ECVF_SetByConsole); }
 					if (Chop) { SavedFloatChop = Chop->GetString(); Chop->Set(TEXT("1"), ECVF_SetByConsole); }
+					if (IConsoleVariable* LogV = IConsoleManager::Get().FindConsoleVariable(TEXT("AV.Water.LogFrames")))
+					{
+						LogV->Set(TEXT("12.5"), ECVF_SetByConsole); // the water's side of each frame
+					}
 					BeginPart(3);
 				}
 				break;
 			case 3: // moderate sea
 			{
+				// The swimmer's side of each frame (round 2: the head went -0.54 to +0.73 m here while
+				// the pure step alone keeps it within 10 cm; this shows which input differs).
+				{
+					const UAVGravityMovementComponent* M = P->GetGravityMovement();
+					const FAVWaterSample& BW = M->GetWaterAtEye();
+					const AV::Water::SwimForces& F = M->GetSwimForces();
+					const FVector Up = BW.bHasWater ? BW.Up : P->GetActorUpVector();
+					UE_LOG(LogAVPlayer, Log, TEXT("AVWaterTest frame t %.3f dt %.4f | mode %s | head %+.3f body eye %+.3f lens shift %+.3f side %s | v up %+.3f m/s surf v %+.3f a %+.3f | in water %.2f net %+.2f buoy %.3f g"),
+						P->GetWorld()->GetTimeSeconds(), Dt,
+						P->GetMoveState() == EAVPlayerMoveState::Swimming ? TEXT("swim") : (P->GetMoveState() == EAVPlayerMoveState::Grounded ? TEXT("ground") : TEXT("other")),
+						HW.bHasWater ? HW.Depth : -999.0, BW.bHasWater ? BW.Depth : -999.0, Rig->GetLensShiftM(), Rig->GetLensShiftM() < 0.0 ? TEXT("under") : (Rig->GetLensShiftM() > 0.0 ? TEXT("above") : (HW.Depth > 0.0 ? TEXT("under") : TEXT("above"))),
+						(P->GetVelocity() | Up) * 0.01, BW.SurfaceVerticalSpeed, BW.SurfaceVerticalAccel,
+						F.SubmergedFraction, F.NetVerticalAccel, F.BuoyancyAccel / 9.81);
+				}
 				const int32 Slot = FMath::FloorToInt32(FloatPartTime / 2.0);
 				if (Slot >= 1 && Slot <= 6 && FloatPartTime - Dt < Slot * 2.0)
 				{

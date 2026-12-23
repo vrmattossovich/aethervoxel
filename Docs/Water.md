@@ -492,3 +492,12 @@ first.
   and within 20 cm in a rough one. Before, the range was −0.41 to +0.76 m in a moderate sea and −0.56 to +2.08 m in a rough one.
 - **The water test's Float phase** now waits until the swimmer has settled at the surface. It then logs 4 s with the
   side hysteresis and 4 s with the old rule, then 12 s in a moderate sea with a shot every 2 s.
+- **Round 2 on Kanpeki (b8365e0).** Calm floating passed with 0 flips. In a moderate sea the head still went from −0.54 to +0.73 m with 4 flips. That is
+  the range the pure step gives *without* the new force, so something in the game's swim path does not match the
+  offline model. In the tester's own float, 4 of 21 frames showed no water surface at all. Round 3 adds:
+  - `AV.Water.CpuWaveTime` (default 1). The water materials take their clock from the world time the physics
+    uses (`WaveTime`) instead of the engine Time node. If the two clocks ever differ, the drawn surface, the surface
+    swum in and the underwater view's side test drift apart, which would explain both symptoms. 0 restores the old clock for A/B.
+  - Per-frame logs during the water test's moderate-sea float. `AVWaterTest frame` gives the head and body eye depth, the lens side,
+    the vertical speed, the water's speed and acceleration, the submerged fraction and the forces. `AVWater frame` (`AV.Water.LogFrames <s>`)
+    gives the camera's depth with waves and mean, the underwater view's switch and weight, the ocean's visibility, and world and real time.

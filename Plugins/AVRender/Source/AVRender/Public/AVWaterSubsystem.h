@@ -223,6 +223,7 @@ private:
 	UPROPERTY() TObjectPtr<UMaterialInstanceDynamic> UnderwaterMID;
 	float WetVisor = 0.0f;
 	bool bCameraWasUnder = false;
+	float LogFramesLeft = 0.0f;
 	double CameraDepth = -1.0e9;
 	// Kept for AV.Water.TraceNow (the dark-sea hunt): last underwater post-process inputs.
 	double LastMeanDepth = -1.0e9;
