@@ -635,9 +635,6 @@ namespace AVWaterTestPrivate
 				{TEXT("glint_soft"), TEXT("AV.Water.MinRoughness"), TEXT("0.25"), nullptr, nullptr},
 				{TEXT("calm_lake"), TEXT("AV.Water.ForceChop"), TEXT("0.25"), nullptr, nullptr},
 				{TEXT("flare_engine"), TEXT("AV.Sky.LensFlare"), TEXT("-1"), nullptr, nullptr},
-				// Calm-water reflections: lifted toward the eye (works on level water) against up.
-				{TEXT("reflect_lift"), TEXT("AV.Water.ReflectLift"), TEXT("1"), nullptr, nullptr},
-				{TEXT("reflect_lift_calm"), TEXT("AV.Water.ReflectLift"), TEXT("1"), TEXT("AV.Water.ForceChop"), TEXT("0.25")},
 				{TEXT("ref_again"), nullptr, nullptr, nullptr, nullptr},
 			};
 			return List;
@@ -697,6 +694,100 @@ namespace AVWaterTestPrivate
 					W.Depth, W.Depth - Rig->GetLensShiftM(), Move, GlowEyeHeight, FMath::Max(GlowEyeHeight, 0.15));
 			}
 			return true;
+		}
+
+		/**
+		 * Floating at the waterline. Round 1 of PR 44 measured from the moment the phase began, while
+		 * the swimmer was still bobbing up from the arrival drop (the "flip" was the surfacing) or
+		 * still under. Now: settle first (head within 45 cm above to 5 cm under for 1.5 s, at
+		 * most 15 s), then 4 s with the side hysteresis and 4 s with the old rule (no screenshots),
+		 * then 12 s in a moderate sea (ForceChop 1) with a shot every 2 s. Each part logs the head's
+		 * depth range and how often the lens changed side.
+		 */
+		bool TickFloat(AAVPlayerCharacter* P, float Dt)
+		{
+			const UAVPlayerCameraRig* Rig = P->GetCameraRigComponent();
+			IConsoleVariable* Hyst = IConsoleManager::Get().FindConsoleVariable(TEXT("AV.Player.MeniscusHysteresis"));
+			IConsoleVariable* Chop = IConsoleManager::Get().FindConsoleVariable(TEXT("AV.Water.ForceChop"));
+			if (!Rig)
+			{
+				return PhaseTime > 4.0;
+			}
+			const FAVWaterSample& HW = Rig->GetHeadWater();
+			auto BeginPart = [&](int32 NewPart)
+			{
+				FloatPart = NewPart;
+				FloatPartTime = 0.0;
+				FloatFlips0 = Rig->GetLensSideFlips();
+				FloatHeadMin = 1e9;
+				FloatHeadMax = -1e9;
+			};
+			auto EndPart = [&](const TCHAR* Name)
+			{
+				UE_LOG(LogAVPlayer, Log, TEXT("AVWaterTest: floating (%s): head depth %+.2f to %+.2f m, lens side flips %d."),
+					Name, FloatHeadMin, FloatHeadMax, Rig->GetLensSideFlips() - FloatFlips0);
+			};
+			if (PhaseTime - Dt <= 0.0)
+			{
+				BeginPart(0);
+				FloatSettled = 0.0;
+			}
+			FloatPartTime += Dt;
+			if (HW.bHasWater)
+			{
+				FloatHeadMin = FMath::Min(FloatHeadMin, HW.Depth);
+				FloatHeadMax = FMath::Max(FloatHeadMax, HW.Depth);
+			}
+			switch (FloatPart)
+			{
+			case 0: // settle
+				FloatSettled = (HW.bHasWater && HW.Depth > -0.45 && HW.Depth < 0.05) ? FloatSettled + Dt : 0.0;
+				if (FloatSettled > 1.5 || FloatPartTime > 15.0)
+				{
+					UE_LOG(LogAVPlayer, Log, TEXT("AVWaterTest: floating: %s after %.1f s (head %+.2f m)."),
+						FloatSettled > 1.5 ? TEXT("settled at the surface") : TEXT("NOT settled"), FloatPartTime, HW.bHasWater ? HW.Depth : -999.0);
+					BeginPart(1);
+				}
+				break;
+			case 1: // calm, hysteresis on
+				if (FloatPartTime > 4.0)
+				{
+					EndPart(TEXT("calm, side hysteresis on"));
+					if (Hyst) { SavedHyst = Hyst->GetString(); Hyst->Set(TEXT("0"), ECVF_SetByConsole); }
+					BeginPart(2);
+				}
+				break;
+			case 2: // calm, old rule
+				if (FloatPartTime > 4.0)
+				{
+					EndPart(TEXT("calm, old nearest-side rule"));
+					if (Hyst) { Hyst->Set(SavedHyst.IsEmpty() ? TEXT("1") : *SavedHyst, ECVF_SetByConsole); }
+					if (Chop) { SavedFloatChop = Chop->GetString(); Chop->Set(TEXT("1"), ECVF_SetByConsole); }
+					BeginPart(3);
+				}
+				break;
+			case 3: // moderate sea
+			{
+				const int32 Slot = FMath::FloorToInt32(FloatPartTime / 2.0);
+				if (Slot >= 1 && Slot <= 6 && FloatPartTime - Dt < Slot * 2.0)
+				{
+					const FString L = FString::Printf(TEXT("float_chop_%02ds"), Slot * 2);
+					bShotTaken = false;
+					LogState(*L);
+					Shot(*L);
+				}
+				if (FloatPartTime > 12.5)
+				{
+					EndPart(TEXT("moderate sea, ForceChop 1"));
+					if (Chop) { Chop->Set(SavedFloatChop.IsEmpty() ? TEXT("-1") : *SavedFloatChop, ECVF_SetByConsole); }
+					return true;
+				}
+				break;
+			}
+			default:
+				return true;
+			}
+			return false;
 		}
 
 		bool GlowCheck(const TCHAR* Base, double At, float Dt)
@@ -1183,20 +1274,7 @@ namespace AVWaterTestPrivate
 				break;
 			case EPhase::Float:
 				P->SetViewPitchDegrees(0.0f);
-				// Floating at the waterline: the lens should keep one side as waves pass the head.
-				if (const UAVPlayerCameraRig* Rig = P->GetCameraRigComponent())
-				{
-					const FAVWaterSample& HW = Rig->GetHeadWater();
-					if (PhaseTime - Dt <= 0.0) { FloatFlips0 = Rig->GetLensSideFlips(); FloatHeadMin = 1e9; FloatHeadMax = -1e9; }
-					if (HW.bHasWater) { FloatHeadMin = FMath::Min(FloatHeadMin, HW.Depth); FloatHeadMax = FMath::Max(FloatHeadMax, HW.Depth); }
-					if (PhaseTime > 4.0)
-					{
-						UE_LOG(LogAVPlayer, Log, TEXT("AVWaterTest: floating 4 s: head depth %+.2f to %+.2f m, lens side flips %d (AV.Player.MeniscusHysteresis %d)."),
-							FloatHeadMin, FloatHeadMax, Rig->GetLensSideFlips() - FloatFlips0,
-							IConsoleManager::Get().FindConsoleVariable(TEXT("AV.Player.MeniscusHysteresis")) ? IConsoleManager::Get().FindConsoleVariable(TEXT("AV.Player.MeniscusHysteresis"))->GetInt() : -1);
-					}
-				}
-				if (PhaseTime > 4.0) { Shot(); Enter(EPhase::LookDown); }
+				if (TickFloat(P, Dt)) { Enter(EPhase::LookDown); }
 				break;
 			case EPhase::LookDown:
 				P->SetViewPitchDegrees(-35.0f);
@@ -1736,6 +1814,11 @@ namespace AVWaterTestPrivate
 		FString SavedWetVisor;
 		int32 FloatFlips0 = 0;
 		double FloatHeadMin = 0.0, FloatHeadMax = 0.0;
+		int32 FloatPart = 0;
+		double FloatPartTime = 0.0;
+		double FloatSettled = 0.0;
+		FString SavedHyst;
+		FString SavedFloatChop;
 		int32 GlowHoldMoves = 0;
 		TMap<FString, FString> GlowSaved;
 		bool bImpactShot = false;

@@ -293,6 +293,7 @@ void UAVGravityMovementComponent::PhysSwim(float DeltaTime, int32 Iterations)
 	Env.Up = AV::ToDVec(WaterAtEye.Up);
 	Env.EyeDepth = WaterAtEye.Depth;
 	Env.SurfaceVerticalSpeed = WaterAtEye.SurfaceVerticalSpeed;
+	Env.SurfaceVerticalAccel = WaterAtEye.SurfaceVerticalAccel;
 	Env.Density = WaterAtEye.Density;
 	Env.SurfacePressure = Environment.Pressure > 0.0 ? Environment.Pressure : 101325.0;
 

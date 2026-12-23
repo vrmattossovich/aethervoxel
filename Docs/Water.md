@@ -480,7 +480,15 @@ first.
   - A head with ±8 cm or ±15 cm of waves past it keeps one side.
   - `AV.Player.MeniscusHysteresis 0` restores the old rule.
   - The water test logs "floating 4 s: … lens side flips N".
-- **Calm-water reflection lift.** `AV.Water.MinReflectDeg` keeps reflections 5° above the horizon by
-  tilting the normal toward up. That does nothing on level water, which is all of calm water past the rings.
-  `AV.Water.ReflectLift 1` tilts it half toward the eye, half up instead, which raises the reflected ray on level water too
-  (checked numerically: views 0.5-4° above the water reflect 5.3-5.5° up). The default stays 0 until Kanpeki compares the far sea.
+- **Calm-water reflection lift: tried, dropped.** Tilting the minimum reflection angle's normal toward the eye
+  did lift far reflections on level water. On Kanpeki (PR 44 round 1) it turned the far calm water
+  into a flat white-grey sheet and lost the shore and tree reflections, so it was removed.
+- **A floater rides the swell.** In a moderate sea (chop 1) the floating swimmer's head went
+  0.2-1.4 m under between crests, and the view with it. The pure step had buoyancy and drag relative to the water's speed,
+  but nothing for the water's acceleration. A submerged body has little spare buoyancy, about 0.4 m/s² of lift, so
+  it lagged the swell. Now `StepSwim` adds the Froude-Krylov and added-mass force, (1 + Ca) ρ V a, using the
+  water's vertical acceleration (`WaveSample::VerticalAccel` and `FAVWaterSample::SurfaceVerticalAccel`). In the core tests
+  an idle floater's eye now stays within 10 cm of its float line (about 22 cm above the water) in a moderate sea
+  and within 20 cm in a rough one. Before, the range was −0.41 to +0.76 m in a moderate sea and −0.56 to +2.08 m in a rough one.
+- **The water test's Float phase** now waits until the swimmer has settled at the surface. It then logs 4 s with the
+  side hysteresis and 4 s with the old rule, then 12 s in a moderate sea with a shot every 2 s.

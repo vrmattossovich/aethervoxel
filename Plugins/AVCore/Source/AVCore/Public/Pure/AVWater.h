@@ -123,6 +123,8 @@ namespace AV::Water
 		DVec3 Gradient;
 		/** d(Height)/dt, m/s: how fast the surface rises here. */
 		double VerticalSpeed = 0.0;
+		/** d2(Height)/dt2, m/s^2: the water's vertical acceleration here (drives a floating body). */
+		double VerticalAccel = 0.0;
 
 		/** Surface normal for a mean-surface normal Up (unit). */
 		DVec3 Normal(const DVec3& Up) const
@@ -156,6 +158,7 @@ namespace AV::Water
 			S.Height += A * Sn;
 			S.Gradient += K * (A * Cs);
 			S.VerticalSpeed -= A * W * Cs;
+			S.VerticalAccel -= A * W * W * Sn;
 		}
 		return S;
 	}
@@ -366,6 +369,7 @@ namespace AV::Water
 		DVec3 Up{0.0, 0.0, 1.0};          // unit, water surface normal (mean)
 		double EyeDepth = 1.0;            // m below the (wavy) surface; negative = eye above water
 		double SurfaceVerticalSpeed = 0.0; // m/s, waves lifting the water here
+		double SurfaceVerticalAccel = 0.0; // m/s^2, the water's vertical acceleration (Froude-Krylov)
 		double Density = OceanDensity;
 		double SurfacePressure = 101325.0; // Pa (the air above)
 	};
@@ -416,6 +420,12 @@ namespace AV::Water
 			DVec3 Force = Env.Gravity * P.Mass;
 			const DVec3 Buoy = Env.Gravity * (-Env.Density * Vdisp);
 			Force += Buoy;
+			// The water around a floating body accelerates with the waves: its pressure field
+			// (Froude-Krylov) and the water carried along (added mass) push the body with it,
+			// (1 + Ca) rho V a. Without this a floater lagged the swell, riding 0.4 m out on the
+			// way down and 0.75 m under on the way up in a moderate sea (chop 1): Kanpeki PR 44,
+			// a floating swimmer under water between crests.
+			Force += Up * ((1.0 + P.AddedMassCoefficient) * Env.Density * Vdisp * Env.SurfaceVerticalAccel);
 
 			// Thrust: reaches the cruise (sprint) speed against quadratic drag at full input,
 			// scaled by how much of the body is in the water (no swimming through the air).

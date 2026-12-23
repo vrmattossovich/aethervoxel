@@ -247,6 +247,36 @@ namespace AV::Tests::Water
 		Wave.SurfaceVerticalSpeed = 0.5;
 		const DVec3 Vw = StepSwim(P, Wave, SwimInput{}, DVec3{}, 0.5);
 		R.True("A rising swell lifts a floating diver", Vw.Z > 0.1);
+
+		// A floater rides the swell: idle in a moderate and a rough sea, the eye keeps its float line
+		// (Froude-Krylov + added mass follow the water's acceleration). Before, a chop-1 sea took
+		// the eye from 0.4 m out to 0.75 m under, and a rough sea 2 m under.
+		auto RideRange = [&](double Chop, double Dt)
+		{
+			const double Rr = 500000.0;
+			double Z = Rr + 0.2;
+			DVec3 Vr;
+			double Lo = 1e9, Hi = -1e9;
+			for (double T = 0.0; T < 40.0; T += Dt)
+			{
+				const WaveSample Ws = SampleWaves(DVec3{0, 0, Rr}, T, Chop);
+				SwimEnvironment Er;
+				Er.EyeDepth = Rr + Ws.Height - Z;
+				Er.SurfaceVerticalSpeed = Ws.VerticalSpeed;
+				Er.SurfaceVerticalAccel = Ws.VerticalAccel;
+				Vr = StepSwim(P, Er, SwimInput{}, Vr, Dt);
+				Z += Vr.Z * Dt;
+				if (T > 10.0)
+				{
+					Lo = std::fmin(Lo, Er.EyeDepth);
+					Hi = std::fmax(Hi, Er.EyeDepth);
+				}
+			}
+			return Hi - Lo;
+		};
+		R.True("A floater in a moderate sea keeps its float line within 10 cm", RideRange(1.0, 1.0 / 60.0) < 0.1);
+		R.True("A floater in a rough sea keeps its float line within 20 cm", RideRange(2.2, 1.0 / 60.0) < 0.2);
+		R.True("Riding the swell holds at 30 Hz too", RideRange(2.2, 1.0 / 30.0) < 0.25);
 	}
 
 	// --- Swim mode ----------------------------------------------------------------------------
