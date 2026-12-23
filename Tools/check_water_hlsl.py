@@ -36,6 +36,13 @@ def main() -> int:
     for needle in ("ScatterOut = lerp(ScatBase", "OpacityOut = saturate(Foam * 0.9) * FoamOpS;", "Foam = lerp(Foam, Froth, saturate(FoamCrisp));"):
         if needle not in shade:
             errors.append(f"foam step '{needle}' missing from the water HLSL")
+    # The underwater view's refracted lookups stay inside the view (PR 34 follow-up: reading one
+    # texel past the bottom edge drew red-orange glows there) and the ripple caustics are wired.
+    under = av_water_hlsl.underwater_hlsl()
+    if under.count("SceneTextureLookup(") != 1 or "clamp(Uv, Lo, 1.0 - Lo)" not in under:
+        errors.append("underwater view: scene lookups must all go through SceneAt's clamp to the view")
+    if "CausticEmissive = Excess * FoamLight" not in shade:
+        errors.append("ripple caustics step missing from the water HLSL")
     for e in errors:
         print("ERROR:", e)
     print(f"water HLSL: {n} waves, {'OK' if not errors else 'FAILED'}")

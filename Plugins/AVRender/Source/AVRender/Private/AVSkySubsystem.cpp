@@ -47,6 +47,9 @@ static TAutoConsoleVariable<float> CVarGasDeckTint(
 	TEXT("AV.Sky.GasDeckTint"), 1.0f,
 	TEXT("How much a gas giant's cloud deck takes its colours from the body's cloud-top map (0..1); keeps the hand-off from orbit seamless."));
 
+static TAutoConsoleVariable<float> CVarLensFlare(TEXT("AV.Sky.LensFlare"), 0.0f,
+	TEXT("Lens flare intensity (the engine's ghost discs, mirrored about the frame's centre from every bright highlight). 0 (default) = off: ")
+	TEXT("the sun's glints on water threw coloured discs along the frame's bottom edge and across the view (water PR 40). -1 = the engine's own setting."));
 static TAutoConsoleVariable<bool> CVarSkyEnable(TEXT("AV.Sky.Enable"), true,
 	TEXT("Drive the sun, night light, stars, clouds and exposure from the frames (day/night on the universal clock)."));
 static TAutoConsoleVariable<bool> CVarCloudsEnable(TEXT("AV.Clouds.Enable"), true, TEXT("Volumetric clouds on the active body."));
@@ -823,6 +826,11 @@ void UAVSkySubsystem::UpdatePostProcess(double Daylight)
 	S.AutoExposureSpeedDown = 1.0f;
 	S.bOverride_AutoExposureBias = true;
 	S.AutoExposureBias = FMath::Lerp(CVarNightExposureBias.GetValueOnGameThread(), 0.0f, float(Daylight));
+	{
+		const float Flare = CVarLensFlare.GetValueOnGameThread();
+		S.bOverride_LensFlareIntensity = Flare >= 0.0f;
+		S.LensFlareIntensity = FMath::Max(Flare, 0.0f);
+	}
 	S.bOverride_ColorSaturation = true;
 	S.ColorSaturation = FVector4(1.0, 1.0, 1.0, 1.0 - 0.18 * Overcast - 0.07 * Wet);
 	S.bOverride_WhiteTemp = true;
