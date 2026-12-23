@@ -5,6 +5,7 @@
 #include "Pure/AVWaterMesh.h"
 #include "Pure/AVWeatherModel.h"
 #include "Pure/AVSurfaceTrails.h"
+#include "Pure/AVVegetationRange.h"
 
 #include <chrono>
 #include <cmath>
@@ -754,6 +755,36 @@ namespace
 		}
 	}
 
+	void VegetationRange()
+	{
+		namespace VG = AV::Vegetation;
+		Check(VG::WantsDraw(true, 1e9, 0.0) && VG::WantsDraw(false, 1e9, 0.0), "no draw distance: always drawn");
+		bool bSafe = true, bStable = true;
+		for (double Cull : {24.0, 50.0, 90.0, 5000.0})
+		{
+			// Swim or fly away and back in 1 m steps: never hidden within the draw distance, one change each way.
+			bool bDrawn = true;
+			int Changes = 0;
+			for (int Step = 0; Step <= 400; ++Step)
+			{
+				const double D = Cull - 100.0 + (Step <= 200 ? Step : 400 - Step);
+				const bool bNext = VG::WantsDraw(bDrawn, D, Cull);
+				Changes += bNext != bDrawn ? 1 : 0;
+				bDrawn = bNext;
+				bSafe = bSafe && (bDrawn || D > Cull);
+			}
+			bStable = bStable && Changes == 2 && bDrawn;
+			// Hovering at any one distance settles at once.
+			for (double D = Cull - 5.0; D < Cull + 25.0; D += 0.5)
+			{
+				const bool A = VG::WantsDraw(true, D, Cull), B = VG::WantsDraw(A, D, Cull);
+				bStable = bStable && A == B;
+			}
+		}
+		Check(bSafe, "a component with an instance in range is always drawn");
+		Check(bStable, "leaving and returning flips once each way, hovering never flips");
+	}
+
 	void TrailSinkFractions()
 	{
 		const double Boot = TR::Pressure(80.0 * 9.81, 0.03);
@@ -1425,6 +1456,7 @@ int main()
 		{"PrecipitationStopsAboveTheClouds", PrecipitationStopsAboveTheClouds},
 		{"TrailMaterialTable", TrailMaterialTable},
 		{"TrailSinkFractions", TrailSinkFractions},
+		{"VegetationRange", VegetationRange},
 		{"TrailClocksAirlessNeverFill", TrailClocksAirlessNeverFill},
 		{"TrailBlizzardFillsTracks", TrailBlizzardFillsTracks},
 		{"TrailSaltationThreshold", TrailSaltationThreshold},

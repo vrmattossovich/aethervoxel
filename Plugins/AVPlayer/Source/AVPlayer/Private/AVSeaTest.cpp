@@ -4,6 +4,7 @@
 //
 //   AV.Player.GotoReef [warm|kelp]        float over the nearest good coral reef or kelp forest
 //   AV.Player.SeaTest [Shots=1]           both sites, then sharks and giants up close
+//   AV.Player.SeaTest bench               dive on the reef, wait for it to settle, run AV.Perf.Bench there
 //   AV.Player.SeaTest stop
 //
 // The sequence, at each site: set noon, wait for the terrain and the plants, look at the surface,
@@ -18,6 +19,7 @@
 #include "AVCoreConversions.h"
 #include "Contracts/AVPlanetSurface.h"
 #include "Contracts/AVWaterQuery.h"
+#include "Debug/AVPerfBenchSubsystem.h"
 #include "Containers/Ticker.h"
 #include "Engine/Engine.h"
 #include "Engine/World.h"
@@ -108,11 +110,12 @@ namespace AVSeaTestPrivate
 	class FSeaTest
 	{
 	public:
-		void Start(AAVPlayerCharacter* P, bool bInShots)
+		void Start(AAVPlayerCharacter* P, bool bInShots, bool bInBench)
 		{
 			Stop(TEXT("restarted"));
 			Player = P;
 			bShots = bInShots;
+			bBench = bInBench;
 			ShotIndex = 0;
 			Failures = 0;
 			Site = 0;
@@ -241,7 +244,7 @@ namespace AVSeaTestPrivate
 			Time += Dt;
 			++Frames;
 			const FAVWaterSample& W = P->GetGravityMovement()->GetWaterAtEye();
-			constexpr int32 FirstLook = 3, Looks = 4, ColourStep = 11, FirstGuest = 20;
+			constexpr int32 FirstLook = 3, Looks = 4, ColourStep = 11, FirstGuest = 20, BenchStep = 50;
 			if (Step == 0) // arrive: sun, terrain, plants
 			{
 				P->SetViewPitchDegrees(-15.0f);
@@ -267,7 +270,23 @@ namespace AVSeaTestPrivate
 			{
 				HoldDepth(P, W);
 				P->SetViewPitchDegrees(-20.0f);
-				if (Time > 10.0) { Shot(TEXT("dive")); Next(FirstLook); }
+				if (Time > 10.0) { Shot(TEXT("dive")); Next(bBench ? BenchStep : FirstLook); }
+			}
+			else if (Step == BenchStep) // frame cost of each feature from one still view of the reef
+			{
+				HoldDepth(P, W);
+				UAVPerfBenchSubsystem* Bench = P->GetWorld()->GetSubsystem<UAVPerfBenchSubsystem>();
+				constexpr double SettleSeconds = 45.0; // the coast keeps streaming for a while after the dive
+				if (!Bench || (bDone && !Bench->IsRunning()))
+				{
+					Run(TEXT("AV.Vegetation.Report"));
+					return Finish();
+				}
+				if (!bDone && Time > SettleSeconds)
+				{
+					bDone = true;
+					Bench->Start(240, /*bProfileGpu*/ true);
+				}
 			}
 			else if (Step >= FirstLook && Step < FirstLook + 2 * Looks) // look around, twice
 			{
@@ -377,6 +396,7 @@ namespace AVSeaTestPrivate
 		TWeakObjectPtr<AAVPlayerCharacter> Player;
 		FTSTicker::FDelegateHandle Handle;
 		bool bShots = true;
+		bool bBench = false;
 		bool bDone = false;
 		int32 ShotIndex = 0;
 		int32 Failures = 0;
@@ -402,7 +422,7 @@ static FAutoConsoleCommandWithWorldAndArgs GAVPlayerGotoReefCmd(
 
 static FAutoConsoleCommandWithWorldAndArgs GAVPlayerSeaTestCmd(
 	TEXT("AV.Player.SeaTest"),
-	TEXT("AV.Player.SeaTest [Shots=1] | stop - scripted dive on a coral reef and in a kelp forest, with sharks and giants called in (about 4 minutes)."),
+	TEXT("AV.Player.SeaTest [Shots=1] | bench | stop - scripted dive on a coral reef and in a kelp forest, with sharks and giants called in (about 4 minutes); bench measures what each feature costs under water."),
 	FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& Args, UWorld* World)
 	{
 		if (Args.Num() > 0 && Args[0].Equals(TEXT("stop"), ESearchCase::IgnoreCase))
@@ -411,6 +431,6 @@ static FAutoConsoleCommandWithWorldAndArgs GAVPlayerSeaTestCmd(
 		}
 		else if (AAVPlayerCharacter* P = AVSeaTestPrivate::SeaTestPlayer(World))
 		{
-			AVSeaTestPrivate::GSeaTest.Start(P, Args.Num() == 0 || FCString::Atoi(*Args[0]) != 0);
+			AVSeaTestPrivate::GSeaTest.Start(P, Args.Num() == 0 || FCString::Atoi(*Args[0]) != 0, Args.Num() > 0 && Args[0].Equals(TEXT("bench"), ESearchCase::IgnoreCase));
 		}
 	}));

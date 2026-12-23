@@ -11,6 +11,7 @@
 #include "Debug/AVDebugSubsystem.h"
 #include "Debug/AVStats.h"
 #include "Frames/AVFrameSubsystem.h"
+#include "Pure/AVVegetationRange.h"
 #include "Services/AVServiceRegistry.h"
 
 #include "Components/HierarchicalInstancedStaticMeshComponent.h"
@@ -41,6 +42,9 @@ static TAutoConsoleVariable<bool> CVarVegLocalLibrary(TEXT("AV.Vegetation.UseLoc
 static TAutoConsoleVariable<bool> CVarVegSeaLifePlaceholders(TEXT("AV.Vegetation.SeaLifePlaceholders"), false,
 	TEXT("Draw engine-shape stand-ins (spheres, cylinders) for coral and kelp that have no bound mesh. Off until the sea-life work:\n")
 	TEXT("under water a 2 m sphere right below the diver filled the view (Kanpeki, PR 28). Takes effect on the next body change."));
+static TAutoConsoleVariable<bool> CVarVegHideOutOfRange(TEXT("AV.Vegetation.HideOutOfRange"), true,
+	TEXT("Hide plant components that are wholly past their draw distance. They draw nothing either way, but the render thread ")
+	TEXT("still pays for each one in view, shadow and ray-tracing setup. 0 = keep them all (for comparison)."));
 static TAutoConsoleVariable<bool> CVarVegSeaPlants(TEXT("AV.Vegetation.SeaPlants"), true,
 	TEXT("Draw what grows under water (corals, kelp, seagrass, sea boulders). Live, so one run can price the reef on its own."));
 static TAutoConsoleVariable<int32> CVarVegMaxJobs(TEXT("AV.Vegetation.MaxJobs"), 8, TEXT("Scatter jobs in flight at once."));
@@ -403,7 +407,6 @@ void UAVVegetationSubsystem::ResetBody()
 	PackWind = nullptr;
 	PackSnow = nullptr;
 	Visuals.Reset();
-	NumSlots = 0;
 	MaxScatterLod = -1;
 	Surface = nullptr;
 	SurfaceObject = nullptr;
@@ -512,7 +515,7 @@ void UAVVegetationSubsystem::ResolveVisuals()
 	}
 
 	Visuals.SetNum(Types.Num());
-	NumSlots = 0;
+	TMap<EAVVegetationKind, UMaterialInstanceDynamic*> KindMaterials; // one per kind, so equal placeholders share slots
 	MaxScatterLod = -1;
 	int32 Placeholders = 0;
 	TArray<FString> PlaceholderNames;
@@ -576,20 +579,23 @@ void UAVVegetationSubsystem::ResolveVisuals()
 				V.SinkDepth = 0.05f * Def.Size.Z;
 				if (BasicShape && VegetationActor)
 				{
-					UMaterialInstanceDynamic* MID = UMaterialInstanceDynamic::Create(BasicShape, VegetationActor);
-					MID->SetVectorParameterValue(TEXT("Color"), Def.Colour);
-					PlaceholderMaterials.Add(MID);
+					UMaterialInstanceDynamic*& MID = KindMaterials.FindOrAdd(Type.Kind);
+					if (!MID)
+					{
+						MID = UMaterialInstanceDynamic::Create(BasicShape, VegetationActor);
+						MID->SetVectorParameterValue(TEXT("Color"), Def.Colour);
+						PlaceholderMaterials.Add(MID);
+					}
 					V.OverrideMaterial = MID;
 				}
 				++Placeholders;
 				PlaceholderNames.Add(Type.Name.ToString());
 			}
 		}
-		V.FirstSlot = NumSlots;
-		NumSlots += V.Meshes.Num();
+		V.Slots.Reset();
 		for (UStaticMesh* M : V.Meshes)
 		{
-			SlotMeshes.Emplace(M, T);
+			V.Slots.Add(FindOrAddSlot(M, T));
 			LoadedMeshes.Add(M);
 		}
 		if (!V.Meshes.IsEmpty())
@@ -608,6 +614,23 @@ void UAVVegetationSubsystem::ResolveVisuals()
 	{
 		UE_LOG(LogAetherVoxel, Verbose, TEXT("AVRender: placeholder shapes for: %s"), *FString::Join(PlaceholderNames, TEXT(", ")));
 	}
+}
+
+int32 UAVVegetationSubsystem::FindOrAddSlot(UStaticMesh* Mesh, int32 Type)
+{
+	// The same plant often grows in several biomes (every reef coral is listed for the ocean and for
+	// the beach), and each entry is a type of its own. Sharing the slot halves their components.
+	const FTypeVisual& V = Visuals[Type];
+	for (int32 S = 0; S < SlotMeshes.Num(); ++S)
+	{
+		const FTypeVisual& O = Visuals[SlotMeshes[S].Value];
+		if (SlotMeshes[S].Key == Mesh && O.OverrideMaterial == V.OverrideMaterial && O.CullDistance == V.CullDistance
+			&& O.bCastShadow == V.bCastShadow && O.bCollision == V.bCollision && O.bSea == V.bSea)
+		{
+			return S;
+		}
+	}
+	return SlotMeshes.Emplace(Mesh, Type);
 }
 
 void UAVVegetationSubsystem::UpdatePackParameters()
@@ -704,7 +727,7 @@ void UAVVegetationSubsystem::Tick(float DeltaTime)
 			return;
 		}
 	}
-	UpdateShadowRing();
+	UpdateCameraRings();
 	AdoptResults();
 	ProcessDeferredRemovals(false);
 	LaunchJobs();
@@ -922,7 +945,7 @@ void UAVVegetationSubsystem::BuildChunk(const FAVVegetationJobResult& R)
 		// Sink so trunks and rocks never float on slopes; lift placeholders off their centre pivot.
 		const double Lift = (double(V.PivotLift) - double(V.SinkDepth)) * S;
 		const FVector3d PosCm = (I.Position + FVector3d(Up) * Lift) * AV::MetresToUU;
-		const int32 Key = (V.FirstSlot + Variant) * 2 + ((V.bCollision && bCollisionLod) ? 1 : 0);
+		const int32 Key = V.Slots[Variant] * 2 + ((V.bCollision && bCollisionLod) ? 1 : 0);
 		Chunk.Transforms.FindOrAdd(Key).Emplace(Tilt * Yaw, PosCm, Scale);
 		++Chunk.Instances;
 	}
@@ -1039,14 +1062,17 @@ void UAVVegetationSubsystem::RebuildCluster(uint64 ClusterKey, FCluster& Cluster
 		C->SetWorldLocation(AnchorUU);
 		C->AddInstances(P.Value, /*bShouldReturnIndices*/ false, /*bWorldSpace*/ false, /*bUpdateNavigation*/ false);
 		C->SetVisibility(true);
+		C->UpdateBounds();
+		ApplyVisibility(C, Visuals[SlotMeshes[Slot].Value]);
 	}
 	Cluster.Instances = Instances;
 }
 
 void UAVVegetationSubsystem::Report() const
 {
-	struct FRow { int32 Slot = 0; int32 Instances = 0; int32 Components = 0; int32 AutoComponents = 0; int32 AutoInstances = 0; };
+	struct FRow { int32 Slot = 0; int32 Instances = 0; int32 Components = 0; int32 Hidden = 0; int32 AutoComponents = 0; int32 AutoInstances = 0; };
 	TArray<FRow> Rows;
+	int32 Hidden = 0;
 	Rows.SetNum(SlotMeshes.Num());
 	for (int32 I = 0; I < Rows.Num(); ++I)
 	{
@@ -1069,6 +1095,9 @@ void UAVVegetationSubsystem::Report() const
 			if (Rows.IsValidIndex(P.Key / 2))
 			{
 				Rows[P.Key / 2].Components += 1;
+				const int32 Off = P.Value && P.Value->bHiddenInGame ? 1 : 0;
+				Rows[P.Key / 2].Hidden += Off;
+				Hidden += Off;
 				if (P.Value && P.Value->ShadowCacheInvalidationBehavior != EShadowCacheInvalidationBehavior::Rigid)
 				{
 					Rows[P.Key / 2].AutoComponents += 1;
@@ -1120,8 +1149,8 @@ void UAVVegetationSubsystem::Report() const
 	}
 	Rows.Sort([](const FRow& A, const FRow& B) { return A.Instances > B.Instances; });
 	const TConstArrayView<FAVVegetationType> Types = Surface ? Surface->GetVegetationTypes() : TConstArrayView<FAVVegetationType>();
-	UE_LOG(LogAetherVoxel, Display, TEXT("AV veg report: %d slots, %d instances, %d components"), Rows.Num(), TotalInstances, GetComponentCount());
-	UE_LOG(LogAetherVoxel, Display, TEXT("AV veg  %-22s %-40s %-7s %6s %9s %6s %6s %8s"), TEXT("type"), TEXT("mesh"), TEXT("kind"), TEXT("nanite"), TEXT("instances"), TEXT("comps"), TEXT("shadow"), TEXT("cull m"));
+	UE_LOG(LogAetherVoxel, Display, TEXT("AV veg report: %d slots, %d instances, %d components, %d of them hidden (out of range or switched off)"), Rows.Num(), TotalInstances, GetComponentCount(), Hidden);
+	UE_LOG(LogAetherVoxel, Display, TEXT("AV veg  %-22s %-40s %-7s %6s %9s %6s %6s %6s %8s"), TEXT("type"), TEXT("mesh"), TEXT("kind"), TEXT("nanite"), TEXT("instances"), TEXT("comps"), TEXT("hidden"), TEXT("shadow"), TEXT("cull m"));
 	UE_LOG(LogAetherVoxel, Display, TEXT("AV veg  (each row ends with: Auto comps / Auto instances = components that keep swaying shadows)"));
 	for (const FRow& R : Rows)
 	{
@@ -1130,8 +1159,8 @@ void UAVVegetationSubsystem::Report() const
 		const FTypeVisual* V = Visuals.IsValidIndex(T) ? &Visuals[T] : nullptr;
 		const FString TypeName = Types.IsValidIndex(T) ? Types[T].Name.ToString() : FString::FromInt(T);
 		const FString Kind = Types.IsValidIndex(T) ? StaticEnum<EAVVegetationKind>()->GetNameStringByValue(int64(Types[T].Kind)) : TEXT("?");
-		UE_LOG(LogAetherVoxel, Display, TEXT("AV veg  %-22s %-40s %-7s %6s %9d %6d %6s %8.0f  auto %d / %d"), *TypeName, M ? *M->GetName() : TEXT("(none)"), *Kind,
-			M && M->HasValidNaniteData() ? TEXT("yes") : TEXT("NO"), R.Instances, R.Components, V && V->bCastShadow ? TEXT("yes") : TEXT("no"), V ? V->CullDistance : 0.0f, R.AutoComponents, R.AutoInstances);
+		UE_LOG(LogAetherVoxel, Display, TEXT("AV veg  %-22s %-40s %-7s %6s %9d %6d %6d %6s %8.0f  auto %d / %d"), *TypeName, M ? *M->GetName() : TEXT("(none)"), *Kind,
+			M && M->HasValidNaniteData() ? TEXT("yes") : TEXT("NO"), R.Instances, R.Components, R.Hidden, V && V->bCastShadow ? TEXT("yes") : TEXT("no"), V ? V->CullDistance : 0.0f, R.AutoComponents, R.AutoInstances);
 	}
 }
 
@@ -1148,19 +1177,35 @@ int32 UAVVegetationSubsystem::GetComponentCount() const
 void UAVVegetationSubsystem::ApplyRenderSettings(UInstancedStaticMeshComponent* C, const FTypeVisual& V, int32 ClusterLod) const
 {
 	const bool bShadowLod = ClusterLod <= CVarVegShadowLod.GetValueOnGameThread();
-	const float Cull = V.CullDistance * CVarVegDensity.GetValueOnGameThread() * float(AV::MetresToUU);
+	const float Cull = CullDistanceUU(V);
 	if (C->InstanceStartCullDistance != int32(Cull * 0.8f) || C->InstanceEndCullDistance != int32(Cull))
 	{
 		C->SetCullDistances(int32(Cull * 0.8f), int32(Cull));
 	}
 	C->SetCastShadow(V.bCastShadow && bShadowLod);
-	C->SetHiddenInGame(V.bSea && !CVarVegSeaPlants.GetValueOnGameThread());
 	// Foliage sway (weather wind) only near the camera.
 	C->SetWorldPositionOffsetDisableDistance(int32(CVarWindDistance.GetValueOnGameThread() * float(AV::MetresToUU)));
 	ApplyShadowCache(C);
 	// Trees and rocks feed Lumen; ground cover stays out of the BVH, and so do distant chunks unless asked.
 	const int32 RayTracing = CVarVegRayTracing.GetValueOnGameThread();
 	C->SetVisibleInRayTracing(V.bCastShadow && (RayTracing >= 2 || (RayTracing == 1 && bShadowLod)));
+}
+
+float UAVVegetationSubsystem::CullDistanceUU(const FTypeVisual& V)
+{
+	return V.CullDistance * CVarVegDensity.GetValueOnGameThread() * float(AV::MetresToUU);
+}
+
+void UAVVegetationSubsystem::ApplyVisibility(UInstancedStaticMeshComponent* C, const FTypeVisual& V) const
+{
+	bool bDraw = !V.bSea || CVarVegSeaPlants.GetValueOnGameThread();
+	// Bounds of an empty component say nothing: leave it shown.
+	if (bDraw && bHaveRingCamera && C->Bounds.SphereRadius > 1.0 && CVarVegHideOutOfRange.GetValueOnGameThread())
+	{
+		const double NearestM = FMath::Sqrt(C->Bounds.GetBox().ComputeSquaredDistanceToPoint(RingCamera)) / AV::MetresToUU;
+		bDraw = AV::Vegetation::WantsDraw(!C->bHiddenInGame, NearestM, double(CullDistanceUU(V)) / AV::MetresToUU);
+	}
+	C->SetHiddenInGame(!bDraw); // does nothing when it already is
 }
 
 void UAVVegetationSubsystem::ApplyShadowCache(UInstancedStaticMeshComponent* C) const
@@ -1183,7 +1228,7 @@ void UAVVegetationSubsystem::ApplyShadowCache(UInstancedStaticMeshComponent* C) 
 	}
 }
 
-void UAVVegetationSubsystem::UpdateShadowRing()
+void UAVVegetationSubsystem::UpdateCameraRings()
 {
 	const int32 Mode = CVarVegShadowCache.GetValueOnGameThread();
 	const APlayerController* PC = GetWorld() ? GetWorld()->GetFirstPlayerController() : nullptr;
@@ -1209,6 +1254,11 @@ void UAVVegetationSubsystem::UpdateShadowRing()
 			if (P.Value)
 			{
 				ApplyShadowCache(P.Value);
+				const int32 Slot = P.Key / 2;
+				if (SlotMeshes.IsValidIndex(Slot) && Visuals.IsValidIndex(SlotMeshes[Slot].Value))
+				{
+					ApplyVisibility(P.Value, Visuals[SlotMeshes[Slot].Value]);
+				}
 			}
 		}
 	}
@@ -1221,6 +1271,7 @@ uint32 UAVVegetationSubsystem::RenderSettingsHash() const
 	H = HashCombine(H, GetTypeHash(CVarWindDistance.GetValueOnGameThread()));
 	H = HashCombine(H, GetTypeHash(CVarVegRayTracing.GetValueOnGameThread()));
 	H = HashCombine(H, GetTypeHash(CVarVegSeaPlants.GetValueOnGameThread()));
+	H = HashCombine(H, GetTypeHash(CVarVegHideOutOfRange.GetValueOnGameThread()));
 	return H;
 }
 
@@ -1236,6 +1287,7 @@ void UAVVegetationSubsystem::ReapplyRenderSettings()
 			if (P.Value && SlotMeshes.IsValidIndex(Slot) && Visuals.IsValidIndex(SlotMeshes[Slot].Value))
 			{
 				ApplyRenderSettings(P.Value, Visuals[SlotMeshes[Slot].Value], ClusterLod);
+				ApplyVisibility(P.Value, Visuals[SlotMeshes[Slot].Value]);
 				++N;
 			}
 		}

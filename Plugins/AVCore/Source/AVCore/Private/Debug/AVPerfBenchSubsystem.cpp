@@ -74,6 +74,11 @@ void UAVPerfBenchSubsystem::BuildPhases()
 	Add(TEXT("stars off"), {TEXT("AV.Sky.Stars 0")});
 	Add(TEXT("vegetation hidden"), {TEXT("ShowFlag.InstancedStaticMeshes 0"), TEXT("ShowFlag.InstancedFoliage 0")},
 		{TEXT("ShowFlag.InstancedStaticMeshes 2"), TEXT("ShowFlag.InstancedFoliage 2")});
+	Add(TEXT("plants past their draw distance kept (old)"), {TEXT("AV.Vegetation.HideOutOfRange 0")});
+	Add(TEXT("plant shadows off"), {TEXT("AV.Vegetation.ShadowMaxLod -1")});
+	Add(TEXT("sea plants hidden"), {TEXT("AV.Vegetation.SeaPlants 0")});
+	Add(TEXT("sea animals off"), {TEXT("AV.Sea.Enable 0")});
+	Add(TEXT("underwater view off"), {TEXT("AV.Water.Underwater 0")});
 	Add(TEXT("ocean hidden"), {TEXT("AV.Water.Enable 0")});
 	Add(TEXT("orbital impostors off"), {TEXT("AV.Orbital.Impostors 0")});
 	Add(TEXT("cockpit glass hidden"), {TEXT("ShowFlag.WidgetComponents 0")}, {TEXT("ShowFlag.WidgetComponents 2")});
