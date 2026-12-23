@@ -467,3 +467,70 @@ first.
 - "underwater pp on" in the trace only means the post-process is active within 2.5 m of the surface. It
   decides per pixel which side each pixel is on. That is by design.
 - The `Water   … eye … (lens …)` line is on the debug overlay (`AV.Debug.Overlay 1`), not the HUD.
+
+### Floating at the waterline and calm-water reflections
+
+- **Camera flipping while floating.** The camera rig keeps the lens out of a 15 cm band each side
+  of the wavy surface. It used to pick the nearer side every frame. A floating head rides the waterline, so
+  each passing wave flipped the view above and below the water. The side now has hysteresis
+  (`AV::Water::MeniscusLensShift`, tested in the core suite), and the lens rides 15 cm clear of the surface on its side:
+  - It goes under when the head is 35 cm down, when the head is sinking faster than 0.4 m/s below 8 cm (a dive), or when the
+    head's mean depth over about 1.5 s passes 10 cm (waves average out).
+  - It comes back up as soon as the head is 2 cm out.
+  - A head with ±8 cm or ±15 cm of waves past it keeps one side.
+  - `AV.Player.MeniscusHysteresis 0` restores the old rule.
+  - The water test logs "floating 4 s: … lens side flips N".
+- **Calm-water reflection lift: tried, dropped.** Tilting the minimum reflection angle's normal toward the eye
+  did lift far reflections on level water. On Kanpeki (PR 44 round 1) it turned the far calm water
+  into a flat white-grey sheet and lost the shore and tree reflections, so it was removed.
+- **A floater rides the swell.** In a moderate sea (chop 1) the floating swimmer's head went
+  0.2-1.4 m under between crests, and the view with it. The pure step had buoyancy and drag relative to the water's speed,
+  but nothing for the water's acceleration. A submerged body has little spare buoyancy, about 0.4 m/s² of lift, so
+  it lagged the swell. Now `StepSwim` adds the Froude-Krylov and added-mass force, (1 + Ca) ρ V a, using the
+  water's vertical acceleration (`WaveSample::VerticalAccel` and `FAVWaterSample::SurfaceVerticalAccel`). In the core tests
+  an idle floater's eye now stays within 10 cm of its float line (about 22 cm above the water) in a moderate sea
+  and within 20 cm in a rough one. Before, the range was −0.41 to +0.76 m in a moderate sea and −0.56 to +2.08 m in a rough one.
+- **The water test's Float phase** now waits until the swimmer has settled at the surface. It then logs 4 s with the
+  side hysteresis and 4 s with the old rule, then 12 s in a moderate sea with a shot every 2 s.
+- **Round 2 on Kanpeki (b8365e0).** Calm floating passed with 0 flips. In a moderate sea the head still went from −0.54 to +0.73 m with 4 flips. That is
+  the range the pure step gives *without* the new force, so something in the game's swim path does not match the
+  offline model. In the tester's own float, 4 of 21 frames showed no water surface at all. Round 3 adds:
+  - `AV.Water.CpuWaveTime` (default 1). The water materials take their clock from the world time the physics
+    uses (`WaveTime`) instead of the engine Time node. If the two clocks ever differ, the drawn surface, the surface
+    swum in and the underwater view's side test drift apart, which would explain both symptoms. 0 restores the old clock for A/B.
+  - Per-frame logs during the water test's moderate-sea float. `AVWaterTest frame` gives the head and body eye depth, the lens side,
+    the vertical speed, the water's speed and acceleration, the submerged fraction and the forces. `AVWater frame` (`AV.Water.LogFrames <s>`)
+    gives the camera's depth with waves and mean, the underwater view's switch and weight, the ocean's visibility, and world and real time.
+- **Round 3 on Kanpeki (565ae35): the wave clock was not the cause.** CpuWaveTime 0 and 1 gave nearly identical frames.
+  The frame logs showed two things:
+  - Every screenshot stalls the game, and the next frame has dt 0.33-0.40 s. The swim step integrated that long frame
+    against a frozen swell (the water's speed taken at one instant), and moved the body by its final velocity × dt.
+    The wave values were also sampled at the end of the frame but used as if from its start. With a hitch every
+    second, the floater was under in ~30 % of frames (tester's float: 223 of 720 normal frames with the camera under; the offline repro gives 570 of 1945).
+    `StepSwim` now treats the samples as taken `SampleTime` into the step, follows the water's speed through the step to second order,
+    and reports the path it took (`SwimForces::Displacement`), which the movement component uses. In the offline repro: under in 1 of 1945 frames.
+    Real hitches (loading, a GC pause) benefit too.
+  - The water test's 2 flips both came from switching ForceChop from 0 to 1 in one frame (the sea jumped 0.4 m over the head).
+    Normal frames after that kept the head above water (−0.29 to −0.01 m).
+  - Surface missing while the camera was 15-40 cm above the computed surface: not explained. The ocean was visible on every frame. One
+    candidate is fixed: the underwater view's parameters were set in the water subsystem's tick, which can run before
+    the camera manager's update and so use the previous frame's camera. They are now set after all actor ticks
+    (`AV.Water.LateUnderwater`, 0 = old).
+- **Round 5: the missing surface was a texture-space bug, not the stall.** In round 4 every
+  shot frame had a normal 15-24 ms step (the screenshot stall comes after the shot), so the
+  stall did not cause it. All 7 missing shots (of 21, same ones with `LateUnderwater` 1 and 0)
+  were taken in a trough with the camera below mean sea level (wave -0.23 to -0.48 m), and no
+  shot with the camera above mean sea level missed. That fits a drawn wave field that does not
+  line up with the felt one. Cause: the water material rebuilds the frame-local position as
+  `(WorldPosition - ObjectPositionWS) + CPD 8-10`. `ObjectPositionWS` is the centre of the
+  component's *bounds*, not its pivot, but CPD 8-10 held the mesh origin (the cap's pole at the
+  sea surface). So every drawn wave was shifted by the pole-to-bounds-centre offset (the cap's
+  sag, tens of metres or more). Where the drawn crest stood above the camera, the camera was
+  under the one-sided surface: dry seabed under open sky. The underwater view's per-pixel test
+  uses the true waves, so it said "above" and drew no fog. The fix stores the bounds centre in
+  CPD 8-10 (`AV.Water.TexOriginFromBounds`, 0 = old). The frame log prints the old offset and
+  `cam above old drawn` (the camera's height over the surface the old origin drew); misses
+  should line up with it going negative. The Float test adds a second moderate-sea part with
+  the old origin as an A/B, a shot a second in both. Terrain uses the same convention
+  (`AVTerrainLayer` CPD 8-10 = batch origin), so its triplanar texture space is probably
+  shifted per batch too. That needs a separate check.

@@ -247,6 +247,67 @@ namespace AV::Tests::Water
 		Wave.SurfaceVerticalSpeed = 0.5;
 		const DVec3 Vw = StepSwim(P, Wave, SwimInput{}, DVec3{}, 0.5);
 		R.True("A rising swell lifts a floating diver", Vw.Z > 0.1);
+
+		// A floater rides the swell: idle in a moderate and a rough sea, the eye keeps its float line
+		// (Froude-Krylov + added mass follow the water's acceleration). Before, a chop-1 sea took
+		// the eye from 0.4 m out to 0.75 m under, and a rough sea 2 m under.
+		auto RideRange = [&](double Chop, double Dt)
+		{
+			const double Rr = 500000.0;
+			double Z = Rr + 0.2;
+			DVec3 Vr;
+			double Lo = 1e9, Hi = -1e9;
+			for (double T = 0.0; T < 40.0; T += Dt)
+			{
+				const WaveSample Ws = SampleWaves(DVec3{0, 0, Rr}, T, Chop);
+				SwimEnvironment Er;
+				Er.EyeDepth = Rr + Ws.Height - Z;
+				Er.SurfaceVerticalSpeed = Ws.VerticalSpeed;
+				Er.SurfaceVerticalAccel = Ws.VerticalAccel;
+				SwimForces Fr;
+				Vr = StepSwim(P, Er, SwimInput{}, Vr, Dt, &Fr);
+				Z += Fr.Displacement.Z;
+				if (T > 10.0)
+				{
+					Lo = std::fmin(Lo, Er.EyeDepth);
+					Hi = std::fmax(Hi, Er.EyeDepth);
+				}
+			}
+			return Hi - Lo;
+		};
+		R.True("A floater in a moderate sea keeps its float line within 10 cm", RideRange(1.0, 1.0 / 60.0) < 0.1);
+		R.True("A floater in a rough sea keeps its float line within 20 cm", RideRange(2.2, 1.0 / 60.0) < 0.2);
+		R.True("Riding the swell holds at 30 Hz too", RideRange(2.2, 1.0 / 30.0) < 0.25);
+
+		// Long frames (a 0.36 s hitch every second, as a screenshot stalls the game): the water is
+		// sampled at the end of each frame, as the game does. Before, the body was integrated
+		// against a frozen swell and moved by its final velocity: under in ~30 % of frames.
+		{
+			const double Rr = 500000.0;
+			double Z = Rr + 0.22, T = 0.0;
+			DVec3 Vh;
+			int Under = 0, Frames = 0;
+			for (int I = 0; I < 60 * 40; ++I)
+			{
+				const double Dt = (I % 60 == 59) ? 0.36 : 1.0 / 60.0;
+				T += Dt;
+				const WaveSample Ws = SampleWaves(DVec3{0, 0, Rr}, T, 1.0);
+				SwimEnvironment Eh;
+				Eh.EyeDepth = Rr + Ws.Height - Z;
+				Eh.SurfaceVerticalSpeed = Ws.VerticalSpeed;
+				Eh.SurfaceVerticalAccel = Ws.VerticalAccel;
+				Eh.SampleTime = Dt;
+				if (T > 10.0)
+				{
+					Under += Eh.EyeDepth > 0.0 ? 1 : 0;
+					++Frames;
+				}
+				SwimForces Fh;
+				Vh = StepSwim(P, Eh, SwimInput{}, Vh, Dt, &Fh);
+				Z += Fh.Displacement.Z;
+			}
+			R.True("A floater with a long frame every second stays out of the water (under in < 2 % of frames)", Under * 50 < Frames);
+		}
 	}
 
 	// --- Swim mode ----------------------------------------------------------------------------
@@ -632,6 +693,69 @@ namespace AV::Tests::Water
 		R.Near("Spray is deterministic per seed", (P1.Droplets()[5].Velocity - P2.Droplets()[5].Velocity).Length(), 0.0);
 	}
 
+	inline void Meniscus(Reporter& R)
+	{
+		const MeniscusParams P;
+		// A floating head riding the waterline: +-8 cm waves at 0.4 Hz around +2 cm.
+		MeniscusState S, Old;
+		int Flips = 0, OldFlips = 0;
+		bool Was = false, OldWas = false;
+		double MinClear = 1.0;
+		for (int i = 0; i < 60 * 30; ++i)
+		{
+			const double T = i / 60.0;
+			const double Head = 0.02 + 0.08 * std::sin(2.0 * Pi * 0.4 * T);
+			const double Shift = MeniscusLensShift(S, Head, 1.0 / 60.0, P, true);
+			MeniscusLensShift(Old, Head, 1.0 / 60.0, P, false);
+			if (i > 0 && S.bUnder != Was) { ++Flips; }
+			if (i > 0 && Old.bUnder != OldWas) { ++OldFlips; }
+			Was = S.bUnder;
+			OldWas = Old.bUnder;
+			MinClear = std::fmin(MinClear, std::fabs(Head - Shift));
+		}
+		R.True("The old nearest-side rule flips with every wave while floating", OldFlips >= 20);
+		R.True("With hysteresis a floating head keeps the lens on one side", Flips == 0);
+		R.True("The lens stays the band's width clear of the surface", MinClear >= P.Band - 1e-9);
+
+		// A dive: the head goes down at 1 m/s; the lens must follow within the dive depth.
+		MeniscusState D;
+		MeniscusLensShift(D, -0.3, 1.0 / 60.0, P);
+		double DownAt = -1.0;
+		for (int i = 0; i < 60; ++i)
+		{
+			const double Head = -0.3 + i / 60.0;
+			MeniscusLensShift(D, Head, 1.0 / 60.0, P);
+			if (D.bUnder && DownAt < 0.0) { DownAt = Head; }
+		}
+		R.True("A dive (1 m/s down) takes the lens under within 15 cm", DownAt > 0.0 && DownAt <= 0.15);
+		// Sinking slowly to 12 cm: under once the mean depth passes SettleDepth (about a second).
+		MeniscusState K;
+		MeniscusLensShift(K, -0.1, 1.0 / 60.0, P);
+		double Time = 0.0;
+		while (!K.bUnder && Time < 8.0)
+		{
+			Time += 1.0 / 60.0;
+			MeniscusLensShift(K, std::fmin(0.12, -0.1 + 0.1 * Time), 1.0 / 60.0, P); // sinks at 10 cm/s
+		}
+		// The head reaches 12 cm at 2.2 s; the mean follows a few seconds behind.
+		R.True("A head sinking slowly to 12 cm takes the lens under a few seconds after", K.bUnder && Time > 2.2 && Time < 7.0);
+		// Rougher water past a floating head (+-15 cm at 0.3 Hz): still one side.
+		MeniscusState Rough;
+		int RoughFlips = 0;
+		bool RoughWas = false;
+		for (int i = 0; i < 60 * 30; ++i)
+		{
+			MeniscusLensShift(Rough, 0.03 + 0.15 * std::sin(2.0 * Pi * 0.3 * i / 60.0), 1.0 / 60.0, P);
+			if (i > 0 && Rough.bUnder != RoughWas) { ++RoughFlips; }
+			RoughWas = Rough.bUnder;
+		}
+		R.True("Rougher water past a floating head keeps the lens on one side", RoughFlips == 0);
+		// Surfacing: back above as soon as the head clears the water.
+		MeniscusLensShift(K, -0.03, 1.0 / 60.0, P);
+		R.True("Surfacing brings the lens up as soon as the head is out", !K.bUnder);
+		R.Near("Deep under, the lens is not moved", MeniscusLensShift(K, 2.0, 1.0 / 60.0, P), 0.0);
+	}
+
 	inline void RunAll(Reporter& R)
 	{
 		Waves(R);
@@ -641,5 +765,6 @@ namespace AV::Tests::Water
 		SwimMode(R);
 		Ripples(R);
 		Spray(R);
+		Meniscus(R);
 	}
 } // namespace AV::Tests::Water
