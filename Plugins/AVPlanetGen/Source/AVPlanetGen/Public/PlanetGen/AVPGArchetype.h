@@ -207,6 +207,12 @@ namespace AV::PlanetGen
 		/** Altitude band relative to sea level (soft edges, see BiomeAltitudeSoftness). */
 		double MinAltitude = -1.0e9;
 		double MaxAltitude = 1.0e9;
+		/**
+		 * Metres past that limit over which the biome gives way. 0 = at once: the ground then changes
+		 * within one voxel, which shows as a stepped line where the neighbour looks different.
+		 */
+		double MinAltitudeFade = 0.0;
+		double MaxAltitudeFade = 0.0;
 
 		uint8_t SurfaceMaterial = 1;
 		uint8_t SubsurfaceMaterial = 3;
@@ -543,6 +549,10 @@ namespace AV::PlanetGen
 			}
 			for (const BiomeDef& B : Biomes)
 			{
+				if (B.MinAltitudeFade < 0.0 || B.MaxAltitudeFade < 0.0)
+				{
+					Errors.push_back("Biome '" + B.Name + "': altitude fades must be >= 0");
+				}
 				for (const VegetationEntry& V : B.Vegetation)
 				{
 					if (V.PatchSize < 0.0 || V.PatchCover < 0.0 || V.PatchCover > 1.0 || V.GrowHeight < 0.0 || V.MinTempC > V.MaxTempC)

@@ -183,6 +183,9 @@ struct AVPLANETGEN_API FAVBiomeDef
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Niche", meta = (ClampMin = "0.01")) double MoistureRange = 0.25;
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Niche", meta = (Units = "m")) double MinAltitude = -1.0e9;
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Niche", meta = (Units = "m")) double MaxAltitude = 1.0e9;
+	/** Metres past that limit over which the biome gives way; 0 = at once. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Niche", meta = (Units = "m", ClampMin = "0")) double MinAltitudeFade = 0.0;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Niche", meta = (Units = "m", ClampMin = "0")) double MaxAltitudeFade = 0.0;
 
 	/** Terrain material ids (see PlanetGen/AVPGMaterials.h). */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Materials") uint8 SurfaceMaterial = 1;

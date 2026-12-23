@@ -44,7 +44,9 @@ namespace AV::PlanetGen::Tests
 	 * worst case near the surface). The gas giant has no caves and kept its hash.
 	 */
 	inline constexpr GoldenEntry Golden[] = {
-		{Presets::Id::TemperateHome, Presets::HomePlanetSeed, 0x93d3ae4adaec7a79ull},
+		// Re-pinned 2026-12-23: sand and silt blend on the sea floor (Ocean and Beach altitude fades). Heights
+		// moved in 62 of 300,000 sampled places, by at most 0.35 m; elsewhere only the material changed.
+		{Presets::Id::TemperateHome, Presets::HomePlanetSeed, 0x3bbf0ce1a63dd4f8ull},
 		{Presets::Id::AirlessMoon, Presets::MoonSeed, 0xa214f43d5da7bca3ull},
 		{Presets::Id::DuneWorld, Presets::HomePlanetSeed, 0x98205e8d41c0ce9dull},
 		{Presets::Id::CloudGiant, Presets::HomePlanetSeed, 0x8b0cfb35ef4138a4ull},
@@ -580,6 +582,49 @@ namespace AV::PlanetGen::Tests
 		const int Wet = BiomeIndex(A, "Wetland");
 		R.True("Home: rare wetlands present (>0.3%)", Wet >= 0 && C[static_cast<size_t>(Wet)] > 0.003);
 		R.Near("Home: environment surface gravity", std::fabs(G.MakeEnvironmentModel().SurfaceGravity - 9.81), 1e-12);
+	}
+
+	/** Shallow sea floor: sand must run into silt over metres, not change within a voxel (a stepped line on the reef). */
+	inline void SeaFloorBlendsSoftly(Reporter& R)
+	{
+		const PlanetGenerator G = MakePlanet(Presets::Id::TemperateHome, Presets::HomePlanetSeed);
+		const int Ocean = BiomeIndex(G.Archetype(), "Ocean"), Beach = BiomeIndex(G.Archetype(), "Beach");
+		int Slopes = 0, Hard = 0;
+		for (int I = 0; I < 20000; ++I)
+		{
+			const DVec3 D = Fibonacci(I, 20000);
+			const SurfaceInfo S = G.QuerySurface(D, 0);
+			const double Rise = S.Gradient.Length();
+			if (S.Height > -4.0 || S.Height < -11.0 || Rise < 1e-4)
+			{
+				continue;
+			}
+			double Before = -1.0, Lowest = 1.0, Highest = 0.0, Jump = 0.0;
+			for (int K = -200; K <= 200; ++K) // 200 m down the slope, a step per voxel
+			{
+				const SurfaceInfo At = G.QuerySurface((D + S.Gradient * (0.5 * K / (Rise * G.GetRadius()))).Normalized(), 0);
+				if ((At.Biome != Ocean && At.Biome != Beach) || (At.Blend2 > 0.0 && At.Biome2 != Ocean && At.Biome2 != Beach))
+				{
+					Before = -1.0; // another biome's border
+					continue;
+				}
+				const double Silt = At.Biome == Ocean ? 1.0 - At.Blend2 : At.Blend2;
+				if (Before >= 0.0)
+				{
+					Jump = std::fmax(Jump, std::fabs(Silt - Before));
+				}
+				Before = Silt;
+				Lowest = std::fmin(Lowest, Silt);
+				Highest = std::fmax(Highest, Silt);
+			}
+			if (Highest - Lowest > 0.9)
+			{
+				++Slopes;
+				Hard += Jump > 0.15 ? 1 : 0;
+			}
+		}
+		R.True("Home: enough slopes from sand to silt to judge", Slopes > 20);
+		R.True("Home: sand runs into silt softly on the sea floor", Hard == 0);
 	}
 
 	inline void MoonIsAirlessAndDead(Reporter& R)
@@ -1457,6 +1502,7 @@ namespace AV::PlanetGen::Tests
 		DistanceFieldQuality(R);
 		LodConsistency(R);
 		HomePlanetBiomes(R);
+		SeaFloorBlendsSoftly(R);
 		MoonIsAirlessAndDead(R);
 		LandmarksExist(R);
 		CavesExist(R);

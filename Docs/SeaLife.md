@@ -115,3 +115,7 @@ toward the eye is integrated along each view ray (`Pure/AVUnderwaterLook.h`, the
 pool, resolution, plants, clouds, ocean and so on), to find what causes a fault in the shadows. `AV.Player.SeaTest shadows
 route` first swims to the stepped shade seen on the warm reef, stops dead there and saves shots over 8 s, which
 show whether the shade stays or fades by itself.
+
+That stepped "shade" was no shadow. It was the line where the Beach biome's sand met the Ocean biome's silt: both
+had hard altitude limits (-6 m and -8 m), so the ground changed within one voxel. `MinAltitudeFade` and
+`MaxAltitudeFade` (5 m on these two) make a biome give way over a depth range instead; the default 0 keeps a hard limit.
