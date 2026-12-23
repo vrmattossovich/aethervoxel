@@ -121,6 +121,47 @@ namespace AV::PlanetGen
 		bool bAlignToNormal = false;
 		/** Coarsest voxel LOD whose chunks still carry this entry; -1 = default for the kind. */
 		int32_t MaxLod = -1;
+
+		/** Mean ground (or water) temperature it tolerates. */
+		double MinTempC = -1.0e9;
+		double MaxTempC = 1.0e9;
+		/**
+		 * Grows in patches about this many metres across (0 = evenly). Entries with the same
+		 * PatchSize and PatchSalt share their patches: that is how corals build one reef.
+		 */
+		double PatchSize = 0.0;
+		/** Rough share of suitable ground inside patches, 0..1. */
+		double PatchCover = 0.5;
+		int32_t PatchSalt = 0;
+		/** Lives on the bed under water and nowhere else (Coral and Kelp always do). */
+		bool bAquatic = false;
+		/** Height at scale 1, m. Under water the scale is limited so the tip stays below the surface (0 = no limit). */
+		double GrowHeight = 0.0;
+	};
+
+	inline bool IsAquatic(const VegetationEntry& V)
+	{
+		return V.bAquatic || V.Kind == VegetationKind::Coral || V.Kind == VegetationKind::Kelp;
+	}
+
+	/** One kind of sea or lake animal of a world. Species names are matched by the renderer (AVLife). */
+	struct FaunaEntry
+	{
+		std::string Species;
+		/** Groups per hectare of suitable water. */
+		double GroupsPerHectare = 1.0;
+		int32_t GroupMin = 1;
+		int32_t GroupMax = 1;
+		double MinTempC = -5.0;
+		double MaxTempC = 40.0;
+		/** Depth of the water column it lives in, m. */
+		double MinDepth = 2.0;
+		double MaxDepth = 400.0;
+		/** 0 = anywhere, 1 = only on coral reefs / in kelp forests. */
+		double ReefAffinity = 0.0;
+		double KelpAffinity = 0.0;
+		/** Lives in lakes instead of the ocean. */
+		bool bLake = false;
 	};
 
 	/** Default coarsest LOD per kind: small things only near the eye, trees out to a few km. */
@@ -471,6 +512,8 @@ namespace AV::PlanetGen
 		TerrainShape Terrain;
 		ClimateModel Climate;
 		std::vector<BiomeDef> Biomes;
+		/** Sea and lake animals. */
+		std::vector<FaunaEntry> Fauna;
 		/** Climate-space distance over which two biomes blend. */
 		double BiomeBlendWidth = 0.35;
 		/** Metres outside a biome's altitude band that cost one unit of score. */
@@ -497,6 +540,24 @@ namespace AV::PlanetGen
 			if (Kind == WorldKind::Rocky && Biomes.empty())
 			{
 				Errors.push_back("A rocky world needs at least one biome");
+			}
+			for (const BiomeDef& B : Biomes)
+			{
+				for (const VegetationEntry& V : B.Vegetation)
+				{
+					if (V.PatchSize < 0.0 || V.PatchCover < 0.0 || V.PatchCover > 1.0 || V.GrowHeight < 0.0 || V.MinTempC > V.MaxTempC)
+					{
+						Errors.push_back("Vegetation '" + V.Name + "' in '" + B.Name + "': invalid patch, height or temperature range");
+					}
+				}
+			}
+			for (const FaunaEntry& F : Fauna)
+			{
+				if (F.Species.empty() || F.GroupsPerHectare < 0.0 || F.GroupMin < 1 || F.GroupMin > F.GroupMax || F.MinTempC > F.MaxTempC || F.MinDepth > F.MaxDepth
+					|| F.ReefAffinity < 0.0 || F.ReefAffinity > 1.0 || F.KelpAffinity < 0.0 || F.KelpAffinity > 1.0)
+				{
+					Errors.push_back("Fauna '" + F.Species + "': invalid group, temperature, depth or affinity range");
+				}
 			}
 			int SpireLayers = 0;
 			for (const LandmarkLayer& L : Landmarks)

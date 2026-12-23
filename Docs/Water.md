@@ -103,7 +103,7 @@ so each new lake disc is checked a few vertices a frame (`AV.Water.LakeTrim`, qu
 and the triangles touching them are dropped (`AV::Render::DropTriangles`). `AV.Water.Lakes 0`
 hides the lakes.
 
-Coral and kelp have no meshes yet (sea life comes later), and their engine-shape stand-ins are off
+Coral, kelp and the animals are in `Docs/SeaLife.md`. The engine-shape stand-ins for plants without a mesh are off
 (`AV.Vegetation.SeaLifePlaceholders 0`): under water a 2 m sphere below the diver filled the view.
 
 Opacity is connected (foam only): Single Layer Water treats an unconnected Opacity as 1, an

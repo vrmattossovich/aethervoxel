@@ -93,6 +93,7 @@ private:
 		float SinkDepth = 0.1f;
 		bool bCastShadow = true;
 		bool bCollision = false;
+		bool bSea = false;                                         // grows under water (AV.Vegetation.SeaPlants)
 		int32 FirstSlot = 0;                                       // index of Meshes[0] in the slot table
 	};
 

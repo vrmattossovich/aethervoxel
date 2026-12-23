@@ -52,6 +52,30 @@ namespace
 		E.MaxScale = V.MaxScale;
 		E.bAlignToNormal = V.bAlignToNormal;
 		E.MaxLod = V.MaxLod;
+		E.MinTempC = V.MinTempC;
+		E.MaxTempC = V.MaxTempC;
+		E.PatchSize = V.PatchSize;
+		E.PatchCover = V.PatchCover;
+		E.PatchSalt = V.PatchSalt;
+		E.bAquatic = V.bAquatic;
+		E.GrowHeight = V.GrowHeight;
+		return E;
+	}
+
+	PG::FaunaEntry ToPure(const FAVSeaLifeEntry& F)
+	{
+		PG::FaunaEntry E;
+		E.Species = ToStd(F.Species);
+		E.GroupsPerHectare = F.GroupsPerHectare;
+		E.GroupMin = F.GroupMin;
+		E.GroupMax = F.GroupMax;
+		E.MinTempC = F.MinTempC;
+		E.MaxTempC = F.MaxTempC;
+		E.MinDepth = F.MinDepth;
+		E.MaxDepth = F.MaxDepth;
+		E.ReefAffinity = F.ReefAffinity;
+		E.KelpAffinity = F.KelpAffinity;
+		E.bLake = F.bLake;
 		return E;
 	}
 
@@ -68,6 +92,13 @@ namespace
 		E.MaxScale = V.MaxScale;
 		E.bAlignToNormal = V.bAlignToNormal;
 		E.MaxLod = V.MaxLod;
+		E.MinTempC = V.MinTempC;
+		E.MaxTempC = V.MaxTempC;
+		E.PatchSize = V.PatchSize;
+		E.PatchCover = V.PatchCover;
+		E.PatchSalt = V.PatchSalt;
+		E.bAquatic = V.bAquatic;
+		E.GrowHeight = V.GrowHeight;
 		return E;
 	}
 
@@ -148,6 +179,10 @@ void UAVPlanetArchetype::ToPure(PG::PlanetArchetype& O) const
 			P.Vegetation.push_back(::ToPure(V));
 		}
 		O.Biomes.push_back(P);
+	}
+	for (const FAVSeaLifeEntry& F : Fauna)
+	{
+		O.Fauna.push_back(::ToPure(F));
 	}
 	O.BiomeBlendWidth = BiomeBlendWidth;
 	O.BiomeAltitudeSoftness = BiomeAltitudeSoftness;
@@ -396,6 +431,11 @@ void UAVPlanetArchetype::FromPure(const PG::PlanetArchetype& In)
 		{
 			U.Vegetation.Add(::FromPure(V));
 		}
+	}
+	Fauna.Reset();
+	for (const PG::FaunaEntry& F : In.Fauna)
+	{
+		Fauna.Add(AV::PlanetGen::ToSeaLifeEntry(F));
 	}
 	BiomeBlendWidth = In.BiomeBlendWidth;
 	BiomeAltitudeSoftness = In.BiomeAltitudeSoftness;
