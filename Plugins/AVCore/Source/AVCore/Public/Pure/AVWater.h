@@ -1356,4 +1356,81 @@ namespace AV::Water
 		std::vector<Droplet> Drops;
 		SprayRandom Rng;
 	};
+
+	/**
+	 * Which side of the surface the camera lens sits on, near the waterline.
+	 *
+	 * The surface is one-sided and the near clip plane is 10 cm, so the lens keeps out of a band
+	 * (Band, 15 cm) each side of the wavy surface. Choosing the nearer side every frame made a
+	 * floating swimmer's view flip above and below the water with every wave that passed the head
+	 * (the head floats at the waterline). The side now has hysteresis. The lens goes under when
+	 * the head is clearly under (DiveDepth), going down fast (a dive: deeper than StartDepth and
+	 * sinking faster than DiveSpeed, which waves past a floating head never reach), or on average
+	 * under (SettleDepth, averaged over SettleSeconds, so waves cancel out). It comes back up as
+	 * soon as the head is above SurfaceDepth. While the lens keeps its side it rides Band clear of
+	 * the surface, following the waves.
+	 */
+	struct MeniscusParams
+	{
+		double Band = 0.15;           // m: the lens keeps this far from the surface
+		double DiveDepth = 0.35;      // m: head this deep = under at once
+		double StartDepth = 0.08;     // m: with DiveSpeed, a dive
+		double DiveSpeed = 0.4;       // m/s: head sinking this fast below StartDepth = under
+		double SettleDepth = 0.10;    // m: mean head depth that takes the lens under
+		double SettleSeconds = 1.5;   // s: time constant of that mean
+		double SurfaceDepth = -0.02;  // m: head above this (negative = out of the water) = back up
+	};
+
+	struct MeniscusState
+	{
+		bool bUnder = false;
+		bool bInit = false;
+		double MeanDepth = 0.0;
+		double PrevDepth = 0.0;
+		double SinkSpeed = 0.0;       // m/s, lightly smoothed
+	};
+
+	/**
+	 * Lens offset along the water's up (m, + = up) for a head HeadDepth below the surface (m,
+	 * negative = above). bHysteresis false = the old nearest-side rule.
+	 */
+	inline double MeniscusLensShift(MeniscusState& S, double HeadDepth, double Dt, const MeniscusParams& P = MeniscusParams(), bool bHysteresis = true)
+	{
+		Dt = std::max(Dt, 1e-4);
+		if (!S.bInit || !bHysteresis)
+		{
+			// First sample: a head at the waterline starts above (floating), unless clearly under.
+			S.bUnder = bHysteresis ? HeadDepth > P.StartDepth : HeadDepth >= 0.0;
+			S.MeanDepth = HeadDepth;
+			S.PrevDepth = HeadDepth;
+			S.SinkSpeed = 0.0;
+			S.bInit = true;
+		}
+		else
+		{
+			const double Speed = (HeadDepth - S.PrevDepth) / Dt;
+			S.PrevDepth = HeadDepth;
+			S.SinkSpeed += (std::clamp(Speed, -5.0, 5.0) - S.SinkSpeed) * (1.0 - std::exp(-Dt / 0.08));
+			S.MeanDepth += (HeadDepth - S.MeanDepth) * (1.0 - std::exp(-Dt / P.SettleSeconds));
+			if (S.bUnder)
+			{
+				if (HeadDepth < P.SurfaceDepth)
+				{
+					S.bUnder = false;
+					S.MeanDepth = std::min(S.MeanDepth, 0.0);
+				}
+			}
+			else if (HeadDepth > P.DiveDepth || (HeadDepth > P.StartDepth && S.SinkSpeed > P.DiveSpeed) || S.MeanDepth > P.SettleDepth)
+			{
+				S.bUnder = true;
+			}
+		}
+		// Lens depth = head depth - shift: under = at least Band deep, above = at least Band up.
+		if (S.bUnder)
+		{
+			return HeadDepth < P.Band ? -(P.Band - HeadDepth) : 0.0;
+		}
+		return HeadDepth > -P.Band ? (P.Band + HeadDepth) : 0.0;
+	}
+
 } // namespace AV::Water

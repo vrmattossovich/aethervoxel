@@ -275,9 +275,10 @@ namespace AVWaterTestPrivate
 			const FVector Up = W.bHasWater ? W.Up : P->GetActorUpVector();
 			const FVector V = P->GetVelocity();
 			UE_LOG(LogAVPlayer, Log,
-				TEXT("AVWaterTest: [%s] %s | eye depth %.2f m (body eye %.2f, lens %+.2f) (column %.1f m) mode %s | speed %.2f m/s (vertical %+.2f) | buoyancy %.2f g net %+.2f m/s2 submerged %.0f%% | suit %.1f kPa O2 %.0f%% %s%s"),
+				TEXT("AVWaterTest: [%s] %s | eye depth %.2f m (body eye %.2f, lens %+.2f, lens side flips %d) (column %.1f m) mode %s | speed %.2f m/s (vertical %+.2f) | buoyancy %.2f g net %+.2f m/s2 submerged %.0f%% | suit %.1f kPa O2 %.0f%% %s%s"),
 				PhaseName(Phase), Note, W.bHasWater ? W.Depth : -999.0, Body.bHasWater ? Body.Depth : -999.0,
-				W.bHasWater ? W.Depth - (P->GetCameraRigComponent() ? P->GetCameraRigComponent()->GetLensShiftM() : 0.0) : -999.0, W.ColumnDepth,
+				W.bHasWater ? W.Depth - (P->GetCameraRigComponent() ? P->GetCameraRigComponent()->GetLensShiftM() : 0.0) : -999.0,
+				P->GetCameraRigComponent() ? P->GetCameraRigComponent()->GetLensSideFlips() : -1, W.ColumnDepth,
 				P->GetMoveState() == EAVPlayerMoveState::Swimming ? TEXT("Swimming") : (P->GetMoveState() == EAVPlayerMoveState::Grounded ? TEXT("Grounded") : TEXT("Other")),
 				V.Size() * 0.01, (V | Up) * 0.01, F.BuoyancyAccel / 9.81, F.NetVerticalAccel, F.SubmergedFraction * 100.0,
 				S.PressureKPa, S.O2Fraction * 100.0f, S.bHelmetSealed ? TEXT("sealed") : TEXT("open"), S.bDepthWarning ? TEXT(" DEPTH WARNING") : TEXT(""));
@@ -634,6 +635,9 @@ namespace AVWaterTestPrivate
 				{TEXT("glint_soft"), TEXT("AV.Water.MinRoughness"), TEXT("0.25"), nullptr, nullptr},
 				{TEXT("calm_lake"), TEXT("AV.Water.ForceChop"), TEXT("0.25"), nullptr, nullptr},
 				{TEXT("flare_engine"), TEXT("AV.Sky.LensFlare"), TEXT("-1"), nullptr, nullptr},
+				// Calm-water reflections: lifted toward the eye (works on level water) against up.
+				{TEXT("reflect_lift"), TEXT("AV.Water.ReflectLift"), TEXT("1"), nullptr, nullptr},
+				{TEXT("reflect_lift_calm"), TEXT("AV.Water.ReflectLift"), TEXT("1"), TEXT("AV.Water.ForceChop"), TEXT("0.25")},
 				{TEXT("ref_again"), nullptr, nullptr, nullptr, nullptr},
 			};
 			return List;
@@ -1179,6 +1183,19 @@ namespace AVWaterTestPrivate
 				break;
 			case EPhase::Float:
 				P->SetViewPitchDegrees(0.0f);
+				// Floating at the waterline: the lens should keep one side as waves pass the head.
+				if (const UAVPlayerCameraRig* Rig = P->GetCameraRigComponent())
+				{
+					const FAVWaterSample& HW = Rig->GetHeadWater();
+					if (PhaseTime - Dt <= 0.0) { FloatFlips0 = Rig->GetLensSideFlips(); FloatHeadMin = 1e9; FloatHeadMax = -1e9; }
+					if (HW.bHasWater) { FloatHeadMin = FMath::Min(FloatHeadMin, HW.Depth); FloatHeadMax = FMath::Max(FloatHeadMax, HW.Depth); }
+					if (PhaseTime > 4.0)
+					{
+						UE_LOG(LogAVPlayer, Log, TEXT("AVWaterTest: floating 4 s: head depth %+.2f to %+.2f m, lens side flips %d (AV.Player.MeniscusHysteresis %d)."),
+							FloatHeadMin, FloatHeadMax, Rig->GetLensSideFlips() - FloatFlips0,
+							IConsoleManager::Get().FindConsoleVariable(TEXT("AV.Player.MeniscusHysteresis")) ? IConsoleManager::Get().FindConsoleVariable(TEXT("AV.Player.MeniscusHysteresis"))->GetInt() : -1);
+					}
+				}
 				if (PhaseTime > 4.0) { Shot(); Enter(EPhase::LookDown); }
 				break;
 			case EPhase::LookDown:
@@ -1717,6 +1734,8 @@ namespace AVWaterTestPrivate
 		FString SavedStepVar;
 		FString SavedChop;
 		FString SavedWetVisor;
+		int32 FloatFlips0 = 0;
+		double FloatHeadMin = 0.0, FloatHeadMax = 0.0;
 		int32 GlowHoldMoves = 0;
 		TMap<FString, FString> GlowSaved;
 		bool bImpactShot = false;

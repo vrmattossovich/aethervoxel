@@ -19,6 +19,7 @@
 #include "Components/SceneComponent.h"
 #include "Pure/AVPlayerMath.h"
 #include "Contracts/AVWaterQuery.h"
+#include "Pure/AVWater.h"
 #include "AVPlayerCameraRig.generated.h"
 
 class UCameraComponent;
@@ -56,6 +57,8 @@ public:
 	const FAVWaterSample& GetHeadWater() const { return HeadWater; }
 	/** How far the lens was moved out of the meniscus band this frame (m along water up; 0 = none). */
 	double GetLensShiftM() const { return LensShiftM; }
+	/** Times the lens has changed side of the surface (for the water test: flips while floating). */
+	int32 GetLensSideFlips() const { return LensSideFlips; }
 
 private:
 	UPROPERTY(Transient)
@@ -71,4 +74,6 @@ private:
 	bool bNeedsSnap = true;
 	FAVWaterSample HeadWater;
 	double LensShiftM = 0.0;
+	AV::Water::MeniscusState Meniscus;
+	int32 LensSideFlips = 0;
 };

@@ -467,3 +467,20 @@ first.
 - "underwater pp on" in the trace only means the post-process is active within 2.5 m of the surface. It
   decides per pixel which side each pixel is on. That is by design.
 - The `Water   … eye … (lens …)` line is on the debug overlay (`AV.Debug.Overlay 1`), not the HUD.
+
+### Floating at the waterline and calm-water reflections
+
+- **Camera flipping while floating.** The camera rig keeps the lens out of a 15 cm band each side
+  of the wavy surface. It used to pick the nearer side every frame. A floating head rides the waterline, so
+  each passing wave flipped the view above and below the water. The side now has hysteresis
+  (`AV::Water::MeniscusLensShift`, tested in the core suite), and the lens rides 15 cm clear of the surface on its side:
+  - It goes under when the head is 35 cm down, when the head is sinking faster than 0.4 m/s below 8 cm (a dive), or when the
+    head's mean depth over about 1.5 s passes 10 cm (waves average out).
+  - It comes back up as soon as the head is 2 cm out.
+  - A head with ±8 cm or ±15 cm of waves past it keeps one side.
+  - `AV.Player.MeniscusHysteresis 0` restores the old rule.
+  - The water test logs "floating 4 s: … lens side flips N".
+- **Calm-water reflection lift.** `AV.Water.MinReflectDeg` keeps reflections 5° above the horizon by
+  tilting the normal toward up. That does nothing on level water, which is all of calm water past the rings.
+  `AV.Water.ReflectLift 1` tilts it half toward the eye, half up instead, which raises the reflected ray on level water too
+  (checked numerically: views 0.5-4° above the water reflect 5.3-5.5° up). The default stays 0 until Kanpeki compares the far sea.

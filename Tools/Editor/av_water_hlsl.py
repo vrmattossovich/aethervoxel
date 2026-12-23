@@ -243,7 +243,15 @@ float3 Vc = normalize(Vcam);
     float Up = dot(Rf, Nv);
     if (Up < MinReflectUp)
     {
-        Nw = normalize(Nw + Nv * (MinReflectUp - Up + 0.01));
+        // Adding up (Nv) lifts a tilted normal's reflection but does nothing where the surface is
+        // already level: on calm water past the rings, reflections stayed under the horizon.
+        // ReflectLift (AV.Water.ReflectLift) 1 tilts toward the eye instead (the level part of the
+        // view vector, half and half with up), which raises the reflected ray on level water too.
+        float3 Toward = Vc - dot(Vc, Nv) * Nv;
+        float Tl = length(Toward);
+        Toward = Tl > 1e-4 ? Toward / Tl : float3(0, 0, 0);
+        float3 Dir = lerp(Nv, Toward * 0.5 + Nv * 0.5, saturate(ReflectLift));
+        Nw = normalize(Nw + Dir * (MinReflectUp - Up + 0.01));
     }
 }
 RoughOut = lerp(Rough + 0.07 * saturate(Dist / 350.0), 0.55, Foam);

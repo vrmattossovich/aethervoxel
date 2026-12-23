@@ -45,6 +45,8 @@ static TAutoConsoleVariable<float> CVarSprayVisualScale(TEXT("AV.Water.SprayVisu
 static TAutoConsoleVariable<int32> CVarLakeTrim(TEXT("AV.Water.LakeTrim"), 48,
 	TEXT("Clip lake discs where they would spill over ground lower than the lake outside its basin (a sea beach next to a lake above sea level): ")
 	TEXT("surface queries per frame for the check; 0 = off."));
+static TAutoConsoleVariable<float> CVarReflectLift(TEXT("AV.Water.ReflectLift"), 0.0f,
+	TEXT("How AV.Water.MinReflectDeg lifts a low reflection: 0 = tilt the normal toward up (does nothing on level water, so calm water far from the rings still reflects under the horizon); 1 = toward the eye (works on level water too)."));
 static TAutoConsoleVariable<float> CVarMinReflectDeg(TEXT("AV.Water.MinReflectDeg"), 5.0f,
 	TEXT("Water reflections are kept at least this many degrees above the horizon: near-level rays hit the shore, which has no Lumen ")
 	TEXT("surface cache and reflects black (calm sea seen from a beach)."));
@@ -1482,6 +1484,7 @@ void UAVWaterSubsystem::UpdateMaterialParameters()
 		M->SetScalarParameterValue(TEXT("CausticFresnel"), FMath::Clamp(CVarCausticFresnel.GetValueOnGameThread(), 0.0f, 1.0f));
 		M->SetScalarParameterValue(TEXT("DebugCaustics"), FMath::Max(0.0f, CVarDebugCaustics.GetValueOnGameThread()));
 		M->SetScalarParameterValue(TEXT("MinReflectUp"), FMath::Sin(FMath::DegreesToRadians(FMath::Clamp(CVarMinReflectDeg.GetValueOnGameThread(), 0.0f, 30.0f))));
+		M->SetScalarParameterValue(TEXT("ReflectLift"), FMath::Clamp(CVarReflectLift.GetValueOnGameThread(), 0.0f, 1.0f));
 	};
 	Apply(OceanMID, OceanChop);
 	Apply(LakeMID, LakeChop);
