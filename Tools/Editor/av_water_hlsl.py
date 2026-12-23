@@ -194,7 +194,10 @@ if (FoamCrisp > 0.0 && Foam > 0.002)
     // so merged patches keep holes (round 4: near the eye thick foam merged into one white mass).
     float Sheet = saturate((-0.15 + 0.85 * min(Foam, 0.75) - Lacy) / 0.06);
     float Fleck = saturate((0.12 + 0.35 * Foam - B.x) / 0.08) * saturate((0.15 + 0.6 * Foam - E) / 0.2);
-    float Froth = max(Sheet, Fleck) * saturate(Foam * 5.0) * (0.85 + 0.15 * saturate((B.y - B.x) * 3.0));
+    // Dying foam (under ~0.04, the ripple field's long tail) draws nothing: it left lone flecks,
+    // pale crisp ovals scattered over clear water for tens of seconds (Kanpeki PR 43: they went
+    // only with foam off). Same fullness as before from 0.2 up.
+    float Froth = max(Sheet, Fleck) * saturate((Foam - 0.04) * 6.25) * (0.85 + 0.15 * saturate((B.y - B.x) * 3.0));
     Froth = lerp(Froth, saturate(Foam * 0.5), saturate((Dist - 8.0) / 20.0));
     Foam = lerp(Foam, Froth, saturate(FoamCrisp));
 }

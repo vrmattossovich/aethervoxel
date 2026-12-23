@@ -46,7 +46,7 @@ def froth(u, v, foam, dist):
     lacy = e + 0.35 * (b1 - 0.4)
     sheet = np.clip((-0.15 + 0.85 * np.minimum(foam, 0.75) - lacy) / 0.06, 0, 1)
     fleck = np.clip((0.12 + 0.35 * foam - b1) / 0.08, 0, 1) * np.clip((0.15 + 0.6 * foam - e) / 0.2, 0, 1)
-    fr = np.maximum(sheet, fleck) * np.clip(foam * 5, 0, 1) * (0.85 + 0.15 * np.clip((b2 - b1) * 3, 0, 1))
+    fr = np.maximum(sheet, fleck) * np.clip((foam - 0.04) * 6.25, 0, 1) * (0.85 + 0.15 * np.clip((b2 - b1) * 3, 0, 1))
     far = np.clip((dist - 8) / 20, 0, 1)
     return fr * (1 - far) + far * np.clip(foam * 0.5, 0, 1)
 

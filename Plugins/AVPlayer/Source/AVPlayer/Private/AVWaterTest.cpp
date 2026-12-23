@@ -665,7 +665,8 @@ namespace AVWaterTestPrivate
 		 */
 		static constexpr double GlowEyeHeight = 0.04; // m of head above the surface
 
-		void PlaceEyeAboveWater()
+		/** Returns true if the pawn was moved. Quiet (no log) for the per-frame hold. */
+		bool PlaceEyeAboveWater(bool bLog = true)
 		{
 			AAVPlayerCharacter* P = Player.Get();
 			const UAVPlayerCameraRig* Rig = P ? P->GetCameraRigComponent() : nullptr;
@@ -673,19 +674,25 @@ namespace AVWaterTestPrivate
 			const IAVWaterQuery* WaterQ = Registry ? Registry->Get<IAVWaterQuery>() : nullptr;
 			if (!P || !Rig || !WaterQ)
 			{
-				return;
+				return false;
 			}
 			// The head before the lens shift: the rig's position minus this frame's shift.
 			const FAVWaterSample& Last = Rig->GetHeadWater();
 			const FVector Head = Rig->GetComponentLocation() - (Last.bHasWater ? Last.Up * (Rig->GetLensShiftM() * 100.0) : FVector::ZeroVector);
 			const FAVWaterSample W = WaterQ->QueryWater(Head);
-			if (W.bHasWater)
+			if (!W.bHasWater || (!bLog && FMath::Abs(W.Depth + GlowEyeHeight) < 0.015))
 			{
-				const double Move = W.Depth + GlowEyeHeight; // metres to raise the pawn
-				P->AddActorWorldOffset(W.Up * Move * 100.0, false, nullptr, ETeleportType::TeleportPhysics);
+				return false;
+			}
+			const double Move = W.Depth + GlowEyeHeight; // metres to raise the pawn
+			P->AddActorWorldOffset(W.Up * Move * 100.0, false, nullptr, ETeleportType::TeleportPhysics);
+			++GlowHoldMoves;
+			if (bLog)
+			{
 				UE_LOG(LogAVPlayer, Log, TEXT("AVWaterTest: glow check head depth %+.3f m (lens %+.3f), moved %+.3f m so the head sits %.2f m above the flat sea (lens about %.2f m)."),
 					W.Depth, W.Depth - Rig->GetLensShiftM(), Move, GlowEyeHeight, FMath::Max(GlowEyeHeight, 0.15));
 			}
+			return true;
 		}
 
 		bool GlowCheck(const TCHAR* Base, double At, float Dt)
@@ -702,9 +709,23 @@ namespace AVWaterTestPrivate
 					Chop->Set(TEXT("0"), ECVF_SetByConsole);
 				}
 			}
-			if (Cross(At + 0.08) || Cross(At + 0.16))
+			if (Cross(At + 0.08))
 			{
-				PlaceEyeAboveWater(); // twice: the second corrects for the camera's own lag
+				// The visor's run-off (5 s after the lens comes out of the water) would cover the shots.
+				if (IConsoleVariable* V = IConsoleManager::Get().FindConsoleVariable(TEXT("AV.Water.WetVisorDraw")))
+				{
+					SavedWetVisor = V->GetString();
+					V->Set(TEXT("0"), ECVF_SetByConsole);
+				}
+				GlowHoldMoves = 0;
+				PlaceEyeAboveWater();
+			}
+			// Round 1 placed the head twice, and the surface (the ripples the swimmer left, still
+			// moving in held time) rose over it again before the surfaced shots: the lens ended 15 cm
+			// under in all but one. The head is now held 4 cm up every frame until the last shot.
+			if (PhaseTime > At + 0.1 && PhaseTime < At + 0.2 + GlowStepSeconds * Num)
+			{
+				PlaceEyeAboveWater(false);
 			}
 			for (int32 Gi = 0; Gi < Num; ++Gi)
 			{
@@ -737,6 +758,12 @@ namespace AVWaterTestPrivate
 					Chop->Set(SavedChop.IsEmpty() ? TEXT("-1") : *SavedChop, ECVF_SetByConsole);
 				}
 				SavedChop.Reset();
+				if (IConsoleVariable* V = IConsoleManager::Get().FindConsoleVariable(TEXT("AV.Water.WetVisorDraw")))
+				{
+					V->Set(SavedWetVisor.IsEmpty() ? TEXT("1") : *SavedWetVisor, ECVF_SetByConsole);
+				}
+				SavedWetVisor.Reset();
+				UE_LOG(LogAVPlayer, Log, TEXT("AVWaterTest: %s glow check held the head with %d moves."), Base, GlowHoldMoves);
 			}
 			return PhaseTime > End + 0.1;
 		}
@@ -1689,6 +1716,8 @@ namespace AVWaterTestPrivate
 		FString SavedPush;
 		FString SavedStepVar;
 		FString SavedChop;
+		FString SavedWetVisor;
+		int32 GlowHoldMoves = 0;
 		TMap<FString, FString> GlowSaved;
 		bool bImpactShot = false;
 		bool bImpactLateShot = false;

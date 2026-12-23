@@ -454,3 +454,16 @@ first.
 - Noted, not changed: the minimum reflection angle (`AV.Water.MinReflectDeg`) tilts the normal toward
   "up". On water that is already level, that does nothing, so on calm water far from the rings it
   never lifts reflections. Fixing it would change the far sea's look, so it waits for its own A/B.
+
+#### PR 43 round 1 on Kanpeki (4370d5c) and round 2
+
+- The pale ovals are froth. `foam_off` removed them, while caustics_off and glint_soft did not, and
+  debug_foam shows them faint. They are dying foam: the ripple field's long, faint tail, where only the lone
+  flecks were still drawn. Froth now draws nothing under foam 0.04 and is as full as before from 0.2 up.
+- The turquoise band could not be judged. The head was placed twice, but the surface (the swimmer's ripples, still
+  moving in held time) rose over it again, so in 6 of 7 surfaced shots the lens sat 15 cm under. The
+  head is now held 4 cm up every frame until the last shot ("held the head with N moves"). The visor's
+  run-off, which the placement itself set off, is off for the check (`AV.Water.WetVisorDraw 0`).
+- "underwater pp on" in the trace only means the post-process is active within 2.5 m of the surface. It
+  decides per pixel which side each pixel is on. That is by design.
+- The `Water   … eye … (lens …)` line is on the debug overlay (`AV.Debug.Overlay 1`), not the HUD.
