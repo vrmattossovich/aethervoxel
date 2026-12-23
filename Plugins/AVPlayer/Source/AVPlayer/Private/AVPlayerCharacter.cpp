@@ -357,8 +357,10 @@ void AAVPlayerCharacter::Tick(float DeltaSeconds)
 	{
 		Exertion = GravityMovement->IsSwimSprinting() ? T.SwimSprintO2Multiplier : T.SwimO2Multiplier;
 	}
-	// The helmet is where the eye is: under water it seals and the depth reads out.
-	const FAVWaterSample& Water = GravityMovement->GetWaterAtEye();
+	// The helmet is where the eye is: under water it seals and the depth reads out. The head's own
+	// sample (bob included, before the lens leaves the meniscus band) is the helmet; the body eye
+	// stands in until the rig has ticked.
+	const FAVWaterSample& Water = GetHelmetWater();
 	AV::Player::SuitWater SuitWater;
 	SuitWater.bSubmerged = !bSeated && Water.IsSubmerged();
 	SuitWater.DepthM = Water.Depth;
@@ -1500,12 +1502,13 @@ void AAVPlayerCharacter::CollectOverlay(TArray<FString>& Lines) const
 		S.bHelmetSealed ? TEXT("helmet sealed") : TEXT("helmet open"),
 		S.bO2Warning ? TEXT("  O2 LOW") : TEXT(""), S.bTemperatureWarning ? TEXT("  TEMP") : TEXT("")));
 
-	const FAVWaterSample& W = GravityMovement ? GravityMovement->GetWaterAtEye() : FAVWaterSample();
+	const FAVWaterSample W = GravityMovement ? GetHelmetWater() : FAVWaterSample();
 	if (W.bHasWater && W.Depth > -5.0)
 	{
 		const AV::Water::SwimForces& F = GravityMovement->GetSwimForces();
-		Lines.Add(FString::Printf(TEXT("Water   %s  eye %+.2f m  column %.1f m  chop %.2f  %s  in water %.0f%%  buoyancy %.2f g  %.0f kPa"),
-			W.Kind == EAVWaterKind::Lake ? TEXT("lake") : TEXT("ocean"), W.Depth, W.ColumnDepth, W.Chop,
+		const double Lens = CameraRig ? W.Depth - CameraRig->GetLensShiftM() : W.Depth;
+		Lines.Add(FString::Printf(TEXT("Water   %s  eye %+.2f m (lens %+.2f)  column %.1f m  chop %.2f  %s  in water %.0f%%  buoyancy %.2f g  %.0f kPa"),
+			W.Kind == EAVWaterKind::Lake ? TEXT("lake") : TEXT("ocean"), W.Depth, Lens, W.ColumnDepth, W.Chop,
 			MoveState == EAVPlayerMoveState::Swimming ? (GravityMovement->IsSwimSprinting() ? TEXT("swim (jets)") : TEXT("swim")) : TEXT("wading"),
 			F.SubmergedFraction * 100.0, F.BuoyancyAccel / FMath::Max(GravityMovement->GetGravityMagnitudeMs2(), 0.01f), F.AbsolutePressure / 1000.0));
 	}
@@ -1519,4 +1522,14 @@ void AAVPlayerCharacter::CollectOverlay(TArray<FString>& Lines) const
 		Lines.Add(FString::Printf(TEXT("Use     %s  [%s]%s"), *Interaction->GetPrompt().ToString(), *Focused->GetName(),
 			Interaction->GetHoldProgress() > 0.0f ? *FString::Printf(TEXT("  hold %.0f%%"), Interaction->GetHoldProgress() * 100.0f) : TEXT("")));
 	}
+}
+
+const FAVWaterSample& AAVPlayerCharacter::GetHelmetWater() const
+{
+	if (CameraRig && CameraRig->GetHeadWater().bHasWater)
+	{
+		return CameraRig->GetHeadWater();
+	}
+	static const FAVWaterSample None;
+	return GravityMovement ? GravityMovement->GetWaterAtEye() : None;
 }

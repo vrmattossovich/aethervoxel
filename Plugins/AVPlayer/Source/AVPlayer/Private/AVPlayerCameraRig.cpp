@@ -106,16 +106,20 @@ void UAVPlayerCameraRig::TickComponent(float DeltaTime, ELevelTick TickType, FAc
 	// from the wavy surface the near clip plane cuts it and a crest overhead hides it, so the sea
 	// seems to vanish. Within MeniscusBand of the surface the camera moves to the nearer side
 	// (a quick dip through the meniscus when diving or surfacing).
+	HeadWater = FAVWaterSample();
+	LensShiftM = 0.0;
 	if (const UAVServiceRegistry* Registry = UAVServiceRegistry::Get(this))
 	{
 		if (const IAVWaterQuery* Water = Registry->Get<IAVWaterQuery>())
 		{
 			const FAVWaterSample W = Water->QueryWater(GetComponentLocation());
+			HeadWater = W;
 			constexpr double MeniscusBand = 0.15; // m (the near clip plane is 10 cm)
 			if (W.bHasWater && FMath::Abs(W.Depth) < MeniscusBand)
 			{
 				const double Shift = W.Depth >= 0.0 ? -(MeniscusBand - W.Depth) : (MeniscusBand + W.Depth);
 				SetWorldLocation(GetComponentLocation() + W.Up * (Shift * 100.0));
+				LensShiftM = Shift;
 			}
 		}
 	}

@@ -696,6 +696,7 @@ def build_water():
     causcrisp = node(mat, unreal.MaterialExpressionScalarParameter, -1600, 3300, parameter_name="CausticCrisp", default_value=1.8)
     caustint = node(mat, unreal.MaterialExpressionScalarParameter, -1600, 3600, parameter_name="CausticTint", default_value=1.0)
     dbgcaus = node(mat, unreal.MaterialExpressionScalarParameter, -1600, 3400, parameter_name="DebugCaustics", default_value=0.0)
+    causfres = node(mat, unreal.MaterialExpressionScalarParameter, -1600, 3700, parameter_name="CausticFresnel", default_value=1.0)
     foamlight_rgb = node(mat, unreal.MaterialExpressionComponentMask, -1400, 2500, r=True, g=True, b=True, a=False)
     link_any(foamlight, "", foamlight_rgb, ["", "Input"])
     # Eye-adaptation inverse: makes the foam debug view unlit and independent of exposure.
@@ -714,7 +715,7 @@ def build_water():
     c = custom(mat, -900, 200, "AV water waves, ripples and foam (world-space normal)", av_water_hlsl.water_shade_hlsl(),
                ["LocalCm", "Org", "N", "T", "Depth", "Chop", "Rough", "WP", "RipC", "RipAX", "RipAY", "RipInv", "RipOn", "RipTex", "Vcam", "MinReflectUp",
                 "RipNrm", "RipFoamS", "FoamOpS", "DebugFlat", "ScatBase", "FoamCrisp", "FoamMode", "DebugFoam", "MinRough", "FoamLight", "ExpInv", "FoamAlbedo", "WaterSpec",
-                "RipCaus", "RipTexel", "BedDepth", "CausticSun", "CausticCrisp", "CausticTint", "DebugCaus", "AbsC"], F3,
+                "RipCaus", "RipTexel", "BedDepth", "CausticSun", "CausticCrisp", "CausticTint", "DebugCaus", "AbsC", "CausticFres"], F3,
                [("BaseOut", F3), ("RoughOut", F1), ("OpacityOut", F1), ("EmissiveOut", F3), ("ScatterOut", F3), ("SpecOut", F1)])
     for n, src in (("LocalCm", local), ("Org", org), ("N", nrm), ("T", t), ("Depth", depth), ("Chop", chop),
                    ("Rough", rough), ("WP", wp), ("RipC", ripc), ("RipAX", ripx), ("RipAY", ripy),
@@ -724,7 +725,8 @@ def build_water():
                    ("FoamLight", foamlight_rgb), ("ExpInv", expinv),
                    ("FoamAlbedo", foamalb), ("WaterSpec", wspec),
                    ("RipCaus", ripcaus), ("RipTexel", riptexel), ("BedDepth", beddepth), ("CausticSun", caussun),
-                   ("CausticCrisp", causcrisp), ("CausticTint", caustint), ("DebugCaus", dbgcaus), ("AbsC", absc_rgb)):
+                   ("CausticCrisp", causcrisp), ("CausticTint", caustint), ("DebugCaus", dbgcaus), ("AbsC", absc_rgb),
+                   ("CausticFres", causfres)):
         link(src, "", c, n)
     to_prop(c, "", unreal.MaterialProperty.MP_NORMAL)
     to_prop(c, "BaseOut", unreal.MaterialProperty.MP_BASE_COLOR)

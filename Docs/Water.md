@@ -429,3 +429,41 @@ is moved so the camera sits 4 cm above it. `underwater_off` joins the steps. Rip
 10-40 % cheaper, not half; 60 stays the default. The M_AVWater warning "missing input 36 (AbsC)"
 came from the absorption node being wired after the custom node's first compile. It is now made
 first.
+
+### Leftovers after PR 40
+
+- **Depth readout.** The HUD's "eye" and the suit's depth read the movement component's eye: the
+  body eye without head bob, sampled in the last movement tick. Paused movement (the water test freezes it)
+  left that value stale. The camera rig also lifts the lens out of the 15 cm meniscus band. Together they
+  put the readout up to 0.3 m off the trace's camera depth. The helmet now reads the rig's
+  own head sample, taken this frame with the bob and before the lens shift
+  (`AAVPlayerCharacter::GetHelmetWater`). The HUD shows `eye … (lens …)`. The swim
+  physics keep the body eye. The glow check had measured the already-shifted lens and moved the pawn
+  by the wrong amount. It now places the head 4 cm above the water, which leaves the lens 15 cm up, and logs both.
+- **Turquoise band below the horizon.** Likely cause: the ripple caustics' emissive.
+  Emissive is added after the surface's Fresnel, so a band on the bed glowed at full strength even at
+  grazing angles. There the bed is barely visible, so the result was a sheet of sand light filtered
+  through red-absorbing water, turquoise, laid over the sky's reflection a few metres out. It shows where the
+  ripple field still has curvature around a frozen, low eye. The bands are now multiplied by the
+  surface's transmittance (1 − Schlick, F0 0.02) and dimmed along the refracted path up. `AV.Water.CausticFresnel 0`
+  restores PR 40's look for A/B. Seen from above at 45° this keeps 97 % of the band, at 10° about 60 %, and at 2° about 15 %.
+- **Pale oval spots.** These are not identified yet. They survive the caustics variants of round 3, so they are not
+  the bands. The water test's eye-height shots now include `caustics_off`, `debug_foam`, `foam_off`, `glint_soft`
+  (MinRoughness 0.25) and `calm_lake` (ForceChop 0.25, the calmest natural sea) to tell
+  froth, sun glints and caustics apart.
+- Noted, not changed: the minimum reflection angle (`AV.Water.MinReflectDeg`) tilts the normal toward
+  "up". On water that is already level, that does nothing, so on calm water far from the rings it
+  never lifts reflections. Fixing it would change the far sea's look, so it waits for its own A/B.
+
+#### PR 43 round 1 on Kanpeki (4370d5c) and round 2
+
+- The pale ovals are froth. `foam_off` removed them, while caustics_off and glint_soft did not, and
+  debug_foam shows them faint. They are dying foam: the ripple field's long, faint tail, where only the lone
+  flecks were still drawn. Froth now draws nothing under foam 0.04 and is as full as before from 0.2 up.
+- The turquoise band could not be judged. The head was placed twice, but the surface (the swimmer's ripples, still
+  moving in held time) rose over it again, so in 6 of 7 surfaced shots the lens sat 15 cm under. The
+  head is now held 4 cm up every frame until the last shot ("held the head with N moves"). The visor's
+  run-off, which the placement itself set off, is off for the check (`AV.Water.WetVisorDraw 0`).
+- "underwater pp on" in the trace only means the post-process is active within 2.5 m of the surface. It
+  decides per pixel which side each pixel is on. That is by design.
+- The `Water   … eye … (lens …)` line is on the debug overlay (`AV.Debug.Overlay 1`), not the HUD.
