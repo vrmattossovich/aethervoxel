@@ -163,6 +163,10 @@ float2 toSeam = min(f, 1.0 - f) * float2(circ / nAround, along);   // metres to 
 float seamW = tiles ? 0.004 : 0.0025;
 float seamX = 1.0 - smoothstep(seamW * 0.5, seamW, toSeam.x);
 float seamY = 1.0 - smoothstep(seamW * 0.5, seamW, toSeam.y);
+// Below a pixel's width a seam fades to its average instead of shimmering.
+float px = max(max(length(ddx(UV0 * float2(circ, 1.0))), length(ddy(UV0 * float2(circ, 1.0)))), 1e-5);
+float seamVis = saturate(1.5 * seamW / px);
+seamX *= seamVis; seamY *= seamVis;
 float seam = max(seamX, seamY);
 if (sec > 0.5 && sec < 1.5) { seam = 0; }                          // rim band: one polished ring
 if (sec > 5.5) { seam *= 0.5; }
@@ -177,6 +181,7 @@ if (!tiles && sec < 0.5) {
     float2 d = float2(dx, alongS);
     float rr = length(d);
     rivet = 1.0 - smoothstep(0.0035, 0.0047, rr);
+    rivet *= saturate(0.012 / px);
     rivetN = rivet * d / max(rr, 1e-4) * 0.8;
 }
 

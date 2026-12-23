@@ -9,6 +9,7 @@
 #include "Pure/Tests/AVAircraftMeshTestCases.h"
 #include "Pure/Tests/AVSaucerTestCases.h"
 #include "Pure/Tests/AVSaucerHullMeshTestCases.h"
+#include "Pure/Tests/AVSaucerDetailMeshTestCases.h"
 #include "Pure/Tests/AVRocketTestCases.h"
 #include "Pure/Tests/AVRocketMeshTestCases.h"
 #include "Pure/Tests/AVWormholeFxTestCases.h"
@@ -46,6 +47,7 @@ int main()
 	AV::Tests::AircraftMesh::RunAll(R);
 	AV::Tests::Saucer::RunAll(R);
 	AV::Tests::SaucerMesh::RunAll(R);
+	AV::Tests::SaucerDetail::RunAll(R);
 	AV::Tests::Rocket::RunAll(R);
 	AV::Tests::RocketMesh::RunAll(R);
 	AV::Tests::WormholeFx::RunAll(R);

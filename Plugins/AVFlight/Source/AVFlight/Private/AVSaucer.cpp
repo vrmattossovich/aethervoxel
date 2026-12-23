@@ -5,6 +5,7 @@
 #include "AVFlightStats.h"
 #include "AVSaucerMovementComponent.h"
 #include "AVCoreConversions.h"
+#include "AVHardSurfaceUpload.h"
 #include "Contracts/AVPlanetSurface.h"
 #include "Contracts/AVSeatOccupant.h"
 #include "Debug/AVDebugSubsystem.h"
@@ -13,6 +14,7 @@
 #include "Frames/AVFrameAnchorComponent.h"
 #include "Frames/AVFrameSubsystem.h"
 #include "Pure/AVGasGiantAtmosphere.h"
+#include "Pure/AVSaucerDetailMesh.h"
 #include "Pure/AVSaucerHullMesh.h"
 #include "Services/AVServiceRegistry.h"
 #include "Time/AVUniversalClockSubsystem.h"
@@ -147,6 +149,7 @@ AAVSaucer::AAVSaucer(const FObjectInitializer& ObjectInitializer)
 	HullMaterial = TSoftObjectPtr<UMaterialInterface>(FSoftObjectPath(TEXT("/Game/AVFlight/Saucer/M_AVSaucerHull.M_AVSaucerHull")));
 	GlassMaterial = TSoftObjectPtr<UMaterialInterface>(FSoftObjectPath(TEXT("/Game/AVFlight/Saucer/M_AVSaucerGlass.M_AVSaucerGlass")));
 	GlowMaterial = TSoftObjectPtr<UMaterialInterface>(FSoftObjectPath(TEXT("/Game/AVFlight/Saucer/M_AVSaucerGlow.M_AVSaucerGlow")));
+	DetailMaterial = TSoftObjectPtr<UMaterialInterface>(FSoftObjectPath(TEXT("/Game/AVFlight/Vehicles/M_AVVehicleSurface.M_AVVehicleSurface")));
 	WormholeRingMaterial = TSoftObjectPtr<UMaterialInterface>(FSoftObjectPath(TEXT("/Game/AVFlight/Saucer/M_AVWormholeRing.M_AVWormholeRing")));
 	WormholeThroatMaterial = TSoftObjectPtr<UMaterialInterface>(FSoftObjectPath(TEXT("/Game/AVFlight/Saucer/M_AVWormholeThroat.M_AVWormholeThroat")));
 	WormholeTunnelMaterial = TSoftObjectPtr<UMaterialInterface>(FSoftObjectPath(TEXT("/Game/AVFlight/Saucer/M_AVWormholeTunnel.M_AVWormholeTunnel")));
@@ -189,6 +192,20 @@ AAVSaucer::AAVSaucer(const FObjectInitializer& ObjectInitializer)
 	Interior->SetupAttachment(HullMesh);
 	Interior->SetCollisionEnabled(ECollisionEnabled::NoCollision);
 	Interior->SetCanEverAffectNavigation(false);
+	Interior->bVisibleInRayTracing = false;
+	Interior->SetCullDistance(300.0f * SaucerUUPerMetre);
+	auto MakeDetail = [this](const TCHAR* Name, float CullMetres)
+	{
+		UProceduralMeshComponent* C = CreateDefaultSubobject<UProceduralMeshComponent>(Name);
+		C->SetupAttachment(HullMesh);
+		C->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+		C->SetCanEverAffectNavigation(false);
+		C->bVisibleInRayTracing = false;
+		C->SetCullDistance(CullMetres * SaucerUUPerMetre);
+		return C;
+	};
+	DetailMesh = MakeDetail(TEXT("DetailMesh"), 400.0f);
+	BayMesh = MakeDetail(TEXT("BayMesh"), 400.0f);
 
 	// Landing legs at the flight model's gear contacts.
 	const AV::Saucer::SaucerSpec Default = AV::Saucer::MakeGasGiantSaucerSpec();
@@ -203,6 +220,7 @@ AAVSaucer::AAVSaucer(const FObjectInitializer& ObjectInitializer)
 		UProceduralMeshComponent* L = CreateDefaultSubobject<UProceduralMeshComponent>(*FString::Printf(TEXT("Leg%d"), Leg++));
 		L->SetupAttachment(HullMesh);
 		L->SetRelativeLocation(SaucerUU(C.Attach));
+		L->bVisibleInRayTracing = false; // moves with the strut
 		L->SetCollisionEnabled(ECollisionEnabled::NoCollision);
 		L->SetCanEverAffectNavigation(false);
 		Legs.Add(L);
@@ -254,6 +272,8 @@ AAVSaucer::AAVSaucer(const FObjectInitializer& ObjectInitializer)
 	for (UAVCockpitControlComponent* C : CockpitControls)
 	{
 		C->SetStaticMesh(CubeF.Object);
+		C->SetHiddenInGame(true); // the aiming target; the knob in the console's slot is what is seen
+		C->AddKnob(*this, CubeF.Object, FVector(0.026, 0.020, 0.018));
 	}
 
 	BellyLight = CreateDefaultSubobject<USpotLightComponent>(TEXT("BellyLight"));
@@ -377,31 +397,7 @@ void AAVSaucer::BuildGeometry()
 	}
 	HullMesh->AddCollisionConvexMesh(Convex);
 
-	// Legs: strut and foot pad, built downward from the attach point.
-	const AV::Saucer::SaucerSpec Spec = SaucerMovement ? SaucerMovement->GetPureSpec() : AV::Saucer::MakeGasGiantSaucerSpec();
-	double LegLength = 1.35;
-	for (int32 I = 0; I < Spec.NumContacts; ++I)
-	{
-		if (Spec.Contacts[I].Kind == AV::Flight::ContactKind::Gear)
-		{
-			LegLength = Spec.Contacts[I].Length;
-			break;
-		}
-	}
-	const HM::Section Strut = HM::Cylinder("Strut", 7, 0.11, LegLength - 0.08, 0.02, 32, bRightHanded);
-	const HM::Section Pad = HM::Cylinder("Pad", 7, 0.38, 0.08, 0.025, 48, bRightHanded);
-	for (UProceduralMeshComponent* L : Legs)
-	{
-		L->ClearAllMeshSections();
-		SaucerUploadSection(L, 0, Strut);
-		SaucerUploadSection(L, 1, Pad, FVector(0.0, 0.0, -(LegLength - 0.08)));
-	}
-
-	// Interior: seat (cushion + back) and the console the instruments sit on.
-	Interior->ClearAllMeshSections();
-	SaucerUploadSection(Interior, 0, HM::RoundedBox("Cushion", 7, 0.30, 0.30, 0.09, 6.0, 12, bRightHanded), FVector(-0.48, 0.0, 1.20));
-	SaucerUploadSection(Interior, 1, HM::RoundedBox("Back", 7, 0.07, 0.30, 0.42, 6.0, 12, bRightHanded), FVector(-0.80, 0.0, 1.62));
-	SaucerUploadSection(Interior, 2, HM::RoundedBox("Console", 7, 0.20, 0.78, 0.34, 7.0, 16, bRightHanded), FVector(0.82, 0.0, 1.30));
+	BuildDetail(bRightHanded);
 
 	// Wormhole: full size; UpdateWormhole scales it open and shut.
 	const double Mouth = FMath::Max(2.0, static_cast<double>(WormholeRadius));
@@ -412,6 +408,99 @@ void AAVSaucer::BuildGeometry()
 	WormholeTunnel->ClearAllMeshSections();
 	SaucerUploadSection(WormholeTunnel, 0, HM::Tunnel("Tunnel", 10, FMath::Max(12.0, static_cast<double>(WormholeTunnelRadius)),
 		FMath::Max(100.0, static_cast<double>(WormholeTunnelHalfLength)), 96, 48, bRightHanded));
+}
+
+void AAVSaucer::BuildDetail(bool bRightHanded)
+{
+	namespace HU = AVHardSurfaceUpload;
+	// The geometry depends only on the winding and the leg contacts, so saucers share one build.
+	struct FCache
+	{
+		AV::Saucer::DetailMesh::SaucerDetailSet Meshes;
+		AV::DVec3 Attach;
+		double Length = 0.0;
+		int32 Sign = 0;
+	};
+	static FCache Cache;
+	check(IsInGameThread());
+	const AV::Saucer::SaucerSpec Spec = SaucerMovement ? SaucerMovement->GetPureSpec() : AV::Saucer::MakeGasGiantSaucerSpec();
+	AV::DVec3 Attach;
+	double Length = 0.0;
+	for (int32 I = 0; I < Spec.NumContacts; ++I)
+	{
+		if (Spec.Contacts[I].Kind == AV::Flight::ContactKind::Gear)
+		{
+			Attach = Spec.Contacts[I].Attach;
+			Length = Spec.Contacts[I].Length;
+			break;
+		}
+	}
+	const double T0 = FPlatformTime::Seconds();
+	const int32 Sign = bRightHanded ? -1 : 1;
+	if (Cache.Sign != Sign || Cache.Length != Length || (Cache.Attach - Attach).Length() > 1e-6)
+	{
+		Cache.Meshes = AV::Saucer::DetailMesh::BuildSaucerDetails(Spec, bRightHanded);
+		Cache.Sign = Sign;
+		Cache.Length = Length;
+		Cache.Attach = Attach;
+	}
+	const double T1 = FPlatformTime::Seconds();
+
+	UMaterialInterface* Plain = LoadObject<UMaterialInterface>(nullptr, TEXT("/Engine/BasicShapes/BasicShapeMaterial.BasicShapeMaterial"));
+	UMaterialInterface* Base = SaucerLoadOr(DetailMaterial, nullptr);
+	DetailMID = Base ? UMaterialInstanceDynamic::Create(Base, this) : nullptr;
+	if (DetailMID)
+	{
+		DetailMID->SetScalarParameterValue(TEXT("Wear"), 0.4f);
+		DetailMID->SetScalarParameterValue(TEXT("Dirt"), 0.25f);
+	}
+	else
+	{
+		UE_LOG(LogAVFlight, Warning, TEXT("%s: vehicle material missing (run Tools/Editor/av_setup_vehicles.py); using plain tinted parts."), *GetName());
+	}
+	auto Put = [&](UProceduralMeshComponent* C, const AV::HardSurface::Section& S)
+	{
+		const HU::FSectionRange R = HU::AddPart(C, S, DetailMID, Plain);
+		return FIntPoint(R.First, R.Count);
+	};
+	for (UProceduralMeshComponent* C : {DetailMesh.Get(), Interior.Get(), BayMesh.Get()})
+	{
+		C->ClearAllMeshSections();
+	}
+	Put(DetailMesh, Cache.Meshes.Exterior);
+	Put(Interior, Cache.Meshes.Cabin);
+	BayOpenSections = Put(BayMesh, Cache.Meshes.BaysOpen);
+	BayClosedSections = Put(BayMesh, Cache.Meshes.BaysClosed);
+	for (UProceduralMeshComponent* L : Legs)
+	{
+		L->ClearAllMeshSections();
+		Put(L, Cache.Meshes.Leg);
+	}
+	UE_LOG(LogAVFlight, Log, TEXT("%s: detail geometry %.1f ms, upload %.1f ms."), *GetName(), (T1 - T0) * 1000.0, (FPlatformTime::Seconds() - T1) * 1000.0);
+}
+
+void AAVSaucer::UpdateDetail(float SkinHeat, float Frost, float Damage, bool bNavOn)
+{
+	const bool bOpen = SaucerMovement->GetState().LegExtension > 0.03;
+	AVHardSurfaceUpload::FSectionRange{BayOpenSections.X, BayOpenSections.Y}.SetVisible(BayMesh, bOpen);
+	AVHardSurfaceUpload::FSectionRange{BayClosedSections.X, BayClosedSections.Y}.SetVisible(BayMesh, !bOpen);
+	if (!DetailMID)
+	{
+		return;
+	}
+	FVector Up = -SaucerMovement->GetEnvironment().Gravity.GetSafeNormal();
+	if (Up.IsNearlyZero())
+	{
+		Up = GetActorUpVector();
+	}
+	DetailMID->SetVectorParameterValue(TEXT("LocalUp"), FLinearColor(Up.X, Up.Y, Up.Z, 0.0f));
+	DetailMID->SetScalarParameterValue(TEXT("SkinHeat"), SkinHeat);
+	DetailMID->SetScalarParameterValue(TEXT("Frost"), 0.75f * Frost);
+	DetailMID->SetScalarParameterValue(TEXT("Soot"), Soot01);
+	DetailMID->SetScalarParameterValue(TEXT("Wetness"), Wetness01);
+	DetailMID->SetScalarParameterValue(TEXT("Damage"), 0.6f * Damage);
+	DetailMID->SetScalarParameterValue(TEXT("NavLight"), bNavOn ? 1.0f : 0.0f);
+	DetailMID->SetScalarParameterValue(TEXT("LandingLight"), BellyLight->IsVisible() ? 1.0f : 0.0f);
 }
 
 void AAVSaucer::RebuildHull()
@@ -460,22 +549,6 @@ void AAVSaucer::ApplyMaterials()
 		}
 		HullMIDs.Add(MID);
 	}
-	auto Paint = [Basic, HullBase](UMeshComponent* C, int32 Section, const FLinearColor& Colour)
-	{
-		if (UMaterialInstanceDynamic* MID = C ? C->CreateDynamicMaterialInstance(Section, HullBase ? HullBase : Basic) : nullptr)
-		{
-			MID->SetVectorParameterValue(TEXT("Color"), Colour);
-			MID->SetScalarParameterValue(TEXT("SectionId"), 7.0f);
-		}
-	};
-	for (UProceduralMeshComponent* L : Legs)
-	{
-		Paint(L, 0, FLinearColor(0.5f, 0.52f, 0.55f));
-		Paint(L, 1, FLinearColor(0.08f, 0.08f, 0.09f));
-	}
-	Paint(Interior, 0, FLinearColor(0.12f, 0.07f, 0.04f));
-	Paint(Interior, 1, FLinearColor(0.12f, 0.07f, 0.04f));
-	Paint(Interior, 2, FLinearColor(0.035f, 0.037f, 0.04f));
 	// Wormhole: the authored materials when av_setup_saucer.py has built them, else the glow ring.
 	UMaterialInterface* RingBase = SaucerLoadOr(WormholeRingMaterial, nullptr);
 	UMaterialInterface* ThroatBase = SaucerLoadOr(WormholeThroatMaterial, nullptr);
@@ -501,7 +574,8 @@ void AAVSaucer::ApplyMaterials()
 	{
 		for (UAVCockpitControlComponent* C : CockpitControls)
 		{
-			if (UMaterialInstanceDynamic* MID = C->CreateDynamicMaterialInstance(0, Basic))
+			UStaticMeshComponent* Seen = C->Knob ? C->Knob.Get() : C;
+			if (UMaterialInstanceDynamic* MID = Seen->CreateDynamicMaterialInstance(0, Basic))
 			{
 				MID->SetVectorParameterValue(TEXT("Color"), FLinearColor(0.6f, 0.08f, 0.05f));
 			}
@@ -1912,6 +1986,7 @@ void AAVSaucer::UpdateVisuals(float DeltaSeconds)
 	{
 		L->SetVisibility(bNavOn);
 	}
+	UpdateDetail(SkinHeat, Frost, Damage, bNavOn);
 }
 
 void AAVSaucer::UpdateInstruments()

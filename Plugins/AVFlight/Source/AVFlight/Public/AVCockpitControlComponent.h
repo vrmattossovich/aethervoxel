@@ -54,6 +54,9 @@ public:
 	 */
 	UPROPERTY(VisibleAnywhere, Category = "AetherVoxel|Flight") TObjectPtr<UStaticMeshComponent> Knob;
 
+	/** Create Knob (constructor only): Owner's default subobject "<this>Knob", Scale times a 1 m mesh. */
+	void AddKnob(AActor& Owner, UStaticMesh* Mesh, const FVector& Scale);
+
 	virtual bool CanInteract_Implementation(AActor* Interactor) const override;
 	virtual FText GetInteractionPrompt_Implementation(AActor* Interactor) const override;
 	virtual float GetHoldDuration_Implementation() const override { return 0.0f; }

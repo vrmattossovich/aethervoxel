@@ -371,16 +371,7 @@ UAVCockpitControlComponent* AAVAircraft::MakeControl(FName Name, EAVCockpitContr
 	C->SetRelativeLocation(LocM * UUPerMetre);
 	C->SetRelativeScale3D(FVector(0.03, 0.045, 0.045)); // the size the pilot aims at; what is seen is the knob
 	C->Control = Control;
-	UStaticMeshComponent* Knob = CreateDefaultSubobject<UStaticMeshComponent>(*(Name.ToString() + TEXT("Knob")));
-	Knob->SetupAttachment(C);
-	Knob->SetMobility(EComponentMobility::Movable);
-	Knob->SetStaticMesh(Mesh);
-	Knob->SetUsingAbsoluteScale(true);
-	Knob->SetRelativeScale3D(FVector(0.024, 0.015, 0.017)); // a lever in the panel's slot
-	Knob->SetCollisionEnabled(ECollisionEnabled::NoCollision);
-	Knob->SetCanEverAffectNavigation(false);
-	Knob->SetCastShadow(false);
-	C->Knob = Knob;
+	C->AddKnob(*this, Mesh, FVector(0.024, 0.015, 0.017)); // a lever in the panel's slot
 	CockpitControls.Add(C);
 	return C;
 }

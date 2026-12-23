@@ -1,6 +1,6 @@
 # Vehicle look: generated hard-surface models
 
-The aircraft is modelled in code, like the saucer and the rocket, but to a finer standard: a lofted
+The aircraft is modelled in code: a lofted
 fuselage, real aerofoils with separate control surfaces, retracting gear with brakes and torque
 links, a full cockpit, and one material that knows what every part is made of. No meshes or textures
 are stored in the repository.
@@ -55,6 +55,17 @@ keeps the aircraft to about one draw per moving part. Micro detail fades by its 
 - The mesh is built once on a worker at world start (about 60 ms) and only uploaded at spawn. The log
   line `airframe N triangles, geometry X ms, upload Y ms` gives the real cost.
 - Fine parts are culled at 120 m and the cockpit at 250 m. Only the airframe is in the ray-tracing scene.
+
+## 5. The saucer
+
+The hull's shape is the flight model's and stays in `Pure/AVSaucerHullMesh.h` with its own material
+(`av_setup_saucer.py`; seams and rivets now fade below a pixel's width). `Pure/AVSaucerDetailMesh.h`
+adds what sits on and in it, shaded by the vehicle material: access hatches, louvres, thruster pods,
+dome clamps, emitter claws in the drive groove, leg bays that close, legs with pistons and torque
+links, and a cabin with a console, seat, side consoles and equipment benches. About 360k triangles.
+Rebuild `av_setup_saucer.py` as well as `av_setup_vehicles.py` after an update.
+
+## 6. Fallback
 
 Without the materials (a fresh clone) each finish gets a plain tinted section, the glass is left out,
 and the log asks for `av_setup_vehicles.py`.

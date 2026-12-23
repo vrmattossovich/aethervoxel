@@ -17,6 +17,19 @@ UAVCockpitControlComponent::UAVCockpitControlComponent()
 	CastShadow = false;
 }
 
+void UAVCockpitControlComponent::AddKnob(AActor& Owner, UStaticMesh* Mesh, const FVector& Scale)
+{
+	Knob = Owner.CreateDefaultSubobject<UStaticMeshComponent>(*(GetName() + TEXT("Knob")));
+	Knob->SetupAttachment(this);
+	Knob->SetMobility(EComponentMobility::Movable);
+	Knob->SetStaticMesh(Mesh);
+	Knob->SetUsingAbsoluteScale(true); // the control is scaled to its aiming size
+	Knob->SetRelativeScale3D(Scale);
+	Knob->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+	Knob->SetCanEverAffectNavigation(false);
+	Knob->SetCastShadow(false);
+}
+
 AAVAircraft* UAVCockpitControlComponent::GetAircraft() const
 {
 	return Cast<AAVAircraft>(GetOwner());
