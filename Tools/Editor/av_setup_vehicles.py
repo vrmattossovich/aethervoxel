@@ -139,7 +139,11 @@ def feed(mat, c, inputs):
             link(nrm, "", e, "A")
             link(up, "", e, "B")
         elif n == "Fres":
+            # Feed the vertex normal: left empty, Fresnel reads PixelNormalWS, which is invalid
+            # when the same Custom node also drives the Normal output (glass failed to compile).
+            nrm = node(mat, unreal.MaterialExpressionVertexNormalWS, -1700, y)
             e = node(mat, unreal.MaterialExpressionFresnel, -1500, y)
+            link(nrm, "", e, "Normal")
         elif n == "TimeS":
             e = node(mat, unreal.MaterialExpressionTime, -1500, y)
         elif n in VECTORS:
