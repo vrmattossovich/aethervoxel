@@ -135,7 +135,39 @@ struct AVPLANETGEN_API FAVVegetationEntry
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Vegetation") bool bAlignToNormal = false;
 	/** Coarsest voxel LOD whose chunks still carry this entry; -1 = default for the kind (grass 1, trees 4). */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Vegetation", meta = (ClampMin = "-1", ClampMax = "12")) int32 MaxLod = -1;
+	/** Mean ground (or water) temperature it tolerates, C. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Vegetation") double MinTempC = -1.0e9;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Vegetation") double MaxTempC = 1.0e9;
+	/** Grows in patches about this wide (0 = evenly). The same size and salt share patches, e.g. one coral reef. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Vegetation", meta = (ClampMin = "0", Units = "m")) double PatchSize = 0.0;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Vegetation", meta = (ClampMin = "0", ClampMax = "1")) double PatchCover = 0.5;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Vegetation") int32 PatchSalt = 0;
+	/** Lives on the bed under water and nowhere else (Coral and Kelp always do). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Vegetation") bool bAquatic = false;
+	/** Height at scale 1. Under water the scale is limited so the tip stays below the surface (0 = no limit). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Vegetation", meta = (ClampMin = "0", Units = "m")) double GrowHeight = 0.0;
 };
+
+namespace AV::PlanetGen
+{
+	/** The engine-side copy of one fauna entry (used by the asset and by IAVPlanetSurface::GetSeaLife). */
+	inline FAVSeaLifeEntry ToSeaLifeEntry(const FaunaEntry& F)
+	{
+		FAVSeaLifeEntry E;
+		E.Species = FName(UTF8_TO_TCHAR(F.Species.c_str()));
+		E.GroupsPerHectare = float(F.GroupsPerHectare);
+		E.GroupMin = F.GroupMin;
+		E.GroupMax = F.GroupMax;
+		E.MinTempC = float(F.MinTempC);
+		E.MaxTempC = float(F.MaxTempC);
+		E.MinDepth = float(F.MinDepth);
+		E.MaxDepth = float(F.MaxDepth);
+		E.ReefAffinity = float(F.ReefAffinity);
+		E.KelpAffinity = float(F.KelpAffinity);
+		E.bLake = F.bLake;
+		return E;
+	}
+}
 
 USTRUCT(BlueprintType)
 struct AVPLANETGEN_API FAVBiomeDef
@@ -424,6 +456,8 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Terrain", meta = (EditCondition = "Kind == EAVWorldKind::Rocky")) FAVTerrainShape Terrain;
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Climate") FAVClimateModel Climate;
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Biomes") TArray<FAVBiomeDef> Biomes;
+	/** Sea and lake animals: species, groups per hectare, and the water they live in. */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Life") TArray<FAVSeaLifeEntry> Fauna;
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Biomes") double BiomeBlendWidth = 0.35;
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Biomes", meta = (Units = "m")) double BiomeAltitudeSoftness = 60.0;
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Underground", meta = (EditCondition = "Kind == EAVWorldKind::Rocky")) FAVStrataDef Strata;

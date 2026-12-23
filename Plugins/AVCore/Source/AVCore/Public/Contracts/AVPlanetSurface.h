@@ -117,6 +117,36 @@ struct AVCORE_API FAVSurfacePoint
 	UPROPERTY(BlueprintReadOnly, Category = "AetherVoxel|Surface") bool bUnderwater = false;
 	UPROPERTY(BlueprintReadOnly, Category = "AetherVoxel|Surface") double WaterSurfaceHeight = 0.0;
 	UPROPERTY(BlueprintReadOnly, Category = "AetherVoxel|Surface") EAVWaterKind WaterKind = EAVWaterKind::Ocean;
+	/** Coral reef and kelp forest cover of the bed here, 0..1 (0 on land). */
+	UPROPERTY(BlueprintReadOnly, Category = "AetherVoxel|Surface") float ReefCover = 0.0f;
+	UPROPERTY(BlueprintReadOnly, Category = "AetherVoxel|Surface") float KelpCover = 0.0f;
+};
+
+/**
+ * One kind of sea or lake animal of a body (archetype data). The renderer of sea life (AVLife)
+ * matches Species against its own library and ignores names it does not know.
+ */
+USTRUCT(BlueprintType)
+struct AVCORE_API FAVSeaLifeEntry
+{
+	GENERATED_BODY()
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "AetherVoxel|Life") FName Species;
+	/** Groups per hectare of suitable water. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "AetherVoxel|Life", meta = (ClampMin = "0")) float GroupsPerHectare = 1.0f;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "AetherVoxel|Life", meta = (ClampMin = "1")) int32 GroupMin = 1;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "AetherVoxel|Life", meta = (ClampMin = "1")) int32 GroupMax = 1;
+	/** Water temperature band, C. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "AetherVoxel|Life") float MinTempC = -5.0f;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "AetherVoxel|Life") float MaxTempC = 40.0f;
+	/** Depth of the water column it lives in. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "AetherVoxel|Life", meta = (Units = "m")) float MinDepth = 2.0f;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "AetherVoxel|Life", meta = (Units = "m")) float MaxDepth = 400.0f;
+	/** 0 = anywhere, 1 = only on coral reefs / in kelp forests. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "AetherVoxel|Life", meta = (ClampMin = "0", ClampMax = "1")) float ReefAffinity = 0.0f;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "AetherVoxel|Life", meta = (ClampMin = "0", ClampMax = "1")) float KelpAffinity = 0.0f;
+	/** Lives in lakes instead of the ocean. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "AetherVoxel|Life") bool bLake = false;
 };
 
 /** What the sky of a body is like (archetype data; renderers map it onto their sky model). */
@@ -192,6 +222,9 @@ public:
 
 	/** Every vegetation type of this body; FAVScatterInstance::Type indexes this array. */
 	virtual TConstArrayView<FAVVegetationType> GetVegetationTypes() const = 0;
+
+	/** The sea and lake animals of this body; empty where nothing swims. */
+	virtual TConstArrayView<FAVSeaLifeEntry> GetSeaLife() const { return {}; }
 
 	/**
 	 * Vegetation inside the spherical quad spanned by four unit directions (counter-clockwise seen

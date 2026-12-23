@@ -789,6 +789,85 @@ namespace AV::PlanetGen::Tests
 		R.True("Scatter: four child quads give exactly the parent's instances", !KW.empty() && KW == KP);
 	}
 
+	/** Reefs in warm shallows, kelp in cool ones, everything on the bed, under the surface, in shared patches. */
+	inline void SeaFloorLife(Reporter& R)
+	{
+		const PlanetGenerator G = MakePlanet(Presets::Id::TemperateHome, Presets::HomePlanetSeed);
+		const VegetationCatalog Cat(G.Archetype());
+		int Warm = 0, Cool = 0, ReefSites = 0, KelpSites = 0;
+		int Corals = 0, Kelps = 0, Grass = 0, Boulders = 0;
+		double CoverSum = 0.0;
+		bool bWet = true, bTemp = true, bUnder = true, bSound = true;
+		for (int I = 0; I < 60000 && (Warm < 40 || Cool < 40); ++I)
+		{
+			const DVec3 D = Fibonacci(I * 7919 % 60000, 60000);
+			const SurfaceInfo S = G.InterpolatedSurface(D, ScatterDecisionLod);
+			if (!S.bUnderwater || S.LakeT < 1.5 || S.Height > -5.0 || S.Height < -17.0)
+			{
+				continue;
+			}
+			const bool bWarm = S.TemperatureC > 21.5, bCool = S.TemperatureC > 4.0 && S.TemperatureC < 16.5;
+			if ((!bWarm && !bCool) || (bWarm ? Warm : Cool) >= 40)
+			{
+				continue;
+			}
+			(bWarm ? Warm : Cool) += 1;
+			double Reef = 0.0, Kelp = 0.0;
+			SeaCover(G, S, D, Reef, Kelp);
+			bSound &= bWarm ? Kelp == 0.0 : Reef == 0.0;
+			CoverSum += bWarm ? Reef : Kelp;
+			ReefSites += Reef > 0.8 ? 1 : 0;
+			KelpSites += Kelp > 0.8 ? 1 : 0;
+			DVec3 Q[4];
+			QuadAround(D, 25.0, G.GetRadius(), Q);
+			std::vector<ScatterInstance> Out;
+			ScatterQuad(G, Cat, Q, 0, Out);
+			for (const ScatterInstance& X : Out)
+			{
+				const VegetationEntry& V = *Cat.Types[static_cast<size_t>(X.Type)].Entry;
+				if (!IsAquatic(V))
+				{
+					continue;
+				}
+				const SurfaceInfo At = G.InterpolatedSurface(X.Position.Normalized(), ScatterDecisionLod);
+				bWet &= At.bUnderwater;
+				bTemp &= At.TemperatureC >= V.MinTempC && At.TemperatureC <= V.MaxTempC;
+				bUnder &= At.Height + X.Scale * V.GrowHeight <= At.WaterLevel - 0.79;
+				Corals += V.Kind == VegetationKind::Coral ? 1 : 0;
+				Kelps += V.Kind == VegetationKind::Kelp ? 1 : 0;
+				Grass += V.Kind == VegetationKind::Grass ? 1 : 0;
+				Boulders += V.Kind == VegetationKind::Rock ? 1 : 0;
+			}
+		}
+		const double Mean = CoverSum / static_cast<double>(Warm + Cool > 0 ? Warm + Cool : 1);
+		R.True("Sea floor: warm and cool shallows exist", Warm > 10 && Cool > 10);
+		R.True("Sea floor: corals only in warm water, kelp only in cool", bSound && bTemp);
+		R.True("Sea floor: reefs and kelp forests exist", ReefSites > 2 && KelpSites > 2 && Corals > 500 && Kelps > 100);
+		R.True("Sea floor: seagrass and boulders between them", Grass > 100 && Boulders > 20);
+		R.True("Sea floor: patches leave about half the bed open", Mean > 0.25 && Mean < 0.75);
+		R.True("Sea floor: sea plants never stand on dry land", bWet);
+		R.True("Sea floor: no plant breaks the surface", bUnder);
+	}
+
+	/** The world's animals are plausible data: every water habitat has residents and the archetype validates. */
+	inline void FaunaData(Reporter& R)
+	{
+		PlanetArchetype A = Presets::Make(Presets::Id::TemperateHome);
+		R.True("Fauna: home world validates", A.Validate().empty() && A.Fauna.size() > 15);
+		int Reef = 0, Kelp = 0, Lake = 0, Open = 0;
+		for (const FaunaEntry& F : A.Fauna)
+		{
+			Reef += F.ReefAffinity > 0.5 ? 1 : 0;
+			Kelp += F.KelpAffinity > 0.5 ? 1 : 0;
+			Lake += F.bLake ? 1 : 0;
+			Open += !F.bLake && F.ReefAffinity == 0.0 && F.KelpAffinity == 0.0 ? 1 : 0;
+		}
+		R.True("Fauna: reef, kelp, open water and lake all have residents", Reef > 3 && Kelp > 1 && Lake > 0 && Open > 3);
+		R.True("Fauna: airless worlds have none", Presets::Make(Presets::Id::AirlessMoon).Fauna.empty());
+		A.Fauna[0].GroupMax = 0;
+		R.True("Fauna: a bad range is reported", !A.Validate().empty());
+	}
+
 	inline void ScatterStableAcrossLods(Reporter& R)
 	{
 		const PlanetGenerator G = MakePlanet(Presets::Id::TemperateHome, Presets::HomePlanetSeed);
@@ -1385,6 +1464,8 @@ namespace AV::PlanetGen::Tests
 		ScatterDeterministicAndOnGround(R);
 		ScatterTilesWithoutDuplicates(R);
 		ScatterStableAcrossLods(R);
+		SeaFloorLife(R);
+		FaunaData(R);
 		LakesHoldWater(R);
 		SpawnIsHospitable(R);
 		RuinLibraryIsSound(R);

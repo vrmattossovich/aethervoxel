@@ -7,6 +7,7 @@
 
 #include "AVCoreConversions.h"
 #include "AVCoreModule.h"
+#include "Contracts/AVVegetationMeshes.h"
 #include "Debug/AVDebugSubsystem.h"
 #include "Debug/AVStats.h"
 #include "Frames/AVFrameSubsystem.h"
@@ -40,6 +41,8 @@ static TAutoConsoleVariable<bool> CVarVegLocalLibrary(TEXT("AV.Vegetation.UseLoc
 static TAutoConsoleVariable<bool> CVarVegSeaLifePlaceholders(TEXT("AV.Vegetation.SeaLifePlaceholders"), false,
 	TEXT("Draw engine-shape stand-ins (spheres, cylinders) for coral and kelp that have no bound mesh. Off until the sea-life work:\n")
 	TEXT("under water a 2 m sphere right below the diver filled the view (Kanpeki, PR 28). Takes effect on the next body change."));
+static TAutoConsoleVariable<bool> CVarVegSeaPlants(TEXT("AV.Vegetation.SeaPlants"), true,
+	TEXT("Draw what grows under water (corals, kelp, seagrass, sea boulders). Live, so one run can price the reef on its own."));
 static TAutoConsoleVariable<int32> CVarVegMaxJobs(TEXT("AV.Vegetation.MaxJobs"), 8, TEXT("Scatter jobs in flight at once."));
 static TAutoConsoleVariable<int32> CVarVegFrameBudget(TEXT("AV.Vegetation.InstancesPerFrame"), 40000,
 	TEXT("Instances added to components per frame (at least one chunk is always adopted)."));
@@ -237,7 +240,7 @@ void UAVVegetationSubsystem::OnWorldBeginPlay(UWorld& InWorld)
 		HandoffHandle = Bus->Subscribe<FAVFrameHandoffEvent>([this](const FAVFrameHandoffEvent&) { bResetRequested = true; });
 		ServiceHandle = Bus->Subscribe<FAVServiceChangedEvent>([this](const FAVServiceChangedEvent& E)
 		{
-			if (E.Interface == UAVPlanetSurface::StaticClass())
+			if (E.Interface == UAVPlanetSurface::StaticClass() || E.Interface == UAVVegetationMeshProvider::StaticClass())
 			{
 				bResetRequested = true;
 			}
@@ -513,6 +516,8 @@ void UAVVegetationSubsystem::ResolveVisuals()
 	MaxScatterLod = -1;
 	int32 Placeholders = 0;
 	TArray<FString> PlaceholderNames;
+	const UAVServiceRegistry* Registry = UAVServiceRegistry::Get(this);
+	IAVVegetationMeshProvider* Provider = Registry ? Registry->Get<IAVVegetationMeshProvider>() : nullptr;
 	for (int32 T = 0; T < Types.Num(); ++T)
 	{
 		const FAVVegetationType& Type = Types[T];
@@ -520,15 +525,32 @@ void UAVVegetationSubsystem::ResolveVisuals()
 		FTypeVisual& V = Visuals[T];
 		V.CullDistance = Def.Cull;
 		V.bCollision = Def.bCollision;
+		V.bSea = Type.bAquatic || Type.Kind == EAVVegetationKind::Coral || Type.Kind == EAVVegetationKind::Kelp;
 		// Ground cover casts no shadow by default: thousands of tiny casters cost VSM pages for
 		// contact detail that screen-space shadows already give.
 		V.bCastShadow = Type.Kind != EAVVegetationKind::Grass && Type.Kind != EAVVegetationKind::Flower && Type.Kind != EAVVegetationKind::Fungus;
 
+		const FAVVegetationBinding* B = FindBinding(LocalLibrary, Library, Type.Name, Type.Kind);
+		// A binding for exactly this name beats a generated mesh; one for the whole kind does not
+		// (seagrass must not turn into the meadow grass bound to Grass).
+		const bool bNamedBinding = B && !B->TypeName.IsNone() && BindingLoads(B);
+		FAVVegetationMeshSet Generated;
 		if (UStaticMesh* Own = Type.Mesh.LoadSynchronous())
 		{
 			V.Meshes.Add(Own);
 		}
-		else if (const FAVVegetationBinding* B = FindBinding(LocalLibrary, Library, Type.Name, Type.Kind))
+		else if (!bNamedBinding && Provider && Provider->GetVegetationMeshes(Type, Generated) && !Generated.Meshes.IsEmpty())
+		{
+			for (UStaticMesh* M : Generated.Meshes)
+			{
+				V.Meshes.Add(M);
+			}
+			V.CullDistance = Generated.CullDistanceM;
+			V.SinkDepth = Generated.SinkDepthM;
+			V.bCastShadow = Generated.bCastShadow;
+			V.bCollision = false;
+		}
+		else if (B)
 		{
 			for (const TSoftObjectPtr<UStaticMesh>& M : B->Meshes)
 			{
@@ -543,7 +565,7 @@ void UAVVegetationSubsystem::ResolveVisuals()
 			V.bCollision = B->bCollision;
 			V.SinkDepth = B->SinkDepth;
 		}
-		const bool bSeaLife = Type.Kind == EAVVegetationKind::Coral || Type.Kind == EAVVegetationKind::Kelp;
+		const bool bSeaLife = Type.Kind == EAVVegetationKind::Coral || Type.Kind == EAVVegetationKind::Kelp || (Type.bAquatic && Type.Kind == EAVVegetationKind::Grass);
 		if (V.Meshes.IsEmpty() && Settings->bUsePlaceholderMeshes && (!bSeaLife || CVarVegSeaLifePlaceholders.GetValueOnGameThread()))
 		{
 			if (UStaticMesh* Shape = LoadPlaceholderShape(Def.Shape))
@@ -1132,6 +1154,7 @@ void UAVVegetationSubsystem::ApplyRenderSettings(UInstancedStaticMeshComponent* 
 		C->SetCullDistances(int32(Cull * 0.8f), int32(Cull));
 	}
 	C->SetCastShadow(V.bCastShadow && bShadowLod);
+	C->SetHiddenInGame(V.bSea && !CVarVegSeaPlants.GetValueOnGameThread());
 	// Foliage sway (weather wind) only near the camera.
 	C->SetWorldPositionOffsetDisableDistance(int32(CVarWindDistance.GetValueOnGameThread() * float(AV::MetresToUU)));
 	ApplyShadowCache(C);
@@ -1197,6 +1220,7 @@ uint32 UAVVegetationSubsystem::RenderSettingsHash() const
 	H = HashCombine(H, GetTypeHash(CVarVegDensity.GetValueOnGameThread()));
 	H = HashCombine(H, GetTypeHash(CVarWindDistance.GetValueOnGameThread()));
 	H = HashCombine(H, GetTypeHash(CVarVegRayTracing.GetValueOnGameThread()));
+	H = HashCombine(H, GetTypeHash(CVarVegSeaPlants.GetValueOnGameThread()));
 	return H;
 }
 

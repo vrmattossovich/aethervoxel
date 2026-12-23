@@ -1,0 +1,25 @@
+{
+	"FileVersion": 3,
+	"Version": 1,
+	"VersionName": "0.1.0",
+	"FriendlyName": "AetherVoxel Life",
+	"Description": "[WS9] Living sea: generated corals, kelp and seagrass, schooling fish, sharks, rays, turtles and jellyfish, simulated around the diver.",
+	"Category": "AetherVoxel",
+	"CreatedBy": "AetherVoxel",
+	"CanContainContent": true,
+	"IsBetaVersion": true,
+	"Installed": false,
+	"Modules": [
+		{
+			"Name": "AVLife",
+			"Type": "Runtime",
+			"LoadingPhase": "Default"
+		}
+	],
+	"Plugins": [
+		{
+			"Name": "AVCore",
+			"Enabled": true
+		}
+	]
+}

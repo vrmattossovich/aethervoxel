@@ -1,0 +1,17 @@
+// Copyright AetherVoxel. All rights reserved.
+
+using UnrealBuildTool;
+
+public class AVLife : ModuleRules
+{
+	public AVLife(ReadOnlyTargetRules Target) : base(Target)
+	{
+		PCHUsage = PCHUsageMode.UseExplicitOrSharedPCHs;
+		CppStandard = CppStandardVersion.Cpp20;
+
+		// Dependency rule: engine modules + AVCore only. Never another AV feature plugin.
+		// Tools/check_plugin_deps.py fails CI if this list gains one.
+		PublicDependencyModuleNames.AddRange(new string[] { "Core", "CoreUObject", "Engine", "AVCore" });
+		PrivateDependencyModuleNames.AddRange(new string[] { "MeshDescription", "StaticMeshDescription", "RHI", "RenderCore" });
+	}
+}
