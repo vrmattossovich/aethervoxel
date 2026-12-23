@@ -180,6 +180,9 @@ public:
 
 	UAVRocketMovementComponent* GetRocketMovement() const { return RocketMovement; }
 
+	/** Start building the generated geometry on a worker, so spawning only uploads it. */
+	static void PrewarmGeometry();
+
 	/** Rebuild the generated meshes (after AV.Rocket.FlipWinding). */
 	void RebuildMeshes();
 

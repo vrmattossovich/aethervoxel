@@ -6,6 +6,7 @@
 #include "AVRocketMovementComponent.h"
 #include "AVCoreConversions.h"
 #include "AVHardSurfaceUpload.h"
+#include "Async/Async.h"
 #include "Contracts/AVPlanetSurface.h"
 #include "Contracts/AVSeatOccupant.h"
 #include "Debug/AVDebugSubsystem.h"
@@ -124,12 +125,20 @@ namespace AVRocketLocal
 		Mesh->AddCollisionConvexMesh(Points);
 	}
 
+	/** The default Kestrel's detail being built on a worker (AAVRocket::PrewarmGeometry), Unreal's winding. */
+	TFuture<AV::Rocket::DetailMesh::RocketDetailSet> RocketDetailJob;
+
 	/** The Kestrel's detail, built once and shared by every rocket and dropped stage. Game thread only. */
 	const AV::Rocket::DetailMesh::RocketDetailSet& RocketDetails(const AV::Rocket::RocketSpec& Spec, bool bRightHanded)
 	{
 		static AV::Rocket::DetailMesh::RocketDetailSet Cached;
 		static int32 CachedSign = 0;
 		check(IsInGameThread());
+		if (RocketDetailJob.IsValid())
+		{
+			Cached = RocketDetailJob.Consume(); // waits if the worker is still at it: never longer than building here
+			CachedSign = 1;
+		}
 		const int32 Sign = bRightHanded ? -1 : 1;
 		if (CachedSign != Sign)
 		{
@@ -310,6 +319,9 @@ AAVRocket::AAVRocket(const FObjectInitializer& ObjectInitializer)
 		D->bVisibleInRayTracing = false;
 		D->SetCullDistance(800.0f * RocketUUPerMetre);
 	}
+
+	ShipDetailMesh->SetCastShadow(false); // proud of hulls that cast their own
+	BoosterDetailMesh->SetCastShadow(false);
 
 	// Engines on their gimbal points, a plume hanging from each exit plane.
 	auto MakeEngines = [this, &MakePart](const AV::Rocket::StageSpec& St, const TCHAR* Prefix, TArray<TObjectPtr<UProceduralMeshComponent>>& Out)
@@ -509,6 +521,17 @@ void AAVRocket::BuildGeometry()
 
 	ShownFirstStage = -1; // collision and visibility follow in UpdateStackVisibility
 	UpdateStackVisibility();
+}
+
+void AAVRocket::PrewarmGeometry()
+{
+	check(IsInGameThread());
+	static bool bStarted = false; // once per process: the result is kept
+	if (!bStarted)
+	{
+		bStarted = true;
+		RocketDetailJob = Async(EAsyncExecution::ThreadPool, []() { return AV::Rocket::DetailMesh::BuildRocketDetails(AV::Rocket::MakeKestrelSpec(), false); });
+	}
 }
 
 void AAVRocket::BuildDetail(bool bRightHanded)

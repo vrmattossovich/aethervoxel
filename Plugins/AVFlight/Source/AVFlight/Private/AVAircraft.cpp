@@ -166,15 +166,14 @@ AAVAircraft::AAVAircraft(const FObjectInitializer& ObjectInitializer)
 		SurfaceRest[Id] = AV::ToFQuat(Rest);
 		return FVector(Pivot.X, Pivot.Y, Pivot.Z);
 	};
-	auto MakeGenerated = [this](const TCHAR* Name, USceneComponent* Parent, bool bRayTraced)
+	auto MakeGenerated = [this](const TCHAR* Name, USceneComponent* Parent)
 	{
 		UProceduralMeshComponent* C = CreateDefaultSubobject<UProceduralMeshComponent>(Name);
 		C->SetupAttachment(Parent);
 		C->SetMobility(EComponentMobility::Movable);
 		C->SetCollisionEnabled(ECollisionEnabled::NoCollision);
 		C->SetCanEverAffectNavigation(false);
-		// Parts that turn every frame stay out of the ray-tracing scene (see AAVRocket's engines).
-		C->bVisibleInRayTracing = bRayTraced;
+		C->bVisibleInRayTracing = false;
 		return C;
 	};
 	SurfaceMaterial = TSoftObjectPtr<UMaterialInterface>(FSoftObjectPath(TEXT("/Game/AVFlight/Vehicles/M_AVVehicleSurface.M_AVVehicleSurface")));
@@ -235,26 +234,29 @@ AAVAircraft::AAVAircraft(const FObjectInitializer& ObjectInitializer)
 	}
 
 	// The generated airframe: what is actually seen.
-	AirframeMesh = MakeGenerated(TEXT("AirframeMesh"), Hull, true);
-	DetailMesh = MakeGenerated(TEXT("DetailMesh"), Hull, false);
+	// None of it is ray traced: the procedural mesh proxy cannot bring back an evicted BLAS (Kanpeki: an
+	// IsEvicted ensure), and 360k triangles of it push the terrain's own out of the ray-tracing pool.
+	AirframeMesh = MakeGenerated(TEXT("AirframeMesh"), Hull);
+	DetailMesh = MakeGenerated(TEXT("DetailMesh"), Hull);
+	DetailMesh->SetCastShadow(false);
 	DetailMesh->SetCullDistance(120.0f * UUPerMetre); // screws, antennas, probes: a few pixels beyond this
-	CockpitMesh = MakeGenerated(TEXT("CockpitMesh"), Hull, false);
+	CockpitMesh = MakeGenerated(TEXT("CockpitMesh"), Hull);
 	CockpitMesh->SetCullDistance(250.0f * UUPerMetre);
-	WellMesh = MakeGenerated(TEXT("WellMesh"), Hull, false);
+	WellMesh = MakeGenerated(TEXT("WellMesh"), Hull);
 	WellMesh->SetCastShadow(false);
-	CanopyMesh = MakeGenerated(TEXT("CanopyMesh"), CanopyHinge, false);
-	PropMesh = MakeGenerated(TEXT("PropMesh"), Hull, false);
+	CanopyMesh = MakeGenerated(TEXT("CanopyMesh"), CanopyHinge);
+	PropMesh = MakeGenerated(TEXT("PropMesh"), Hull);
 	PropMesh->SetRelativeLocation(AV::ToFVector(FM::PropPivot()) * UUPerMetre);
 	USceneComponent* const Hinges[FM::NumSurfaces] = {ElevatorHinge, RudderHinge, AileronHingeL, AileronHingeR, FlapHingeL, FlapHingeR};
 	for (int32 I = 0; I < FM::NumSurfaces; ++I)
 	{
-		SurfaceMeshes.Add(MakeGenerated(*FString::Printf(TEXT("SurfaceMesh%d"), I), Hinges[I], false));
+		SurfaceMeshes.Add(MakeGenerated(*FString::Printf(TEXT("SurfaceMesh%d"), I), Hinges[I]));
 	}
 	for (int32 I = 0; I < Leg; ++I)
 	{
 		for (const TCHAR* Part : {TEXT("GearFold"), TEXT("GearSlide"), TEXT("GearTyre")})
 		{
-			GearMeshes.Add(MakeGenerated(*FString::Printf(TEXT("%s%d"), Part, I), Hull, false));
+			GearMeshes.Add(MakeGenerated(*FString::Printf(TEXT("%s%d"), Part, I), Hull));
 		}
 	}
 	WheelSpin.Init(0.0f, Leg);
@@ -682,6 +684,7 @@ void AAVAircraft::UpdateLook(float DeltaSeconds)
 		return;
 	}
 	const float Dt = LookTimer;
+	CockpitMesh->SetCastShadow(Occupant.IsValid()); // the airframe's shadow is enough from outside
 	LookTimer = 0.0f;
 
 	WeatherTimer += Dt;
@@ -1523,11 +1526,13 @@ void AAVAircraft::UpdateCockpitState()
 	CockpitState.AssistMode = AssistName(C.Assist);
 }
 
-void AAVAircraft::SetScriptedInput(float InThrottle, float InYaw, float InBrake, float Seconds)
+void AAVAircraft::SetScriptedInput(float InThrottle, float InYaw, float InBrake, float Seconds, float InPitch, float InRoll)
 {
 	ScriptedThrottle = FMath::Clamp(InThrottle, 0.0f, 1.0f);
 	ScriptedYaw = FMath::Clamp(InYaw, -1.0f, 1.0f);
 	ScriptedBrake = FMath::Clamp(InBrake, 0.0f, 1.0f);
+	ScriptedPitch = FMath::Clamp(InPitch, -1.0f, 1.0f);
+	ScriptedRoll = FMath::Clamp(InRoll, -1.0f, 1.0f);
 	ScriptedSeconds = FMath::Max(0.0f, Seconds);
 	AV::Flight::Controls& C = FlightMovement->GetControls();
 	if (ScriptedSeconds > 0.0f && C.bParkingBrake && ScriptedThrottle > 0.0f)
@@ -1556,6 +1561,8 @@ void AAVAircraft::Tick(float DeltaSeconds)
 		ThrottleInput = 0.0f;
 		YawInput = bEnded ? 0.0f : ScriptedYaw;
 		BrakeInput = bEnded ? 1.0f : ScriptedBrake;
+		PitchInput = bEnded ? 0.0f : ScriptedPitch;
+		RollInput = bEnded ? 0.0f : ScriptedRoll;
 		if (bEnded)
 		{
 			ScriptedSeconds = 0.0f;

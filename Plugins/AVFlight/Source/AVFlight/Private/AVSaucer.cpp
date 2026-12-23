@@ -19,6 +19,7 @@
 #include "Services/AVServiceRegistry.h"
 #include "Time/AVUniversalClockSubsystem.h"
 
+#include "Async/Async.h"
 #include "Camera/CameraComponent.h"
 #include "Camera/PlayerCameraManager.h"
 #include "Components/BoxComponent.h"
@@ -206,6 +207,8 @@ AAVSaucer::AAVSaucer(const FObjectInitializer& ObjectInitializer)
 	};
 	DetailMesh = MakeDetail(TEXT("DetailMesh"), 400.0f);
 	BayMesh = MakeDetail(TEXT("BayMesh"), 400.0f);
+	DetailMesh->SetCastShadow(false); // a few centimetres proud of a hull that casts its own
+	BayMesh->SetCastShadow(false);
 
 	// Landing legs at the flight model's gear contacts.
 	const AV::Saucer::SaucerSpec Default = AV::Saucer::MakeGasGiantSaucerSpec();
@@ -327,6 +330,7 @@ AAVSaucer::AAVSaucer(const FObjectInitializer& ObjectInitializer)
 		M->SetCollisionEnabled(ECollisionEnabled::NoCollision);
 		M->SetCanEverAffectNavigation(false);
 		M->SetCastShadow(false);
+		M->bVisibleInRayTracing = false; // seen rarely, so its BLAS is evicted, which the procedural proxy cannot undo
 		M->SetVisibility(false);
 		return M;
 	};
@@ -410,39 +414,68 @@ void AAVSaucer::BuildGeometry()
 		FMath::Max(100.0, static_cast<double>(WormholeTunnelHalfLength)), 96, 48, bRightHanded));
 }
 
+/** The saucer's detail. It depends only on the winding and the leg contacts, so saucers share one build. */
+struct FAVSaucerDetailCache
+{
+	AV::Saucer::DetailMesh::SaucerDetailSet Meshes;
+	AV::DVec3 Attach;
+	double Length = 0.0;
+	int32 Sign = 0;
+
+	/** The leg (all alike) that Spec stands on. */
+	static void GearOf(const AV::Saucer::SaucerSpec& Spec, AV::DVec3& OutAttach, double& OutLength)
+	{
+		for (int32 I = 0; I < Spec.NumContacts; ++I)
+		{
+			if (Spec.Contacts[I].Kind == AV::Flight::ContactKind::Gear)
+			{
+				OutAttach = Spec.Contacts[I].Attach;
+				OutLength = Spec.Contacts[I].Length;
+				return;
+			}
+		}
+	}
+
+	static FAVSaucerDetailCache Build(const AV::Saucer::SaucerSpec& Spec, bool bRightHanded)
+	{
+		FAVSaucerDetailCache C;
+		C.Meshes = AV::Saucer::DetailMesh::BuildSaucerDetails(Spec, bRightHanded);
+		C.Sign = bRightHanded ? -1 : 1;
+		GearOf(Spec, C.Attach, C.Length);
+		return C;
+	}
+};
+
+static TFuture<FAVSaucerDetailCache> GSaucerDetailJob; // game thread only
+
+void AAVSaucer::PrewarmGeometry()
+{
+	check(IsInGameThread());
+	static bool bStarted = false; // once per process: the result is kept
+	if (!bStarted)
+	{
+		bStarted = true;
+		GSaucerDetailJob = Async(EAsyncExecution::ThreadPool, []() { return FAVSaucerDetailCache::Build(AV::Saucer::MakeGasGiantSaucerSpec(), false); });
+	}
+}
+
 void AAVSaucer::BuildDetail(bool bRightHanded)
 {
 	namespace HU = AVHardSurfaceUpload;
-	// The geometry depends only on the winding and the leg contacts, so saucers share one build.
-	struct FCache
-	{
-		AV::Saucer::DetailMesh::SaucerDetailSet Meshes;
-		AV::DVec3 Attach;
-		double Length = 0.0;
-		int32 Sign = 0;
-	};
-	static FCache Cache;
+	static FAVSaucerDetailCache Cache;
 	check(IsInGameThread());
+	const double T0 = FPlatformTime::Seconds();
+	if (GSaucerDetailJob.IsValid())
+	{
+		Cache = GSaucerDetailJob.Consume(); // waits if the worker is still at it: never longer than building here
+	}
 	const AV::Saucer::SaucerSpec Spec = SaucerMovement ? SaucerMovement->GetPureSpec() : AV::Saucer::MakeGasGiantSaucerSpec();
 	AV::DVec3 Attach;
 	double Length = 0.0;
-	for (int32 I = 0; I < Spec.NumContacts; ++I)
+	FAVSaucerDetailCache::GearOf(Spec, Attach, Length);
+	if (Cache.Sign != (bRightHanded ? -1 : 1) || Cache.Length != Length || (Cache.Attach - Attach).Length() > 1e-6)
 	{
-		if (Spec.Contacts[I].Kind == AV::Flight::ContactKind::Gear)
-		{
-			Attach = Spec.Contacts[I].Attach;
-			Length = Spec.Contacts[I].Length;
-			break;
-		}
-	}
-	const double T0 = FPlatformTime::Seconds();
-	const int32 Sign = bRightHanded ? -1 : 1;
-	if (Cache.Sign != Sign || Cache.Length != Length || (Cache.Attach - Attach).Length() > 1e-6)
-	{
-		Cache.Meshes = AV::Saucer::DetailMesh::BuildSaucerDetails(Spec, bRightHanded);
-		Cache.Sign = Sign;
-		Cache.Length = Length;
-		Cache.Attach = Attach;
+		Cache = FAVSaucerDetailCache::Build(Spec, bRightHanded);
 	}
 	const double T1 = FPlatformTime::Seconds();
 
@@ -481,6 +514,7 @@ void AAVSaucer::BuildDetail(bool bRightHanded)
 
 void AAVSaucer::UpdateDetail(float SkinHeat, float Frost, float Damage, bool bNavOn)
 {
+	Interior->SetCastShadow(Occupant.IsValid()); // from outside the hull's shadow is enough
 	const bool bOpen = SaucerMovement->GetState().LegExtension > 0.03;
 	AVHardSurfaceUpload::FSectionRange{BayOpenSections.X, BayOpenSections.Y}.SetVisible(BayMesh, bOpen);
 	AVHardSurfaceUpload::FSectionRange{BayClosedSections.X, BayClosedSections.Y}.SetVisible(BayMesh, !bOpen);

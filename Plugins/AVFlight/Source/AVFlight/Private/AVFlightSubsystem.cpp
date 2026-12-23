@@ -3,6 +3,7 @@
 #include "AVFlightSubsystem.h"
 #include "AVAircraft.h"
 #include "AVRocket.h"
+#include "AVSaucer.h"
 #include "AVAircraftSpec.h"
 #include "AVFlightModule.h"
 #include "AVFlightMovementComponent.h"
@@ -105,7 +106,7 @@ static FAutoConsoleCommandWithWorld GAVFlightBoardCmd(
 
 static FAutoConsoleCommandWithWorldAndArgs GAVFlightInputCmd(
 	TEXT("AV.Flight.Input"),
-	TEXT("AV.Flight.Input <Throttle 0..1> <Rudder -1..1> <Brake 0..1> <Seconds>: scripted taxi/pilot input for the boarded aircraft (no keyboard needed)."),
+	TEXT("AV.Flight.Input <Throttle 0..1> <Rudder -1..1> <Brake 0..1> <Seconds> [Pitch -1..1, + = nose up] [Roll -1..1, + = right]: scripted pilot input for the boarded aircraft (no keyboard needed)."),
 	FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& Args, UWorld* World)
 	{
 		UAVFlightSubsystem* Flight = UAVFlightSubsystem::Get(World);
@@ -115,7 +116,8 @@ static FAutoConsoleCommandWithWorldAndArgs GAVFlightInputCmd(
 			UE_LOG(LogAVFlight, Warning, TEXT("AV.Flight.Input <Throttle> <Rudder> <Brake> <Seconds>: needs a boarded aircraft (AV.Flight.Spawn, AV.Flight.Board)."));
 			return;
 		}
-		Aircraft->SetScriptedInput(FCString::Atof(*Args[0]), FCString::Atof(*Args[1]), FCString::Atof(*Args[2]), FCString::Atof(*Args[3]));
+		Aircraft->SetScriptedInput(FCString::Atof(*Args[0]), FCString::Atof(*Args[1]), FCString::Atof(*Args[2]), FCString::Atof(*Args[3]),
+			Args.Num() > 4 ? FCString::Atof(*Args[4]) : 0.0f, Args.Num() > 5 ? FCString::Atof(*Args[5]) : 0.0f);
 		UE_LOG(LogAVFlight, Log, TEXT("AV.Flight.Input: throttle %s rudder %s brake %s for %s s."), *Args[0], *Args[1], *Args[2], *Args[3]);
 	}));
 
@@ -595,7 +597,10 @@ void UAVFlightSubsystem::OnWorldBeginPlay(UWorld& InWorld)
 	Super::OnWorldBeginPlay(InWorld);
 	if (InWorld.IsGameWorld())
 	{
-		AAVAircraft::PrewarmGeometry(); // about 60 ms on a worker, so spawning only uploads
+		// About 60, 45 and 35 ms on workers, so spawning only uploads.
+		AAVAircraft::PrewarmGeometry();
+		AAVSaucer::PrewarmGeometry();
+		AAVRocket::PrewarmGeometry();
 	}
 	if (UAVEventBus* Bus = UAVEventBus::Get(this))
 	{

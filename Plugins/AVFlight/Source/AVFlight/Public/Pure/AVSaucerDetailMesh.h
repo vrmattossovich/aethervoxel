@@ -309,7 +309,18 @@ namespace AV::Saucer::DetailMesh
 			};
 			const std::vector<double> Around = Linear(0.0, TwoPi, 64);
 			Open.Patch([&](double A, double Rho) { return On(Rho, A, 0.004); }, Around, Linear(0.0, BayRadius, 5), Finish::Cavity, false, 0.25);
-			Closed.Patch([&](double A, double Rho) { return On(Rho, A, 0.005); }, Around, Linear(0.0, BayRadius, 6), Finish::DarkMetal, false);
+			// Two bright clamshell doors on the dark hull: a shut bay must not look like an open one.
+			Closed.Patch([&](double A, double Rho) { return On(Rho, A, 0.006); }, Around, Linear(0.0, BayRadius, 8), Finish::BareMetal, false);
+			auto OnDoor = [&](double X, double Y, double Lift) { return On(std::sqrt(X * X + Y * Y), std::atan2(Y, X), Lift); };
+			Closed.Patch([&](double X, double Y) { return OnDoor(X, Y, 0.0075); }, Linear(-0.93 * BayRadius, 0.93 * BayRadius, 20), Linear(-0.007, 0.007, 2), Finish::Cavity, false);
+			for (const double E : {-1.0, 1.0})
+			{
+				// A stiffening bead on each leaf, a latch at the split and two hinge barrels at the rim.
+				Closed.Patch([&](double X, double T) { return OnDoor(X, E * (0.19 + 0.020 * T), 0.006 + 0.009 * std::sin(0.5 * Pi * (T + 1.0))); },
+					Linear(-0.26, 0.26, 12), Linear(-1.0, 1.0, 6), Finish::BareMetal, false);
+				Closed.Rod(OnDoor(E * 0.15, -0.035, 0.012), OnDoor(E * 0.15, 0.035, 0.012), 0.012, Finish::DarkMetal, 14, 0.003);
+				for (const double X : {-0.13, 0.13}) { Closed.Rod(OnDoor(X - 0.045, E * 0.375, 0.014), OnDoor(X + 0.045, E * 0.375, 0.014), 0.014, Finish::DarkMetal, 14, 0.003); }
+			}
 			for (int J = 0; J < 16; ++J) { const double A = TwoPi * J / 16.0; Stud(Closed, On(0.385, A, 0.0045), {0.0, 0.0, -1.0}, 0.009); }
 			for (Builder* M : {&Open, &Closed})
 			{

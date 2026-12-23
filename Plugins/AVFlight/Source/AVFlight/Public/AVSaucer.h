@@ -185,6 +185,9 @@ public:
 	float GetSecondsSinceJump() const { return SecondsSinceJump; }
 	FName GetLastJumpTarget() const { return LastJumpTarget; }
 
+	/** Start building the generated detail on a worker, so spawning only uploads it. */
+	static void PrewarmGeometry();
+
 	UAVSaucerMovementComponent* GetSaucerMovement() const { return SaucerMovement; }
 
 	/** Rebuild the generated hull (after AV.Saucer.FlipWinding or a change of segment count). */

@@ -10,6 +10,7 @@
 
 #pragma once
 
+#include "Pure/AVCheckPilot.h"
 #include "Pure/AVFlightModel.h"
 #include "Pure/AVFlightSpawnPlanner.h"
 #include "Pure/AVEnvironmentModel.h"
@@ -455,6 +456,40 @@ namespace AV::Tests::Flight
 		const TakeoffResult TT = FlyTakeoff(S, World(Thin));
 		R.True("Takeoff: thin-air world still flies", TT.RollDistance > 0.0 && !TT.bCrashed);
 		R.True("Takeoff: but needs a longer ground roll than home", TT.RollDistance > T.RollDistance * 1.3);
+	}
+
+	/** AV.Flight.FlightTest's pilot flies the whole check on its own, also in a crosswind. */
+	inline void CheckPilotFlies(Reporter& R)
+	{
+		const AircraftSpec S = MakeLightSportSpec();
+		for (const double Wind : {0.0, 4.0})
+		{
+			World W;
+			W.EastWind = Wind;
+			State St = MakeOnGround(S, W);
+			Controls C;
+			CheckPilot P;
+			P.Begin(St);
+			const double Rest = RestingHeight(S, 9.81);
+			double RunOut = 0.0;
+			for (int I = 0; I < static_cast<int>(200.0 / Dt) && P.Phase != CheckPhase::Done; ++I)
+			{
+				P.Update(St, W.Agl(St.Position), Rest, Dt, C);
+				if (P.Phase == CheckPhase::Place)
+				{
+					P.Placement(St, St.Position, St.Velocity, St.Orientation);
+					St.AngularVelocity = {};
+					P.Placed();
+				}
+				Step(S, C, W.At(St.Position), &W.Ground, Dt, St);
+				RunOut = (St.Position - P.StartPosition).Length();
+			}
+			std::printf("  check pilot, wind %.0f m/s: %.0f s, top %.0f m, bank right %.0f left %.0f deg, touchdown %.2f m/s, stops %.0f m from the start\n",
+				Wind, P.Total, P.TopHeight, P.MaxBankRight * RadToDeg, P.MaxBankLeft * RadToDeg, P.TouchdownSink, RunOut);
+			R.True("CheckPilot: takes off, retracts, banks both ways and lands", P.Passed(St));
+			R.True("CheckPilot: touches down softly and stops within the take-off run", P.TouchdownSink < 1.5 && RunOut < 350.0);
+			R.True("CheckPilot: stays low and level enough", P.TopHeight < 200.0 && P.MaxBankRight < 1.1 && P.MaxBankLeft < 1.1);
+		}
 	}
 
 	/**
@@ -1091,6 +1126,7 @@ namespace AV::Tests::Flight
 		SettlesOnGear(R);
 		TakeoffOnHomePlanet(R);
 		CrosswindTakeoffHoldsLine(R);
+		CheckPilotFlies(R);
 		RotationProtection(R);
 		RoughFieldRoll(R);
 		LandingOnHomePlanet(R);

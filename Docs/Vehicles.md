@@ -54,7 +54,11 @@ keeps the aircraft to about one draw per moving part. Micro detail fades by its 
   change. The cockpit controls keep their old size for aiming, and show a small lever.
 - The mesh is built once on a worker at world start (about 60 ms) and only uploaded at spawn. The log
   line `airframe N triangles, geometry X ms, upload Y ms` gives the real cost.
-- Fine parts are culled at 120 m and the cockpit at 250 m. Only the airframe is in the ray-tracing scene.
+- Fine parts are culled at 120 m and the cockpit at 250 m. Fine parts cast no shadow, and the cabin only
+  while someone sits in it.
+- No generated part is in the ray-tracing scene. The engine's procedural mesh proxy does not bring back an
+  evicted acceleration structure (an `IsEvicted` ensure), and the airframe would push the terrain's out.
+- The saucer's and rocket's detail is built on workers at world start too.
 
 ## 5. The saucer
 
@@ -81,7 +85,16 @@ As with the saucer, the hull, legs' contact points, engines and flaps come from 
 A dropped booster keeps its detail. The detail has no collision, stays out of the ray-tracing scene
 and is culled at 800 m (cabin 150 m). It is built once and shared by all rockets.
 
-## 7. Fallback
+## 7. Checks
+
+- `AV.Vehicle.Shots [aircraft|saucer|rocket|booster] [tag]`: screenshots from fixed places around the
+  vehicle (`AVVehicle_<vehicle>_<view>[_tag].png`), so two builds can be compared.
+- `AV.Flight.FlightTest`: `Pure/AVCheckPilot.h` flies the boarded aircraft through take-off, gear up,
+  banks, rudder, gear and flaps down, and lands it on the same strip. It takes screenshots and logs PASS
+  or FAIL. The same pilot flies in the pure tests.
+- `AV.Flight.Input` also takes pitch and roll.
+
+## 8. Fallback
 
 Without the materials (a fresh clone) each finish gets a plain tinted section, the glass is left out,
 and the log asks for `av_setup_vehicles.py`.
