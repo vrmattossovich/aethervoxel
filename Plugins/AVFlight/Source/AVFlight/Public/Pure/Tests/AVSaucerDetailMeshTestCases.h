@@ -78,7 +78,7 @@ namespace AV::Tests::SaucerDetail
 		{
 			const double Rho = std::sqrt((V.Px - Bay.X) * (V.Px - Bay.X) + (V.Py - Bay.Y) * (V.Py - Bay.Y));
 			const int F = static_cast<int>(std::lround(V.B * 32.0f));
-			Inward += Rho < 0.30 && (F == static_cast<int>(HS::Finish::BareMetal) || F == static_cast<int>(HS::Finish::Cavity)) && V.Nz > 0.0f ? 1 : 0;
+			Inward += Rho < 0.30 && (F == static_cast<int>(HS::Finish::BareMetal) || F == static_cast<int>(HS::Finish::Placard) || F == static_cast<int>(HS::Finish::Cavity)) && V.Nz > 0.0f ? 1 : 0;
 		}
 		R.Near("SaucerDetail: the shut leg doors face out of the hull", Inward, 0.0);
 

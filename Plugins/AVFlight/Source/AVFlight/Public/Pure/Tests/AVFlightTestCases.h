@@ -471,7 +471,8 @@ namespace AV::Tests::Flight
 			CheckPilot P;
 			P.Begin(St);
 			const double Rest = RestingHeight(S, 9.81);
-			double RunOut = 0.0;
+			double RunOut = 0.0, LiftOff = 0.0;
+			int Held = 0;
 			for (int I = 0; I < static_cast<int>(200.0 / Dt) && P.Phase != CheckPhase::Done; ++I)
 			{
 				P.Update(St, W.Agl(St.Position), Rest, Dt, C);
@@ -479,15 +480,16 @@ namespace AV::Tests::Flight
 				{
 					P.Placement(St, St.Position, St.Velocity, St.Orientation);
 					St.AngularVelocity = {};
-					P.Placed();
+					if (++Held > 200) { P.Placed(); } // the game holds it until the terrain has streamed in
 				}
 				Step(S, C, W.At(St.Position), &W.Ground, Dt, St);
+				if (P.Phase == CheckPhase::Roll && St.HasWeightOnWheels()) { LiftOff = (St.Position - P.StartPosition).Length(); }
 				RunOut = (St.Position - P.StartPosition).Length();
 			}
-			std::printf("  check pilot, wind %.0f m/s: %.0f s, top %.0f m, bank right %.0f left %.0f deg, touchdown %.2f m/s, stops %.0f m from the start\n",
-				Wind, P.Total, P.TopHeight, P.MaxBankRight * RadToDeg, P.MaxBankLeft * RadToDeg, P.TouchdownSink, RunOut);
+			std::printf("  check pilot, wind %.0f m/s: %.0f s, top %.0f m, bank right %.0f left %.0f deg, touchdown %.2f m/s, lifts off at %.0f m, stops at %.0f m\n",
+				Wind, P.Total, P.TopHeight, P.MaxBankRight * RadToDeg, P.MaxBankLeft * RadToDeg, P.TouchdownSink, LiftOff, RunOut);
 			R.True("CheckPilot: takes off, retracts, banks both ways and lands", P.Passed(St));
-			R.True("CheckPilot: touches down softly and stops within the take-off run", P.TouchdownSink < 1.5 && RunOut < 350.0);
+			R.True("CheckPilot: touches down softly and stops within the take-off run", P.TouchdownSink < 1.5 && RunOut < LiftOff + 20.0);
 			R.True("CheckPilot: stays low and level enough", P.TopHeight < 200.0 && P.MaxBankRight < 1.1 && P.MaxBankLeft < 1.1);
 		}
 	}

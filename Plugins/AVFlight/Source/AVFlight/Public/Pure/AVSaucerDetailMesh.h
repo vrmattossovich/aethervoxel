@@ -309,10 +309,11 @@ namespace AV::Saucer::DetailMesh
 			};
 			const std::vector<double> Around = Linear(0.0, TwoPi, 64);
 			Open.Patch([&](double A, double Rho) { return On(Rho, A, 0.004); }, Around, Linear(0.0, BayRadius, 5), Finish::Cavity, false, 0.25);
-			// Two bright clamshell doors on the dark hull: a shut bay must not look like an open one.
-			Closed.Patch([&](double A, double Rho) { return On(Rho, A, 0.006); }, Around, Linear(0.0, BayRadius, 8), Finish::BareMetal, false);
+			// Two white-painted clamshell doors: under the hull there is no sky for bare metal to reflect, and a
+			// shut bay must not look like an open one.
+			Closed.Patch([&](double A, double Rho) { return On(Rho, A, 0.006); }, Around, Linear(0.0, BayRadius, 8), Finish::Placard, false);
 			auto OnDoor = [&](double X, double Y, double Lift) { return On(std::sqrt(X * X + Y * Y), std::atan2(Y, X), Lift); };
-			Closed.Patch([&](double X, double Y) { return OnDoor(X, Y, 0.0075); }, Linear(-0.93 * BayRadius, 0.93 * BayRadius, 20), Linear(-0.007, 0.007, 2), Finish::Cavity, true);
+			Closed.Patch([&](double X, double Y) { return OnDoor(X, Y, 0.0075); }, Linear(-0.93 * BayRadius, 0.93 * BayRadius, 20), Linear(-0.011, 0.011, 2), Finish::Cavity, true);
 			for (const double E : {-1.0, 1.0})
 			{
 				// A stiffening bead on each leaf, a latch at the split and two hinge barrels at the rim.
@@ -330,6 +331,12 @@ namespace AV::Saucer::DetailMesh
 					const double Q = Pi * T;
 					return On(BayRadius + 0.022 - 0.024 * std::cos(Q), A, 0.002 + 0.018 * std::sin(Q));
 				}, Around, Linear(0.0, 1.0, 8), Finish::BareMetal, false, 1.0, 0.0, 0.5);
+				// Bay lamps on the lip, lit with the navigation lights.
+				for (int J = 0; J < 6; ++J)
+				{
+					const DVec3 At = On(BayRadius + 0.022, TwoPi * (J + 0.5) / 6.0, 0.020);
+					M->Rod(At, At - DVec3{0.0, 0.0, 0.010}, 0.014, Finish::LensWhite, 16, 0.004);
+				}
 			}
 		}
 		OutOpen = Open.Out;

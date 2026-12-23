@@ -664,6 +664,12 @@ void UAVRocketSubsystem::TickMission(float DeltaTime)
 		return;
 
 	case EAVRocketMissionStage::Land:
+		if (const double Hit = Move->GetLastDiagnostics().MaxImpactSpeed; Hit > FMath::Max(1.5, MaxTouchdownSpeed))
+		{
+			UE_LOG(LogAVFlight, Log, TEXT("Rocket mission: a leg met the ground at %.2f m/s (vertical %.2f, across %.2f m/s, %d legs down, tilt %.1f deg, %s ground %.2f m under the axis, %s)."),
+				Hit, AV::Dot(St.Velocity, St.Position.Normalized()), (St.Velocity - St.Position.Normalized() * AV::Dot(St.Velocity, St.Position.Normalized())).Length(),
+				St.LegsOnGround, RocketTiltDeg(St), Move->IsUsingAnalyticGround() ? TEXT("analytic") : TEXT("terrain"), Move->GetGroundDistance(), UTF8_TO_TCHAR(AV::Rocket::GuidancePhaseName(St.Gd.Phase)));
+		}
 		MaxTouchdownSpeed = FMath::Max(MaxTouchdownSpeed, Move->GetLastDiagnostics().MaxImpactSpeed);
 		if (bDestroyed)
 		{

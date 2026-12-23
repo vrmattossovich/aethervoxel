@@ -88,10 +88,13 @@ and is culled at 800 m (cabin 150 m). It is built once and shared by all rockets
 ## 7. Checks
 
 - `AV.Vehicle.Shots [aircraft|saucer|rocket|booster] [tag]`: screenshots from fixed places around the
-  vehicle (`AVVehicle_<vehicle>_<view>[_tag].png`), so two builds can be compared.
+  vehicle (`AVVehicle_<vehicle>_<view>[_tag].png`), so two builds can be compared. A view
+  blocked by a tree or the ground moves round the vehicle; undersides get a lamp on the camera.
 - `AV.Flight.FlightTest`: `Pure/AVCheckPilot.h` flies the boarded aircraft through take-off, gear up,
   banks, rudder, gear and flaps down, and lands it on the same strip. It takes screenshots and logs PASS
-  or FAIL. The same pilot flies in the pure tests.
+  or FAIL. The same pilot flies in the pure tests. For the landing the aircraft is put back over its
+  start and held there until the terrain under it has its collision again; it stops within the length
+  of its take-off run.
 - `AV.Flight.Input` also takes pitch and roll.
 
 ## 8. Fallback

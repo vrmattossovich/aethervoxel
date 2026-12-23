@@ -262,10 +262,15 @@ base = lerp(base, base * float3(0.42, 0.30, 0.24), h * saturate(macro * 1.6) * (
 float glow = saturate(SkinHeat - 0.8) * 1.4;
 em += lerp(float3(0.6, 0.05, 0.0), float3(1.0, 0.45, 0.08), glow) * glow * glow * 14.0;
 
-// --- Damage: scorched, dented patches ---
-float dmg = saturate((AVV.fbm(p * 1.7 + 7.0) - (1.0 - Damage)) * 6.0);
-base = lerp(base, base * 0.22, dmg);
-rough = lerp(rough, 0.95, dmg);
+// --- Damage: skidded patches drawn out along the airflow, scored to bare metal, dented ---
+float dmg = saturate((AVV.fbm(float2(p.x * 0.9, p.y * 3.2) + 7.0) - (1.02 - Damage)) * 4.0) * (fin >= 6 && fin <= 9 ? 0.0 : 1.0); // not rubber, cloth or the panel
+float score = dmg * smoothstep(0.62, 0.74, AVV.fbm(float2(p.x * 3.0, p.y * 210.0) + 11.0) + 0.12 * dmg) * saturate(0.006 / px) * (skin ? 1.0 : 0.0);
+float grime = dmg * (0.35 + 0.65 * AVV.fbm(float2(p.x * 7.0, p.y * 40.0) + 3.0));
+base = lerp(base, base * float3(0.50, 0.45, 0.40), grime);
+rough = lerp(rough, 0.85, grime);
+base = lerp(base, float3(0.60, 0.60, 0.59), score);
+metal = lerp(metal, 1.0, score);
+rough = lerp(rough, 0.42, score);
 g += (float2(AVV.noise(p * 9.0), AVV.noise(p * 9.0 + 4.0)) - 0.5) * 0.7 * dmg;
 
 // --- Weather: dust and snow settle on what faces up, frost grows everywhere, rain wets ---

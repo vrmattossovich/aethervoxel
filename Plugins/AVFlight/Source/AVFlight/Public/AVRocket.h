@@ -278,6 +278,8 @@ private:
 	UAVCockpitControlComponent* MakeControl(FName Name, EAVCockpitControl Control, const FVector& PanelLocM);
 	void BuildGeometry();
 	void BuildDetail(bool bRightHanded);
+	/** Upload the next part of the detail; false when all of it is there. */
+	bool UploadNextDetail();
 	void ApplyMaterials();
 	void BuildDefaultInput();
 	void RegisterServices();
@@ -350,6 +352,7 @@ private:
 	float Frost01 = 1.0f;
 	float InstrumentTimer = 0.0f;
 	int32 BuiltWindingSign = 0;
+	int32 NextDetail = -1; // next detail part to upload, -1 when done
 	int32 ShownFirstStage = -1;
 	/** Head base rotation: the seat faces the dorsal windows with the nose overhead. */
 	FQuat HeadBase = FQuat::Identity;

@@ -125,6 +125,10 @@ namespace AVRocketLocal
 		Mesh->AddCollisionConvexMesh(Points);
 	}
 
+	/** The default Kestrel's hull, as below: the first rocket takes it. */
+	TFuture<AV::Rocket::Mesh::RocketMeshSet> RocketHullJob;
+	constexpr int32 RocketHullSegments = 128;
+
 	/** The default Kestrel's detail being built on a worker (AAVRocket::PrewarmGeometry), Unreal's winding. */
 	TFuture<AV::Rocket::DetailMesh::RocketDetailSet> RocketDetailJob;
 
@@ -484,7 +488,9 @@ void AAVRocket::BuildGeometry()
 	const bool bRightHanded = CVarRocketFlipWinding.GetValueOnGameThread() != 0;
 	BuiltWindingSign = bRightHanded ? -1 : 1;
 	const AV::Rocket::RocketSpec& Spec = RocketMovement->GetPureSpec();
-	const RM::RocketMeshSet M = RM::BuildRocketMeshes(Spec, FMath::Clamp(MeshSegments, 32, 512), bRightHanded);
+	const int32 Segments = FMath::Clamp(MeshSegments, 32, 512);
+	const bool bPrewarmed = RocketHullJob.IsValid() && Segments == RocketHullSegments && !bRightHanded;
+	const RM::RocketMeshSet M = bPrewarmed ? RocketHullJob.Consume() : RM::BuildRocketMeshes(Spec, Segments, bRightHanded);
 
 	ShipMesh->ClearAllMeshSections();
 	RocketUploadSection(ShipMesh, 0, M.ShipHull);
@@ -530,18 +536,17 @@ void AAVRocket::PrewarmGeometry()
 	if (!bStarted)
 	{
 		bStarted = true;
+		RocketHullJob = Async(EAsyncExecution::ThreadPool, []() { return AV::Rocket::Mesh::BuildRocketMeshes(AV::Rocket::MakeKestrelSpec(), RocketHullSegments, false); });
 		RocketDetailJob = Async(EAsyncExecution::ThreadPool, []() { return AV::Rocket::DetailMesh::BuildRocketDetails(AV::Rocket::MakeKestrelSpec(), false); });
 	}
 }
 
 void AAVRocket::BuildDetail(bool bRightHanded)
 {
-	namespace HU = AVHardSurfaceUpload;
 	const double T0 = FPlatformTime::Seconds();
-	const AV::Rocket::DetailMesh::RocketDetailSet& Detail = RocketDetails(RocketMovement->GetPureSpec(), bRightHanded);
+	RocketDetails(RocketMovement->GetPureSpec(), bRightHanded); // built or taken over now, uploaded below
 	const double T1 = FPlatformTime::Seconds();
 
-	UMaterialInterface* Plain = RocketBasicMaterial();
 	UMaterialInterface* Base = RocketLoadOr(DetailMaterial, nullptr);
 	auto Instance = [this, Base](float Wear, float Dirt) -> UMaterialInstanceDynamic*
 	{
@@ -559,25 +564,43 @@ void AAVRocket::BuildDetail(bool bRightHanded)
 	{
 		UE_LOG(LogAVFlight, Warning, TEXT("%s: vehicle material missing (run Tools/Editor/av_setup_vehicles.py); using plain tinted parts."), *GetName());
 	}
-	auto Put = [Plain](UProceduralMeshComponent* C, const AV::HardSurface::Section& S, UMaterialInterface* Shared)
+	for (UProceduralMeshComponent* C : {ShipDetailMesh.Get(), ShipLegDetailMesh.Get(), BoosterDetailMesh.Get(), InteriorMesh.Get()})
 	{
 		C->ClearAllMeshSections();
-		HU::AddPart(C, S, Shared, Plain);
-	};
-	Put(ShipDetailMesh, Detail.Ship, DetailMID);
-	Put(ShipLegDetailMesh, Detail.ShipLegs, DetailMID);
-	Put(BoosterDetailMesh, Detail.Booster, DetailMID);
-	Put(InteriorMesh, Detail.Cabin, CabinMID);
-	// Hoops and coolant lines turn with the bells: section 1 onward of each engine.
-	for (UProceduralMeshComponent* E : BoosterEngines)
-	{
-		HU::AddPart(E, Detail.BoosterBell, DetailMID, Plain);
 	}
-	for (UProceduralMeshComponent* E : ShipEngines)
+	NextDetail = 0;
+	const UWorld* World = GetWorld();
+	if (!World || !World->IsGameWorld())
 	{
-		HU::AddPart(E, Detail.ShipBell, DetailMID, Plain);
+		while (UploadNextDetail()) {}
 	}
-	UE_LOG(LogAVFlight, Log, TEXT("%s: detail geometry %.1f ms, upload %.1f ms."), *GetName(), (T1 - T0) * 1000.0, (FPlatformTime::Seconds() - T1) * 1000.0);
+	UE_LOG(LogAVFlight, Log, TEXT("%s: detail geometry %.1f ms, materials %.1f ms; the upload follows, a part per frame."), *GetName(), (T1 - T0) * 1000.0,
+		(FPlatformTime::Seconds() - T1) * 1000.0);
+}
+
+bool AAVRocket::UploadNextDetail()
+{
+	namespace HU = AVHardSurfaceUpload;
+	if (NextDetail < 0)
+	{
+		return false;
+	}
+	const AV::Rocket::DetailMesh::RocketDetailSet& Detail = RocketDetails(RocketMovement->GetPureSpec(), BuiltWindingSign < 0);
+	UMaterialInterface* Plain = RocketBasicMaterial();
+	switch (NextDetail++)
+	{
+	case 0: HU::AddPart(ShipDetailMesh, Detail.Ship, DetailMID, Plain); break;
+	case 1: HU::AddPart(BoosterDetailMesh, Detail.Booster, DetailMID, Plain); break;
+	case 2: HU::AddPart(InteriorMesh, Detail.Cabin, CabinMID, Plain); break;
+	case 3: HU::AddPart(ShipLegDetailMesh, Detail.ShipLegs, DetailMID, Plain); break;
+	default:
+		// Hoops and coolant lines turn with the bells: section 1 onward of each engine.
+		for (UProceduralMeshComponent* E : BoosterEngines) { HU::AddPart(E, Detail.BoosterBell, DetailMID, Plain); }
+		for (UProceduralMeshComponent* E : ShipEngines) { HU::AddPart(E, Detail.ShipBell, DetailMID, Plain); }
+		NextDetail = -1;
+		break;
+	}
+	return NextDetail >= 0;
 }
 
 void AAVRocket::UpdateStackVisibility()
@@ -1936,6 +1959,8 @@ void AAVRocket::Tick(float DeltaSeconds)
 	{
 		RebuildMeshes();
 	}
+
+	UploadNextDetail();
 
 	if (bPilotAboard && !Occupant.IsValid())
 	{

@@ -22,6 +22,7 @@
 #include "AVSaucerSubsystem.h"
 #include "Camera/CameraActor.h"
 #include "Camera/CameraComponent.h"
+#include "Components/SpotLightComponent.h"
 #include "Containers/Ticker.h"
 #include "Engine/World.h"
 #include "EngineUtils.h"
@@ -29,6 +30,7 @@
 #include "GameFramework/PlayerController.h"
 #include "HAL/IConsoleManager.h"
 #include "Pure/AVCheckPilot.h"
+#include "Pure/AVSaucerModel.h"
 #include "UnrealClient.h"
 
 namespace AVVehicleCheck
@@ -41,6 +43,7 @@ namespace AVVehicleCheck
 		float Elevation; // deg above the horizon
 		float Distance;  // m from the focus
 		FVector Focus;   // m, vehicle axes
+		bool bFill = false; // a lamp on the camera: undersides are black against the sky
 	};
 
 	const FView AircraftViews[] = {
@@ -53,16 +56,30 @@ namespace AVVehicleCheck
 		{TEXT("canopy"), 60.0f, 30.0f, 4.0f, FVector(0.5, 0.0, 0.5)},
 		{TEXT("tail"), 140.0f, 15.0f, 4.5f, FVector(-4.2, 0.0, 0.6)},
 	};
+	/** Just below the first leg bay. */
+	FVector SaucerBay()
+	{
+		const AV::Saucer::SaucerSpec S = AV::Saucer::MakeGasGiantSaucerSpec();
+		for (int32 I = 0; I < S.NumContacts; ++I)
+		{
+			if (S.Contacts[I].Kind == AV::Flight::ContactKind::Gear)
+			{
+				return FVector(S.Contacts[I].Attach.X, S.Contacts[I].Attach.Y, -1.75);
+			}
+		}
+		return FVector(3.0, 0.0, -1.75);
+	}
+
 	const FView SaucerViews[] = {
 		{TEXT("front"), 15.0f, 8.0f, 17.0f, FVector(0.0, 0.0, 0.0)},
 		{TEXT("above"), 30.0f, 50.0f, 17.0f, FVector(0.0, 0.0, 0.5)},
-		{TEXT("below"), 30.0f, -28.0f, 15.0f, FVector(0.0, 0.0, -1.0)},
-		{TEXT("bay"), 25.0f, -25.0f, 5.0f, FVector(3.0, 0.0, -1.2)},
+		{TEXT("below"), 30.0f, -28.0f, 15.0f, FVector(0.0, 0.0, -1.0), true},
+		{TEXT("bay"), 25.0f, -30.0f, 4.0f, SaucerBay(), true},
 		{TEXT("hatches"), 60.0f, 35.0f, 5.0f, FVector(2.0, 4.0, 0.8)},
 		{TEXT("dome"), 160.0f, 40.0f, 6.0f, FVector(0.0, 0.0, 1.6)},
 	};
 	const FView StackViews[] = {
-		{TEXT("stack"), 35.0f, 3.0f, 52.0f, FVector(-5.0, 0.0, 0.0)},
+		{TEXT("stack"), 35.0f, 3.0f, 72.0f, FVector(-5.0, 0.0, 0.0)},
 		{TEXT("engines"), 30.0f, 1.0f, 8.0f, FVector(-25.0, 0.0, 0.0)},
 		{TEXT("interstage"), 30.0f, 5.0f, 9.0f, FVector(-1.5, 0.0, 0.0)},
 		{TEXT("hatch"), 40.0f, 5.0f, 6.0f, FVector(12.3, 0.0, 0.5)},
@@ -75,7 +92,7 @@ namespace AVVehicleCheck
 		{TEXT("tiles"), 180.0f, 8.0f, 14.0f, FVector(7.0, 0.0, 0.0)},
 	};
 	const FView BoosterViews[] = {
-		{TEXT("dropped"), 40.0f, 12.0f, 40.0f, FVector(-12.0, 0.0, 0.0)},
+		{TEXT("dropped"), 40.0f, 12.0f, 26.0f, FVector(-12.0, 0.0, 0.0)},
 		{TEXT("dropped_top"), 40.0f, 15.0f, 12.0f, FVector(-2.0, 0.0, 0.0)},
 	};
 
@@ -102,8 +119,19 @@ namespace AVVehicleCheck
 			C->GetCameraComponent()->bConstrainAspectRatio = false;
 			C->GetCameraComponent()->SetFieldOfView(60.0f);
 			C->AttachToActor(InTarget, FAttachmentTransformRules::KeepWorldTransform);
+			USpotLightComponent* L = NewObject<USpotLightComponent>(C);
+			L->SetupAttachment(C->GetCameraComponent());
+			L->SetMobility(EComponentMobility::Movable);
+			L->SetIntensityUnits(ELightUnits::Candelas);
+			L->SetCastShadows(false);
+			L->SetOuterConeAngle(45.0f);
+			L->SetAttenuationRadius(static_cast<float>(60.0 * AV::MetresToUU));
+			L->SetVisibility(false);
+			L->RegisterComponent();
+			Lamp = L;
 			Camera = C;
 			Target = InTarget;
+			Chosen = nullptr;
 			PC->SetViewTarget(C);
 			return true;
 		}
@@ -132,21 +160,55 @@ namespace AVVehicleCheck
 				Ahead = FVector::VectorPlaneProject(T->GetActorRightVector(), Up).GetSafeNormal();
 			}
 			const FVector Right = FVector::CrossProduct(Up, Ahead);
-			const double Az = FMath::DegreesToRadians(static_cast<double>(V.Azimuth)), El = FMath::DegreesToRadians(static_cast<double>(V.Elevation));
-			const FVector Dir = (Ahead * FMath::Cos(Az) + Right * FMath::Sin(Az)) * FMath::Cos(El) + Up * FMath::Sin(El);
 			const FVector Focus = At.TransformPosition(V.Focus * AV::MetresToUU);
-			FVector Eye = Focus + Dir * V.Distance * AV::MetresToUU;
-			// Never under the ground or behind a tree.
+			// Never under the ground or behind a tree: go round the vehicle, then higher, for a clear line. The
+			// place is chosen once per view, or the picture would jump while it settles.
 			FCollisionQueryParams Params(SCENE_QUERY_STAT(AVVehicleCheck), false, T);
 			Params.AddIgnoredActor(C);
 			if (const APlayerController* PC = T->GetWorld()->GetFirstPlayerController())
 			{
 				Params.AddIgnoredActor(PC->GetPawn());
 			}
-			FHitResult Hit;
-			if (T->GetWorld()->SweepSingleByChannel(Hit, Focus, Eye, FQuat::Identity, ECC_Visibility, FCollisionShape::MakeSphere(25.0f), Params) && !Hit.bStartPenetrating)
+			auto Clear = [&](float AzDeg, float ElDeg, FVector& OutEye) -> double
 			{
-				Eye = Hit.Location;
+				const double Az = FMath::DegreesToRadians(static_cast<double>(AzDeg)), El = FMath::DegreesToRadians(static_cast<double>(ElDeg));
+				const FVector Dir = (Ahead * FMath::Cos(Az) + Right * FMath::Sin(Az)) * FMath::Cos(El) + Up * FMath::Sin(El);
+				OutEye = Focus + Dir * V.Distance * AV::MetresToUU;
+				FHitResult Hit;
+				if (T->GetWorld()->SweepSingleByChannel(Hit, Focus, OutEye, FQuat::Identity, ECC_Visibility, FCollisionShape::MakeSphere(25.0f), Params) && !Hit.bStartPenetrating)
+				{
+					OutEye = Hit.Location;
+					return Hit.Time;
+				}
+				return 1.0;
+			};
+			FVector Eye;
+			if (Chosen != V.Name)
+			{
+				Chosen = V.Name;
+				double Best = -1.0;
+				for (const float Raise : {0.0f, 1.0f})
+				{
+					for (const float Turn : {0.0f, 25.0f, -25.0f, 50.0f, -50.0f, 80.0f, -80.0f, 120.0f, -120.0f})
+					{
+						const float ElTry = Raise > 0.0f ? FMath::Max(V.Elevation + 12.0f, 1.0f) : V.Elevation;
+						const double Free = Clear(V.Azimuth + Turn, ElTry, Eye);
+						if (Free > Best + 0.02)
+						{
+							Best = Free;
+							ChosenAzimuth = V.Azimuth + Turn;
+							ChosenElevation = ElTry;
+						}
+					}
+				}
+			}
+			Clear(ChosenAzimuth, ChosenElevation, Eye);
+			if (USpotLightComponent* L = Lamp.Get())
+			{
+				// About a tenth of full sun on the subject, whatever the distance.
+				const double Metres = FVector::Dist(Eye, Focus) * AV::UUToMetres;
+				L->SetIntensity(static_cast<float>(10000.0 * Metres * Metres));
+				L->SetVisibility(V.bFill);
 			}
 			C->SetActorLocationAndRotation(Eye, FRotationMatrix::MakeFromXZ(Focus - Eye, Up).ToQuat());
 			return true;
@@ -175,7 +237,10 @@ namespace AVVehicleCheck
 
 	private:
 		TWeakObjectPtr<ACameraActor> Camera;
+		TWeakObjectPtr<USpotLightComponent> Lamp;
 		TWeakObjectPtr<AActor> Target;
+		const TCHAR* Chosen = nullptr; // the view whose place is chosen (the views' names are literals)
+		float ChosenAzimuth = 0.0f, ChosenElevation = 0.0f;
 	};
 
 	/** AV.Vehicle.Shots: each view settles (temporal AA, streaming, exposure), then one screenshot. */
@@ -255,6 +320,7 @@ namespace AVVehicleCheck
 			Pilot.Begin(InAircraft->GetFlightMovement()->GetState());
 			NextShot = 0;
 			DoneClock = 0.0f;
+			TerrainSeconds = 0.0f;
 			Camera.Begin(InAircraft);
 			Handle = FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateLambda([this](float Dt) { return Tick(Dt); }));
 			UE_LOG(LogAVFlight, Log, TEXT("AV.Flight.FlightTest: started."));
@@ -290,7 +356,7 @@ namespace AVVehicleCheck
 				{CheckPhase::Sweep, 5.5, {TEXT("bank_left"), 180.0f, 10.0f, 13.0f, FVector::ZeroVector}},
 				{CheckPhase::Sweep, 9.8, {TEXT("rudder_right"), 180.0f, 30.0f, 8.0f, FVector(-3.0, 0.0, 0.3)}},
 				{CheckPhase::Configure, 5.0, {TEXT("flaps_gear_down"), 150.0f, -12.0f, 10.0f, FVector::ZeroVector}},
-				{CheckPhase::Land, 3.0, {TEXT("landing"), 60.0f, 6.0f, 13.0f, FVector::ZeroVector}},
+				{CheckPhase::Land, 1.0, {TEXT("landing"), 60.0f, 6.0f, 13.0f, FVector::ZeroVector}},
 				{CheckPhase::Done, 1.0, {TEXT("stopped"), 30.0f, 8.0f, 12.0f, FVector::ZeroVector}},
 			};
 			return List;
@@ -321,7 +387,13 @@ namespace AVVehicleCheck
 				AV::DQuat Orientation;
 				Pilot.Placement(St, Position, Velocity, Orientation);
 				Move->SetSimKinematics(Position, Velocity, Orientation, AV::DVec3());
-				Pilot.Placed();
+				// Teleported over a kilometre: hold it there until the terrain under it has its collision again.
+				TerrainSeconds = Move->GetGroundDistance() < 20.0 && !Move->IsUsingAnalyticGround() ? TerrainSeconds + Dt : 0.0f;
+				if (TerrainSeconds > 2.0f || Pilot.Time > 30.0)
+				{
+					UE_LOG(LogAVFlight, Log, TEXT("AV.Flight.FlightTest: held %.1f s over the strip, terrain %s."), Pilot.Time, TerrainSeconds > 2.0f ? TEXT("ready") : TEXT("NOT ready"));
+					Pilot.Placed();
+				}
 			}
 			if (Pilot.Phase != Before)
 			{
@@ -347,7 +419,10 @@ namespace AVVehicleCheck
 			}
 			if (List.IsValidIndex(NextShot))
 			{
-				Camera.Place(List[NextShot].View);
+				if (Hold <= 0.0f)
+				{
+					Camera.Place(List[NextShot].View);
+				}
 				if (List[NextShot].Phase == Pilot.Phase && FMath::Max(Pilot.Time, static_cast<double>(DoneClock)) >= List[NextShot].Time)
 				{
 					FVehicleCamera::Shoot(FString::Printf(TEXT("AVFlightTest_%02d_%s"), NextShot + 1, List[NextShot].View.Name));
@@ -389,7 +464,7 @@ namespace AVVehicleCheck
 		FTSTicker::FDelegateHandle Handle;
 		FView Held = {TEXT(""), 0.0f, 0.0f, 10.0f, FVector::ZeroVector};
 		int32 NextShot = 0;
-		float DoneClock = 0.0f, Hold = 0.0f;
+		float DoneClock = 0.0f, Hold = 0.0f, TerrainSeconds = 0.0f;
 	};
 
 	FShots GShots;

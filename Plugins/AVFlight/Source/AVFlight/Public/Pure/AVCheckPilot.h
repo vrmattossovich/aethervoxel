@@ -8,7 +8,8 @@
 //   Sweep     bank right, bank left, level, yaw right               ailerons, rudder, elevator
 //   Configure gear and flaps down, slow to the approach speed       flaps, extension
 //   Place     the caller puts the aircraft low over its start point, so the landing always gets
-//             ground that was already clear for the take-off roll
+//             ground that was already clear for the take-off roll, and holds it there until the
+//             streamed terrain under it is back
 //   Land      sink at a rate that falls with height, idle near the ground, brake to a stop
 //
 // Vertical speed is held with v̇s = k (vsTarget - vs) on the stick: in Assist the stick commands load
@@ -24,7 +25,7 @@ namespace AV::Flight
 
 	struct CheckPilot
 	{
-		static constexpr double PlaceHeight = 4.0; // m above resting height
+		static constexpr double PlaceHeight = 1.8; // m above resting height
 
 		CheckPhase Phase = CheckPhase::Roll;
 		double Time = 0.0;       // s in this phase
@@ -63,7 +64,7 @@ namespace AV::Flight
 			const DVec3 Up = StartPosition.Normalized();
 			OutPosition = StartPosition + Up * PlaceHeight;
 			OutOrientation = LevelOrientation(OutPosition, StartForward);
-			OutVelocity = OutOrientation.Rotate({1.0, 0.0, 0.0}) * ApproachSpeed(St) - Up;
+			OutVelocity = OutOrientation.Rotate({1.0, 0.0, 0.0}) * ApproachSpeed(St) - Up * 0.6;
 		}
 
 		static double ApproachSpeed(const State& St) { return 1.25 * Clamp(St.Air.StallSpeed, 15.0, 60.0); }
@@ -134,7 +135,7 @@ namespace AV::Flight
 				{
 					if (!bTouched) { bTouched = true; TouchdownSink = LastSink; }
 					C.Throttle = 0.0;
-					C.Brake = 0.8;
+					C.Brake = 1.0;
 					if (St.Velocity.Length() < 0.5) { C.bParkingBrake = true; Next(CheckPhase::Done); }
 				}
 				else
