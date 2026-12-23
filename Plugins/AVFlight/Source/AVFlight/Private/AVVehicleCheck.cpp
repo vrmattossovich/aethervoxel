@@ -31,6 +31,7 @@
 #include "GameFramework/PlayerController.h"
 #include "HAL/IConsoleManager.h"
 #include "Pure/AVCheckPilot.h"
+#include "Pure/AVFlightSpawnPlanner.h"
 #include "Pure/AVSaucerModel.h"
 #include "Services/AVServiceRegistry.h"
 #include "UnrealClient.h"
@@ -313,11 +314,11 @@ namespace AVVehicleCheck
 
 	/**
 	 * Metres of dry, even, open ground ahead of a point (up to Wanted), as the wheels will meet it: a step
-	 * of more than 0.35 m in 2.5 m (a channel's edge, a tree's trunk or crown, a rock) ends it, and so does water.
+	 * of more than 0.45 m in 2.5 m (a channel's edge, a tree's trunk or crown, a rock) ends it, and so does water.
 	 */
 	double ClearRunAhead(const AActor* Aircraft, const FVector& Start, const FVector& Heading, const FVector& Up, double Wanted)
 	{
-		constexpr double StepM = 2.5, MaxRiseM = 0.35;
+		constexpr double StepM = 2.5, MaxRiseM = 0.45; // the planner allows 10 deg = 0.44 m
 		const UWorld* World = Aircraft->GetWorld();
 		const UAVFrameSubsystem* Frames = UAVFrameSubsystem::Get(Aircraft);
 		const UAVServiceRegistry* Registry = UAVServiceRegistry::Get(Aircraft);
@@ -329,8 +330,7 @@ namespace AVVehicleCheck
 		TArray<AActor*> Attached;
 		Aircraft->GetAttachedActors(Attached, true, true);
 		Params.AddIgnoredActors(Attached);
-		const FQuat Rot = FRotationMatrix::MakeFromXZ(Heading, Up).ToQuat();
-		const FVector HalfBox = FVector(0.5 * StepM, 5.5, 1.3) * AV::MetresToUU; // the airframe, from 0.7 m to 3.3 m up
+		const FVector HalfBox = FVector(0.5 * StepM, 5.5, 1.3) * AV::MetresToUU; // the airframe, from 0.7 m to 3.3 m up, tilted with the ground
 
 		FVector Last;
 		for (int32 K = 0; K * StepM <= Wanted; ++K)
@@ -339,7 +339,8 @@ namespace AVVehicleCheck
 			FHitResult Hit;
 			if (!World->LineTraceSingleByObjectType(Hit, Near + Up * (4.0 * AV::MetresToUU), Near - Up * (8.0 * AV::MetresToUU), Objects, Params)
 				|| (K > 0 && FMath::Abs(FVector::DotProduct(Hit.ImpactPoint - Last, Up)) > MaxRiseM * AV::MetresToUU)
-				|| World->OverlapAnyTestByObjectType(Hit.ImpactPoint + Up * (2.0 * AV::MetresToUU), Rot, Objects, FCollisionShape::MakeBox(HalfBox), Params))
+				|| FVector::DotProduct(Hit.ImpactNormal, Up) < 0.95
+				|| World->OverlapAnyTestByObjectType(Hit.ImpactPoint + Hit.ImpactNormal * (2.0 * AV::MetresToUU), FRotationMatrix::MakeFromZX(Hit.ImpactNormal, Heading).ToQuat(), Objects, FCollisionShape::MakeBox(HalfBox), Params))
 			{
 				return FMath::Max(0.0, (K - 1) * StepM);
 			}
@@ -368,6 +369,7 @@ namespace AVVehicleCheck
 			LastHeight = InAircraft->GetFlightMovement()->GetGroundDistance();
 			bFlying = false;
 			WaitSeconds = 0.0f;
+			StillAirRoll = 0.0;
 			GoodLooks = 0;
 			NextLook = 1.0f;
 			NextShot = 0;
@@ -389,48 +391,71 @@ namespace AVVehicleCheck
 		}
 
 	private:
-		/**
-		 * Turn the standing aircraft to the longest clear run around it, its own heading first. AV.Flight.Spawn
-		 * only looks for 120 m, and this aircraft needs about 210 m to lift off and 195 m to land.
-		 */
-		static double FaceClearRun(const AAVAircraft& A, UAVFlightMovementComponent& Move, bool bTurn)
+		/** One direction from the standing aircraft. */
+		struct FStrip
 		{
-			constexpr double Wanted = 260.0;
+			double Turn = 0.0; // deg from its heading, + = right
+			double Run = 0.0;  // m of clear ground
+			double Need = 0.0; // m the check needs in this wind
+			double Tail = 0.0; // m/s of wind from behind
+			bool IsLongEnough() const { return Run >= Need; }
+		};
+
+		static double TailWind(const UAVFlightMovementComponent& Move, const FVector& Heading)
+		{
+			return FVector::DotProduct(Move.GetEnvironment().Wind, Heading) * AV::UUToMetres;
+		}
+
+		/**
+		 * The strip to use: straight ahead if that is long enough, because the spawn planner chose that heading for
+		 * its take-off run; else the direction with the most ground in hand. Needs follow from the aircraft's
+		 * still-air roll here and the wind (CheckPilot::StripLength).
+		 */
+		FStrip FindStrip(const AAVAircraft& A, const UAVFlightMovementComponent& Move) const
+		{
+			FStrip Best;
 			const UAVFrameSubsystem* Frames = UAVFrameSubsystem::Get(&A);
 			if (!Frames)
 			{
-				return 0.0;
+				return Best;
 			}
 			const FVector At = A.GetActorLocation();
 			const FVector Up = AV::ToFVector(Frames->EngineToFrameLocal(At).Normalized());
 			const FVector Ahead = FVector::VectorPlaneProject(A.GetActorForwardVector(), Up).GetSafeNormal();
-			double Best = -1.0, BestTurn = 0.0;
-			for (int32 I = 0; I < 24 && Best < Wanted; ++I)
+			for (int32 I = 0; I < 24; ++I)
 			{
-				const double Turn = ((I + 1) / 2) * (I % 2 == 0 ? 15.0 : -15.0); // 0, -15, 15, -30 ... 180
-				const double Run = ClearRunAhead(&A, At, Ahead.RotateAngleAxis(Turn, Up), Up, Wanted);
-				if (Run > Best + 5.0)
+				FStrip S;
+				S.Turn = ((I + 1) / 2) * (I % 2 == 0 ? 15.0 : -15.0); // 0, -15, 15, -30 ... 180
+				const FVector Heading = Ahead.RotateAngleAxis(S.Turn, Up);
+				S.Tail = TailWind(Move, Heading);
+				S.Need = AV::Flight::CheckPilot::StripLength(StillAirRoll, Move.GetState().Air.StallSpeed, S.Tail);
+				S.Run = ClearRunAhead(&A, At, Heading, Up, S.Need + 60.0);
+				if (I == 0 && S.IsLongEnough())
 				{
-					Best = Run;
-					BestTurn = Turn;
+					return S;
+				}
+				if (I == 0 || S.Run - S.Need > Best.Run - Best.Need + 5.0)
+				{
+					Best = S;
 				}
 			}
-			if (!bTurn)
-			{
-				return Best;
-			}
-			UE_LOG(LogAVFlight, Log, TEXT("AV.Flight.FlightTest: %.0f m of clear ground at %.0f deg from the aircraft's heading."), Best, BestTurn);
-			if (Best < LongEnough)
-			{
-				UE_LOG(LogAVFlight, Warning, TEXT("AV.Flight.FlightTest: that is too short for this check."));
-			}
-			if (BestTurn != 0.0)
-			{
-				const AV::DVec3 Position = Move.GetState().Position;
-				const AV::DVec3 Forward = Frames->EngineToFrameLocal(At + Ahead.RotateAngleAxis(BestTurn, Up) * AV::MetresToUU) - Frames->EngineToFrameLocal(At);
-				Move.SetSimKinematics(Position, AV::DVec3(), AV::Flight::LevelOrientation(Position, Forward), AV::DVec3());
-			}
 			return Best;
+		}
+
+		/** Stand the aircraft along the strip. */
+		static void Face(const AAVAircraft& A, UAVFlightMovementComponent& Move, double Turn)
+		{
+			const UAVFrameSubsystem* Frames = UAVFrameSubsystem::Get(&A);
+			if (!Frames || Turn == 0.0)
+			{
+				return;
+			}
+			const FVector At = A.GetActorLocation();
+			const FVector Up = AV::ToFVector(Frames->EngineToFrameLocal(At).Normalized());
+			const FVector Heading = FVector::VectorPlaneProject(A.GetActorForwardVector(), Up).GetSafeNormal().RotateAngleAxis(Turn, Up);
+			const AV::DVec3 Position = Move.GetState().Position;
+			const AV::DVec3 Forward = Frames->EngineToFrameLocal(At + Heading * AV::MetresToUU) - Frames->EngineToFrameLocal(At);
+			Move.SetSimKinematics(Position, AV::DVec3(), AV::Flight::LevelOrientation(Position, Forward), AV::DVec3());
 		}
 
 		/**
@@ -446,16 +471,34 @@ namespace AVVehicleCheck
 				return false;
 			}
 			NextLook = WaitSeconds + 1.0f;
-			const bool bGood = !Move.IsUsingAnalyticGround() && FaceClearRun(A, Move, false) >= LongEnough;
-			GoodLooks = bGood ? GoodLooks + 1 : 0;
+			if (Move.IsUsingAnalyticGround())
+			{
+				GoodLooks = 0;
+				return false;
+			}
+			if (StillAirRoll <= 0.0)
+			{
+				// Not at the start: a parked aircraft has not sampled its air yet.
+				const FAVEnvironmentSample& Env = Move.GetEnvironment();
+				StillAirRoll = AV::Flight::Spawn::EstimateTakeoff(Move.GetPureSpec(), FMath::Max(Env.Gravity.Size() * AV::UUToMetres, 0.5), Env.AirDensity,
+					Env.Temperature > 0.0 ? Env.Temperature : 288.15).GroundRoll;
+				if (StillAirRoll <= 0.0)
+				{
+					return false; // no take-off in this air
+				}
+			}
+			const FStrip Strip = FindStrip(A, Move);
+			GoodLooks = Strip.IsLongEnough() ? GoodLooks + 1 : 0;
 			if (GoodLooks < 3)
 			{
 				return false;
 			}
-			UE_LOG(LogAVFlight, Log, TEXT("AV.Flight.FlightTest: waited %.1f s for the ground."), WaitSeconds);
+			UE_LOG(LogAVFlight, Log, TEXT("AV.Flight.FlightTest: waited %.1f s for the ground. Strip: %.0f m clear, %.0f m needed (still-air roll %.0f m, tail wind %.1f m/s), %s."),
+				WaitSeconds, Strip.Run, Strip.Need, StillAirRoll, Strip.Tail,
+				Strip.Turn == 0.0 ? TEXT("straight ahead") : *FString::Printf(TEXT("turned %.0f deg, straight ahead is too short"), Strip.Turn));
 			// The height from before the turn: turning clears the measured one, and the pilot must not think it is flying.
 			LastHeight = Move.GetGroundDistance() < 1.0e8 ? Move.GetGroundDistance() : LastHeight;
-			FaceClearRun(A, Move, true);
+			Face(A, Move, Strip.Turn);
 			Pilot.Begin(Move.GetState());
 			return true;
 		}
@@ -514,8 +557,14 @@ namespace AVVehicleCheck
 				bFlying = WaitForGround(*A, *Move, Dt);
 				if (!bFlying && WaitSeconds > 60.0f)
 				{
-					UE_LOG(LogAVFlight, Warning, TEXT("AV.Flight.FlightTest: FAIL, no %.0f m of clear, loaded ground in any direction (longest %.0f m, %s ground)."), LongEnough,
-						FaceClearRun(*A, *Move, false), Move->IsUsingAnalyticGround() ? TEXT("analytic") : TEXT("terrain"));
+					if (StillAirRoll <= 0.0)
+					{
+						UE_LOG(LogAVFlight, Warning, TEXT("AV.Flight.FlightTest: FAIL, not flown: no loaded ground, or this aircraft cannot take off in this air."));
+						return Finish();
+					}
+					const FStrip Strip = FindStrip(*A, *Move);
+					UE_LOG(LogAVFlight, Warning, TEXT("AV.Flight.FlightTest: FAIL, not flown: no strip is long enough here. The best has %.0f m clear of the %.0f m needed, %.0f deg from the aircraft's heading (tail wind %.1f m/s, %s ground)."),
+						Strip.Run, Strip.Need, Strip.Turn, Strip.Tail, Move->IsUsingAnalyticGround() ? TEXT("analytic") : TEXT("terrain"));
 					return Finish();
 				}
 				return true;
@@ -541,7 +590,8 @@ namespace AVVehicleCheck
 				const bool bTerrain = bMeasured && LastHeight < 20.0 && !Move->IsUsingAnalyticGround(); // read before the move clears it
 				AV::DVec3 Position, Velocity;
 				AV::DQuat Orientation;
-				Pilot.Placement(St, Position, Velocity, Orientation);
+				const FVector Strip = AV::ToFVector(Pilot.StartForward); // engine and frame-local axes coincide
+				Pilot.Placement(St, Position, Velocity, Orientation, TailWind(*Move, Strip));
 				Move->SetSimKinematics(Position, Velocity, Orientation, AV::DVec3());
 				// Teleported over a kilometre: hold it there until the terrain under it has its collision again.
 				TerrainSeconds = bTerrain ? TerrainSeconds + Dt : (bMeasured ? 0.0f : TerrainSeconds);
@@ -619,7 +669,7 @@ namespace AVVehicleCheck
 		FVehicleCamera Camera;
 		FTSTicker::FDelegateHandle Handle;
 		FView Held = {TEXT(""), 0.0f, 0.0f, 10.0f, FVector::ZeroVector};
-		static constexpr double LongEnough = 220.0; // m
+		double StillAirRoll = 0.0; // m, this aircraft's take-off roll here without wind
 		FString Tag;
 		bool bFlying = false; // the ground is there and the pilot has begun
 		float WaitSeconds = 0.0f, NextLook = 0.0f;

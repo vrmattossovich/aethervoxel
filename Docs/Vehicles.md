@@ -95,8 +95,10 @@ and is culled at 800 m (cabin 150 m). It is built once and shared by all rockets
   or FAIL. The same pilot flies in the pure tests. For the landing the aircraft is put back over its
   start and held there until the terrain under it has its collision again; it stops within the length
   of its take-off run. First it waits for
-  the terrain around the aircraft, turns it to the longest clear run and logs the length:
-  `AV.Flight.Spawn` only looks for 120 m, and the check needs about 220 m.
+  the terrain around the aircraft and measures the clear ground. It needs the still-air take-off roll plus
+  30 %, more with the wind behind it (`CheckPilot::StripLength`). It uses the heading the spawn planner gave
+  the aircraft when that is long enough, else the best other one. With no strip long enough it does not fly
+  and the log says so.
 - `AV.Flight.Input` also takes pitch and roll.
 
 ## 8. Fallback

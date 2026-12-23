@@ -10,7 +10,7 @@
 //   Place     the caller puts the aircraft low over its start point, so the landing always gets
 //             ground that was already clear for the take-off roll, and holds it there until the
 //             streamed terrain under it is back
-//   Land      sink at a rate that falls with height, idle near the ground, brake to a stop
+//   Land      engine idle, sink at a rate that falls with height, brake to a stop
 //
 // Vertical speed is held with v̇s = k (vsTarget - vs) on the stick: in Assist the stick commands load
 // factor, so vs follows it as an integrator and a plain proportional law is stable.
@@ -25,7 +25,7 @@ namespace AV::Flight
 
 	struct CheckPilot
 	{
-		static constexpr double PlaceHeight = 1.8; // m above resting height
+		static constexpr double PlaceHeight = 1.2; // m above resting height
 
 		CheckPhase Phase = CheckPhase::Roll;
 		double Time = 0.0;       // s in this phase
@@ -58,16 +58,29 @@ namespace AV::Flight
 			return -std::asin(Clamp(Dot(St.Orientation.Rotate({0.0, 1.0, 0.0}), St.Position.Normalized()), -1.0, 1.0));
 		}
 
-		/** Where Place wants the aircraft: over the start, level, on the approach speed. */
-		void Placement(const State& St, DVec3& OutPosition, DVec3& OutVelocity, DQuat& OutOrientation) const
+		/** Where Place wants the aircraft: over the start, level, on the approach airspeed (Tailwind: m/s along the strip). */
+		void Placement(const State& St, DVec3& OutPosition, DVec3& OutVelocity, DQuat& OutOrientation, double Tailwind = 0.0) const
 		{
 			const DVec3 Up = StartPosition.Normalized();
 			OutPosition = StartPosition + Up * PlaceHeight;
 			OutOrientation = LevelOrientation(OutPosition, StartForward);
-			OutVelocity = OutOrientation.Rotate({1.0, 0.0, 0.0}) * ApproachSpeed(St) - Up * 0.6;
+			OutVelocity = OutOrientation.Rotate({1.0, 0.0, 0.0}) * (ApproachSpeed(St) + Tailwind) - Up * 0.6;
 		}
 
 		static double ApproachSpeed(const State& St) { return 1.25 * Clamp(St.Air.StallSpeed, 15.0, 60.0); }
+
+		/**
+		 * Ground the whole check needs ahead, m: the still-air take-off roll with 30 % in hand, as the spawn
+		 * planner asks for. The wind stretches it: lift-off comes at an airspeed, V = 1.15 Vs, so with a tailwind w
+		 * the wheels run at V + w, and a constant acceleration takes ((V + w) / V)^2 times the distance. A headwind
+		 * is not counted on.
+		 */
+		static double StripLength(double StillAirRoll, double Stall, double Tailwind)
+		{
+			const double V = 1.15 * Clamp(Stall, 15.0, 60.0);
+			const double Stretch = 1.0 + std::fmax(0.0, Tailwind) / V;
+			return 1.3 * StillAirRoll * Stretch * Stretch;
+		}
 
 		/** The caller has placed the aircraft. */
 		void Placed() { Next(CheckPhase::Land); }
@@ -129,8 +142,7 @@ namespace AV::Flight
 			case CheckPhase::Land:
 			{
 				const double Above = Height - Rest;
-				Speed(ApproachSpeed(St));
-				if (Above < 0.5) { C.Throttle = std::fmin(C.Throttle, 0.3); }
+				C.Throttle = 0.0; // a metre up and over the threshold: power would only make it float down the strip
 				if (St.HasWeightOnWheels())
 				{
 					if (!bTouched) { bTouched = true; TouchdownSink = LastSink; }
