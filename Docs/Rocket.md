@@ -59,7 +59,7 @@ Hatches, thruster pods, struts, engine hoops and the cabin come from `Pure/AVRoc
   ground probe from the lowest foot, sweep-sphere impact test, frame hand-offs, debris stepping
   (at most 4, culled after 600 s / 20 km), parks when unpiloted at rest.
 - `AAVRocketDebris`: spent booster, procedural mesh plus convex collision.
-- `UAVRocketSubsystem`: pad search 60–400 m from the player (level, clear 45 m up, 30 m from other
+- `UAVRocketSubsystem`: pad search 60–400 m from the player (level, dry, clear 45 m up, 30 m from other
   craft), auto-spawn after 6 s standing still, mission checker.
 - `UAVCockpitControlComponent`: adds RCS and stage (press twice) switches.
 - Stats: `STAT_AV_RocketStep`, `STAT_AV_RocketTick` (`stat AetherVoxel`).

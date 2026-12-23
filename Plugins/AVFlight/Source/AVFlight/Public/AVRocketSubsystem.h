@@ -91,7 +91,7 @@ private:
 		TArray<FVector> Others;
 		double Ring = 0.0;
 		int32 Heading = 0;
-		int32 Rejects[5] = {0, 0, 0, 0, 0};
+		int32 Rejects[6] = {0, 0, 0, 0, 0, 0};
 		int32 Candidates = 0;
 		int32 Frames = 0;
 		double Seconds = 0.0; // game-thread time spent so far
@@ -99,7 +99,7 @@ private:
 	void BeginPadSearch(const APawn& Pawn, FPadSearch& Search) const;
 	/** Tests candidates until BudgetSeconds have passed. 1 = found, 0 = more to do, -1 = nothing within range. */
 	int32 StepPadSearch(FPadSearch& Search, double BudgetSeconds, FVector& OutGround, FVector& OutUp, FVector& OutDorsal) const;
-	/** OutReason on failure: 0 no ground hit, 1 too steep, 2 too uneven, 3 something overhead. */
+	/** OutReason on failure: 0 no ground hit, 1 too steep, 2 too uneven, 3 something overhead, 5 wet. */
 	bool TestPad(const FVector& Centre, const FVector& Up, double& OutGroundHeight, int32& OutReason) const;
 	bool PlaceRocket(const FVector& Ground, const FVector& Up, const FVector& Dorsal, const FString& Why);
 	void TickMission(float DeltaTime);

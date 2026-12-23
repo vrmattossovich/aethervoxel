@@ -168,6 +168,7 @@ AAVSaucer::AAVSaucer(const FObjectInitializer& ObjectInitializer)
 	HullMesh->SetCollisionProfileName(UCollisionProfile::BlockAllDynamic_ProfileName);
 	HullMesh->SetMobility(EComponentMobility::Movable);
 	HullMesh->SetCanEverAffectNavigation(false);
+	HullMesh->bVisibleInRayTracing = false; // the procedural proxy cannot restore an evicted BLAS
 	RootComponent = HullMesh;
 
 	FrameAnchor = CreateDefaultSubobject<UAVFrameAnchorComponent>(TEXT("FrameAnchor"));

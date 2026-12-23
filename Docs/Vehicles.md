@@ -56,7 +56,7 @@ keeps the aircraft to about one draw per moving part. Micro detail fades by its 
   line `airframe N triangles, geometry X ms, upload Y ms` gives the real cost.
 - Fine parts are culled at 120 m and the cockpit at 250 m. Fine parts cast no shadow, and the cabin only
   while someone sits in it.
-- No generated part is in the ray-tracing scene. The engine's procedural mesh proxy does not bring back an
+- No generated part or hull of any vehicle is in the ray-tracing scene. The engine's procedural mesh proxy does not bring back an
   evicted acceleration structure (an `IsEvicted` ensure), and the airframe would push the terrain's out.
 - The saucer's and rocket's detail is built on workers at world start too.
 
@@ -90,11 +90,12 @@ and is culled at 800 m (cabin 150 m). It is built once and shared by all rockets
 - `AV.Vehicle.Shots [aircraft|saucer|rocket|booster] [tag]`: screenshots from fixed places around the
   vehicle (`AVVehicle_<vehicle>_<view>[_tag].png`), so two builds can be compared. A view
   blocked by a tree or the ground moves round the vehicle; undersides get a lamp on the camera.
-- `AV.Flight.FlightTest`: `Pure/AVCheckPilot.h` flies the boarded aircraft through take-off, gear up,
+- `AV.Flight.FlightTest [tag]`: `Pure/AVCheckPilot.h` flies the boarded aircraft through take-off, gear up,
   banks, rudder, gear and flaps down, and lands it on the same strip. It takes screenshots and logs PASS
   or FAIL. The same pilot flies in the pure tests. For the landing the aircraft is put back over its
   start and held there until the terrain under it has its collision again; it stops within the length
-  of its take-off run. First it turns the aircraft to the longest clear run around it and logs the length:
+  of its take-off run. First it waits for
+  the terrain around the aircraft, turns it to the longest clear run and logs the length:
   `AV.Flight.Spawn` only looks for 120 m, and the check needs about 220 m.
 - `AV.Flight.Input` also takes pitch and roll.
 

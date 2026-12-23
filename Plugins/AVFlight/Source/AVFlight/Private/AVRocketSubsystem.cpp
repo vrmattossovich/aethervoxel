@@ -8,6 +8,7 @@
 #include "AVSaucer.h"
 #include "AVCoreConversions.h"
 #include "Contracts/AVPlanetSurface.h"
+#include "Contracts/AVWaterQuery.h"
 #include "Debug/AVDebugSubsystem.h"
 #include "Services/AVServiceRegistry.h"
 #include "Frames/AVFrameAnchorComponent.h"
@@ -258,6 +259,11 @@ bool UAVRocketSubsystem::TestPad(const FVector& Centre, const FVector& Up, doubl
 		Params.AddIgnoredActor(Old);
 	}
 
+	// Never in the sea or a lake: the water surface has no collision, so the trace finds the bed and a flat
+	// shallow would pass as a pad.
+	const UAVServiceRegistry* Registry = UAVServiceRegistry::Get(this);
+	const IAVWaterQuery* Water = Registry ? Registry->Get<IAVWaterQuery>() : nullptr;
+
 	double MinH = 1.0e9, MaxH = -1.0e9;
 	auto Probe = [&](const FVector& At) -> bool
 	{
@@ -273,6 +279,15 @@ bool UAVRocketSubsystem::TestPad(const FVector& Centre, const FVector& Up, doubl
 		{
 			OutReason = 1;
 			return false;
+		}
+		if (Water)
+		{
+			const FAVWaterSample W = Water->QueryWater(Hit.ImpactPoint + Up * (0.2 * AV::MetresToUU));
+			if (W.bHasWater && W.MeanDepth > -0.3)
+			{
+				OutReason = 5; // under the surface, or splash-close to it
+				return false;
+			}
 		}
 		const double H = FVector::DotProduct(Hit.ImpactPoint - Centre, Up) * AV::UUToMetres;
 		MinH = FMath::Min(MinH, H);
@@ -361,7 +376,7 @@ int32 UAVRocketSubsystem::StepPadSearch(FPadSearch& Search, double BudgetSeconds
 			int32 Reason = 4;
 			if (bNear || !TestPad(C, Search.Up, Ground, Reason))
 			{
-				++Search.Rejects[bNear ? 4 : FMath::Clamp(Reason, 0, 3)];
+				++Search.Rejects[bNear ? 4 : FMath::Clamp(Reason, 0, 5)];
 				continue;
 			}
 			OutGround = C + Search.Up * (Ground * AV::MetresToUU);
@@ -376,8 +391,8 @@ int32 UAVRocketSubsystem::StepPadSearch(FPadSearch& Search, double BudgetSeconds
 	}
 	Search.bActive = false;
 	Spend();
-	UE_LOG(LogAVFlight, Warning, TEXT("Rocket pad search %.0f-%.0f m: rejected %d no ground, %d steep, %d uneven, %d obstructed overhead, %d near other craft (%.1f ms over %d frames)."),
-		RocketSearchMin, RocketSearchMax, Search.Rejects[0], Search.Rejects[1], Search.Rejects[2], Search.Rejects[3], Search.Rejects[4],
+	UE_LOG(LogAVFlight, Warning, TEXT("Rocket pad search %.0f-%.0f m: rejected %d no ground, %d steep, %d uneven, %d obstructed overhead, %d near other craft, %d wet (%.1f ms over %d frames)."),
+		RocketSearchMin, RocketSearchMax, Search.Rejects[0], Search.Rejects[1], Search.Rejects[2], Search.Rejects[3], Search.Rejects[4], Search.Rejects[5],
 		Search.Seconds * 1000.0, Search.Frames);
 	return -1;
 }

@@ -6,7 +6,7 @@
 //       A camera on the vehicle takes one screenshot from each of its fixed places: always the same
 //       framing, whatever the vehicle's attitude, so two builds can be compared.
 //       Saved/Screenshots/<platform>/AVVehicle_<vehicle>_<view>[_tag].png
-//   AV.Flight.FlightTest
+//   AV.Flight.FlightTest [tag]
 //       AV::Flight::CheckPilot flies the boarded aircraft: take-off, gear up, banks, rudder, gear and
 //       flaps down, landing on the same strip. Screenshots of each, then one PASS/FAIL line.
 
@@ -360,20 +360,22 @@ namespace AVVehicleCheck
 	class FFlightTest
 	{
 	public:
-		void Start(AAVAircraft* InAircraft)
+		void Start(AAVAircraft* InAircraft, const FString& InTag)
 		{
 			Stop();
 			Aircraft = InAircraft;
-			UAVFlightMovementComponent* Move = InAircraft->GetFlightMovement();
-			FaceClearRun(*InAircraft, *Move);
-			Pilot.Begin(Move->GetState());
-			LastHeight = Move->GetGroundDistance();
+			Tag = InTag;
+			LastHeight = InAircraft->GetFlightMovement()->GetGroundDistance();
+			bFlying = false;
+			WaitSeconds = 0.0f;
+			GoodLooks = 0;
+			NextLook = 1.0f;
 			NextShot = 0;
 			DoneClock = 0.0f;
 			TerrainSeconds = 0.0f;
 			Camera.Begin(InAircraft);
 			Handle = FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateLambda([this](float Dt) { return Tick(Dt); }));
-			UE_LOG(LogAVFlight, Log, TEXT("AV.Flight.FlightTest: started."));
+			UE_LOG(LogAVFlight, Log, TEXT("AV.Flight.FlightTest: started, waiting for the ground around the aircraft."));
 		}
 
 		void Stop()
@@ -391,13 +393,13 @@ namespace AVVehicleCheck
 		 * Turn the standing aircraft to the longest clear run around it, its own heading first. AV.Flight.Spawn
 		 * only looks for 120 m, and this aircraft needs about 210 m to lift off and 195 m to land.
 		 */
-		static void FaceClearRun(const AAVAircraft& A, UAVFlightMovementComponent& Move)
+		static double FaceClearRun(const AAVAircraft& A, UAVFlightMovementComponent& Move, bool bTurn)
 		{
 			constexpr double Wanted = 260.0;
 			const UAVFrameSubsystem* Frames = UAVFrameSubsystem::Get(&A);
 			if (!Frames)
 			{
-				return;
+				return 0.0;
 			}
 			const FVector At = A.GetActorLocation();
 			const FVector Up = AV::ToFVector(Frames->EngineToFrameLocal(At).Normalized());
@@ -413,10 +415,14 @@ namespace AVVehicleCheck
 					BestTurn = Turn;
 				}
 			}
-			UE_LOG(LogAVFlight, Log, TEXT("AV.Flight.FlightTest: %.0f m of clear ground at %.0f deg from the aircraft's heading."), Best, BestTurn);
-			if (Best < 220.0)
+			if (!bTurn)
 			{
-				UE_LOG(LogAVFlight, Warning, TEXT("AV.Flight.FlightTest: that is too short for this check; use the aircraft that stands there at the start of the game, without AV.Flight.Spawn."));
+				return Best;
+			}
+			UE_LOG(LogAVFlight, Log, TEXT("AV.Flight.FlightTest: %.0f m of clear ground at %.0f deg from the aircraft's heading."), Best, BestTurn);
+			if (Best < LongEnough)
+			{
+				UE_LOG(LogAVFlight, Warning, TEXT("AV.Flight.FlightTest: that is too short for this check."));
 			}
 			if (BestTurn != 0.0)
 			{
@@ -424,6 +430,34 @@ namespace AVVehicleCheck
 				const AV::DVec3 Forward = Frames->EngineToFrameLocal(At + Ahead.RotateAngleAxis(BestTurn, Up) * AV::MetresToUU) - Frames->EngineToFrameLocal(At);
 				Move.SetSimKinematics(Position, AV::DVec3(), AV::Flight::LevelOrientation(Position, Forward), AV::DVec3());
 			}
+			return Best;
+		}
+
+		/**
+		 * Boarding from afar (AV.Flight.Board) moves the player, and the terrain streams in again: there is no run
+		 * to measure until its collision is back. Three good looks a second apart, then off.
+		 */
+		bool WaitForGround(const AAVAircraft& A, UAVFlightMovementComponent& Move, float Dt)
+		{
+			WaitSeconds += Dt;
+			Move.GetControls().bParkingBrake = true;
+			if (WaitSeconds < NextLook)
+			{
+				return false;
+			}
+			NextLook = WaitSeconds + 1.0f;
+			const bool bGood = !Move.IsUsingAnalyticGround() && FaceClearRun(A, Move, false) >= LongEnough;
+			GoodLooks = bGood ? GoodLooks + 1 : 0;
+			if (GoodLooks < 3)
+			{
+				return false;
+			}
+			UE_LOG(LogAVFlight, Log, TEXT("AV.Flight.FlightTest: waited %.1f s for the ground."), WaitSeconds);
+			// The height from before the turn: turning clears the measured one, and the pilot must not think it is flying.
+			LastHeight = Move.GetGroundDistance() < 1.0e8 ? Move.GetGroundDistance() : LastHeight;
+			FaceClearRun(A, Move, true);
+			Pilot.Begin(Move.GetState());
+			return true;
 		}
 
 		/** Where the aircraft is along the line it started on, and beside it, m. */
@@ -472,6 +506,18 @@ namespace AVVehicleCheck
 			}
 			if (Dt <= 0.0f)
 			{
+				return true;
+			}
+			if (!bFlying)
+			{
+				Camera.Place(Shots()[0].View);
+				bFlying = WaitForGround(*A, *Move, Dt);
+				if (!bFlying && WaitSeconds > 60.0f)
+				{
+					UE_LOG(LogAVFlight, Warning, TEXT("AV.Flight.FlightTest: FAIL, no %.0f m of clear, loaded ground in any direction (longest %.0f m, %s ground)."), LongEnough,
+						FaceClearRun(*A, *Move, false), Move->IsUsingAnalyticGround() ? TEXT("analytic") : TEXT("terrain"));
+					return Finish();
+				}
 				return true;
 			}
 			const AV::Flight::State& St = Move->GetState();
@@ -535,7 +581,7 @@ namespace AVVehicleCheck
 				}
 				if (List[NextShot].Phase == Pilot.Phase && FMath::Max(Pilot.Time, static_cast<double>(DoneClock)) >= List[NextShot].Time)
 				{
-					FVehicleCamera::Shoot(FString::Printf(TEXT("AVFlightTest_%02d_%s"), NextShot + 1, List[NextShot].View.Name));
+					FVehicleCamera::Shoot(FString::Printf(TEXT("AVFlightTest_%02d_%s%s%s"), NextShot + 1, List[NextShot].View.Name, Tag.IsEmpty() ? TEXT("") : TEXT("_"), *Tag));
 					Hold = 0.3f;
 					Held = List[NextShot].View;
 					++NextShot;
@@ -573,6 +619,11 @@ namespace AVVehicleCheck
 		FVehicleCamera Camera;
 		FTSTicker::FDelegateHandle Handle;
 		FView Held = {TEXT(""), 0.0f, 0.0f, 10.0f, FVector::ZeroVector};
+		static constexpr double LongEnough = 220.0; // m
+		FString Tag;
+		bool bFlying = false; // the ground is there and the pilot has begun
+		float WaitSeconds = 0.0f, NextLook = 0.0f;
+		int32 GoodLooks = 0;
 		int32 NextShot = 0;
 		double LastHeight = 0.0; // m, last measured height above the ground
 		float DoneClock = 0.0f, Hold = 0.0f, TerrainSeconds = 0.0f;
@@ -628,9 +679,9 @@ namespace AVVehicleCheck
 			GShots.Start(Vehicle, Kind, Tag, Views);
 		}));
 
-	FAutoConsoleCommandWithWorld GFlightTestCmd(TEXT("AV.Flight.FlightTest"),
-		TEXT("Fly the boarded aircraft with no hands: take-off, gear up, banks, rudder, gear and flaps down, landing on the same strip. Screenshots, then PASS/FAIL."),
-		FConsoleCommandWithWorldDelegate::CreateLambda([](UWorld* World)
+	FAutoConsoleCommandWithWorldAndArgs GFlightTestCmd(TEXT("AV.Flight.FlightTest"),
+		TEXT("AV.Flight.FlightTest [tag]: fly the boarded aircraft with no hands: take-off, gear up, banks, rudder, gear and flaps down, landing on the same strip. Screenshots, then PASS/FAIL."),
+		FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& Args, UWorld* World)
 		{
 			const UAVFlightSubsystem* S = World ? World->GetSubsystem<UAVFlightSubsystem>() : nullptr;
 			AAVAircraft* A = S ? S->FindNearestAircraft() : nullptr;
@@ -639,6 +690,6 @@ namespace AVVehicleCheck
 				UE_LOG(LogAVFlight, Warning, TEXT("AV.Flight.FlightTest: needs a boarded aircraft standing on the ground (AV.Flight.Spawn, AV.Flight.Board)."));
 				return;
 			}
-			GFlightTest.Start(A);
+			GFlightTest.Start(A, Args.Num() > 0 ? Args[0] : FString());
 		}));
 } // namespace AVVehicleCheck

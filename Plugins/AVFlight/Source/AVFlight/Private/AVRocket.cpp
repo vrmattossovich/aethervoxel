@@ -193,6 +193,7 @@ AAVRocketDebris::AAVRocketDebris(const FObjectInitializer& ObjectInitializer)
 	Mesh->SetCollisionProfileName(UCollisionProfile::BlockAllDynamic_ProfileName);
 	Mesh->SetMobility(EComponentMobility::Movable);
 	Mesh->SetCanEverAffectNavigation(false);
+	Mesh->bVisibleInRayTracing = false; // the procedural proxy cannot restore an evicted BLAS
 	RootComponent = Mesh;
 }
 
@@ -295,6 +296,7 @@ AAVRocket::AAVRocket(const FObjectInitializer& ObjectInitializer)
 	ShipMesh->SetCollisionProfileName(UCollisionProfile::BlockAllDynamic_ProfileName);
 	ShipMesh->SetMobility(EComponentMobility::Movable);
 	ShipMesh->SetCanEverAffectNavigation(false);
+	ShipMesh->bVisibleInRayTracing = false; // the procedural proxy cannot restore an evicted BLAS
 	RootComponent = ShipMesh;
 
 	FrameAnchor = CreateDefaultSubobject<UAVFrameAnchorComponent>(TEXT("FrameAnchor"));
@@ -307,20 +309,19 @@ AAVRocket::AAVRocket(const FObjectInitializer& ObjectInitializer)
 		M->SetupAttachment(Parent);
 		M->SetCollisionEnabled(ECollisionEnabled::NoCollision);
 		M->SetCanEverAffectNavigation(false);
+		M->bVisibleInRayTracing = false;
 		return M;
 	};
 	ShipLegsMesh = MakePart(TEXT("ShipLegsMesh"), ShipMesh);
 	BoosterMesh = MakePart(TEXT("BoosterMesh"), ShipMesh);
 	InteriorMesh = MakePart(TEXT("InteriorMesh"), ShipMesh);
 	InteriorMesh->SetCastShadow(false);
-	InteriorMesh->bVisibleInRayTracing = false;
 	InteriorMesh->SetCullDistance(150.0f * RocketUUPerMetre);
 	ShipDetailMesh = MakePart(TEXT("ShipDetailMesh"), ShipMesh);
 	ShipLegDetailMesh = MakePart(TEXT("ShipLegDetailMesh"), ShipLegsMesh);
 	BoosterDetailMesh = MakePart(TEXT("BoosterDetailMesh"), BoosterMesh);
 	for (UProceduralMeshComponent* D : {ShipDetailMesh.Get(), ShipLegDetailMesh.Get(), BoosterDetailMesh.Get()})
 	{
-		D->bVisibleInRayTracing = false;
 		D->SetCullDistance(800.0f * RocketUUPerMetre);
 	}
 
