@@ -693,7 +693,8 @@ def build_water():
     riptexel = node(mat, unreal.MaterialExpressionScalarParameter, -1600, 3000, parameter_name="RippleTexel", default_value=1.0 / 192.0)
     beddepth = node(mat, unreal.MaterialExpressionScalarParameter, -1600, 3100, parameter_name="BedDepth", default_value=1.0)
     caussun = node(mat, unreal.MaterialExpressionScalarParameter, -1600, 3200, parameter_name="CausticSun", default_value=0.0)
-    causpath = node(mat, unreal.MaterialExpressionScalarParameter, -1600, 3300, parameter_name="CausticPath", default_value=2.0)
+    causcrisp = node(mat, unreal.MaterialExpressionScalarParameter, -1600, 3300, parameter_name="CausticCrisp", default_value=1.8)
+    caustint = node(mat, unreal.MaterialExpressionScalarParameter, -1600, 3600, parameter_name="CausticTint", default_value=1.0)
     dbgcaus = node(mat, unreal.MaterialExpressionScalarParameter, -1600, 3400, parameter_name="DebugCaustics", default_value=0.0)
     foamlight_rgb = node(mat, unreal.MaterialExpressionComponentMask, -1400, 2500, r=True, g=True, b=True, a=False)
     link_any(foamlight, "", foamlight_rgb, ["", "Input"])
@@ -703,11 +704,18 @@ def build_water():
     except Exception as e:  # older engines: the debug view follows exposure
         warn("water: EyeAdaptationInverse unavailable (%s); the foam debug view follows exposure" % e)
         expinv = node(mat, unreal.MaterialExpressionConstant, -1600, 2600, r=1.0)
+    # Absorption: the Single Layer Water output's, and the caustics' emissive dims its bands by it.
+    # Made before the custom node so every one of its inputs is wired when it first compiles
+    # (round 2: "missing input 36 (AbsC)" while the link was still to come).
+    absn = node(mat, unreal.MaterialExpressionVectorParameter, -500, 400, parameter_name="AbsorptionCoefficients",
+                default_value=unreal.LinearColor(0.35, 0.065, 0.035, 1.0))
+    absc_rgb = node(mat, unreal.MaterialExpressionComponentMask, -1100, 3500, r=True, g=True, b=True, a=False)
+    link_any(absn, "", absc_rgb, ["", "Input"])
     c = custom(mat, -900, 200, "AV water waves, ripples and foam (world-space normal)", av_water_hlsl.water_shade_hlsl(),
                ["LocalCm", "Org", "N", "T", "Depth", "Chop", "Rough", "WP", "RipC", "RipAX", "RipAY", "RipInv", "RipOn", "RipTex", "Vcam", "MinReflectUp",
                 "RipNrm", "RipFoamS", "FoamOpS", "DebugFlat", "ScatBase", "FoamCrisp", "FoamMode", "DebugFoam", "MinRough", "FoamLight", "ExpInv", "FoamAlbedo", "WaterSpec",
-                "RipCaus", "RipTexel", "BedDepth", "CausticSun", "CausticPath", "DebugCaus", "AbsC"], F3,
-               [("BaseOut", F3), ("RoughOut", F1), ("OpacityOut", F1), ("EmissiveOut", F3), ("ScatterOut", F3), ("SpecOut", F1), ("CausticOut", F1)])
+                "RipCaus", "RipTexel", "BedDepth", "CausticSun", "CausticCrisp", "CausticTint", "DebugCaus", "AbsC"], F3,
+               [("BaseOut", F3), ("RoughOut", F1), ("OpacityOut", F1), ("EmissiveOut", F3), ("ScatterOut", F3), ("SpecOut", F1)])
     for n, src in (("LocalCm", local), ("Org", org), ("N", nrm), ("T", t), ("Depth", depth), ("Chop", chop),
                    ("Rough", rough), ("WP", wp), ("RipC", ripc), ("RipAX", ripx), ("RipAY", ripy),
                    ("RipInv", ripinv), ("RipOn", ripon), ("RipTex", riptex), ("Vcam", camv), ("MinReflectUp", minup),
@@ -716,7 +724,7 @@ def build_water():
                    ("FoamLight", foamlight_rgb), ("ExpInv", expinv),
                    ("FoamAlbedo", foamalb), ("WaterSpec", wspec),
                    ("RipCaus", ripcaus), ("RipTexel", riptexel), ("BedDepth", beddepth), ("CausticSun", caussun),
-                   ("CausticPath", causpath), ("DebugCaus", dbgcaus)):
+                   ("CausticCrisp", causcrisp), ("CausticTint", caustint), ("DebugCaus", dbgcaus), ("AbsC", absc_rgb)):
         link(src, "", c, n)
     to_prop(c, "", unreal.MaterialProperty.MP_NORMAL)
     to_prop(c, "BaseOut", unreal.MaterialProperty.MP_BASE_COLOR)
@@ -727,22 +735,11 @@ def build_water():
     to_prop(c, "SpecOut", unreal.MaterialProperty.MP_SPECULAR)
 
     out = node(mat, unreal.MaterialExpressionSingleLayerWaterMaterialOutput, -200, 300)
-    absn = node(mat, unreal.MaterialExpressionVectorParameter, -500, 400, parameter_name="AbsorptionCoefficients",
-                default_value=unreal.LinearColor(0.35, 0.065, 0.035, 1.0))
     phase = node(mat, unreal.MaterialExpressionConstant, -500, 550, r=0.1)
-    # The caustics' emissive path dims its bands by the water's absorption.
-    absc_rgb = node(mat, unreal.MaterialExpressionComponentMask, -1100, 3500, r=True, g=True, b=True, a=False)
-    link_any(absn, "", absc_rgb, ["", "Input"])
-    link(absc_rgb, "", c, "AbsC")
     # Per pixel: foam (aerated water) scatters far more (av_water_hlsl.py ScatterOut).
     link_any(c, "ScatterOut", out, ["Scattering Coefficients", "ScatteringCoefficients"])
     link_any(absn, "", out, ["Absorption Coefficients", "AbsorptionCoefficients"])
     link_any(phase, "", out, ["Phase G", "PhaseG"])
-    # Ripple caustics brighten and darken the bed seen through the water (av_water_hlsl.py CausticOut).
-    try:
-        link_any(c, "CausticOut", out, ["Color Scale Behind Water", "ColorScaleBehindWater"])
-    except Exception as e:
-        warn("water: no Color Scale Behind Water input on the Single Layer Water output (%s); ripple caustics off" % e)
     finish(mat)
 
 
@@ -750,7 +747,10 @@ def build_underwater():
     """M_AVUnderwater: post-process for the camera near or under water (see av_water_hlsl.py)."""
     mat = fresh_material("M_AVUnderwater")
     mat.set_editor_property("material_domain", unreal.MaterialDomain.MD_POST_PROCESS)
-    for name in ("BL_SCENE_COLOR_BEFORE_BLOOM", "BL_BEFORE_BLOOM", "BL_SCENE_COLOR_AFTER_DOF"):
+    # Before temporal upscaling: this view fogs by scene depth, which is jittered and unfiltered. Run after
+    # TSR (as "before bloom" does) every edge against open water is stair-stepped and dithered jellyfish
+    # show their dots (Kanpeki, sea life round 1).
+    for name in ("BL_SCENE_COLOR_AFTER_DOF", "BL_SCENE_COLOR_BEFORE_DOF", "BL_SCENE_COLOR_BEFORE_BLOOM"):
         loc = getattr(unreal.BlendableLocation, name, None)
         if loc is not None and try_set(mat, "blendable_location", loc):
             break

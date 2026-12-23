@@ -72,8 +72,8 @@ namespace AVWaterTestPrivate
 		TEXT("Wake-look pass (PR 34): one dive cycle, then the frame after climbing out is held (world slowed to 2 %) and shot with one ")
 		TEXT("suspect hidden each (visor drops, waterline, underwater view, spray, ripple shading, local lights, bloom, lens flare); then the ")
 		TEXT("player wades in and is shot mid-wake at a walk, a sprint, a walk with the old single-speed ripples and a waist-deep walk ")
-		TEXT("(held stopped frames: caustics debug view, off, gain 4 through each path). The look_down and surfaced frames are also held and ")
-		TEXT("shot with the player frozen: engine lens flares back on, plus bloom off or spray hidden, and the old view-edge lookup (the bottom-edge glows). 0 = the five dark-sea cycles."));
+		TEXT("(held stopped frames: caustics debug view, off, gain 1.5, round 2's soft bands). The look_down and surfaced frames are also held and ")
+		TEXT("shot with the player frozen 4 cm above a flattened sea: engine lens flares back on, plus bloom off or spray hidden, and the old view-edge lookup (the bottom-edge glows). 0 = the five dark-sea cycles."));
 	static TAutoConsoleVariable<FString> CVarWaterTestSite(TEXT("AV.Player.WaterTestSite"), TEXT("15.4267 -179.5135"),
 		TEXT("\"<lat> <lon>\" degrees: AV.Player.WaterTest starts in the nearest water MinDepth deep (with a shore within 600 m) to this point. Empty: search the planet for the sunniest site, as before."));
 
@@ -625,6 +625,9 @@ namespace AVWaterTestPrivate
 				{TEXT("flare_engine_bloom_off"), TEXT("AV.Sky.LensFlare"), TEXT("-1"), TEXT("r.BloomQuality"), TEXT("0")},
 				{TEXT("flare_engine_spray_off"), TEXT("AV.Sky.LensFlare"), TEXT("-1"), TEXT("AV.Water.SprayDraw"), TEXT("0")},
 				{TEXT("edge_old"), TEXT("AV.Water.ViewEdgeClamp"), TEXT("0"), nullptr, nullptr},
+				// Round 2's sliver on the bottom row: if it is the underwater view (depth read at the
+				// wrong resolution after TSR), this shot loses it.
+				{TEXT("underwater_off"), TEXT("AV.Water.Underwater"), TEXT("0"), nullptr, nullptr},
 				{TEXT("ref_again"), nullptr, nullptr, nullptr, nullptr},
 			};
 			return List;
@@ -645,6 +648,33 @@ namespace AVWaterTestPrivate
 			}
 		}
 
+		/**
+		 * Round 2 froze the pawn but the camera still sat at or under the waterline in every glow shot
+		 * (waves moving past a fixed eye, and the swim camera's bob). So the sea is flattened for the
+		 * check (AV.Water.ForceChop 0, instant) and the frozen pawn is moved so the camera sits exactly
+		 * GlowEyeHeight above the water, at the waterline band where the glows were seen.
+		 */
+		static constexpr double GlowEyeHeight = 0.04; // m above the surface
+
+		void PlaceEyeAboveWater()
+		{
+			AAVPlayerCharacter* P = Player.Get();
+			const APlayerController* PC = P ? Cast<APlayerController>(P->GetController()) : nullptr;
+			const UAVServiceRegistry* Registry = P ? UAVServiceRegistry::Get(P) : nullptr;
+			const IAVWaterQuery* WaterQ = Registry ? Registry->Get<IAVWaterQuery>() : nullptr;
+			if (!P || !PC || !PC->PlayerCameraManager || !WaterQ)
+			{
+				return;
+			}
+			const FAVWaterSample W = WaterQ->QueryWater(PC->PlayerCameraManager->GetCameraLocation());
+			if (W.bHasWater)
+			{
+				const double Move = W.Depth + GlowEyeHeight; // metres to raise the pawn
+				P->AddActorWorldOffset(W.Up * Move * 100.0, false, nullptr, ETeleportType::TeleportPhysics);
+				UE_LOG(LogAVPlayer, Log, TEXT("AVWaterTest: glow check eye depth %+.3f m, moved %+.3f m to sit %.2f m above the flat sea."), W.Depth, Move, GlowEyeHeight);
+			}
+		}
+
 		bool GlowCheck(const TCHAR* Base, double At, float Dt)
 		{
 			auto Cross = [&](double T) { return PhaseTime > T && PhaseTime - Dt <= T; };
@@ -653,6 +683,15 @@ namespace AVWaterTestPrivate
 			{
 				FreezePlayer(true);
 				SetWorldSlow(true);
+				if (IConsoleVariable* Chop = IConsoleManager::Get().FindConsoleVariable(TEXT("AV.Water.ForceChop")))
+				{
+					SavedChop = Chop->GetString();
+					Chop->Set(TEXT("0"), ECVF_SetByConsole);
+				}
+			}
+			if (Cross(At + 0.08) || Cross(At + 0.16))
+			{
+				PlaceEyeAboveWater(); // twice: the second corrects for the camera's own lag
 			}
 			for (int32 Gi = 0; Gi < Num; ++Gi)
 			{
@@ -680,6 +719,11 @@ namespace AVWaterTestPrivate
 			{
 				SetWorldSlow(false);
 				FreezePlayer(false);
+				if (IConsoleVariable* Chop = IConsoleManager::Get().FindConsoleVariable(TEXT("AV.Water.ForceChop")))
+				{
+					Chop->Set(SavedChop.IsEmpty() ? TEXT("-1") : *SavedChop, ECVF_SetByConsole);
+				}
+				SavedChop.Reset();
 			}
 			return PhaseTime > End + 0.1;
 		}
@@ -1454,7 +1498,7 @@ namespace AVWaterTestPrivate
 				// other foam modes.
 				// Rings (PR 34 follow-up): step 2 walks again with the old single-speed ripples
 				// (AV.Water.RippleModel 0) against step 0's dispersive ones; the held stopped frame is
-				// shot as the caustics debug view, without caustics and at gain 4 through each path.
+				// shot as the caustics debug view, without caustics, at gain 1.5 and as round 2's soft bands.
 				static const TCHAR* Names[] = {TEXT("walk"), TEXT("sprint"), TEXT("walk_model_0"), TEXT("walk_waist")};
 				static constexpr int32 NumWadeSteps = 4;
 				const bool bSprintStep = WadeStep == 1;
@@ -1543,14 +1587,14 @@ namespace AVWaterTestPrivate
 				{
 					// Held frame: 0.2 s after the shot slow the world, then four variants 0.5 s apart.
 					// Caustics (PR 40 round 1: gains 0-4 through Color Scale Behind Water looked the
-					// same): the pattern unlit (does it reach the pixels?), off, and gain 4 through each
-					// path alone (Color Scale Behind Water, emissive).
+					// same): the pattern unlit, off, gain 1.5, and round 2's soft grey bands (no sharpening,
+					// no sand tint) against the default crisp ones.
 					struct FVar { const TCHAR* Label; const TCHAR* C1; const TCHAR* V1; const TCHAR* C2; const TCHAR* V2; };
 					static const FVar Vars[] = {
 						{TEXT("debug_caustics"), TEXT("AV.Water.DebugCaustics"), TEXT("1"), nullptr, nullptr},
 						{TEXT("caustics_off"), TEXT("AV.Water.RippleCaustics"), TEXT("0"), nullptr, nullptr},
-						{TEXT("scale_only_x4"), TEXT("AV.Water.RippleCaustics"), TEXT("4"), TEXT("AV.Water.CausticPath"), TEXT("0")},
-						{TEXT("emissive_only_x4"), TEXT("AV.Water.RippleCaustics"), TEXT("4"), TEXT("AV.Water.CausticPath"), TEXT("1")},
+						{TEXT("caustics_1_5"), TEXT("AV.Water.RippleCaustics"), TEXT("1.5"), nullptr, nullptr},
+						{TEXT("soft_round2"), TEXT("AV.Water.CausticCrisp"), TEXT("1"), TEXT("AV.Water.CausticTint"), TEXT("0")},
 					};
 					const double S0 = WadeStopShotAt;
 					if (PhaseTime > S0 + 0.2 && PhaseTime - Dt <= S0 + 0.2)
@@ -1631,6 +1675,7 @@ namespace AVWaterTestPrivate
 		FVector WadeStartPos = FVector::ZeroVector;
 		FString SavedPush;
 		FString SavedStepVar;
+		FString SavedChop;
 		TMap<FString, FString> GlowSaved;
 		bool bImpactShot = false;
 		bool bImpactLateShot = false;

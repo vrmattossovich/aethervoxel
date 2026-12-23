@@ -120,7 +120,6 @@ static const float CapL[4] = {1.7, 1.1, 0.71, 0.43};
 G -= dot(G, Nv) * Nv;
 float3 Nw = normalize(Nv - G);
 float Foam = 0;
-CausticOut = 1;
 float3 CausticEmissive = 0;
 float CausticDebug = 0;
 if (RipOn > 0.5)
@@ -134,13 +133,18 @@ if (RipOn > 0.5)
     Nw = normalize(Nw - Gr);
     Foam = Rp.a * RipFoamS;
     // Ripple caustics on the bed: a ripple crest is a weak lens that gathers the sun onto the
-    // sand under it, a trough spreads it, so rings show on a shallow bed as bright and dark bands
-    // (in clear shallows that is how you see them; their tilt alone barely moves the sky's
-    // reflection: Kanpeki, PR 34, no rings at push 1-1.6). Thin-lens estimate for a high sun:
-    // a bed d metres down gets I = 1 / (1 + d (1 - 1/n) lap h), lap h the surface curvature from
-    // the slope texture's differences. Applied to the scene behind the water (Color Scale Behind
-    // Water), scaled by the direct sun's share of the light (CausticSun), faded with distance and
-    // at the field's edge. RipCaus (AV.Water.RippleCaustics) is the gain, 0 = off.
+    // sand under it, so rings show on a shallow bed as bright bands (in clear shallows that is how
+    // you see them; their tilt alone barely moves the sky's reflection: Kanpeki, PR 34, no rings at
+    // push 1-1.6). Thin-lens estimate for a high sun: a bed d metres down gets
+    // I = 1 / (1 + d (1 - 1/n) lap h), lap h the surface curvature from the slope texture's
+    // differences, scaled by the direct sun's share of the light (CausticSun), faded with distance
+    // and at the field's edge. RipCaus (AV.Water.RippleCaustics) is the gain, 0 = off.
+    // The bright bands are drawn as emissive: the extra sunlight a focused band puts on the bed
+    // (irradiance / pi x the sand's albedo, CausticTint 1; 0 = round 2's grey 0.45), dimmed by the
+    // water it crosses down and back up. (Single Layer Water's Color Scale Behind Water did nothing
+    // here: Kanpeki PR 40 rounds 1-2.) CausticCrisp raises the excess to that power around 0.5,
+    // which narrows the bands toward the crest lines the 25 cm field blurs (round 2: soft, wide,
+    // milky bands; 1 = that look).
     if (RipCaus > 0.0)
     {
         float2 Dt = float2(RipTexel, 0);
@@ -150,16 +154,11 @@ if (RipOn > 0.5)
         float Focus = 1.0 / max(0.35, 1.0 + BedDepth * 0.25 * Lap * RipCaus);
         float Fade = Edge * saturate(1.0 - Dist / 30.0) * saturate(CausticSun);
         float Cs = lerp(1.0, clamp(Focus, 0.5, 2.2), Fade);
-        // CausticPath (AV.Water.CausticPath): 0 = Color Scale Behind Water only, 1 = emissive only,
-        // 2 = both. Kanpeki PR 40 round 1: gains 0-4 looked identical through Color Scale Behind
-        // Water, so the emissive path adds the bright bands directly: the extra sunlight a
-        // focused band puts on the bed (irradiance / pi x a sandy albedo of 0.45), dimmed by the
-        // water it crosses down and back up (absorption over twice the bed depth).
-        CausticOut = CausticPath > 0.5 && CausticPath < 1.5 ? 1.0 : Cs;
-        if (CausticPath > 0.5)
-        {
-            CausticEmissive = max(Cs - 1.0, 0.0) * FoamLight * 0.45 * exp(-AbsC * 2.0 * BedDepth);
-        }
+        float Excess = max(Cs - 1.0, 0.0);
+        float CrispP = max(CausticCrisp, 1.0);
+        Excess = pow(Excess, CrispP) * pow(0.5, 1.0 - CrispP);
+        float3 BedAlbedo = lerp(float3(0.45, 0.45, 0.45), float3(0.55, 0.47, 0.33), saturate(CausticTint));
+        CausticEmissive = Excess * FoamLight * BedAlbedo * exp(-AbsC * 2.0 * BedDepth);
         CausticDebug = Cs - 1.0;
     }
 }
@@ -255,12 +254,12 @@ if (!all(isfinite(ScatterOut)))
 {
     ScatterOut = ScatBase;
 }
-if (!isfinite(CausticOut) || DebugFoam > 0.0 || DebugFlat > 0.0)
+if (!all(isfinite(CausticEmissive)) || DebugFoam > 0.0 || DebugFlat > 0.0)
 {
-    CausticOut = 1;
+    CausticEmissive = 0;
 }
 EmissiveOut = saturate(Foam) * FoamAlbedo * FoamLight * (FoamMode > 1.5 ? 1.0 : 0.0);
-// Ripple caustics' bright bands (CausticPath 1 or 2), under any froth covering them.
+// Ripple caustics' bright bands, under any froth covering them.
 EmissiveOut += CausticEmissive * (1.0 - saturate(Foam));
 if (!all(isfinite(BaseOut)) || !all(isfinite(EmissiveOut)))
 {
@@ -289,7 +288,6 @@ if (DebugCaus > 0.0)
     BaseOut = 0;
     OpacityOut = 1;
     SpecOut = 0;
-    CausticOut = 1;
     EmissiveOut = (float3(0.25, 0.25, 0.25) + float3(max(CausticDebug, 0.0), 0.0, max(-CausticDebug, 0.0)) * 2.0 * DebugCaus) * ExpInv;
 }
 // Debug (AV.Water.DebugFlat): the surface as a flat glowing magenta, to see where the mesh is.

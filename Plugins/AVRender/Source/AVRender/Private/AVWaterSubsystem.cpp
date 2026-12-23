@@ -67,8 +67,10 @@ static TAutoConsoleVariable<float> CVarRippleCaustics(TEXT("AV.Water.RippleCaust
 	TEXT("1 = the thin-lens estimate on the simulated field; the default 2 stands in for the curvature of ripples shorter than the 25 cm cells, which the field cannot hold. 0 = off."));
 static TAutoConsoleVariable<float> CVarRippleStepHz(TEXT("AV.Water.RippleStepHz"), 60.0f,
 	TEXT("Ripple field steps per second (30-120). 30 halves the step's cost (the dispersive scheme stays stable to ~100 ms steps); the ripples then move in 33 ms jumps."));
-static TAutoConsoleVariable<int32> CVarCausticPath(TEXT("AV.Water.CausticPath"), 2,
-	TEXT("How the ripple caustics reach the bed: 0 = Single Layer Water's Color Scale Behind Water, 1 = emissive bright bands, 2 = both."));
+static TAutoConsoleVariable<float> CVarCausticCrisp(TEXT("AV.Water.CausticCrisp"), 1.8f,
+	TEXT("Sharpening of the ripple caustics' bright bands (the excess light raised to this power around 0.5): narrows them toward the crest lines the 25 cm field blurs. 1 = the soft, wide bands of PR 40 round 2."));
+static TAutoConsoleVariable<float> CVarCausticTint(TEXT("AV.Water.CausticTint"), 1.0f,
+	TEXT("Colour of the bed under the caustic bands: 1 = sand, 0 = grey (PR 40 round 2's milky white)."));
 static TAutoConsoleVariable<float> CVarDebugCaustics(TEXT("AV.Water.DebugCaustics"), 0.0f,
 	TEXT("Draw the ripple caustic pattern unlit over the water: red = brighter bed, blue = darker, grey = none (scale)."));
 static TAutoConsoleVariable<float> CVarRippleFoam(TEXT("AV.Water.RippleFoam"), 1.0f, TEXT("Scale of the ripple texture's foam on the water (0 = off)."));
@@ -1471,7 +1473,8 @@ void UAVWaterSubsystem::UpdateMaterialParameters()
 		// fade by 30 m); clamped so a deep column does not turn the estimate into a focus.
 		M->SetScalarParameterValue(TEXT("BedDepth"), float(FMath::Clamp(RippleBedDepth, 0.05, 3.0)));
 		M->SetScalarParameterValue(TEXT("CausticSun"), CausticSun);
-		M->SetScalarParameterValue(TEXT("CausticPath"), float(FMath::Clamp(CVarCausticPath.GetValueOnGameThread(), 0, 2)));
+		M->SetScalarParameterValue(TEXT("CausticCrisp"), FMath::Clamp(CVarCausticCrisp.GetValueOnGameThread(), 1.0f, 4.0f));
+		M->SetScalarParameterValue(TEXT("CausticTint"), FMath::Clamp(CVarCausticTint.GetValueOnGameThread(), 0.0f, 1.0f));
 		M->SetScalarParameterValue(TEXT("DebugCaustics"), FMath::Max(0.0f, CVarDebugCaustics.GetValueOnGameThread()));
 		M->SetScalarParameterValue(TEXT("MinReflectUp"), FMath::Sin(FMath::DegreesToRadians(FMath::Clamp(CVarMinReflectDeg.GetValueOnGameThread(), 0.0f, 30.0f))));
 	};
@@ -1679,8 +1682,8 @@ void UAVWaterSubsystem::TraceState(const FString& Label) const
 		const double Curv = Ripples.MaxCurvature();
 		const double Gain = CVarRippleCaustics.GetValueOnGameThread();
 		UE_LOG(LogAetherVoxel, Log,
-			TEXT("AVWater trace [%s] rings: model %d, curvature max %.2f /m, bed %.2f m, caustics gain %.2f path %d sun share %.2f -> contrast %.2f, ripple step %.3f ms (avg), view edge clamp %d"),
-			*Label, Ripples.Model, Curv, RippleBedDepth, Gain, CVarCausticPath.GetValueOnGameThread(), LastCausticSun,
+			TEXT("AVWater trace [%s] rings: model %d, curvature max %.2f /m, bed %.2f m, caustics gain %.2f crisp %.2f sun share %.2f -> contrast %.2f, ripple step %.3f ms (avg), view edge clamp %d"),
+			*Label, Ripples.Model, Curv, RippleBedDepth, Gain, CVarCausticCrisp.GetValueOnGameThread(), LastCausticSun,
 			0.25 * FMath::Clamp(RippleBedDepth, 0.05, 3.0) * Curv * Gain, LastRippleMs,
 			CVarViewEdgeClamp.GetValueOnGameThread() > 0.5f ? 1 : 0);
 	}

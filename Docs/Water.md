@@ -411,3 +411,21 @@ Round 2 test: the glow check freezes the player in place (movement off) and hold
 `*_glow_ref`, `_flare_engine` (glows should return), `_flare_engine_bloom_off`,
 `_flare_engine_spray_off`, `_edge_old` and `_ref_again`, at `look_down` and `surfaced`. Each held
 stopped wade frame is shot as `debug_caustics`, `caustics_off`, `scale_only_x4` and `emissive_only_x4`.
+
+### Round 2 (cb0583c) and round 3
+
+Round 2: rings and caustics work. The debug view shows red and blue bands around the wader and a sharp
+chevron behind the sprint, and the default shows soft white bands that go away with caustics off. Only the emissive
+path shows anything (Color Scale Behind Water does nothing), so that path is removed. The bands
+read as soft, wide and a little milky. They are now sharpened (`AV.Water.CausticCrisp` 1.8, which
+raises the excess light to that power around 0.5; 1 = round 2) and tinted by the sand (`AV.Water.CausticTint`,
+1 = sand, 0 = round 2's grey). The ordinary `surfaced` shot lost both big blobs once lens flare was
+off, leaving only a short bright sliver on the bottom pixel rows. That row fits the underwater view reading
+scene depth and normals at render resolution while it ran after TSR at output resolution. Its
+last output row maps past the render view. The view now runs before TSR, the same change PR 41
+makes, so the text matches and merges cleanly. The glow check could not be judged because the camera sat at or under the
+waterline in every shot. Now the sea is flattened (`AV.Water.ForceChop 0`) and the frozen pawn
+is moved so the camera sits 4 cm above it. `underwater_off` joins the steps. Ripple step at 30 Hz:
+10-40 % cheaper, not half; 60 stays the default. The M_AVWater warning "missing input 36 (AbsC)"
+came from the absorption node being wired after the custom node's first compile. It is now made
+first.
