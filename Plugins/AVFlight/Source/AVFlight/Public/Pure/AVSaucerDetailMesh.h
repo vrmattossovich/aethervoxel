@@ -312,8 +312,10 @@ namespace AV::Saucer::DetailMesh
 			// Two white-painted clamshell doors: under the hull there is no sky for bare metal to reflect, and a
 			// shut bay must not look like an open one.
 			Closed.Patch([&](double A, double Rho) { return On(Rho, A, 0.006); }, Around, Linear(0.0, BayRadius, 8), Finish::Placard, false);
+			// An orange border, so the doors also show when the hull around them is lit white.
+			Closed.Patch([&](double A, double Rho) { return On(Rho, A, 0.0070); }, Around, Linear(0.80 * BayRadius, 0.95 * BayRadius, 3), Finish::Accent, false);
 			auto OnDoor = [&](double X, double Y, double Lift) { return On(std::sqrt(X * X + Y * Y), std::atan2(Y, X), Lift); };
-			Closed.Patch([&](double X, double Y) { return OnDoor(X, Y, 0.0075); }, Linear(-0.93 * BayRadius, 0.93 * BayRadius, 20), Linear(-0.011, 0.011, 2), Finish::Cavity, true);
+			Closed.Patch([&](double X, double Y) { return OnDoor(X, Y, 0.0085); }, Linear(-0.93 * BayRadius, 0.93 * BayRadius, 20), Linear(-0.011, 0.011, 2), Finish::Cavity, true);
 			for (const double E : {-1.0, 1.0})
 			{
 				// A stiffening bead on each leaf, a latch at the split and two hinge barrels at the rim.

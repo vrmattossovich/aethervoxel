@@ -24,6 +24,7 @@
 #include "Camera/CameraComponent.h"
 #include "Components/SpotLightComponent.h"
 #include "Containers/Ticker.h"
+#include "Contracts/AVPlanetSurface.h"
 #include "Engine/World.h"
 #include "EngineUtils.h"
 #include "Frames/AVFrameSubsystem.h"
@@ -31,6 +32,7 @@
 #include "HAL/IConsoleManager.h"
 #include "Pure/AVCheckPilot.h"
 #include "Pure/AVSaucerModel.h"
+#include "Services/AVServiceRegistry.h"
 #include "UnrealClient.h"
 
 namespace AVVehicleCheck
@@ -80,7 +82,7 @@ namespace AVVehicleCheck
 	};
 	const FView StackViews[] = {
 		{TEXT("stack"), 35.0f, 3.0f, 72.0f, FVector(-5.0, 0.0, 0.0)},
-		{TEXT("engines"), 30.0f, 1.0f, 8.0f, FVector(-25.0, 0.0, 0.0)},
+		{TEXT("engines"), 60.0f, 1.0f, 5.5f, FVector(-25.0, 0.0, 0.0)},
 		{TEXT("interstage"), 30.0f, 5.0f, 9.0f, FVector(-1.5, 0.0, 0.0)},
 		{TEXT("hatch"), 40.0f, 5.0f, 6.0f, FVector(12.3, 0.0, 0.5)},
 	};
@@ -205,9 +207,9 @@ namespace AVVehicleCheck
 			Clear(ChosenAzimuth, ChosenElevation, Eye);
 			if (USpotLightComponent* L = Lamp.Get())
 			{
-				// About a tenth of full sun on the subject, whatever the distance.
+				// About a hazy sky's light on the subject, whatever the distance: more bleaches a pale hull.
 				const double Metres = FVector::Dist(Eye, Focus) * AV::UUToMetres;
-				L->SetIntensity(static_cast<float>(10000.0 * Metres * Metres));
+				L->SetIntensity(static_cast<float>(1200.0 * Metres * Metres));
 				L->SetVisibility(V.bFill);
 			}
 			C->SetActorLocationAndRotation(Eye, FRotationMatrix::MakeFromXZ(Focus - Eye, Up).ToQuat());
@@ -309,6 +311,51 @@ namespace AVVehicleCheck
 		bool bShot = false;
 	};
 
+	/**
+	 * Metres of dry, even, open ground ahead of a point (up to Wanted), as the wheels will meet it: a step
+	 * of more than 0.35 m in 2.5 m (a channel's edge, a tree's trunk or crown, a rock) ends it, and so does water.
+	 */
+	double ClearRunAhead(const AActor* Aircraft, const FVector& Start, const FVector& Heading, const FVector& Up, double Wanted)
+	{
+		constexpr double StepM = 2.5, MaxRiseM = 0.35;
+		const UWorld* World = Aircraft->GetWorld();
+		const UAVFrameSubsystem* Frames = UAVFrameSubsystem::Get(Aircraft);
+		const UAVServiceRegistry* Registry = UAVServiceRegistry::Get(Aircraft);
+		const IAVPlanetSurface* Surface = Registry && Frames ? Registry->Get<IAVPlanetSurface>(Frames->GetActiveFrameId()) : nullptr;
+		FCollisionObjectQueryParams Objects;
+		Objects.AddObjectTypesToQuery(ECC_WorldStatic);
+		Objects.AddObjectTypesToQuery(ECC_WorldDynamic);
+		FCollisionQueryParams Params(SCENE_QUERY_STAT(AVFlightTestStrip), false, Aircraft);
+		TArray<AActor*> Attached;
+		Aircraft->GetAttachedActors(Attached, true, true);
+		Params.AddIgnoredActors(Attached);
+		const FQuat Rot = FRotationMatrix::MakeFromXZ(Heading, Up).ToQuat();
+		const FVector HalfBox = FVector(0.5 * StepM, 5.5, 1.3) * AV::MetresToUU; // the airframe, from 0.7 m to 3.3 m up
+
+		FVector Last;
+		for (int32 K = 0; K * StepM <= Wanted; ++K)
+		{
+			const FVector Near = (K == 0 ? Start : Last + Heading * (StepM * AV::MetresToUU));
+			FHitResult Hit;
+			if (!World->LineTraceSingleByObjectType(Hit, Near + Up * (4.0 * AV::MetresToUU), Near - Up * (8.0 * AV::MetresToUU), Objects, Params)
+				|| (K > 0 && FMath::Abs(FVector::DotProduct(Hit.ImpactPoint - Last, Up)) > MaxRiseM * AV::MetresToUU)
+				|| World->OverlapAnyTestByObjectType(Hit.ImpactPoint + Up * (2.0 * AV::MetresToUU), Rot, Objects, FCollisionShape::MakeBox(HalfBox), Params))
+			{
+				return FMath::Max(0.0, (K - 1) * StepM);
+			}
+			Last = Hit.ImpactPoint;
+			if (Surface && K % 4 == 0)
+			{
+				const AV::DVec3 D = Frames->EngineToFrameLocal(Last).Normalized();
+				if (Surface->QuerySurface(FVector3d(D.X, D.Y, D.Z), 0).bUnderwater)
+				{
+					return FMath::Max(0.0, (K - 4) * StepM);
+				}
+			}
+		}
+		return Wanted;
+	}
+
 	/** AV.Flight.FlightTest. */
 	class FFlightTest
 	{
@@ -317,7 +364,10 @@ namespace AVVehicleCheck
 		{
 			Stop();
 			Aircraft = InAircraft;
-			Pilot.Begin(InAircraft->GetFlightMovement()->GetState());
+			UAVFlightMovementComponent* Move = InAircraft->GetFlightMovement();
+			FaceClearRun(*InAircraft, *Move);
+			Pilot.Begin(Move->GetState());
+			LastHeight = Move->GetGroundDistance();
 			NextShot = 0;
 			DoneClock = 0.0f;
 			TerrainSeconds = 0.0f;
@@ -337,6 +387,54 @@ namespace AVVehicleCheck
 		}
 
 	private:
+		/**
+		 * Turn the standing aircraft to the longest clear run around it, its own heading first. AV.Flight.Spawn
+		 * only looks for 120 m, and this aircraft needs about 210 m to lift off and 195 m to land.
+		 */
+		static void FaceClearRun(const AAVAircraft& A, UAVFlightMovementComponent& Move)
+		{
+			constexpr double Wanted = 260.0;
+			const UAVFrameSubsystem* Frames = UAVFrameSubsystem::Get(&A);
+			if (!Frames)
+			{
+				return;
+			}
+			const FVector At = A.GetActorLocation();
+			const FVector Up = AV::ToFVector(Frames->EngineToFrameLocal(At).Normalized());
+			const FVector Ahead = FVector::VectorPlaneProject(A.GetActorForwardVector(), Up).GetSafeNormal();
+			double Best = -1.0, BestTurn = 0.0;
+			for (int32 I = 0; I < 24 && Best < Wanted; ++I)
+			{
+				const double Turn = ((I + 1) / 2) * (I % 2 == 0 ? 15.0 : -15.0); // 0, -15, 15, -30 ... 180
+				const double Run = ClearRunAhead(&A, At, Ahead.RotateAngleAxis(Turn, Up), Up, Wanted);
+				if (Run > Best + 5.0)
+				{
+					Best = Run;
+					BestTurn = Turn;
+				}
+			}
+			UE_LOG(LogAVFlight, Log, TEXT("AV.Flight.FlightTest: %.0f m of clear ground at %.0f deg from the aircraft's heading."), Best, BestTurn);
+			if (Best < 220.0)
+			{
+				UE_LOG(LogAVFlight, Warning, TEXT("AV.Flight.FlightTest: that is too short for this check; use the aircraft that stands there at the start of the game, without AV.Flight.Spawn."));
+			}
+			if (BestTurn != 0.0)
+			{
+				const AV::DVec3 Position = Move.GetState().Position;
+				const AV::DVec3 Forward = Frames->EngineToFrameLocal(At + Ahead.RotateAngleAxis(BestTurn, Up) * AV::MetresToUU) - Frames->EngineToFrameLocal(At);
+				Move.SetSimKinematics(Position, AV::DVec3(), AV::Flight::LevelOrientation(Position, Forward), AV::DVec3());
+			}
+		}
+
+		/** Where the aircraft is along the line it started on, and beside it, m. */
+		FString Where(const AV::Flight::State& St) const
+		{
+			const AV::DVec3 D = St.Position - Pilot.StartPosition;
+			const double Along = AV::Dot(D, Pilot.StartForward);
+			const double Beside = AV::Dot(D, AV::Cross(Pilot.StartPosition.Normalized(), Pilot.StartForward));
+			return FString::Printf(TEXT("%.0f m along the strip, %.0f m beside it"), Along, Beside);
+		}
+
 		struct FShot
 		{
 			AV::Flight::CheckPhase Phase;
@@ -380,15 +478,27 @@ namespace AVVehicleCheck
 			const double Gravity = Move->GetEnvironment().Gravity.Size() * AV::UUToMetres;
 			AV::Flight::Controls Want = Move->GetControls();
 			const CheckPhase Before = Pilot.Phase;
-			Pilot.Update(St, Move->GetGroundDistance(), AV::Flight::RestingHeight(Move->GetPureSpec(), FMath::Max(Gravity, 0.5)), Dt, Want);
+			const bool bTouchedBefore = Pilot.bTouched;
+			// Moving the aircraft clears the measured height until the next fixed step: keep the last one.
+			const bool bMeasured = Move->GetGroundDistance() < 1.0e8;
+			if (bMeasured)
+			{
+				LastHeight = Move->GetGroundDistance();
+			}
+			Pilot.Update(St, LastHeight, AV::Flight::RestingHeight(Move->GetPureSpec(), FMath::Max(Gravity, 0.5)), Dt, Want);
+			if (Pilot.bTouched && !bTouchedBefore)
+			{
+				UE_LOG(LogAVFlight, Log, TEXT("AV.Flight.FlightTest: touched down at %.2f m/s, %s, %.1f m/s."), Pilot.TouchdownSink, *Where(St), St.Velocity.Length());
+			}
 			if (Pilot.Phase == CheckPhase::Place)
 			{
+				const bool bTerrain = bMeasured && LastHeight < 20.0 && !Move->IsUsingAnalyticGround(); // read before the move clears it
 				AV::DVec3 Position, Velocity;
 				AV::DQuat Orientation;
 				Pilot.Placement(St, Position, Velocity, Orientation);
 				Move->SetSimKinematics(Position, Velocity, Orientation, AV::DVec3());
 				// Teleported over a kilometre: hold it there until the terrain under it has its collision again.
-				TerrainSeconds = Move->GetGroundDistance() < 20.0 && !Move->IsUsingAnalyticGround() ? TerrainSeconds + Dt : 0.0f;
+				TerrainSeconds = bTerrain ? TerrainSeconds + Dt : (bMeasured ? 0.0f : TerrainSeconds);
 				if (TerrainSeconds > 2.0f || Pilot.Time > 30.0)
 				{
 					UE_LOG(LogAVFlight, Log, TEXT("AV.Flight.FlightTest: held %.1f s over the strip, terrain %s."), Pilot.Time, TerrainSeconds > 2.0f ? TEXT("ready") : TEXT("NOT ready"));
@@ -397,8 +507,8 @@ namespace AVVehicleCheck
 			}
 			if (Pilot.Phase != Before)
 			{
-				UE_LOG(LogAVFlight, Log, TEXT("AV.Flight.FlightTest: %.1f s, phase %d, TAS %.1f m/s, AGL %.1f m."), Pilot.Total, static_cast<int32>(Pilot.Phase),
-					St.Air.TrueAirspeed, Move->GetGroundDistance());
+				UE_LOG(LogAVFlight, Log, TEXT("AV.Flight.FlightTest: %.1f s, phase %d, TAS %.1f m/s, AGL %.1f m, %s."), Pilot.Total, static_cast<int32>(Pilot.Phase),
+					St.Air.TrueAirspeed, LastHeight, *Where(St));
 			}
 			if (A->IsOccupied())
 			{
@@ -441,9 +551,9 @@ namespace AVVehicleCheck
 				DoneClock += Dt;
 				if (DoneClock > 2.5f)
 				{
-					UE_LOG(LogAVFlight, Log, TEXT("AV.Flight.FlightTest: %s. %.0f s, top %.0f m, bank right %.0f left %.0f deg, gear up %d down %d, touchdown %.2f m/s%s%s."),
+					UE_LOG(LogAVFlight, Log, TEXT("AV.Flight.FlightTest: %s. %.0f s, top %.0f m, bank right %.0f left %.0f deg, gear up %d down %d, touchdown %.2f m/s, stopped %s%s%s."),
 						Pilot.Passed(St) ? TEXT("PASS") : TEXT("FAIL"), Pilot.Total, Pilot.TopHeight, FMath::RadiansToDegrees(Pilot.MaxBankRight),
-						FMath::RadiansToDegrees(Pilot.MaxBankLeft), Pilot.bGearWentUp ? 1 : 0, Pilot.bGearCameDown ? 1 : 0, Pilot.TouchdownSink,
+						FMath::RadiansToDegrees(Pilot.MaxBankLeft), Pilot.bGearWentUp ? 1 : 0, Pilot.bGearCameDown ? 1 : 0, Pilot.TouchdownSink, *Where(St),
 						A->IsCrashed() ? TEXT(", crashed") : TEXT(""), Pilot.bTimedOut ? TEXT(", timed out") : TEXT(""));
 					return Finish();
 				}
@@ -464,6 +574,7 @@ namespace AVVehicleCheck
 		FTSTicker::FDelegateHandle Handle;
 		FView Held = {TEXT(""), 0.0f, 0.0f, 10.0f, FVector::ZeroVector};
 		int32 NextShot = 0;
+		double LastHeight = 0.0; // m, last measured height above the ground
 		float DoneClock = 0.0f, Hold = 0.0f, TerrainSeconds = 0.0f;
 	};
 

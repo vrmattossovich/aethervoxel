@@ -94,7 +94,8 @@ and is culled at 800 m (cabin 150 m). It is built once and shared by all rockets
   banks, rudder, gear and flaps down, and lands it on the same strip. It takes screenshots and logs PASS
   or FAIL. The same pilot flies in the pure tests. For the landing the aircraft is put back over its
   start and held there until the terrain under it has its collision again; it stops within the length
-  of its take-off run.
+  of its take-off run. First it turns the aircraft to the longest clear run around it and logs the length:
+  `AV.Flight.Spawn` only looks for 120 m, and the check needs about 220 m.
 - `AV.Flight.Input` also takes pitch and roll.
 
 ## 8. Fallback
