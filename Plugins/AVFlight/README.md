@@ -65,7 +65,7 @@ Optional editor assets: `py "D:/AetherVoxel/Tools/Editor/av_setup_flight.py"` cr
    IAVCockpitBus + FAVCockpitStateEvent every step ─► AVUI, AVAudio
    IAVInteractable (board) ─► IAVSeatOccupant::EnterSeat / ExitSeat (AVPlayer)
    IAVStreamingFocus "Vehicle" (3 s look-ahead), IAVListenerContextProvider (while piloted)
-   UAVFrameAnchorComponent (focus while piloted), placeholder airframe, cockpit gauges,
+   UAVFrameAnchorComponent (focus while piloted), generated airframe, cockpit gauges,
    UAVCockpitControlComponent × 7 (gear, flaps, engine, assist, parking brake, light, canopy)
  UAVFlightSubsystem: background search (Pure/AVFlightSpawnPlanner.h) over IAVPlanetSurface
    vegetation + ground for a clear take-off run, then spawns the aircraft there
@@ -187,10 +187,17 @@ Materials: `Tools/Editor/av_setup_saucer.py`. Commands: `AV.Saucer.Spawn`, `.Boa
 `.Jump [body]`, `.JumpTour`. VECTOR mode flies 0.1 m/s to 45,000 km/h along the nose and holds
 position anywhere; B opens a wormhole to the nav target.
 
+## Look
+
+The aircraft is generated in code (`Pure/AVAircraftMesh.h`, about 320k triangles) and shaded by one
+procedural material that reads the finish of each part. See `Docs/Vehicles.md`. Materials:
+`Tools/Editor/av_setup_vehicles.py`. Commands: `AV.Flight.Look <wet> <frost> <snow> <dust>`,
+`AV.Flight.FlipWinding`.
+
 ## Follow-ups
 
 - Walkable ship interior sub-frame (larger ships); this airframe is a single-seater.
 - Water: seaplane floats / ditching (the ocean has no collision; `IAVPlanetSurface` knows where it is).
 - Engine and wind audio (WS7 reads `FAVCockpitStateEvent`), HUD (WS8).
 - Fast high-altitude flight mode and orbit (WS6) can reuse `Step` unchanged; the RCS is already there.
-- Real art: the placeholder airframe is engine basic shapes; a Blueprint subclass can replace every mesh.
+- A Blueprint subclass can still bring its own art: clear `bGeneratedAirframe` and swap the basic-shape meshes.

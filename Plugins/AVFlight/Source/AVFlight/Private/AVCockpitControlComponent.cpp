@@ -98,7 +98,7 @@ void UAVCockpitControlComponent::SetVisualState(bool bActive, float Travel01)
 	}
 	// Levers and switches move 3 cm along the panel's up axis between their two ends.
 	SetRelativeLocation(RestLocation + FVector(0.0, 0.0, (FMath::Clamp(Travel01, 0.0f, 1.0f) - 0.5f) * 3.0f));
-	if (UMaterialInstanceDynamic* MID = Cast<UMaterialInstanceDynamic>(GetMaterial(0)))
+	if (UMaterialInstanceDynamic* MID = Cast<UMaterialInstanceDynamic>(Knob ? Knob->GetMaterial(0) : GetMaterial(0)))
 	{
 		MID->SetVectorParameterValue(TEXT("Color"), bActive ? FLinearColor(0.1f, 0.9f, 0.2f) : FLinearColor(0.6f, 0.08f, 0.05f));
 	}

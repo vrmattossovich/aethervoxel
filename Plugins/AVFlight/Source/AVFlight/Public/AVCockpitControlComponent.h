@@ -48,6 +48,12 @@ public:
 	/** Show the control as on/active (lever down, switch lit). */
 	void SetVisualState(bool bActive, float Travel01);
 
+	/**
+	 * Optional: the small lever that is seen while this component is only the (larger, hidden) target
+	 * for the pilot's view trace. It is a child, so it moves with the control, and it takes the tint.
+	 */
+	UPROPERTY(VisibleAnywhere, Category = "AetherVoxel|Flight") TObjectPtr<UStaticMeshComponent> Knob;
+
 	virtual bool CanInteract_Implementation(AActor* Interactor) const override;
 	virtual FText GetInteractionPrompt_Implementation(AActor* Interactor) const override;
 	virtual float GetHoldDuration_Implementation() const override { return 0.0f; }

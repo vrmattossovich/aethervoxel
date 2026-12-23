@@ -132,6 +132,20 @@ static FAutoConsoleCommandWithWorld GAVFlightExitCmd(
 		}
 	}));
 
+static FAutoConsoleCommandWithWorldAndArgs GAVFlightLookCmd(
+	TEXT("AV.Flight.Look"),
+	TEXT("AV.Flight.Look <Wet> <Frost> <Snow> <Dust>: force the weather layers on the nearest aircraft, each 0..1 (-1 or left out = back to the weather's own)."),
+	FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& Args, UWorld* World)
+	{
+		UAVFlightSubsystem* Flight = UAVFlightSubsystem::Get(World);
+		if (AAVAircraft* Aircraft = Flight ? Flight->FindNearestAircraft() : nullptr)
+		{
+			auto Arg = [&Args](int32 I) { return Args.IsValidIndex(I) ? FMath::Min(FCString::Atof(*Args[I]), 1.0f) : -1.0f; };
+			Aircraft->SetLookOverride(Arg(0), Arg(1), Arg(2), Arg(3));
+			UE_LOG(LogAVFlight, Log, TEXT("AV.Flight.Look: wet %.2f frost %.2f snow %.2f dust %.2f on %s."), Arg(0), Arg(1), Arg(2), Arg(3), *Aircraft->GetName());
+		}
+	}));
+
 UAVFlightSubsystem* UAVFlightSubsystem::Get(const UObject* WorldContext)
 {
 	const UWorld* World = GEngine ? GEngine->GetWorldFromContextObject(WorldContext, EGetWorldErrorMode::ReturnNull) : nullptr;
@@ -579,6 +593,10 @@ void UAVFlightSubsystem::Initialize(FSubsystemCollectionBase& Collection)
 void UAVFlightSubsystem::OnWorldBeginPlay(UWorld& InWorld)
 {
 	Super::OnWorldBeginPlay(InWorld);
+	if (InWorld.IsGameWorld())
+	{
+		AAVAircraft::PrewarmGeometry(); // about 60 ms on a worker, so spawning only uploads
+	}
 	if (UAVEventBus* Bus = UAVEventBus::Get(this))
 	{
 		// The search reads the surface through a raw pointer on a worker: stop it before the

@@ -6,6 +6,7 @@
 //   cmake --build Build/FlightMathTests && ctest --test-dir Build/FlightMathTests --output-on-failure
 
 #include "Pure/Tests/AVFlightTestCases.h"
+#include "Pure/Tests/AVAircraftMeshTestCases.h"
 #include "Pure/Tests/AVSaucerTestCases.h"
 #include "Pure/Tests/AVSaucerHullMeshTestCases.h"
 #include "Pure/Tests/AVRocketTestCases.h"
@@ -42,6 +43,7 @@ int main()
 {
 	ConsoleReporter R;
 	AV::Tests::Flight::RunAll(R);
+	AV::Tests::AircraftMesh::RunAll(R);
 	AV::Tests::Saucer::RunAll(R);
 	AV::Tests::SaucerMesh::RunAll(R);
 	AV::Tests::Rocket::RunAll(R);

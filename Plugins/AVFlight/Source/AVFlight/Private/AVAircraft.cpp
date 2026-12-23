@@ -6,8 +6,11 @@
 #include "AVFlightMovementComponent.h"
 #include "AVFlightStats.h"
 #include "AVCoreConversions.h"
+#include "AVHardSurfaceUpload.h"
+#include "Pure/AVAircraftMesh.h"
 #include "Contracts/AVPlanetSurface.h"
 #include "Contracts/AVSeatOccupant.h"
+#include "Contracts/AVWeatherQuery.h"
 #include "Debug/AVDebugSubsystem.h"
 #include "Events/AVCoreEvents.h"
 #include "Events/AVEventBus.h"
@@ -16,6 +19,8 @@
 #include "Services/AVServiceRegistry.h"
 #include "Time/AVUniversalClockSubsystem.h"
 
+#include "Async/Async.h"
+#include "Async/Future.h"
 #include "Camera/CameraComponent.h"
 #include "Components/BoxComponent.h"
 #include "Components/PointLightComponent.h"
@@ -36,9 +41,64 @@
 #include "InputCoreTypes.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "Materials/MaterialInterface.h"
+#include "ProceduralMeshComponent.h"
 #include "UObject/ConstructorHelpers.h"
 
 #define LOCTEXT_NAMESPACE "AVFlight"
+
+static TAutoConsoleVariable<int32> CVarFlightFlipWinding(
+	TEXT("AV.Flight.FlipWinding"), 0,
+	TEXT("1 = build the generated airframe with the opposite triangle winding. Default 0 is Unreal's front face, as for the saucer and rocket."));
+
+/** The default aircraft's geometry, built once (on a worker when prewarmed). Game thread only, but for the worker's own build. */
+struct FAVAircraftGeometry
+{
+	AV::Flight::AircraftSpec Spec;
+	bool bRightHanded = false;
+	AV::Flight::Mesh::AircraftMeshSet Meshes;
+
+	using FPtr = TSharedPtr<const FAVAircraftGeometry, ESPMode::ThreadSafe>;
+
+	static FPtr Build(const AV::Flight::AircraftSpec& Spec, bool bRightHanded)
+	{
+		TSharedPtr<FAVAircraftGeometry, ESPMode::ThreadSafe> G = MakeShared<FAVAircraftGeometry, ESPMode::ThreadSafe>();
+		G->Spec = Spec;
+		G->bRightHanded = bRightHanded;
+		G->Meshes = AV::Flight::Mesh::BuildAircraftMeshes(Spec, bRightHanded);
+		return G;
+	}
+
+	/** Only the gear legs shape the mesh: does this geometry fit the spec? */
+	bool Fits(const AV::Flight::AircraftSpec& Other, bool bInRightHanded) const
+	{
+		bool bOk = bRightHanded == bInRightHanded && Spec.NumContacts == Other.NumContacts;
+		for (int32 I = 0; bOk && I < Spec.NumContacts; ++I)
+		{
+			const AV::Flight::ContactSpec &A = Spec.Contacts[I], &B = Other.Contacts[I];
+			bOk = A.Kind == B.Kind && (A.Attach - B.Attach).Length() < 1e-6 && FMath::IsNearlyEqual(A.Length, B.Length, 1e-6)
+				&& FMath::IsNearlyEqual(A.WheelRadius, B.WheelRadius, 1e-6);
+		}
+		return bOk;
+	}
+};
+
+static TFuture<FAVAircraftGeometry::FPtr> GAircraftGeometryJob;
+static FAVAircraftGeometry::FPtr GAircraftGeometry;
+
+static FAVAircraftGeometry::FPtr GetAircraftGeometry(const AV::Flight::AircraftSpec& Spec, bool bRightHanded)
+{
+	check(IsInGameThread());
+	if (GAircraftGeometryJob.IsValid())
+	{
+		GAircraftGeometry = GAircraftGeometryJob.Get();
+		GAircraftGeometryJob.Reset();
+	}
+	if (!GAircraftGeometry.IsValid() || !GAircraftGeometry->Fits(Spec, bRightHanded))
+	{
+		GAircraftGeometry = FAVAircraftGeometry::Build(Spec, bRightHanded);
+	}
+	return GAircraftGeometry;
+}
 
 namespace
 {
@@ -97,7 +157,31 @@ AAVAircraft::AAVAircraft(const FObjectInitializer& ObjectInitializer)
 	FlightMovement = CreateDefaultSubobject<UAVFlightMovementComponent>(TEXT("FlightMovement"));
 	FlightMovement->SetUpdatedComponent(Hull);
 
-	// Airframe (metres, body axes, origin = centre of mass; matches AV::Flight::MakeLightSportSpec).
+	namespace FM = AV::Flight::Mesh;
+	auto SurfacePivot = [this](int32 Id)
+	{
+		AV::DVec3 Pivot;
+		AV::DQuat Rest;
+		FM::SurfaceHinge(Id, Pivot, Rest);
+		SurfaceRest[Id] = AV::ToFQuat(Rest);
+		return FVector(Pivot.X, Pivot.Y, Pivot.Z);
+	};
+	auto MakeGenerated = [this](const TCHAR* Name, USceneComponent* Parent, bool bRayTraced)
+	{
+		UProceduralMeshComponent* C = CreateDefaultSubobject<UProceduralMeshComponent>(Name);
+		C->SetupAttachment(Parent);
+		C->SetMobility(EComponentMobility::Movable);
+		C->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+		C->SetCanEverAffectNavigation(false);
+		// Parts that turn every frame stay out of the ray-tracing scene (see AAVRocket's engines).
+		C->bVisibleInRayTracing = bRayTraced;
+		return C;
+	};
+	SurfaceMaterial = TSoftObjectPtr<UMaterialInterface>(FSoftObjectPath(TEXT("/Game/AVFlight/Vehicles/M_AVVehicleSurface.M_AVVehicleSurface")));
+	GlassMaterial = TSoftObjectPtr<UMaterialInterface>(FSoftObjectPath(TEXT("/Game/AVFlight/Vehicles/M_AVVehicleGlass.M_AVVehicleGlass")));
+	PropMaterial = TSoftObjectPtr<UMaterialInterface>(FSoftObjectPath(TEXT("/Game/AVFlight/Vehicles/M_AVVehicleProp.M_AVVehicleProp")));
+
+	// Collision and fallback airframe (metres, body axes, origin = centre of mass; matches AV::Flight::MakeLightSportSpec).
 	const FRotator AlongX(90.0f, 0.0f, 0.0f); // cylinder axis Z -> X
 	// Fuselage in three pieces around an open cockpit: the engine cowling ahead of the panel, a tub
 	// whose sills stay below the panel (so the pilot sees every gauge), and the rear section.
@@ -113,22 +197,22 @@ AAVAircraft::AAVAircraft(const FObjectInitializer& ObjectInitializer)
 	Spinner = MakePart(TEXT("Spinner"), Sphere, Hull, FVector(2.65, 0, 0), FRotator::ZeroRotator, FVector(0.6, 0.45, 0.45), false);
 	Propeller = MakePart(TEXT("Propeller"), Cube, Hull, FVector(2.95, 0, 0), FRotator::ZeroRotator, FVector(0.05, 1.8, 0.14), false);
 
-	ElevatorHinge = MakeHinge(TEXT("ElevatorHinge"), Hull, FVector(-4.75, 0, 0.15));
+	ElevatorHinge = MakeHinge(TEXT("ElevatorHinge"), Hull, SurfacePivot(FM::Elevator));
 	MakePart(TEXT("Elevator"), Cube, ElevatorHinge, FVector(-0.15, 0, 0), FRotator::ZeroRotator, FVector(0.3, 3.6, 0.06), false);
-	RudderHinge = MakeHinge(TEXT("RudderHinge"), Hull, FVector(-4.75, 0, 0.95));
+	RudderHinge = MakeHinge(TEXT("RudderHinge"), Hull, SurfacePivot(FM::Rudder));
 	MakePart(TEXT("Rudder"), Cube, RudderHinge, FVector(-0.17, 0, 0), FRotator::ZeroRotator, FVector(0.35, 0.06, 1.4), false);
-	AileronHingeL = MakeHinge(TEXT("AileronHingeL"), Hull, FVector(-1.125, -4.1, -0.35));
+	AileronHingeL = MakeHinge(TEXT("AileronHingeL"), Hull, SurfacePivot(FM::AileronL));
 	MakePart(TEXT("AileronL"), Cube, AileronHingeL, FVector(-0.17, 0, 0), FRotator::ZeroRotator, FVector(0.35, 2.4, 0.06), false);
-	AileronHingeR = MakeHinge(TEXT("AileronHingeR"), Hull, FVector(-1.125, 4.1, -0.35));
+	AileronHingeR = MakeHinge(TEXT("AileronHingeR"), Hull, SurfacePivot(FM::AileronR));
 	MakePart(TEXT("AileronR"), Cube, AileronHingeR, FVector(-0.17, 0, 0), FRotator::ZeroRotator, FVector(0.35, 2.4, 0.06), false);
-	FlapHingeL = MakeHinge(TEXT("FlapHingeL"), Hull, FVector(-1.125, -1.85, -0.35));
+	FlapHingeL = MakeHinge(TEXT("FlapHingeL"), Hull, SurfacePivot(FM::FlapL));
 	MakePart(TEXT("FlapL"), Cube, FlapHingeL, FVector(-0.17, 0, 0), FRotator::ZeroRotator, FVector(0.35, 2.0, 0.06), false);
-	FlapHingeR = MakeHinge(TEXT("FlapHingeR"), Hull, FVector(-1.125, 1.85, -0.35));
+	FlapHingeR = MakeHinge(TEXT("FlapHingeR"), Hull, SurfacePivot(FM::FlapR));
 	MakePart(TEXT("FlapR"), Cube, FlapHingeR, FVector(-0.17, 0, 0), FRotator::ZeroRotator, FVector(0.35, 2.0, 0.06), false);
 
 	// Canopy hinged at its rear edge: opening lifts the front.
-	CanopyHinge = MakeHinge(TEXT("CanopyHinge"), Hull, FVector(-0.4, 0, 0.6));
-	Canopy = MakePart(TEXT("Canopy"), Sphere, CanopyHinge, FVector(0.9, 0, 0.0), FRotator::ZeroRotator, FVector(1.7, 1.2, 0.8), false);
+	CanopyHinge = MakeHinge(TEXT("CanopyHinge"), Hull, AV::ToFVector(FM::CanopyPivot()));
+	Canopy = MakePart(TEXT("Canopy"), Sphere, CanopyHinge, FVector(0.9, 0, -0.4), FRotator::ZeroRotator, FVector(1.7, 1.2, 0.8), false);
 	Canopy->SetCastShadow(false);
 
 	// Landing gear: one strut + wheel per gear leg of the default spec (nose, left main, right main).
@@ -149,6 +233,32 @@ AAVAircraft::AAVAircraft(const FObjectInitializer& ObjectInitializer)
 		GearWheels.Add(Wheel);
 		++Leg;
 	}
+
+	// The generated airframe: what is actually seen.
+	AirframeMesh = MakeGenerated(TEXT("AirframeMesh"), Hull, true);
+	DetailMesh = MakeGenerated(TEXT("DetailMesh"), Hull, false);
+	DetailMesh->SetCullDistance(120.0f * UUPerMetre); // screws, antennas, probes: a few pixels beyond this
+	CockpitMesh = MakeGenerated(TEXT("CockpitMesh"), Hull, false);
+	CockpitMesh->SetCullDistance(250.0f * UUPerMetre);
+	WellMesh = MakeGenerated(TEXT("WellMesh"), Hull, false);
+	WellMesh->SetCastShadow(false);
+	CanopyMesh = MakeGenerated(TEXT("CanopyMesh"), CanopyHinge, false);
+	PropMesh = MakeGenerated(TEXT("PropMesh"), Hull, false);
+	PropMesh->SetRelativeLocation(AV::ToFVector(FM::PropPivot()) * UUPerMetre);
+	USceneComponent* const Hinges[FM::NumSurfaces] = {ElevatorHinge, RudderHinge, AileronHingeL, AileronHingeR, FlapHingeL, FlapHingeR};
+	for (int32 I = 0; I < FM::NumSurfaces; ++I)
+	{
+		SurfaceMeshes.Add(MakeGenerated(*FString::Printf(TEXT("SurfaceMesh%d"), I), Hinges[I], false));
+	}
+	for (int32 I = 0; I < Leg; ++I)
+	{
+		for (const TCHAR* Part : {TEXT("GearFold"), TEXT("GearSlide"), TEXT("GearTyre")})
+		{
+			GearMeshes.Add(MakeGenerated(*FString::Printf(TEXT("%s%d"), Part, I), Hull, false));
+		}
+	}
+	WheelSpin.Init(0.0f, Leg);
+	WheelRate.Init(0.0f, Leg);
 
 	// Cockpit: seat, head + camera, panel, gauges, controls.
 	Seat = CreateDefaultSubobject<USceneComponent>(TEXT("Seat"));
@@ -196,7 +306,7 @@ AAVAircraft::AAVAircraft(const FObjectInitializer& ObjectInitializer)
 
 	LandingLight = CreateDefaultSubobject<USpotLightComponent>(TEXT("LandingLight"));
 	LandingLight->SetupAttachment(Hull);
-	LandingLight->SetRelativeLocation(FVector(2.3f * UUPerMetre, 0.0f, -0.35f * UUPerMetre));
+	LandingLight->SetRelativeLocation(FVector(2.76f, 0.0f, -0.245f) * UUPerMetre); // in front of the chin lamp's lens
 	LandingLight->SetRelativeRotation(FRotator(-6.0f, 0.0f, 0.0f));
 	LandingLight->SetIntensity(60000.0f);
 	LandingLight->SetAttenuationRadius(400.0f * UUPerMetre);
@@ -259,8 +369,18 @@ UAVCockpitControlComponent* AAVAircraft::MakeControl(FName Name, EAVCockpitContr
 	C->SetMobility(EComponentMobility::Movable);
 	C->SetStaticMesh(Mesh);
 	C->SetRelativeLocation(LocM * UUPerMetre);
-	C->SetRelativeScale3D(FVector(0.03, 0.045, 0.045));
+	C->SetRelativeScale3D(FVector(0.03, 0.045, 0.045)); // the size the pilot aims at; what is seen is the knob
 	C->Control = Control;
+	UStaticMeshComponent* Knob = CreateDefaultSubobject<UStaticMeshComponent>(*(Name.ToString() + TEXT("Knob")));
+	Knob->SetupAttachment(C);
+	Knob->SetMobility(EComponentMobility::Movable);
+	Knob->SetStaticMesh(Mesh);
+	Knob->SetUsingAbsoluteScale(true);
+	Knob->SetRelativeScale3D(FVector(0.024, 0.015, 0.017)); // a lever in the panel's slot
+	Knob->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+	Knob->SetCanEverAffectNavigation(false);
+	Knob->SetCastShadow(false);
+	C->Knob = Knob;
 	CockpitControls.Add(C);
 	return C;
 }
@@ -293,10 +413,17 @@ void AAVAircraft::PostInitializeComponents()
 	}
 }
 
+void AAVAircraft::OnConstruction(const FTransform& Transform)
+{
+	Super::OnConstruction(Transform);
+	BuildGeneratedAirframe();
+}
+
 void AAVAircraft::BeginPlay()
 {
 	Super::BeginPlay();
 	ApplyColours();
+	BuildGeneratedAirframe(); // again if the spec or the winding changed since construction
 	PilotCamera->SetActive(true);
 	ChaseCamera->SetActive(false);
 	SteppedHandle = FlightMovement->OnStepped.AddUObject(this, &AAVAircraft::OnFlightStepped);
@@ -368,6 +495,263 @@ void AAVAircraft::ApplyColours()
 		else if (N == TEXT("HorizonBar")) { Colour = FLinearColor(1.0f, 0.9f, 0.3f); }
 		Paint(C, Colour);
 	}
+}
+
+// --- Generated airframe ----------------------------------------------------------------------------
+
+void AAVAircraft::PrewarmGeometry()
+{
+	check(IsInGameThread());
+	if (!GAircraftGeometry.IsValid() && !GAircraftGeometryJob.IsValid())
+	{
+		GAircraftGeometryJob = Async(EAsyncExecution::ThreadPool, []() -> FAVAircraftGeometry::FPtr
+		{
+			return FAVAircraftGeometry::Build(AV::Flight::MakeLightSportSpec(), false);
+		});
+	}
+}
+
+void AAVAircraft::BuildGeneratedAirframe()
+{
+	namespace FM = AV::Flight::Mesh;
+	namespace HU = AVHardSurfaceUpload;
+	if (HasAnyFlags(RF_ClassDefaultObject) || !AirframeMesh)
+	{
+		return;
+	}
+	// The basic shapes (and the controls' aiming targets) keep their collision; only one airframe is seen.
+	TArray<UStaticMeshComponent*> Shapes;
+	GetComponents<UStaticMeshComponent>(Shapes);
+	for (UStaticMeshComponent* C : Shapes)
+	{
+		const bool bKnob = Cast<UAVCockpitControlComponent>(C->GetAttachParent()) != nullptr;
+		if (!bKnob && C != HorizonBar && C->CreationMethod == EComponentCreationMethod::Native)
+		{
+			C->SetHiddenInGame(bGeneratedAirframe);
+		}
+	}
+	if (!bGeneratedAirframe)
+	{
+		return;
+	}
+	const bool bRightHanded = CVarFlightFlipWinding.GetValueOnGameThread() != 0;
+	const int32 Sign = bRightHanded ? -1 : 1;
+	const AV::Flight::AircraftSpec PureSpec = Spec ? Spec->ToPure() : AV::Flight::MakeLightSportSpec();
+	const FAVAircraftGeometry::FPtr Before = GAircraftGeometry;
+	const double T0 = FPlatformTime::Seconds();
+	const FAVAircraftGeometry::FPtr Geometry = GetAircraftGeometry(PureSpec, bRightHanded);
+	if (BuiltWindingSign == Sign && Before == Geometry && AirframeMesh->GetNumSections() > 0)
+	{
+		return; // already on the components
+	}
+	BuiltWindingSign = Sign;
+	const double T1 = FPlatformTime::Seconds();
+
+	UMaterialInterface* Plain = LoadObject<UMaterialInterface>(nullptr, TEXT("/Engine/BasicShapes/BasicShapeMaterial.BasicShapeMaterial"));
+	auto Instance = [this](const TSoftObjectPtr<UMaterialInterface>& Soft) -> UMaterialInstanceDynamic*
+	{
+		UMaterialInterface* M = Soft.IsNull() ? nullptr : Soft.LoadSynchronous();
+		return M ? UMaterialInstanceDynamic::Create(M, this) : nullptr;
+	};
+	SurfaceMID = Instance(SurfaceMaterial);
+	GlassMID = Instance(GlassMaterial);
+	PropMID = Instance(PropMaterial);
+	if (!SurfaceMID || !GlassMID || !PropMID)
+	{
+		UE_LOG(LogAVFlight, Warning, TEXT("%s: vehicle materials missing (run Tools/Editor/av_setup_vehicles.py); using plain tinted parts."), *GetName());
+	}
+
+	const FM::AircraftMeshSet& M = Geometry->Meshes;
+	int32 Triangles = 0;
+	auto Put = [&](UProceduralMeshComponent* C, const FM::Section& S, bool bClear = true) -> FIntPoint
+	{
+		if (bClear)
+		{
+			C->ClearAllMeshSections();
+		}
+		Triangles += static_cast<int32>(S.Triangles.size() / 3);
+		const HU::FSectionRange R = HU::AddPart(C, S, SurfaceMID, Plain);
+		return FIntPoint(R.First, R.Count);
+	};
+	Put(AirframeMesh, M.Airframe);
+	Put(DetailMesh, M.Details);
+	Put(CockpitMesh, M.Cockpit);
+	WellOpenSections = Put(WellMesh, M.WellsOpen);
+	WellClosedSections = Put(WellMesh, M.WellsClosed, false);
+	Put(CanopyMesh, M.CanopyFrame);
+	if (GlassMID) // no plain fallback: opaque glass would blind the pilot's view in
+	{
+		HU::AddPart(CanopyMesh, M.CanopyGlass, GlassMID, nullptr);
+	}
+	Put(PropMesh, M.Spinner);
+	BladeSections = Put(PropMesh, M.Blades, false);
+	DiscSections = FIntPoint::ZeroValue;
+	if (PropMID)
+	{
+		const HU::FSectionRange R = HU::AddPart(PropMesh, M.PropDisc, PropMID, nullptr);
+		DiscSections = FIntPoint(R.First, R.Count);
+	}
+	for (int32 I = 0; I < FM::NumSurfaces && I < SurfaceMeshes.Num(); ++I)
+	{
+		Put(SurfaceMeshes[I], M.Surfaces[I]);
+	}
+	for (int32 I = 0; I < static_cast<int32>(M.Gear.size()) && 3 * I + 2 < GearMeshes.Num(); ++I)
+	{
+		Put(GearMeshes[3 * I], M.Gear[I].Upper);
+		Put(GearMeshes[3 * I + 1], M.Gear[I].Lower);
+		Put(GearMeshes[3 * I + 2], M.Gear[I].Wheel);
+	}
+	for (UMaterialInstanceDynamic* MID : {SurfaceMID.Get(), GlassMID.Get()})
+	{
+		if (MID)
+		{
+			MID->SetVectorParameterValue(TEXT("PaintA"), PaintBase);
+			MID->SetVectorParameterValue(TEXT("PaintB"), PaintAccent);
+			MID->SetVectorParameterValue(TEXT("PaintC"), PaintDark);
+			MID->SetScalarParameterValue(TEXT("Wear"), WearLevel);
+			MID->SetScalarParameterValue(TEXT("Dirt"), DirtLevel);
+		}
+	}
+	UE_LOG(LogAVFlight, Log, TEXT("%s: airframe %d triangles, geometry %.1f ms, upload %.1f ms."), *GetName(), Triangles,
+		(T1 - T0) * 1000.0, (FPlatformTime::Seconds() - T1) * 1000.0);
+}
+
+void AAVAircraft::UpdateGeneratedGear(float DeltaSeconds)
+{
+	namespace FM = AV::Flight::Mesh;
+	const AV::Flight::State& St = FlightMovement->GetState();
+	const AV::Flight::AircraftSpec& S = FlightMovement->GetPureSpec();
+	const double Ext = FMath::Clamp(St.GearExtension, 0.0, 1.0);
+	const bool bLegs = Ext > 0.02;
+	const double Forward = AV::Dot(St.Velocity, St.Orientation.Rotate({1.0, 0.0, 0.0}));
+	int32 Leg = 0;
+	for (int32 I = 0; I < S.NumContacts && 3 * Leg + 2 < GearMeshes.Num(); ++I)
+	{
+		const AV::Flight::ContactSpec& C = S.Contacts[I];
+		if (C.Kind != AV::Flight::ContactKind::Gear)
+		{
+			continue;
+		}
+		UProceduralMeshComponent* Fold = GearMeshes[3 * Leg];
+		UProceduralMeshComponent* Slide = GearMeshes[3 * Leg + 1];
+		UProceduralMeshComponent* Tyre = GearMeshes[3 * Leg + 2];
+		if (Fold->IsVisible() != bLegs)
+		{
+			Fold->SetVisibility(bLegs);
+			Slide->SetVisibility(bLegs);
+			Tyre->SetVisibility(bLegs);
+		}
+		if (bLegs)
+		{
+			// Wheels roll with the ground speed while they carry load and spin down in the air.
+			if (St.Contacts[I].bInContact)
+			{
+				WheelRate[Leg] = static_cast<float>(Forward / FMath::Max(0.05, C.WheelRadius));
+			}
+			else
+			{
+				WheelRate[Leg] *= FMath::Exp(-0.8f * DeltaSeconds);
+			}
+			WheelSpin[Leg] = FMath::Fmod(WheelSpin[Leg] + WheelRate[Leg] * DeltaSeconds, UE_TWO_PI);
+			const FM::GearPose P = FM::PoseGear(C, Ext, St.Contacts[I].Compression * Ext);
+			const FQuat LegQ = AV::ToFQuat(P.Leg);
+			const FQuat SteerQ = LegQ * FQuat(FVector::UpVector, St.Contacts[I].SteerAngle * Ext);
+			const FVector Wheel = AV::ToFVector(P.Wheel) * UUPerMetre;
+			Fold->SetRelativeLocationAndRotation(AV::ToFVector(P.Pivot) * UUPerMetre, LegQ);
+			Slide->SetRelativeLocationAndRotation(Wheel, SteerQ);
+			Tyre->SetRelativeLocationAndRotation(Wheel, SteerQ * FQuat(FVector::RightVector, WheelSpin[Leg]));
+		}
+		++Leg;
+	}
+	const bool bOpen = Ext > 0.05;
+	AVHardSurfaceUpload::FSectionRange{WellOpenSections.X, WellOpenSections.Y}.SetVisible(WellMesh, bOpen);
+	AVHardSurfaceUpload::FSectionRange{WellClosedSections.X, WellClosedSections.Y}.SetVisible(WellMesh, !bOpen);
+}
+
+void AAVAircraft::SetLookOverride(float Wet, float Frost, float Snow, float Dust)
+{
+	LookOverride = FVector4f(Wet, Frost, Snow, Dust);
+}
+
+void AAVAircraft::UpdateLook(float DeltaSeconds)
+{
+	const AV::Flight::State& St = FlightMovement->GetState();
+	const FAVEnvironmentSample& Env = FlightMovement->GetEnvironment();
+
+	// Propeller: blades while they can be followed by eye, then their time average.
+	const float Blur = FMath::Clamp((static_cast<float>(St.EngineSpool) - 0.12f) / 0.25f, 0.0f, 1.0f);
+	const bool bDisc = PropMID && Blur > 0.02f;
+	AVHardSurfaceUpload::FSectionRange{DiscSections.X, DiscSections.Y}.SetVisible(PropMesh, bDisc);
+	AVHardSurfaceUpload::FSectionRange{BladeSections.X, BladeSections.Y}.SetVisible(PropMesh, !PropMID || Blur < 0.9f);
+
+	LookTimer += DeltaSeconds;
+	BeaconPhase = FMath::Fmod(BeaconPhase + DeltaSeconds, 1.1f);
+	if (LookTimer < 1.0f / 20.0f || !SurfaceMID)
+	{
+		return;
+	}
+	const float Dt = LookTimer;
+	LookTimer = 0.0f;
+
+	WeatherTimer += Dt;
+	if (WeatherTimer >= 1.0f)
+	{
+		WeatherTimer = 0.0f;
+		RainRate = SnowRate = DustRate = 0.0f;
+		const UAVServiceRegistry* Registry = UAVServiceRegistry::Get(this);
+		if (const IAVWeatherQuery* Weather = Registry ? Registry->Get<IAVWeatherQuery>() : nullptr)
+		{
+			const FAVWeatherSample W = Weather->QueryWeather(GetActorLocation());
+			RainRate = W.PrecipitationType == EAVPrecipitation::Rain ? W.Precipitation : 0.0f;
+			SnowRate = W.PrecipitationType == EAVPrecipitation::Snow ? W.Precipitation : 0.0f;
+			DustRate = W.Dust;
+		}
+	}
+	// Exposure: rain wets in seconds and dries in a minute (faster in the slipstream), snow lies only
+	// on a slow aircraft, rime grows below -2 C where there is air to bring moisture, dust stays
+	// until rain washes it off.
+	const float Speed = static_cast<float>(St.Air.TrueAirspeed);
+	const float Slip = FMath::Clamp(Speed / 40.0f, 0.0f, 1.0f);
+	const float Cold = Env.AirDensity > 0.05 ? static_cast<float>(FMath::Clamp((271.0 - Env.Temperature) / 20.0, 0.0, 1.0)) : 0.0f;
+	Wet01 = FMath::Clamp(Wet01 + Dt * (RainRate > 0.02f ? 0.25f * RainRate + 0.05f : -(0.015f + 0.05f * Slip)), 0.0f, 1.0f);
+	Snow01 = FMath::Clamp(Snow01 + Dt * (0.02f * SnowRate * (1.0f - Slip) - 0.35f * Slip - (Env.Temperature > 274.0 ? 0.02f : 0.0f) - 0.1f * RainRate), 0.0f, 1.0f);
+	Frost01 = FMath::FInterpConstantTo(Frost01, 0.75f * Cold, Dt, Cold > 0.0f ? 0.02f : 0.04f);
+	Dust01 = FMath::Clamp(Dust01 + Dt * (0.02f * DustRate - 0.08f * RainRate), 0.0f, 0.9f);
+	auto Pick = [](float Override, float Value) { return Override >= 0.0f ? Override : Value; };
+	const float Wet = Pick(LookOverride.X, Wet01), Frost = Pick(LookOverride.Y, Frost01), Snow = Pick(LookOverride.Z, Snow01), Dust = Pick(LookOverride.W, Dust01);
+
+	FVector Up = -Env.Gravity.GetSafeNormal();
+	if (Up.IsNearlyZero())
+	{
+		Up = GetActorUpVector();
+	}
+	for (UMaterialInstanceDynamic* MID : {SurfaceMID.Get(), GlassMID.Get()})
+	{
+		if (!MID)
+		{
+			continue;
+		}
+		MID->SetVectorParameterValue(TEXT("LocalUp"), FLinearColor(Up.X, Up.Y, Up.Z, 0.0f));
+		MID->SetScalarParameterValue(TEXT("Wetness"), Wet);
+		MID->SetScalarParameterValue(TEXT("Frost"), Frost);
+		MID->SetScalarParameterValue(TEXT("Snow"), Snow);
+		MID->SetScalarParameterValue(TEXT("Dust"), Dust);
+	}
+	if (GlassMID)
+	{
+		GlassMID->SetScalarParameterValue(TEXT("Airspeed"), Speed);
+	}
+	if (PropMID)
+	{
+		PropMID->SetScalarParameterValue(TEXT("Blur"), Blur);
+	}
+	const AV::Flight::Controls& C = FlightMovement->GetControls();
+	const bool bPowered = (C.bEngineOn || Occupant.IsValid()) && !IsCrashed();
+	SurfaceMID->SetScalarParameterValue(TEXT("SkinHeat"), CockpitState.Heating01 * 1.2f);
+	SurfaceMID->SetScalarParameterValue(TEXT("Damage"), IsCrashed() ? 0.55f : 0.0f);
+	SurfaceMID->SetScalarParameterValue(TEXT("NavLight"), bPowered ? 1.0f : 0.0f);
+	SurfaceMID->SetScalarParameterValue(TEXT("Beacon"), bPowered && BeaconPhase < 0.14f ? 1.0f : 0.0f);
+	SurfaceMID->SetScalarParameterValue(TEXT("LandingLight"), bLandingLight ? 1.0f : 0.0f);
 }
 
 // --- Input ---------------------------------------------------------------------------------------
@@ -1232,16 +1616,21 @@ void AAVAircraft::UpdateVisuals(float DeltaSeconds)
 	const float Ai = static_cast<float>(St.Aileron * S.Aero.MaxAileron * AV::Flight::RadToDeg);
 	const float Ru = static_cast<float>(St.Rudder * S.Aero.MaxRudder * AV::Flight::RadToDeg);
 	const float Fl = static_cast<float>(St.FlapExtension * 30.0);
-	ElevatorHinge->SetRelativeRotation(FRotator(-El, 0.0f, 0.0f));
-	RudderHinge->SetRelativeRotation(FRotator(0.0f, -Ru, 0.0f));
-	AileronHingeR->SetRelativeRotation(FRotator(-Ai, 0.0f, 0.0f));
-	AileronHingeL->SetRelativeRotation(FRotator(Ai, 0.0f, 0.0f));
-	FlapHingeL->SetRelativeRotation(FRotator(Fl, 0.0f, 0.0f));
-	FlapHingeR->SetRelativeRotation(FRotator(Fl, 0.0f, 0.0f));
+	auto Turn = [this](USceneComponent* Hinge, int32 Id, const FRotator& Deflection)
+	{
+		Hinge->SetRelativeRotation(SurfaceRest[Id] * Deflection.Quaternion()); // deflect, then the hinge line's own tilt
+	};
+	Turn(ElevatorHinge, AV::Flight::Mesh::Elevator, FRotator(-El, 0.0f, 0.0f));
+	Turn(RudderHinge, AV::Flight::Mesh::Rudder, FRotator(0.0f, -Ru, 0.0f));
+	Turn(AileronHingeR, AV::Flight::Mesh::AileronR, FRotator(-Ai, 0.0f, 0.0f));
+	Turn(AileronHingeL, AV::Flight::Mesh::AileronL, FRotator(Ai, 0.0f, 0.0f));
+	Turn(FlapHingeL, AV::Flight::Mesh::FlapL, FRotator(Fl, 0.0f, 0.0f));
+	Turn(FlapHingeR, AV::Flight::Mesh::FlapR, FRotator(Fl, 0.0f, 0.0f));
 
 	// Propeller.
 	PropAngle = FMath::Fmod(PropAngle + static_cast<float>(St.EngineSpool) * 1900.0f * DeltaSeconds + (St.EngineSpool > 0.01 ? 400.0f * DeltaSeconds : 0.0f), 360.0f);
 	Propeller->SetRelativeRotation(FRotator(0.0f, 0.0f, PropAngle));
+	PropMesh->SetRelativeRotation(FRotator(0.0f, 0.0f, PropAngle));
 
 	// Canopy.
 	CanopyOpen01 = FMath::FInterpConstantTo(CanopyOpen01, bCanopyWantsOpen ? 1.0f : 0.0f, DeltaSeconds, 0.7f);
@@ -1269,6 +1658,16 @@ void AAVAircraft::UpdateVisuals(float DeltaSeconds)
 		GearWheels[Leg]->SetVisibility(bVisible);
 		GearStruts[Leg]->SetVisibility(bVisible);
 		++Leg;
+	}
+
+	if (bGeneratedAirframe)
+	{
+		if (BuiltWindingSign != (CVarFlightFlipWinding.GetValueOnGameThread() == 0 ? 1 : -1))
+		{
+			BuildGeneratedAirframe();
+		}
+		UpdateGeneratedGear(DeltaSeconds);
+		UpdateLook(DeltaSeconds);
 	}
 
 	// Attitude bar: the horizon as the pilot sees it, counter-rotated against bank, lowered by pitch.
