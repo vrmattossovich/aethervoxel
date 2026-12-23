@@ -701,7 +701,8 @@ namespace AVWaterTestPrivate
 		 * the swimmer was still bobbing up from the arrival drop (the "flip" was the surfacing) or
 		 * still under. Now: settle first (head within 45 cm above to 5 cm under for 1.5 s, at
 		 * most 15 s), then 4 s with the side hysteresis and 4 s with the old rule (no screenshots),
-		 * then 12 s in a moderate sea (ForceChop 1) with a shot every 2 s. Each part logs the head's
+		 * then 12.5 s in a moderate sea (ForceChop 1) with a shot every second, and 12.5 s more with the
+		 * old water texture origin (AV.Water.TexOriginFromBounds 0) as the A/B. Each part logs the head's
 		 * depth range and how often the lens changed side.
 		 */
 		bool TickFloat(AAVPlayerCharacter* P, float Dt)
@@ -770,7 +771,8 @@ namespace AVWaterTestPrivate
 					BeginPart(3);
 				}
 				break;
-			case 3: // moderate sea
+			case 3: // moderate sea, texture origin at the bounds centre (the fix)
+			case 4: // moderate sea, old texture origin (mesh origin)
 			{
 				// The swimmer's side of each frame (round 2: the head went -0.54 to +0.73 m here while
 				// the pure step alone keeps it within 10 cm; this shows which input differs).
@@ -786,17 +788,31 @@ namespace AVWaterTestPrivate
 						(P->GetVelocity() | Up) * 0.01, BW.SurfaceVerticalSpeed, BW.SurfaceVerticalAccel,
 						F.SubmergedFraction, F.NetVerticalAccel, F.BuoyancyAccel / 9.81);
 				}
-				const int32 Slot = FMath::FloorToInt32(FloatPartTime / 2.0);
-				if (Slot >= 1 && Slot <= 6 && FloatPartTime - Dt < Slot * 2.0)
+				// A shot a second. Round 4: the surface was missing in 7 of 21 shots, every one taken in
+				// a trough with the camera below mean sea level, at normal frame times (not the stall).
+				const int32 Slot = FMath::FloorToInt32(FloatPartTime);
+				if (Slot >= 1 && Slot <= 12 && FloatPartTime - Dt < Slot)
 				{
-					const FString L = FString::Printf(TEXT("float_chop_%02ds"), Slot * 2);
+					const FString L = FString::Printf(TEXT("float_chop_%s_%02ds"), FloatPart == 3 ? TEXT("fixed") : TEXT("old_origin"), Slot);
 					bShotTaken = false;
 					LogState(*L);
 					Shot(*L);
 				}
-				if (FloatPartTime > 12.5)
+				IConsoleVariable* TexV = IConsoleManager::Get().FindConsoleVariable(TEXT("AV.Water.TexOriginFromBounds"));
+				if (FloatPart == 3 && FloatPartTime > 12.5)
 				{
-					EndPart(TEXT("moderate sea, ForceChop 1"));
+					EndPart(TEXT("moderate sea, ForceChop 1, texture origin at the bounds centre"));
+					if (TexV) { SavedTexOrigin = TexV->GetString(); TexV->Set(TEXT("0"), ECVF_SetByConsole); }
+					if (IConsoleVariable* LogV = IConsoleManager::Get().FindConsoleVariable(TEXT("AV.Water.LogFrames")))
+					{
+						LogV->Set(TEXT("12.5"), ECVF_SetByConsole);
+					}
+					BeginPart(4);
+				}
+				else if (FloatPart == 4 && FloatPartTime > 12.5)
+				{
+					EndPart(TEXT("moderate sea, ForceChop 1, OLD texture origin"));
+					if (TexV) { TexV->Set(SavedTexOrigin.IsEmpty() ? TEXT("1") : *SavedTexOrigin, ECVF_SetByConsole); }
 					if (Chop) { Chop->Set(SavedFloatChop.IsEmpty() ? TEXT("-1") : *SavedFloatChop, ECVF_SetByConsole); }
 					return true;
 				}
@@ -1833,6 +1849,7 @@ namespace AVWaterTestPrivate
 		int32 FloatFlips0 = 0;
 		double FloatHeadMin = 0.0, FloatHeadMax = 0.0;
 		int32 FloatPart = 0;
+		FString SavedTexOrigin;
 		double FloatPartTime = 0.0;
 		double FloatSettled = 0.0;
 		FString SavedHyst;

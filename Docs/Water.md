@@ -516,3 +516,21 @@ first.
     candidate is fixed: the underwater view's parameters were set in the water subsystem's tick, which can run before
     the camera manager's update and so use the previous frame's camera. They are now set after all actor ticks
     (`AV.Water.LateUnderwater`, 0 = old).
+- **Round 5: the missing surface was a texture-space bug, not the stall.** In round 4 every
+  shot frame had a normal 15-24 ms step (the screenshot stall comes after the shot), so the
+  stall did not cause it. All 7 missing shots (of 21, same ones with `LateUnderwater` 1 and 0)
+  were taken in a trough with the camera below mean sea level (wave -0.23 to -0.48 m), and no
+  shot with the camera above mean sea level missed. That fits a drawn wave field that does not
+  line up with the felt one. Cause: the water material rebuilds the frame-local position as
+  `(WorldPosition - ObjectPositionWS) + CPD 8-10`. `ObjectPositionWS` is the centre of the
+  component's *bounds*, not its pivot, but CPD 8-10 held the mesh origin (the cap's pole at the
+  sea surface). So every drawn wave was shifted by the pole-to-bounds-centre offset (the cap's
+  sag, tens of metres or more). Where the drawn crest stood above the camera, the camera was
+  under the one-sided surface: dry seabed under open sky. The underwater view's per-pixel test
+  uses the true waves, so it said "above" and drew no fog. The fix stores the bounds centre in
+  CPD 8-10 (`AV.Water.TexOriginFromBounds`, 0 = old). The frame log prints the old offset and
+  `cam above old drawn` (the camera's height over the surface the old origin drew); misses
+  should line up with it going negative. The Float test adds a second moderate-sea part with
+  the old origin as an A/B, a shot a second in both. Terrain uses the same convention
+  (`AVTerrainLayer` CPD 8-10 = batch origin), so its triplanar texture space is probably
+  shifted per batch too. That needs a separate check.
