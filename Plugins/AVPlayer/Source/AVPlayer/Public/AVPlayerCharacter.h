@@ -43,6 +43,7 @@ class UCameraComponent;
 class UInputAction;
 class UInputMappingContext;
 struct FInputActionValue;
+struct FAVWaterSample;
 class UAVFrameAnchorComponent;
 class UAVGravityMovementComponent;
 class UAVPlayerCameraRig;
@@ -122,6 +123,11 @@ public:
 	virtual FAVStreamingFocusInfo GetStreamingFocus() const override;
 	virtual FAVListenerContext GetListenerContext() const override;
 	virtual FAVSuitReadout GetSuitReadout() const override;
+
+	/** Water at the helmet: the camera rig's head sample (bob included, before the lens leaves the
+	 *  meniscus band), or the movement component's body eye until the rig has one. */
+	const FAVWaterSample& GetHelmetWater() const;
+	UAVPlayerCameraRig* GetCameraRigComponent() const { return CameraRig; }
 	virtual bool CanEnterSeat(const FAVSeatRequest& Request) const override;
 	virtual bool EnterSeat(const FAVSeatRequest& Request) override;
 	virtual bool ExitSeat(const FTransform& ExitTransform, const FVector& InheritedVelocity) override;

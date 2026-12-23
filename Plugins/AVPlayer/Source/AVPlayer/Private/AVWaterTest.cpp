@@ -20,6 +20,7 @@
 
 #include "AVPlayerCharacter.h"
 #include "AVGravityMovementComponent.h"
+#include "AVPlayerCameraRig.h"
 #include "AVPlayerModule.h"
 #include "AVCoreConversions.h"
 #include "Contracts/AVPlanetSurface.h"
@@ -266,14 +267,17 @@ namespace AVWaterTestPrivate
 		{
 			const AAVPlayerCharacter* P = Player.Get();
 			const UAVGravityMovementComponent* M = P->GetGravityMovement();
-			const FAVWaterSample& W = M->GetWaterAtEye();
+			// The helmet's sample (as the HUD and suit read it); the body eye drives the swim physics.
+			const FAVWaterSample& W = P->GetHelmetWater();
+			const FAVWaterSample& Body = M->GetWaterAtEye();
 			const FAVSuitReadout S = P->GetSuitReadout();
 			const AV::Water::SwimForces& F = M->GetSwimForces();
 			const FVector Up = W.bHasWater ? W.Up : P->GetActorUpVector();
 			const FVector V = P->GetVelocity();
 			UE_LOG(LogAVPlayer, Log,
-				TEXT("AVWaterTest: [%s] %s | eye depth %.2f m (column %.1f m) mode %s | speed %.2f m/s (vertical %+.2f) | buoyancy %.2f g net %+.2f m/s2 submerged %.0f%% | suit %.1f kPa O2 %.0f%% %s%s"),
-				PhaseName(Phase), Note, W.bHasWater ? W.Depth : -999.0, W.ColumnDepth,
+				TEXT("AVWaterTest: [%s] %s | eye depth %.2f m (body eye %.2f, lens %+.2f) (column %.1f m) mode %s | speed %.2f m/s (vertical %+.2f) | buoyancy %.2f g net %+.2f m/s2 submerged %.0f%% | suit %.1f kPa O2 %.0f%% %s%s"),
+				PhaseName(Phase), Note, W.bHasWater ? W.Depth : -999.0, Body.bHasWater ? Body.Depth : -999.0,
+				W.bHasWater ? W.Depth - (P->GetCameraRigComponent() ? P->GetCameraRigComponent()->GetLensShiftM() : 0.0) : -999.0, W.ColumnDepth,
 				P->GetMoveState() == EAVPlayerMoveState::Swimming ? TEXT("Swimming") : (P->GetMoveState() == EAVPlayerMoveState::Grounded ? TEXT("Grounded") : TEXT("Other")),
 				V.Size() * 0.01, (V | Up) * 0.01, F.BuoyancyAccel / 9.81, F.NetVerticalAccel, F.SubmergedFraction * 100.0,
 				S.PressureKPa, S.O2Fraction * 100.0f, S.bHelmetSealed ? TEXT("sealed") : TEXT("open"), S.bDepthWarning ? TEXT(" DEPTH WARNING") : TEXT(""));
@@ -621,13 +625,15 @@ namespace AVWaterTestPrivate
 		{
 			static const TArray<FGlowStep> List = {
 				{TEXT("ref"), nullptr, nullptr, nullptr, nullptr},
+				// Leftovers after PR 40. The glows are gone in every variant (round 3), so these shots
+				// now find what the pale oval spots and the turquoise band below the horizon are.
+				{TEXT("caustics_off"), TEXT("AV.Water.RippleCaustics"), TEXT("0"), nullptr, nullptr},
+				{TEXT("caustics_no_fresnel"), TEXT("AV.Water.CausticFresnel"), TEXT("0"), nullptr, nullptr},
+				{TEXT("debug_foam"), TEXT("AV.Water.DebugFoam"), TEXT("1"), nullptr, nullptr},
+				{TEXT("foam_off"), TEXT("AV.Water.RippleFoam"), TEXT("0"), nullptr, nullptr},
+				{TEXT("glint_soft"), TEXT("AV.Water.MinRoughness"), TEXT("0.25"), nullptr, nullptr},
+				{TEXT("calm_lake"), TEXT("AV.Water.ForceChop"), TEXT("0.25"), nullptr, nullptr},
 				{TEXT("flare_engine"), TEXT("AV.Sky.LensFlare"), TEXT("-1"), nullptr, nullptr},
-				{TEXT("flare_engine_bloom_off"), TEXT("AV.Sky.LensFlare"), TEXT("-1"), TEXT("r.BloomQuality"), TEXT("0")},
-				{TEXT("flare_engine_spray_off"), TEXT("AV.Sky.LensFlare"), TEXT("-1"), TEXT("AV.Water.SprayDraw"), TEXT("0")},
-				{TEXT("edge_old"), TEXT("AV.Water.ViewEdgeClamp"), TEXT("0"), nullptr, nullptr},
-				// Round 2's sliver on the bottom row: if it is the underwater view (depth read at the
-				// wrong resolution after TSR), this shot loses it.
-				{TEXT("underwater_off"), TEXT("AV.Water.Underwater"), TEXT("0"), nullptr, nullptr},
 				{TEXT("ref_again"), nullptr, nullptr, nullptr, nullptr},
 			};
 			return List;
@@ -651,27 +657,34 @@ namespace AVWaterTestPrivate
 		/**
 		 * Round 2 froze the pawn but the camera still sat at or under the waterline in every glow shot
 		 * (waves moving past a fixed eye, and the swim camera's bob). So the sea is flattened for the
-		 * check (AV.Water.ForceChop 0, instant) and the frozen pawn is moved so the camera sits exactly
-		 * GlowEyeHeight above the water, at the waterline band where the glows were seen.
+		 * check (AV.Water.ForceChop 0, instant) and the frozen pawn is moved so the head sits
+		 * GlowEyeHeight above the water. The camera rig then lifts the lens out of the 15 cm meniscus
+		 * band, so the lens ends 15 cm up. Round 3 measured the camera after the rig had already moved
+		 * the lens, so its log said 4 cm while the head and lens were elsewhere; it now measures the
+		 * head (the rig's own sample, as the HUD does) and logs both.
 		 */
-		static constexpr double GlowEyeHeight = 0.04; // m above the surface
+		static constexpr double GlowEyeHeight = 0.04; // m of head above the surface
 
 		void PlaceEyeAboveWater()
 		{
 			AAVPlayerCharacter* P = Player.Get();
-			const APlayerController* PC = P ? Cast<APlayerController>(P->GetController()) : nullptr;
+			const UAVPlayerCameraRig* Rig = P ? P->GetCameraRigComponent() : nullptr;
 			const UAVServiceRegistry* Registry = P ? UAVServiceRegistry::Get(P) : nullptr;
 			const IAVWaterQuery* WaterQ = Registry ? Registry->Get<IAVWaterQuery>() : nullptr;
-			if (!P || !PC || !PC->PlayerCameraManager || !WaterQ)
+			if (!P || !Rig || !WaterQ)
 			{
 				return;
 			}
-			const FAVWaterSample W = WaterQ->QueryWater(PC->PlayerCameraManager->GetCameraLocation());
+			// The head before the lens shift: the rig's position minus this frame's shift.
+			const FAVWaterSample& Last = Rig->GetHeadWater();
+			const FVector Head = Rig->GetComponentLocation() - (Last.bHasWater ? Last.Up * (Rig->GetLensShiftM() * 100.0) : FVector::ZeroVector);
+			const FAVWaterSample W = WaterQ->QueryWater(Head);
 			if (W.bHasWater)
 			{
 				const double Move = W.Depth + GlowEyeHeight; // metres to raise the pawn
 				P->AddActorWorldOffset(W.Up * Move * 100.0, false, nullptr, ETeleportType::TeleportPhysics);
-				UE_LOG(LogAVPlayer, Log, TEXT("AVWaterTest: glow check eye depth %+.3f m, moved %+.3f m to sit %.2f m above the flat sea."), W.Depth, Move, GlowEyeHeight);
+				UE_LOG(LogAVPlayer, Log, TEXT("AVWaterTest: glow check head depth %+.3f m (lens %+.3f), moved %+.3f m so the head sits %.2f m above the flat sea (lens about %.2f m)."),
+					W.Depth, W.Depth - Rig->GetLensShiftM(), Move, GlowEyeHeight, FMath::Max(GlowEyeHeight, 0.15));
 			}
 		}
 

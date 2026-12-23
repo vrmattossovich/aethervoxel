@@ -18,6 +18,7 @@
 #include "CoreMinimal.h"
 #include "Components/SceneComponent.h"
 #include "Pure/AVPlayerMath.h"
+#include "Contracts/AVWaterQuery.h"
 #include "AVPlayerCameraRig.generated.h"
 
 class UCameraComponent;
@@ -46,6 +47,16 @@ public:
 	/** Current head offset from bob + landing (cm, along body up). For tests and debug. */
 	float GetHeadOffset() const { return static_cast<float>(HeadSpring.Value); }
 
+	/**
+	 * Water at the head (the bobbing eye, before the lens is moved out of the meniscus band), from
+	 * this frame's tick. This is where the helmet is, so the suit's depth and the HUD read it; the
+	 * movement component's eye sample is the unbobbed body eye from the last movement tick (stale
+	 * while movement is paused), which read up to 0.3 m off the camera (Kanpeki PR 40 round 3).
+	 */
+	const FAVWaterSample& GetHeadWater() const { return HeadWater; }
+	/** How far the lens was moved out of the meniscus band this frame (m along water up; 0 = none). */
+	double GetLensShiftM() const { return LensShiftM; }
+
 private:
 	UPROPERTY(Transient)
 	TObjectPtr<UCameraComponent> Camera = nullptr;
@@ -58,4 +69,6 @@ private:
 	double BobPhase = 0.0;
 	double BobWeight = 0.0;
 	bool bNeedsSnap = true;
+	FAVWaterSample HeadWater;
+	double LensShiftM = 0.0;
 };

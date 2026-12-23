@@ -71,6 +71,8 @@ static TAutoConsoleVariable<float> CVarCausticCrisp(TEXT("AV.Water.CausticCrisp"
 	TEXT("Sharpening of the ripple caustics' bright bands (the excess light raised to this power around 0.5): narrows them toward the crest lines the 25 cm field blurs. 1 = the soft, wide bands of PR 40 round 2."));
 static TAutoConsoleVariable<float> CVarCausticTint(TEXT("AV.Water.CausticTint"), 1.0f,
 	TEXT("Colour of the bed under the caustic bands: 1 = sand, 0 = grey (PR 40 round 2's milky white)."));
+static TAutoConsoleVariable<float> CVarCausticFresnel(TEXT("AV.Water.CausticFresnel"), 1.0f,
+	TEXT("Caustic bands seen through the surface: dimmed by its transmittance (1 - Fresnel) and the slant path up. 1 = on; 0 = PR 40's bands at full strength at every angle (a bright turquoise sheet a few metres out at a low eye)."));
 static TAutoConsoleVariable<float> CVarDebugCaustics(TEXT("AV.Water.DebugCaustics"), 0.0f,
 	TEXT("Draw the ripple caustic pattern unlit over the water: red = brighter bed, blue = darker, grey = none (scale)."));
 static TAutoConsoleVariable<float> CVarRippleFoam(TEXT("AV.Water.RippleFoam"), 1.0f, TEXT("Scale of the ripple texture's foam on the water (0 = off)."));
@@ -1477,6 +1479,7 @@ void UAVWaterSubsystem::UpdateMaterialParameters()
 		M->SetScalarParameterValue(TEXT("CausticSun"), CausticSun);
 		M->SetScalarParameterValue(TEXT("CausticCrisp"), FMath::Clamp(CVarCausticCrisp.GetValueOnGameThread(), 1.0f, 4.0f));
 		M->SetScalarParameterValue(TEXT("CausticTint"), FMath::Clamp(CVarCausticTint.GetValueOnGameThread(), 0.0f, 1.0f));
+		M->SetScalarParameterValue(TEXT("CausticFresnel"), FMath::Clamp(CVarCausticFresnel.GetValueOnGameThread(), 0.0f, 1.0f));
 		M->SetScalarParameterValue(TEXT("DebugCaustics"), FMath::Max(0.0f, CVarDebugCaustics.GetValueOnGameThread()));
 		M->SetScalarParameterValue(TEXT("MinReflectUp"), FMath::Sin(FMath::DegreesToRadians(FMath::Clamp(CVarMinReflectDeg.GetValueOnGameThread(), 0.0f, 30.0f))));
 	};

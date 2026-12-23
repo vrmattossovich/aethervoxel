@@ -158,7 +158,17 @@ if (RipOn > 0.5)
         float CrispP = max(CausticCrisp, 1.0);
         Excess = pow(Excess, CrispP) * pow(0.5, 1.0 - CrispP);
         float3 BedAlbedo = lerp(float3(0.45, 0.45, 0.45), float3(0.55, 0.47, 0.33), saturate(CausticTint));
-        CausticEmissive = Excess * FoamLight * BedAlbedo * exp(-AbsC * 2.0 * BedDepth);
+        // Seen from above, the band reaches the eye only through the surface: times the
+        // transmittance (1 - Fresnel, Schlick with water's F0 0.02) and dimmed along the refracted
+        // path back up (d / cos t, Snell with n = 1.33). Emissive skips the surface's own Fresnel,
+        // so without this the bands glowed at full strength at grazing angles: a bright turquoise
+        // sheet (sand light through red-absorbing water) laid over the sky's reflection a few
+        // metres out (Kanpeki PR 40 round 3, eye 15 cm above a flat sea).
+        float CosV = saturate(dot(normalize(Vcam), Nv));
+        // CausticFres (AV.Water.CausticFresnel) 0 = PR 40's look, for A/B.
+        float Tr = lerp(1.0, 1.0 - (0.02 + 0.98 * pow(1.0 - CosV, 5.0)), saturate(CausticFres));
+        float CosT = sqrt(saturate(1.0 - (1.0 - CosV * CosV) / 1.7689));
+        CausticEmissive = Excess * Tr * FoamLight * BedAlbedo * exp(-AbsC * BedDepth * lerp(2.0, 1.0 + 1.0 / max(CosT, 0.6), saturate(CausticFres)));
         CausticDebug = Cs - 1.0;
     }
 }
