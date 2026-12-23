@@ -70,6 +70,18 @@ namespace AV::Tests::SaucerDetail
 		}
 		R.True("SaucerDetail: the foot passes through its bay", Leg.Max.X < BayRadius && Leg.Min.X > -BayRadius && Leg.Max.Y < BayRadius);
 
+		// The shut doors, their split and beads face down, out of the hull: a patch facing in would be invisible.
+		int Inward = 0;
+		DVec3 Bay;
+		for (int I = 0; I < S.NumContacts; ++I) { if (S.Contacts[I].Kind == AV::Flight::ContactKind::Gear) { Bay = S.Contacts[I].Attach; break; } }
+		for (const HM::Vertex& V : M.BaysClosed.Vertices)
+		{
+			const double Rho = std::sqrt((V.Px - Bay.X) * (V.Px - Bay.X) + (V.Py - Bay.Y) * (V.Py - Bay.Y));
+			const int F = static_cast<int>(std::lround(V.B * 32.0f));
+			Inward += Rho < 0.30 && (F == static_cast<int>(HS::Finish::BareMetal) || F == static_cast<int>(HS::Finish::Cavity)) && V.Nz > 0.0f ? 1 : 0;
+		}
+		R.Near("SaucerDetail: the shut leg doors face out of the hull", Inward, 0.0);
+
 		// AAVSaucer's Head sees the text columns, every lever, and out over the console.
 		const DVec3 Eye{-0.35, 0.0, 1.95};
 		bool bClear = true;
