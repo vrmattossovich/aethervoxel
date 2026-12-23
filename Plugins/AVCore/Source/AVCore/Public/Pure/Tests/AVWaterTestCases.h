@@ -274,7 +274,9 @@ namespace AV::Tests::Water
 
 	inline void Ripples(Reporter& R)
 	{
+		// The old single-speed wave equation (AV.Water.RippleModel 0), kept for A/B.
 		RippleField F;
+		F.Model = 0;
 		F.Init(128, 0.25);
 		R.True("Ripple scheme is inside its CFL limit", F.WaveSpeed * F.StepSeconds / F.Cell < 0.7071);
 		F.AddDisturbance(F.CentreX(), F.CentreY(), 0.6, 0.2, 0.5);
@@ -321,6 +323,112 @@ namespace AV::Tests::Water
 		}
 		R.True("Ripple energy never grows (stable)", MaxE <= E0 * 1.0001);
 		R.True("After 50 s the ripples have died away (< 1% energy)", F.Energy() < 0.01 * E0);
+
+		// Dispersive ripples (the default): every wavelength at its own speed, w^2 = g k.
+		{
+			RippleField D;
+			D.Init(192, 0.25);
+			R.True("Ripples are dispersive by default", D.Model == 1);
+			R.True("The dispersive kernel never pushes water away from flat (stable)", D.MinKernelResponse() > -1e-9);
+			bool bClose = true;
+			for (double Lambda : {0.5, 0.75, 1.0, 1.5})
+			{
+				const double True = std::sqrt(9.81 * 2.0 * 3.14159265358979 / Lambda);
+				bClose &= std::fabs(D.ModelOmega(Lambda) / True - 1.0) < 0.06;
+			}
+			R.True("Ripples of 0.5-1.5 m run at the speed of real gravity waves (within 6 %)", bClose);
+			R.True("Short ripples run slower than long ones", D.ModelOmega(0.5) / (2.0 * 3.14159265358979 / 0.5) < 0.8 * D.ModelOmega(1.5) / (2.0 * 3.14159265358979 / 1.5));
+			R.True("A finer grid keeps the kernel's reach in metres", [] { RippleField Fine; Fine.Init(64, 0.125); return std::fabs(Fine.ModelOmega(1.0) / std::sqrt(9.81 * 2.0 * 3.14159265358979) - 1.0) < 0.06; }());
+
+			// A body-sized splash: a train of rings, the long ones ahead, then the water calms and
+			// the field goes idle (exactly flat, so calm water costs nothing).
+			const SplashPlan Body = PlanSplash(9.0, 0.8);
+			D.AddDisturbance(D.CentreX(), D.CentreY(), Body.RippleRadius, Body.RippleDepth, 0.0);
+			double MaxAt1 = 0.0, MaxLater = 0.0;
+			int Crests = 0;
+			double Outer = 0.0;
+			bool bFinite = true;
+			for (int Step = 1; Step <= 60 * 120; ++Step)
+			{
+				D.StepOnce(D.StepSeconds);
+				double M = 0.0;
+				if (Step % 30 == 0 || Step == 180)
+				{
+					for (float Hv : D.Heights())
+					{
+						bFinite &= std::isfinite(Hv);
+						M = std::fmax(M, std::fabs(Hv));
+					}
+				}
+				if (Step == 60)
+				{
+					MaxAt1 = M;
+				}
+				else if (Step > 60 && (Step % 30 == 0))
+				{
+					MaxLater = std::fmax(MaxLater, M);
+				}
+				if (Step == 180)
+				{
+					// Count crests along a radius after 3 s.
+					const int Mid = D.N / 2;
+					double LineMax = 0.0;
+					for (int I = Mid; I < D.N - D.Sponge; ++I)
+					{
+						LineMax = std::fmax(LineMax, std::fabs(D.HeightAtCell(I, Mid)));
+					}
+					for (int I = Mid + 1; I < D.N - D.Sponge - 1; ++I)
+					{
+						const float A = D.HeightAtCell(I - 1, Mid), B = D.HeightAtCell(I, Mid), E = D.HeightAtCell(I + 1, Mid);
+						if (B > A && B >= E && B > 0.15 * LineMax)
+						{
+							++Crests;
+							Outer = (I - Mid) * D.Cell;
+						}
+					}
+				}
+			}
+			R.True("A splash spreads a train of rings (>= 3 crests after 3 s)", Crests >= 3);
+			R.True("The leading ring runs ahead at the long waves' speed (3-6 m after 3 s)", Outer > 3.0 && Outer < 6.0);
+			R.True("Dispersive ripples never grow (stable)", bFinite && MaxLater <= MaxAt1 * 1.05);
+			bool bFlat = true;
+			for (float Hv : D.Heights())
+			{
+				bFlat &= Hv == 0.0f;
+			}
+			R.True("Two minutes after a splash the field is exactly flat (calm water goes idle)", bFlat);
+			R.True("A flat field has no curvature", D.MaxCurvature() == 0.0);
+			R.True("Dispersive ripples stay stable stepped at 30 Hz (AV.Water.RippleStepHz 30)", []
+			{
+				RippleField H30;
+				H30.StepSeconds = 1.0 / 30.0;
+				H30.Init(96, 0.25);
+				H30.AddDisturbance(H30.CentreX(), H30.CentreY(), 0.48, 0.2, 0.0);
+				double Early = 0.0, Late = 0.0;
+				for (int Sn = 0; Sn < 30 * 40; ++Sn)
+				{
+					H30.StepOnce(H30.StepSeconds);
+					for (float Hv : H30.Heights())
+					{
+						(Sn < 30 ? Early : Late) = std::fmax(Sn < 30 ? Early : Late, std::fabs(Hv));
+					}
+				}
+				return std::isfinite(Late) && Late < Early;
+			}());
+
+			// Rings bend the surface enough for the caustics to show: a wader at a walk (push 1.6)
+			// curves the water by > 0.5 /m near the body, which on a 0.8 m bed is a > 10 % caustic band.
+			RippleField Wd;
+			Wd.Init(96, 0.25);
+			double Xw = Wd.CentreX() - 2.25;
+			for (int I = 0; I < 180; ++I)
+			{
+				Xw += 1.5 / 60.0;
+				Wd.AddDisturbance(Xw, Wd.CentreY(), 0.3, 0.0012 * 1.5 * std::sqrt(0.84) * 1.6, 0.0);
+				Wd.StepOnce(Wd.StepSeconds);
+			}
+			R.True("A walking wader's rings curve the water enough to cast caustics (> 0.5 /m)", 0.25 * 0.8 * Wd.MaxCurvature() > 0.1);
+		}
 
 		// Non-finite input is refused and can never spread (Kanpeki rounds 3-5: a black sea that
 		// only cleared when the renderer's history was reset).

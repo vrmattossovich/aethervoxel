@@ -17,9 +17,10 @@
 //               clear), neutral around 12 m, negative deeper (the "free fall" of a deep dive).
 //               Quadratic drag, added mass, thrust that reaches a set cruise speed.
 //   Swim mode   When a character starts and stops swimming (hysteresis on wading depth).
-//   Ripples     A damped wave equation on a camera-centred grid that scrolls in whole cells:
-//               every splash, stroke and hull disturbs it, wakes form behind anything moving
-//               faster than the ripple speed, foam follows energy and steepness.
+//   Ripples     Damped, dispersive gravity ripples (w^2 = g k, each wavelength at its own speed)
+//               on a camera-centred grid that scrolls in whole cells: every splash, stroke and
+//               hull disturbs it, a splash spreads a train of rings, wakes trail anything moving,
+//               foam follows energy and steepness.
 //   Spray       Ballistic droplets with drag from splashes; droplets that fall back re-disturb
 //               the ripple field.
 //
@@ -35,6 +36,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <initializer_list>
+#include <utility>
 #include <vector>
 
 namespace AV::Water
@@ -585,6 +587,17 @@ namespace AV::Water
 		uint64_t NonFiniteCells = 0;       // cells reset because they went NaN/Inf (diagnostics)
 		uint64_t RejectedDisturbances = 0; // disturbances refused for non-finite input
 		double StepSeconds = 1.0 / 60.0;
+		/**
+		 * Propagation model. 1 (default) = dispersive gravity ripples: each wavelength runs at its
+		 * own speed, w^2 = g k (iWave-style, Tessendorf 2004), so one splash or a stopping wader
+		 * spreads a TRAIN of rings, long ones ahead and short, steep ones behind. 0 = the old wave
+		 * equation (every wavelength at WaveSpeed): one smooth ring, too gentle to see at a push
+		 * that keeps the reflections clean (Kanpeki, PR 34: no rings at push 1-1.6, blotches at 3).
+		 * Takes effect at the next Init.
+		 */
+		int Model = 1;
+		double Gravity = 9.81;   // m/s^2
+		double KernelRadiusM = 0.75; // the vertical-derivative kernel reaches this far (m), at most 8 cells
 
 		void Init(int InN, double InCell)
 		{
@@ -596,6 +609,46 @@ namespace AV::Water
 			Foam.assign(Count, 0.0f);
 			OriginX = OriginY = 0;
 			Accumulator = 0.0;
+			if (Model == 1)
+			{
+				BuildKernel();
+			}
+			else
+			{
+				Taps.clear();
+			}
+		}
+
+		/** Frequency response of the dispersive kernel at wavenumber (Kx, Ky) in 1/m; ~|k| below Nyquist. */
+		double KernelResponse(double Kx, double Ky) const
+		{
+			double G = 0.0;
+			for (const FTap& T : Taps)
+			{
+				G += T.W * std::cos((Kx * T.Dx + Ky * T.Dy) * Cell);
+			}
+			return G / Cell;
+		}
+
+		/** Smallest kernel response over the grid's wavenumbers (must be >= 0 for stability). */
+		double MinKernelResponse() const
+		{
+			double Best = 1e30;
+			for (int A = 0; A <= 32; ++A)
+			{
+				for (int B = 0; B <= 32; ++B)
+				{
+					Best = std::min(Best, KernelResponse(Pi / Cell * A / 32.0, Pi / Cell * B / 32.0));
+				}
+			}
+			return Best;
+		}
+
+		/** Angular frequency (rad/s) the dispersive model gives a wavelength (m); for tests. */
+		double ModelOmega(double WavelengthM) const
+		{
+			const double K = 2.0 * 3.14159265358979323846 / WavelengthM;
+			return Model == 1 ? std::sqrt(std::max(0.0, Gravity * KernelResponse(K, 0.0))) : WaveSpeed * K;
 		}
 
 		bool IsInitialised() const { return !H.empty(); }
@@ -660,10 +713,11 @@ namespace AV::Water
 			const double Cy = Y / Cell - static_cast<double>(OriginY);
 			const double Rc = R / Cell;
 			const int Span = static_cast<int>(std::ceil(Rc * 2.5));
-			const int I0 = std::max(0, static_cast<int>(std::floor(Cx)) - Span);
-			const int I1 = std::min(N - 1, static_cast<int>(std::floor(Cx)) + Span);
-			const int J0 = std::max(0, static_cast<int>(std::floor(Cy)) - Span);
-			const int J1 = std::min(N - 1, static_cast<int>(std::floor(Cy)) + Span);
+			// Cells whose centres lie within Span of the centre, symmetric about it.
+			const int I0 = std::max(0, static_cast<int>(std::ceil(Cx - Span - 0.5)));
+			const int I1 = std::min(N - 1, static_cast<int>(std::floor(Cx + Span - 0.5)));
+			const int J0 = std::max(0, static_cast<int>(std::ceil(Cy - Span - 0.5)));
+			const int J1 = std::min(N - 1, static_cast<int>(std::floor(Cy + Span - 0.5)));
 			for (int J = J0; J <= J1; ++J)
 			{
 				for (int I = I0; I <= I1; ++I)
@@ -712,24 +766,80 @@ namespace AV::Water
 			const double C2 = (WaveSpeed * Dt / Cell) * (WaveSpeed * Dt / Cell);
 			const double Keep = std::max(0.0, 1.0 - Damping * Dt);
 			const double FoamKeep = std::exp(-FoamDecay * Dt);
-			Next.resize(H.size());
+			const bool bDispersive = Model == 1 && !Taps.empty();
+			// Only the cells that can change this step: the box around every moving cell, grown by
+			// the stencil's reach. Calm water (nobody in it) costs a scan and nothing else.
+			int I0 = N, I1 = -1, J0 = N, J1 = -1;
 			for (int J = 0; J < N; ++J)
 			{
+				const float* Hr = H.data() + Index(0, J);
+				const float* Pr = Prev.data() + Index(0, J);
 				for (int I = 0; I < N; ++I)
 				{
-					const size_t K = Index(I, J);
-					const float L = (I > 0 ? H[K - 1] : 0.0f) + (I < N - 1 ? H[K + 1] : 0.0f)
-						+ (J > 0 ? H[K - static_cast<size_t>(N)] : 0.0f) + (J < N - 1 ? H[K + static_cast<size_t>(N)] : 0.0f) - 4.0f * H[K];
-					double V = H[K] + (H[K] - Prev[K]) * Keep + C2 * L;
-					V *= SpongeFactor(I, J);
-					// Belt and braces: a non-finite cell would poison its neighbours, the ripple
-					// texture and, through the water's normals, the renderer's temporal history.
-					if (!std::isfinite(V))
+					if (Hr[I] != 0.0f || Pr[I] != 0.0f)
 					{
-						V = 0.0;
-						++NonFiniteCells;
+						I0 = std::min(I0, I);
+						I1 = std::max(I1, I);
+						J0 = std::min(J0, J);
+						J1 = std::max(J1, J);
 					}
-					Next[K] = static_cast<float>(std::clamp(V, -MaxHeight, MaxHeight));
+				}
+			}
+			Next.assign(H.size(), 0.0f);
+			if (I1 >= 0)
+			{
+				const int Reach = (bDispersive ? Pad : 1) + 1;
+				I0 = std::max(0, I0 - Reach);
+				J0 = std::max(0, J0 - Reach);
+				I1 = std::min(N - 1, I1 + Reach);
+				J1 = std::min(N - 1, J1 + Reach);
+				if (bDispersive)
+				{
+					Convolve(I0, I1, J0, J1); // Acc = kernel * H (the vertical-derivative operator, ~|k| h)
+				}
+				const float AccScale = static_cast<float>(Gravity * Dt * Dt / Cell);
+				for (int J = J0; J <= J1; ++J)
+				{
+					for (int I = I0; I <= I1; ++I)
+					{
+						const size_t K = Index(I, J);
+						double V;
+						if (bDispersive)
+						{
+							V = H[K] + (H[K] - Prev[K]) * Keep - AccScale * Acc[K];
+						}
+						else
+						{
+							const float L = (I > 0 ? H[K - 1] : 0.0f) + (I < N - 1 ? H[K + 1] : 0.0f)
+								+ (J > 0 ? H[K - static_cast<size_t>(N)] : 0.0f) + (J < N - 1 ? H[K + static_cast<size_t>(N)] : 0.0f) - 4.0f * H[K];
+							V = H[K] + (H[K] - Prev[K]) * Keep + C2 * L;
+						}
+						V *= SpongeFactor(I, J);
+						// Belt and braces: a non-finite cell would poison its neighbours, the ripple
+						// texture and, through the water's normals, the renderer's temporal history.
+						if (!std::isfinite(V))
+						{
+							V = 0.0;
+							++NonFiniteCells;
+						}
+						Next[K] = static_cast<float>(std::clamp(V, -MaxHeight, MaxHeight));
+					}
+				}
+				// A cell under 0.2 microns at both time levels is at rest (invisible: a slope of 1e-6
+				// even at 0.5 m wavelength): zero both, so the field never crawls through denormal
+				// floats (very slow) and calm water goes idle. Zeroing only the new level would leave
+				// a velocity behind and pump energy back in.
+				for (int J = J0; J <= J1; ++J)
+				{
+					for (int I = I0; I <= I1; ++I)
+					{
+						const size_t K = Index(I, J);
+						if (std::fabs(Next[K]) < 2e-7f && std::fabs(H[K]) < 2e-7f)
+						{
+							Next[K] = 0.0f;
+							H[K] = 0.0f; // becomes Prev below
+						}
+					}
 				}
 			}
 			Prev.swap(H);
@@ -758,7 +868,7 @@ namespace AV::Water
 					{
 						F += (Slope - FoamFromSlope) * 2.0 * Dt;
 					}
-					Foam[K] = static_cast<float>(std::min(F, 1.0));
+					Foam[K] = F < 1e-4 ? 0.0f : static_cast<float>(std::min(F, 1.0));
 				}
 			}
 		}
@@ -841,6 +951,22 @@ namespace AV::Water
 			return Best;
 		}
 
+		/** Largest |curvature| (Laplacian of height, 1/m) in the field: what the ripple caustics see. */
+		double MaxCurvature() const
+		{
+			double Best = 0.0;
+			const double InvC2 = 1.0 / (Cell * Cell);
+			for (int J = 1; J + 1 < N && IsInitialised(); ++J)
+			{
+				for (int I = 1; I + 1 < N; ++I)
+				{
+					const double L = (HeightAtCell(I + 1, J) + HeightAtCell(I - 1, J) + HeightAtCell(I, J + 1) + HeightAtCell(I, J - 1) - 4.0 * HeightAtCell(I, J)) * InvC2;
+					Best = std::max(Best, std::fabs(L));
+				}
+			}
+			return Best;
+		}
+
 		/** Fraction of the field's cells with foam above Threshold, for diagnostics. */
 		double FoamCoverage(float Threshold) const
 		{
@@ -860,7 +986,170 @@ namespace AV::Water
 		const std::vector<float>& FoamValues() const { return Foam; }
 
 	private:
+		struct FTap
+		{
+			int Dx, Dy;
+			double W;
+		};
+
 		size_t Index(int I, int J) const { return static_cast<size_t>(J) * static_cast<size_t>(N) + static_cast<size_t>(I); }
+
+		/**
+		 * The dispersive model's kernel: weights on the cells within KernelRadius whose discrete
+		 * Fourier response best fits |k| (in cell units) over the grid's wavenumbers, least squares,
+		 * with the centre weight set so flat water feels no force (response 0 at k = 0). Symmetric
+		 * under the grid's 8 reflections, so rings stay round.
+		 */
+		void BuildKernel()
+		{
+			const int P = std::max(1, std::min(static_cast<int>(std::lround(KernelRadiusM / Cell)), 8));
+			struct FGroup
+			{
+				std::vector<std::pair<int, int>> Images;
+			};
+			std::vector<FGroup> Groups;
+			for (int A = 1; A <= P; ++A)
+			{
+				for (int B = 0; B <= A; ++B)
+				{
+					if (A * A + B * B > (P + 0.5) * (P + 0.5))
+					{
+						continue;
+					}
+					FGroup G;
+					const int Sx[2] = {1, -1};
+					for (int Sa : Sx)
+					{
+						for (int Sb : Sx)
+						{
+							const std::pair<int, int> Cand[2] = {{Sa * A, Sb * B}, {Sb * B, Sa * A}};
+							for (const std::pair<int, int>& C : Cand)
+							{
+								if (std::find(G.Images.begin(), G.Images.end(), C) == G.Images.end())
+								{
+									G.Images.push_back(C);
+								}
+							}
+						}
+					}
+					Groups.push_back(G);
+				}
+			}
+			const size_t U = Groups.size();
+			std::vector<double> AtA(U * U, 0.0), AtT(U, 0.0), Row(U, 0.0);
+			const int S = 40;
+			for (int A = 0; A <= S; ++A)
+			{
+				for (int B = 0; B <= A; ++B)
+				{
+					const double Kx = Pi * A / S, Ky = Pi * B / S;
+					const double Kn = std::sqrt(Kx * Kx + Ky * Ky);
+					// Weight the ripples that show (wavelengths of 3-16 cells) above grid-scale noise.
+					const double Wt = (B == 0 || B == A ? 0.5 : 1.0) * (Kn < 2.2 ? 1.0 : 0.3);
+					for (size_t G = 0; G < U; ++G)
+					{
+						double C = 0.0;
+						for (const std::pair<int, int>& Im : Groups[G].Images)
+						{
+							C += std::cos(Kx * Im.first + Ky * Im.second);
+						}
+						Row[G] = C - static_cast<double>(Groups[G].Images.size());
+					}
+					for (size_t G = 0; G < U; ++G)
+					{
+						AtT[G] += Wt * Row[G] * Kn;
+						for (size_t Q = 0; Q < U; ++Q)
+						{
+							AtA[G * U + Q] += Wt * Row[G] * Row[Q];
+						}
+					}
+				}
+			}
+			for (size_t G = 0; G < U; ++G)
+			{
+				AtA[G * U + G] += 1e-9; // keeps the solve well-posed
+			}
+			// Gaussian elimination with partial pivoting (U <= ~40).
+			for (size_t C = 0; C < U; ++C)
+			{
+				size_t Pv = C;
+				for (size_t Rw = C + 1; Rw < U; ++Rw)
+				{
+					if (std::fabs(AtA[Rw * U + C]) > std::fabs(AtA[Pv * U + C]))
+					{
+						Pv = Rw;
+					}
+				}
+				if (Pv != C)
+				{
+					for (size_t Q = 0; Q < U; ++Q)
+					{
+						std::swap(AtA[C * U + Q], AtA[Pv * U + Q]);
+					}
+					std::swap(AtT[C], AtT[Pv]);
+				}
+				const double D = AtA[C * U + C];
+				for (size_t Rw = C + 1; Rw < U; ++Rw)
+				{
+					const double Fm = AtA[Rw * U + C] / D;
+					for (size_t Q = C; Q < U; ++Q)
+					{
+						AtA[Rw * U + Q] -= Fm * AtA[C * U + Q];
+					}
+					AtT[Rw] -= Fm * AtT[C];
+				}
+			}
+			std::vector<double> Wg(U, 0.0);
+			for (size_t C = U; C-- > 0;)
+			{
+				double Sum = AtT[C];
+				for (size_t Q = C + 1; Q < U; ++Q)
+				{
+					Sum -= AtA[C * U + Q] * Wg[Q];
+				}
+				Wg[C] = Sum / AtA[C * U + C];
+			}
+			Taps.clear();
+			double Centre = 0.0;
+			for (size_t G = 0; G < U; ++G)
+			{
+				for (const std::pair<int, int>& Im : Groups[G].Images)
+				{
+					Taps.push_back({Im.first, Im.second, Wg[G]});
+				}
+				Centre -= Wg[G] * static_cast<double>(Groups[G].Images.size());
+			}
+			Taps.push_back({0, 0, Centre});
+			Pad = P;
+		}
+
+		/** Acc = kernel * H over cells [I0, I1] x [J0, J1], zero outside the grid. Row-wise multiply-adds. */
+		void Convolve(int I0, int I1, int J0, int J1)
+		{
+			const int Np = N + 2 * Pad;
+			Padded.assign(static_cast<size_t>(Np) * static_cast<size_t>(Np), 0.0f);
+			for (int J = std::max(0, J0 - Pad); J <= std::min(N - 1, J1 + Pad); ++J)
+			{
+				std::copy(H.begin() + static_cast<std::ptrdiff_t>(Index(0, J)), H.begin() + static_cast<std::ptrdiff_t>(Index(0, J) + static_cast<size_t>(N)),
+					Padded.begin() + static_cast<std::ptrdiff_t>(static_cast<size_t>(J + Pad) * static_cast<size_t>(Np) + static_cast<size_t>(Pad)));
+			}
+			Acc.assign(H.size(), 0.0f);
+			// Row by row, so the output row stays in L1 while every tap adds into it.
+			const int Count = I1 - I0 + 1;
+			for (int J = J0; J <= J1; ++J)
+			{
+				float* __restrict Dst = Acc.data() + Index(I0, J);
+				for (const FTap& T : Taps)
+				{
+					const float Wf = static_cast<float>(T.W);
+					const float* __restrict Src = Padded.data() + static_cast<size_t>(J + Pad + T.Dy) * static_cast<size_t>(Np) + static_cast<size_t>(Pad + T.Dx + I0);
+					for (int I = 0; I < Count; ++I)
+					{
+						Dst[I] += Wf * Src[I];
+					}
+				}
+			}
+		}
 
 		double SpongeFactor(int I, int J) const
 		{
@@ -896,7 +1185,9 @@ namespace AV::Water
 			F.swap(Next);
 		}
 
-		std::vector<float> H, Prev, Foam, Next;
+		std::vector<float> H, Prev, Foam, Next, Acc, Padded;
+		std::vector<FTap> Taps;
+		int Pad = 0;
 		int64_t OriginX = 0, OriginY = 0;
 		double Accumulator = 0.0;
 	};
