@@ -1118,6 +1118,57 @@ namespace AV::Tests::Flight
 		R.True("Spawn take-off estimate (thin air): needs a longer field", Thin.bFlies && Thin.GroundRoll > 1.3 * Home.GroundRoll);
 		const TakeoffEstimate Vacuum = EstimateTakeoff(S, 1.6, 0.0, 200.0);
 		R.True("Spawn take-off estimate (airless moon): does not fly off a runway", !Vacuum.bFlies);
+
+		// Wind. The old planner asked for the still-air run whatever the wind.
+		bool bEnough = true, bMargin = true;
+		for (double Wind : {2.0, 5.0, 8.0, 15.0, 30.0})
+		{
+			PlannerSpec W;
+			SizeRuns(W, S, 9.81, 1.225, 288.15, 0.0, Wind);
+			bMargin = bMargin && W.MaxTailwind > 0.0 && W.LongestRun() <= 1.5 * W.ClearRun + 1e-6;
+			for (double Tail = 0.0; Tail <= W.MaxTailwind; Tail += 0.25 * W.MaxTailwind)
+			{
+				double Clear = 0.0, Run = 0.0;
+				const TakeoffEstimate T = EstimateTakeoff(S, 9.81, 1.225, 288.15, Tail);
+				bEnough = bEnough && W.RunsFor(Tail, Clear, Run) && T.bFlies && T.GroundRoll * 1.29 <= Run && T.Over15m * 1.09 <= Clear;
+			}
+		}
+		R.True("Spawn wind: every tailwind it accepts gets its own roll + 29 % and 15 m distance + 9 %", bEnough);
+		R.True("Spawn wind: no heading asks for more than 1.5 times the still-air run", bMargin);
+		R.True("Spawn wind: a 5 m/s tailwind needs a longer roll", EstimateTakeoff(S, 9.81, 1.225, 288.15, 5.0).GroundRoll > 1.15 * Home.GroundRoll);
+
+		PlannerSpec Calm;
+		SizeRuns(Calm, S, 9.81, 1.225, 288.15);
+		double Clear = 0.0, Run = 0.0;
+		R.True("Spawn wind: calm air asks for the still-air run on every heading", Calm.Tailwind(0.0, 1.0) == 0.0 && Calm.RunsFor(0.0, Clear, Run)
+			&& std::fabs(Clear - 1.1 * Home.Over15m) < 1e-6 && std::fabs(Run - 1.3 * Home.GroundRoll) < 1e-6 && Calm.LongestRun() == Clear);
+
+		// A gale down the clearing: the plan turns round and takes off into it.
+		PlannerSpec Gale;
+		SizeRuns(Gale, S, 9.81, 1.225, 288.15, 25.0 * std::sin(Forest.StripHeading), 25.0 * std::cos(Forest.StripHeading), 3.0);
+		ClearanceMap GaleMap;
+		GaleMap.Reset(Gale.MaxDistance + Gale.LongestRun() + 20.0);
+		for (const Obstacle& T : Forest.Trees) { GaleMap.AddObstacle(T); }
+		std::vector<Site> Windy;
+		Plan(GaleMap, Gale, Forest.StripHeading, Flat, Windy);
+		bool bInto = !Windy.empty();
+		for (const Site& W : Windy)
+		{
+			bInto = bInto && std::cos(W.Heading - Forest.StripHeading) < 0.0 && W.Tailwind == 0.0 && Forest.CorridorClear(W, Gale.HalfWidth, Gale.Behind, W.ClearRun);
+		}
+		R.True("Spawn wind: a gale along the only clearing is taken from the front", bInto);
+
+		// A light tailwind on open ground: still ahead of the player, with the longer run checked.
+		PlannerSpec Breeze;
+		SizeRuns(Breeze, S, 9.81, 1.225, 288.15, 0.0, 3.0, 0.5);
+		std::vector<Site> Meadow;
+		Plan(Empty, Breeze, 0.0, Flat, Meadow);
+		R.True("Spawn wind: a breeze from behind keeps the heading and lengthens the run", !Meadow.empty() && std::fabs(Meadow[0].Heading) < 1e-9
+			&& std::fabs(Meadow[0].Tailwind - 3.5) < 1e-9 && Meadow[0].GroundRun > Calm.GroundRun && Meadow[0].ClearRun > Calm.ClearRun);
+#ifdef AV_FLIGHT_TESTS_VERBOSE
+		std::printf("  spawn runs: still %.0f/%.0f m; 5 m/s tail roll %.0f m; gale max tail %.1f m/s, %.0f/%.0f m\n", Calm.ClearRun, Calm.GroundRun,
+			EstimateTakeoff(S, 9.81, 1.225, 288.15, 5.0).GroundRoll, Gale.MaxTailwind, Gale.TailClearRun, Gale.TailGroundRun);
+#endif
 	}
 
 	inline void RunAll(Reporter& R)

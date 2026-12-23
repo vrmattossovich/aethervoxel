@@ -32,6 +32,13 @@
 //                  are cached on a 5 m lattice and only made for obstacle-clear corridors.
 //   EstimateTakeoff flies the real flight model off a flat sphere in the body's gravity and air,
 //                  so the run asked for follows the planet: thin air asks for a longer field.
+//   Wind           lift-off comes at an airspeed, so a tailwind w makes the wheels run at V + w and
+//                  the roll grows as ((V + w) / V)^2. SizeRuns flies EstimateTakeoff in still air and
+//                  in the strongest tailwind a heading may have; each heading then asks for the
+//                  length in between that its own tailwind needs. The roll is convex in w, so the
+//                  straight line between the two is never short. A headwind is not counted on, and
+//                  a heading that would need far more ground than still air is refused: the same
+//                  strip works from its other end.
 
 #pragma once
 
@@ -192,6 +199,32 @@ namespace AV::Flight::Spawn
 		double MaxGrade = 0.03;      // ...growing by this per metre along it
 		int MaxGroundQueries = 30000;
 		int MaxSites = 8;
+
+		// Wind (SizeRuns fills these in). The runs above are for still air or a headwind.
+		double WindX = 0.0, WindY = 0.0;   // mean wind in the tangent plane, m/s, the way it blows
+		double Gust = 0.0;                 // added to every heading's tailwind, m/s
+		double MaxTailwind = 0.0;          // the tailwind the two runs below are for; 0: ignore wind
+		double TailClearRun = 350.0;       // ClearRun at MaxTailwind
+		double TailGroundRun = 280.0;      // GroundRun at MaxTailwind
+
+		/** The tailwind to allow for along (DirX, DirY), m/s; 0 with the wind ahead. */
+		double Tailwind(double DirX, double DirY) const
+		{
+			const double W = WindX * DirX + WindY * DirY + Gust;
+			return MaxTailwind > 0.0 && W > 0.0 ? W : 0.0;
+		}
+
+		/** The runs a heading with this tailwind needs. False: too much wind from behind to use it. */
+		bool RunsFor(double Tail, double& OutClear, double& OutGround) const
+		{
+			const double A = MaxTailwind > 0.0 ? Tail / MaxTailwind : 0.0;
+			OutClear = ClearRun + (TailClearRun - ClearRun) * A;
+			OutGround = GroundRun + (TailGroundRun - GroundRun) * A;
+			return A <= 1.0 + 1e-9;
+		}
+
+		/** The longest corridor any heading can ask for. */
+		double LongestRun() const { return MaxTailwind > 0.0 && TailClearRun > ClearRun ? TailClearRun : ClearRun; }
 	};
 
 	struct Site
@@ -200,6 +233,9 @@ namespace AV::Flight::Spawn
 		double Heading = 0.0;   // radians from +Y (forward) towards +X (right)
 		double Height = 0.0;    // ground height at the site, GroundPoint datum
 		double Distance = 0.0;  // from the player
+		double Tailwind = 0.0;  // allowed for on this heading, m/s
+		double ClearRun = 0.0;  // checked ahead: free of obstacles, metres
+		double GroundRun = 0.0; // checked ahead: rollable, metres
 	};
 
 	struct PlanStats
@@ -280,9 +316,15 @@ namespace AV::Flight::Spawn
 					const double Heading = PreferredHeading + 2.0 * Pi * HK / Headings;
 					const double Dx = std::sin(Heading), Dy = std::cos(Heading);
 					++St.Candidates;
-					const double Clear = Map.ClearLength(X, Y, Dx, Dy, Spec.HalfWidth, Spec.Behind, Spec.ClearRun);
+					const double Tail = Spec.Tailwind(Dx, Dy);
+					double ClearRun = 0.0, GroundRun = 0.0;
+					if (!Spec.RunsFor(Tail, ClearRun, GroundRun))
+					{
+						continue; // use this ground from the other end
+					}
+					const double Clear = Map.ClearLength(X, Y, Dx, Dy, Spec.HalfWidth, Spec.Behind, ClearRun);
 					St.BestClearRun = Clear > St.BestClearRun ? Clear : St.BestClearRun;
-					if (Clear < Spec.ClearRun)
+					if (Clear < ClearRun)
 					{
 						continue;
 					}
@@ -295,7 +337,7 @@ namespace AV::Flight::Spawn
 					}
 					const double H0 = G0.Height;
 					bool bRollable = true;
-					for (double S = Spec.GroundStep; S <= Spec.GroundRun + 1e-9 && bRollable; S += Spec.GroundStep)
+					for (double S = Spec.GroundStep; S <= GroundRun + 1e-9 && bRollable; S += Spec.GroundStep)
 					{
 						const GroundPoint& G = Cache.At(X + Dx * S, Y + Dy * S, St.GroundQueries);
 						bRollable = G.bValid && !G.bWater && G.SlopeDegrees <= MaxSlopeRun
@@ -311,6 +353,9 @@ namespace AV::Flight::Spawn
 					Found.Heading = Heading;
 					Found.Height = H0;
 					Found.Distance = R;
+					Found.Tailwind = Tail;
+					Found.ClearRun = ClearRun;
+					Found.GroundRun = GroundRun;
 					Out.push_back(Found);
 					if (static_cast<int>(Out.size()) - Found0 >= Spec.MaxSites)
 					{
@@ -335,9 +380,9 @@ namespace AV::Flight::Spawn
 	 * flaps 1 (the spawn sets them), Assist, stick held back once past 1.1 Vs. On the wheels the
 	 * rotation law sets the lift-off attitude; in the air the AoA limiter and the 30° attitude
 	 * limit make that a best-angle climb, which is how a pilot leaves a forest clearing. Flat
-	 * ground, still air. About 5k model steps: cheap enough for a spawn.
+	 * ground, a steady wind from behind (Tailwind, m/s). About 5k model steps: cheap enough for a spawn.
 	 */
-	inline TakeoffEstimate EstimateTakeoff(const AircraftSpec& S, double Gravity, double Density, double TemperatureK)
+	inline TakeoffEstimate EstimateTakeoff(const AircraftSpec& S, double Gravity, double Density, double TemperatureK, double Tailwind = 0.0)
 	{
 		TakeoffEstimate Out;
 		const double Radius = 1.0e6;
@@ -360,6 +405,7 @@ namespace AV::Flight::Spawn
 			Env.Gravity = Up * -Gravity;
 			Env.Density = Density;
 			Env.Temperature = TemperatureK;
+			Env.Wind = DVec3{0.0, 0.0, 1.0} * Tailwind; // the runway heading
 			C.Pitch = (!St.HasWeightOnWheels() || St.Air.TrueAirspeed > 1.1 * St.Air.StallSpeed) ? 1.0 : 0.0;
 			Step(S, C, Env, &Ground, Dt, St);
 			if (St.Phase == FlightPhase::Crashed)
@@ -378,5 +424,52 @@ namespace AV::Flight::Spawn
 			}
 		}
 		return Out;
+	}
+
+	/**
+	 * Fill in the runs a site needs for this aircraft in this air and wind, and return the still-air
+	 * estimate. WindX, WindY: mean wind in the tangent plane, m/s. Gust: how far the wind strays from it.
+	 */
+	inline TakeoffEstimate SizeRuns(PlannerSpec& Spec, const AircraftSpec& S, double Gravity, double Density, double TemperatureK,
+		double WindX = 0.0, double WindY = 0.0, double Gust = 0.0)
+	{
+		auto ClearFor = [](const TakeoffEstimate& T) { return Clamp(T.Over15m * 1.1, 150.0, 800.0); };
+		auto GroundFor = [](const TakeoffEstimate& T) { return Clamp(T.GroundRoll * 1.3, 100.0, 700.0); };
+		Spec.WindX = Spec.WindY = Spec.Gust = Spec.MaxTailwind = 0.0;
+		const TakeoffEstimate Still = EstimateTakeoff(S, Gravity, Density, TemperatureK);
+		if (!Still.bFlies)
+		{
+			// No wing-borne take-off here (airless): any clear, flat pad will do.
+			Spec.ClearRun = Spec.TailClearRun = 40.0;
+			Spec.GroundRun = Spec.TailGroundRun = 30.0;
+			return Still;
+		}
+		Spec.ClearRun = Spec.TailClearRun = ClearFor(Still);
+		Spec.GroundRun = Spec.TailGroundRun = GroundFor(Still);
+
+		const double Wind = std::sqrt(WindX * WindX + WindY * WindY);
+		if (Wind < 0.1)
+		{
+			return Still;
+		}
+		Spec.WindX = WindX;
+		Spec.WindY = WindY;
+		Spec.Gust = Clamp(Gust, 0.0, Wind); // straight into the wind always counts as no tailwind
+		// The strongest tailwind worth planning for: at most half as much ground again as in still air.
+		constexpr double MaxStretch = 1.5;
+		double Tail = Wind + Spec.Gust;
+		for (int I = 0; I < 12; ++I, Tail *= 0.75)
+		{
+			const TakeoffEstimate T = EstimateTakeoff(S, Gravity, Density, TemperatureK, Tail);
+			if (T.bFlies && T.Over15m <= MaxStretch * Still.Over15m && T.GroundRoll <= MaxStretch * Still.GroundRoll
+				&& T.Over15m * 1.1 <= 800.0 && T.GroundRoll * 1.3 <= 700.0)
+			{
+				Spec.TailClearRun = std::fmax(Spec.ClearRun, ClearFor(T));
+				Spec.TailGroundRun = std::fmax(Spec.GroundRun, GroundFor(T));
+				break;
+			}
+		}
+		Spec.MaxTailwind = Tail;
+		return Still;
 	}
 } // namespace AV::Flight::Spawn
