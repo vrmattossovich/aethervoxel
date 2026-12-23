@@ -407,7 +407,6 @@ void UAVVegetationSubsystem::ResetBody()
 	PackWind = nullptr;
 	PackSnow = nullptr;
 	Visuals.Reset();
-	NumSlots = 0;
 	MaxScatterLod = -1;
 	Surface = nullptr;
 	SurfaceObject = nullptr;
