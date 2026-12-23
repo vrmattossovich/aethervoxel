@@ -27,11 +27,22 @@ never includes AVPlanetGen or AVVoxel. It reads the surface contract and the chu
   tiling period and noise period divides 1024 m, so textures are seamless across chunks and keep
   float precision anywhere on a 500 km planet. CPD 11 is the chunk LOD, which fades micro detail
   on coarse chunks.
-* `M_AVTerrain` is a single Custom HLSL node that does three things. It height-blends the
-  palette, using procedural layers (colour, roughness and bumpiness per id) driven by periodic 3D
-  noise. It adds a world-space detail normal. Optionally, it samples triplanar BaseColor, Normal
-  and ORM from Texture2DArrays for the three heaviest layers (27 samples, whiteout normal blend).
-  The layer table is `Tools/Editor/av_terrain_layers.json`.
+* `M_AVTerrain` is a single Custom HLSL node. It height-blends the three heaviest slots of the
+  palette, each drawn from its own generated surface (next section). The layer table is
+  `Tools/Editor/av_terrain_layers.json`. Without the baked textures it falls back to periodic 3D noise.
+* **Ground surfaces** (`Pure/AVGroundTextures.h`, nothing third-party): 28 surfaces built as real
+  relief in metres on tiles that wrap. Stones, grass blades, leaves, needles and twigs are laid into a
+  depth buffer one by one; rock is made of overlapping broken slabs with fractures, bubbles, mineral
+  grain and lichen. Colour and roughness come from whatever lies on top, normals and occlusion are
+  measured from the relief, so all channels agree. `UAVGroundTextureBaker` bakes them at 2048 px
+  (2 mm per texel on a 4 m tile) into two BC7 texture arrays, about 320 MB of video memory. The arrays
+  are made on each machine (`Content/AVRender/Textures` is not in git) and kept until `Ground::Version`
+  changes. `--ground-size=1024` quarters the memory.
+* **How they are drawn**: triplanar with sharp weights and explicit gradients, so most pixels sample
+  one plane, unused layers are skipped by a branch, and ray tracing hit shaders compile. Two copies of
+  each layer, one turned 45 degrees, trade places in patches so the tile never shows. A 7 x larger copy
+  adds broad colour past 25 m. Within 11 m the relief has parallax (material parameter `Parallax`).
+  Layers with `strata` show level bedding on cliffs.
 * **Far field** (kilometres away, flight and orbit): the 1024 m texture space averages to one flat
   colour per layer, vegetation is no longer drawn and a vertex per 0.5-2 km turns layer edges into
   triangles. From 1.5 km to 13.5 km of pixel depth each layer fades to its `far_color_srgb` (canopy
@@ -129,16 +140,9 @@ listings before shipping; we do not restate legal terms here.
    * **Megaplants** (Nanite foliage): broadleaf trees (oak, beech), conifers (pine, spruce, fir),
      birch, willow, palms, ferns, grasses, reeds and cattails, shrubs, wildflowers.
    * **3D scans**: boulders (mossy, granite, sandstone, basalt).
-   * **Surfaces**: one per terrain layer. The search hints are in `av_terrain_layers.json`
-     (`fab_search`).
-
-   Download every surface at the **same resolution (2K)** so that they fit in texture arrays.
-2. Run `Tools/Editor/av_setup_environment.py`. It builds the terrain, water, ice and placeholder
-   materials, with procedural layers until textures are bound.
-3. Optionally, scan the imports for candidate surfaces with `av_setup_environment.py --suggest`.
-   Fill each layer's `"textures": {"BaseColor": ..., "Normal": ..., "ORM": ...,
-   "orm_b_is_height": true}` in `av_terrain_layers.json`, then run with `--arrays`.
-4. Run `Tools/Editor/av_bind_vegetation.py`. It matches mesh names to the 53 archetype vegetation
+2. Run `Tools/Editor/av_setup_environment.py`. It bakes the ground textures (a minute or two the
+   first time) and builds the terrain, water, ice and placeholder materials.
+3. Run `Tools/Editor/av_bind_vegetation.py`. It matches mesh names to the 53 archetype vegetation
    names by keyword (`av_vegetation_keywords.json`) and writes `DA_AVVegetationLibrary`. It keeps
    any binding you edited by hand.
 

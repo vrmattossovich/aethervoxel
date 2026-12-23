@@ -271,6 +271,8 @@ jobs:
         run: |
           sudo apt-get update -qq && sudo apt-get install -y -qq glslang-tools
           python Tools/check_vehicle_hlsl.py
+      - name: Terrain material HLSL (layer table, compiled with glslang)
+        run: python Tools/check_terrain_hlsl.py
 
 # Unreal builds and AetherVoxel.Core.* automation tests need an engine install and run on a
 # self-hosted runner or the developer machine (see Docs/M0.md); they are not part of hosted CI.

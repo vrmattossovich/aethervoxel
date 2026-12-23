@@ -2,6 +2,7 @@
 //
 // Tests for AVRender's pure layer (water surfaces, weather model). Built by CI without Unreal.
 
+#include "Pure/AVGroundTextures.h"
 #include "Pure/AVWaterMesh.h"
 #include "Pure/AVWeatherModel.h"
 #include "Pure/AVSurfaceTrails.h"
@@ -37,6 +38,38 @@ namespace
 	DVec3 Vertex(const SphereCapMesh& M, size_t I)
 	{
 		return DVec3{M.Positions[3 * I], M.Positions[3 * I + 1], M.Positions[3 * I + 2]} + M.Origin;
+	}
+
+	/** Generated ground textures: repeatable, seamless, level on average, and with real relief. */
+	void GroundTextures()
+	{
+		namespace Ground = AV::Render::Ground;
+		constexpr int N = 256;
+		for (int Id = 1; Id <= 28; ++Id)
+		{
+			const std::string Name = "ground " + std::to_string(Id);
+			const Ground::Layer L = Ground::Bake(Id, N);
+			Check(std::fmod(1024.0f, Ground::TileMetres(Id)) == 0.0f, Name + ": tile divides the texture-space wrap");
+			Check(L.DepthM > 0.001f && L.DepthM < 1.5f, Name + ": relief depth");
+			const float Bright = 0.2126f * L.Mean.R + 0.7152f * L.Mean.G + 0.0722f * L.Mean.B;
+			Check(Bright > 0.015f && Bright < 0.9f, Name + ": plausible albedo");
+			double Nx = 0.0, Ny = 0.0, Inner = 0.0, Seam = 0.0;
+			for (int Y = 0; Y < N; ++Y)
+			{
+				const auto Height = [&L, Y](int X) { return double(L.ColourHeight[size_t(Y * N + X) * 4 + 3]); };
+				Seam += std::fabs(Height(0) - Height(N - 1));
+				Inner += std::fabs(Height(N / 2) - Height(N / 2 - 1)) + std::fabs(Height(N / 4) - Height(N / 4 - 1)) + std::fabs(Height(N / 8) - Height(N / 8 - 1));
+				for (int X = 0; X < N; ++X)
+				{
+					Nx += double(L.NormalRoughAo[size_t(Y * N + X) * 4]) - 127.5;
+					Ny += double(L.NormalRoughAo[size_t(Y * N + X) * 4 + 1]) - 127.5;
+				}
+			}
+			Check(std::fabs(Nx) / double(N * N) < 4.0 && std::fabs(Ny) / double(N * N) < 4.0, Name + ": level on average");
+			Check(Seam < Inner / 3.0 * 2.5 + double(N) * 2.0, Name + ": no seam at the tile edge");
+		}
+		const Ground::Layer A = Ground::Bake(9, N), B = Ground::Bake(9, N);
+		Check(A.ColourHeight == B.ColourHeight && A.NormalRoughAo == B.NormalRoughAo, "ground: repeatable");
 	}
 
 	void CapIsOnSphereAndWoundOutward(const SphereCapParams& P, const char* Name)
@@ -1509,6 +1542,7 @@ int main()
 		{"WindProfileAloft", WindProfileAloft},
 		{"WindGustsAndStorms", WindGustsAndStorms},
 		{"ForceZone", ForceZone},
+		{"GroundTextures", GroundTextures},
 		{"AtlasFillSmoke", AtlasFillSmoke},
 		{"HazardOverlay", HazardOverlay},
 		{"PrecipitationStopsAboveTheClouds", PrecipitationStopsAboveTheClouds},

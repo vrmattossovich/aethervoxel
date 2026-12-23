@@ -13,5 +13,9 @@ public class AVRender : ModuleRules
 		// Tools/check_plugin_deps.py fails CI if this list gains one.
 		PublicDependencyModuleNames.AddRange(new string[] { "Core", "CoreUObject", "Engine", "DeveloperSettings", "AVCore" });
 		PrivateDependencyModuleNames.AddRange(new string[] { "ProceduralMeshComponent", "RHI", "RenderCore" });
+		if (Target.bBuildEditor)
+		{
+			PrivateDependencyModuleNames.Add("AssetRegistry"); // AVGroundTextureBaker creates assets
+		}
 	}
 }

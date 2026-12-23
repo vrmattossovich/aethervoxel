@@ -6,9 +6,8 @@ Run inside the Unreal Editor (Python Editor Script Plugin enabled):
     Tools > Execute Python Script...  ->  Tools/Editor/av_setup_environment.py
 or from the Output Log's Python console:
     py "D:/AetherVoxel/Tools/Editor/av_setup_environment.py"
-Optional flags (Python console only): --arrays (build terrain texture arrays from the
-'textures' entries in av_terrain_layers.json first), --suggest (print candidate scanned texture
-sets per layer and stop).
+Optional flags (Python console only): --ground-size=1024 (ground textures; default 2048, about
+320 MB of video memory), --flat-ground (no ground textures: the old noise-only layers).
 
 It creates or rebuilds, under /Game/AVRender/Materials:
   M_AVTerrain                 triplanar terrain for the voxel mesh (AV.Voxel.Material default)
@@ -31,9 +30,10 @@ Texture space is (pixel - object position) in metres + origin mod 1024, so every
 must divide 1024 m: then textures and noise are seamless across chunks and never jitter far from
 the world origin.
 
-Each material id renders from av_terrain_layers.json: a procedural layer (colour, roughness,
-bumpiness, periodic 3D noise) until the layer lists scanned textures; with texture arrays built
-(--arrays) those layers switch to triplanar-sampled BaseColor/Normal/ORM, height-blended.
+Each material id has its own generated 2K surface (relief, colour, normal, roughness, occlusion) in
+/Game/AVRender/Textures, baked by UAVGroundTextureBaker from Pure/AVGroundTextures.h; the bake is
+kept until the generator's version changes. Without it a layer is drawn from the noise-only
+description in av_terrain_layers.json.
 """
 
 import json
@@ -50,7 +50,7 @@ import av_mpc  # noqa: E402  (shared sky/weather parameters: wetness and snow co
 import av_trails  # noqa: E402  (footprints, tracks and trampled grass; assets from av_setup_trails.py)
 MAT_DIR = "/Game/AVRender/Materials"
 TEX_DIR = "/Game/AVRender/Textures"
-ARRAY_NAMES = {"BaseColor": "TA_AVTerrain_BaseColor", "Normal": "TA_AVTerrain_Normal", "ORM": "TA_AVTerrain_ORM"}
+GROUND_ARRAYS = ("TA_AVGround_ColourHeight", "TA_AVGround_NormalRoughAo")   # UAVGroundTextureBaker writes both
 
 MEL = unreal.MaterialEditingLibrary
 EAL = unreal.EditorAssetLibrary
@@ -284,56 +284,206 @@ if (PatA + PatP > 1e-3 * Wsum)
 """
 
 
-def terrain_hlsl(layers, slices):
-    """slices[id] = texture-array slice of that material id, or -1 for procedural."""
-    n = len(layers)
-    tables = ""
-    tables += hlsl_array("float3", "Col", [[srgb_to_linear(c) for c in L["color_srgb"]] for L in layers],
-                         lambda v: "float3(%.4f, %.4f, %.4f)" % tuple(v))
-    tables += hlsl_array("float3", "FarCol", [[srgb_to_linear(c) for c in L.get("far_color_srgb", L["color_srgb"])] for L in layers],
-                         lambda v: "float3(%.4f, %.4f, %.4f)" % tuple(v))
-    tables += hlsl_array("float", "Rough", [L["roughness"] for L in layers], lambda v: "%.3f" % v)
-    tables += hlsl_array("float", "Bump", [L["bumpiness"] for L in layers], lambda v: "%.3f" % v)
-    tables += hlsl_array("float", "Tile", [float(L["tiling_m"]) for L in layers], lambda v: "%.1f" % v)
-    tables += hlsl_array("int", "Slice", slices, lambda v: "%d" % v)
-    tables += hlsl_array("int", "Pattern", [PATTERNS.get(L.get("pattern", ""), 0) for L in layers], lambda v: "%d" % v)
-    tables += hlsl_array("float", "OrmBIsHeight", [1.0 if L.get("textures", {}).get("orm_b_is_height", True) else 0.0 for L in layers],
-                         lambda v: "%.1f" % v)
-    use_arrays = any(s >= 0 for s in slices)
+GROUND_HLSL = r"""
+// Generated ground textures (UAVGroundTextureBaker): one slice per material id - 1.
+//   TexCH: colour (sRGB), height in alpha.  TexNR: normal xy, roughness, occlusion.
+// Every sample passes its own gradients, so samples may sit in branches and ray tracing hit
+// shaders (which have no derivatives) compile too.
+#if PIXELSHADER
+float3 Dx = ddx(Pm) * View.MaterialTextureDerivativeMultiply;
+float3 Dy = ddy(Pm) * View.MaterialTextureDerivativeMultiply;
+#else
+float Foot = max(Depth * 0.01, 1.0) * 0.004;
+float3 Dx = float3(Foot, Foot, 0), Dy = float3(0, Foot, Foot);
+#endif
+// Projection planes: sharp weights, so most pixels need one plane only.
+float3 Bw = abs(Nv);
+Bw *= Bw; Bw *= Bw;
+Bw = max(Bw / dot(Bw, 1.0) - 0.06, 0.0);
+Bw /= dot(Bw, 1.0);
 
-    code = NOISE_HLSL + "AVNoise Nz;\n" + tables + r"""
-const int NUM = %d;
-float3 Pm = LocalCm * 0.01 + Org;                 // texture-space metres (periodic in 1024)
-float3 Nv = normalize(N);
-float W[8] = {VC.r, VC.g, VC.b, VC.a, W45.x, W45.y, W67.x, W67.y};
-float Id[8] = {P0, P1, P2, P3, P4, P5, P6, P7};
-float Detail = 1.0 / (1.0 + max(Lod, 0.0));        // coarse chunks: less micro detail
+// The three heaviest slots.
+int Top[3] = {0, 0, 0};
+float TopW[3] = {-1.0, -1.0, -1.0};
+[unroll] for (int k = 0; k < 8; ++k)
+{
+    int idf = clamp(int(Id[k] + 0.5), 0, NUM - 1);
+    float w = W[k] > 0.001 ? W[k] + (lerp(F1, F2, frac(idf * 0.618034)) - 0.5) * 0.8 * FarK : -1.0;
+    if (w > TopW[0])      { TopW[2] = TopW[1]; Top[2] = Top[1]; TopW[1] = TopW[0]; Top[1] = Top[0]; TopW[0] = w; Top[0] = idf; }
+    else if (w > TopW[1]) { TopW[2] = TopW[1]; Top[2] = Top[1]; TopW[1] = w; Top[1] = idf; }
+    else if (w > TopW[2]) { TopW[2] = w; Top[2] = idf; }
+}
 
-// Shared noise fields (one set for all layers; layers differ by how they use them).
-float Macro = Nz.At(Pm, 1.0 / 64.0) * 0.6 + Nz.At(Pm, 1.0 / 16.0) * 0.4;
-float Mid = Nz.At(Pm, 0.25);
-float Fine = Nz.At(Pm, 1.0) * 0.6 + Nz.At(Pm, 4.0) * 0.4;
+AVGround Gs;
+float3 Pt = Pm;
+#if PIXELSHADER
+// Parallax: near the eye the ground has depth. March the view ray through the heaviest layer's
+// relief on the plane that faces it, and shift every sample to where the ray lands.
+float ParK = saturate(1.6 - Depth * 0.01 / 7.0) * saturate(1.0 - Lod) * Parallax;
+[branch] if (ParK > 0.01 && Top[0] > 0 && Top[0] < 29)
+{
+    int id0 = Top[0];
+    float3 Vt = normalize(CamV);
+    float Vn = max(dot(Vt, Nv), 0.3);
+    float3 Slide = -(Vt - Nv * dot(Vt, Nv)) / Vn * (min(ReliefM[id0], 0.07) * ParK);
+    int Plane = Bw.x > Bw.y ? (Bw.x > Bw.z ? 0 : 2) : (Bw.y > Bw.z ? 1 : 2);
+    float2 U0 = Gs.Uv(Plane, Pm) / Tile[id0], U1 = Gs.Uv(Plane, Slide) / Tile[id0];
+    float2 Gx = Gs.Uv(Plane, Dx) / Tile[id0], Gy = Gs.Uv(Plane, Dy) / Tile[id0];
+    const int STEPS = 10;
+    float Prev = 1.0, Tp = 0.0, Hit = 1.0;
+    [loop] for (int i = 1; i <= STEPS; ++i)
+    {
+        float t = float(i) / float(STEPS);
+        float Gap = (1.0 - t) - TexCH.SampleGrad(TexCHSampler, float3(U0 + U1 * t, id0 - 1), Gx, Gy).a;
+        if (Gap <= 0.0)
+        {
+            Hit = lerp(Tp, t, Prev / max(Prev - Gap, 1e-4));
+            break;
+        }
+        Prev = Gap;
+        Tp = t;
+    }
+    Pt += Slide * Hit;
+}
+#endif
+
+// Two copies of each layer, one turned 45 degrees and 1.41 x larger, trade places in patches a few
+// metres wide, so the tile never shows as a grid.
+float Swap = smoothstep(0.42, 0.58, Nz.At(Pm + 31.0, 0.125) * 0.7 + Mid * 0.3);
+float4 LCH[3];
+float4 LNR[3];
+float3 LN[3];
+float Hl[3];
+float Hmax = -1.0;
+[loop] for (int t3 = 0; t3 < 3; ++t3)
+{
+    int id = Top[t3];
+    LCH[t3] = float4(Col[id], 0.5);
+    LNR[t3] = float4(0.5, 0.5, Rough[id], 1.0);
+    LN[t3] = Nv;
+    Hl[t3] = -1.0;
+    [branch] if (TopW[t3] > 0.001)
+    {
+        [branch] if (id > 0 && id < 29)
+        {
+            float4 Ch = 0, Nr = 0;
+            float3 Ns = 0;
+            [loop] for (int p = 0; p < 3; ++p)
+            {
+                float bw = p == 0 ? Bw.x : (p == 1 ? Bw.y : Bw.z);
+                [branch] if (bw > 0.0)
+                {
+                    float2 uv = Gs.Uv(p, Pt) / Tile[id], gx = Gs.Uv(p, Dx) / Tile[id], gy = Gs.Uv(p, Dy) / Tile[id];
+                    float4 c = 0, n = 0;
+                    [branch] if (Swap < 0.995)
+                    {
+                        c = TexCH.SampleGrad(TexCHSampler, float3(uv, id - 1), gx, gy) * (1.0 - Swap);
+                        n = TexNR.SampleGrad(TexNRSampler, float3(uv, id - 1), gx, gy);
+                        n.xy = n.xy * 2.0 - 1.0;
+                        n *= 1.0 - Swap;
+                    }
+                    [branch] if (Swap > 0.005)
+                    {
+                        // Integer matrix (1 1; -1 1) on half the scale keeps the 1024 m wrap.
+                        float3 uvb = float3(Gs.Turn(uv) * 0.5 + 0.37, id - 1);
+                        float2 gxb = Gs.Turn(gx) * 0.5, gyb = Gs.Turn(gy) * 0.5;
+                        c += TexCH.SampleGrad(TexCHSampler, uvb, gxb, gyb) * Swap;
+                        float4 nb = TexNR.SampleGrad(TexNRSampler, uvb, gxb, gyb);
+                        nb.xy = nb.xy * 2.0 - 1.0;
+                        nb.xy = float2(nb.x - nb.y, nb.x + nb.y) * 0.70711;
+                        n += nb * Swap;
+                    }
+                    Ch += c * bw;
+                    Nr += n * bw;
+                    Ns += Gs.World(p, n.xy, Nv) * bw;
+                }
+            }
+            LCH[t3] = Ch;
+            LNR[t3] = Nr;
+            LN[t3] = normalize(Ns);
+        }
+        Hl[t3] = TopW[t3] + (LCH[t3].a - 0.5) * 0.6 * (1.0 - FarK);
+        Hmax = max(Hmax, Hl[t3]);
+    }
+}
+// Height blend: gravel stands out of sand, snow fills the hollows of rock.
+float Win = lerp(0.12, 0.9, FarK);
+float Wsum = 0.0;
+float3 Alb = 0, FarAlb = 0, Nsum = 0;
+float Rgh = 0, Occ = 0, PatA = 0, PatP = 0;
+float3 Up = normalize(Pp);
+float Steep = saturate((0.8 - abs(dot(Nv, Up))) / 0.35);
+float AltM = length(Pp) * 0.01;
+[loop] for (int t4 = 0; t4 < 3; ++t4)
+{
+    int id = Top[t4];
+    float w = TopW[t4] > 0.001 ? max(Hl[t4] - (Hmax - Win), 0.0) : 0.0;
+    [branch] if (w > 0.0)
+    {
+        float3 a = LCH[t4].rgb;
+        // Past 25 m the relief blurs away and repeats could show: the same texture 7 x larger (and
+        // turned) adds large, slow shape to the colour.
+        float Broad = saturate(Depth * 0.01 / 40.0 - 0.6) * (1.0 - FarK);
+        [branch] if (Broad > 0.0 && id > 0 && id < 29)
+        {
+            int Plane2 = Bw.x > Bw.y ? (Bw.x > Bw.z ? 0 : 2) : (Bw.y > Bw.z ? 1 : 2);
+            float2 q = Gs.Uv(Plane2, Pm) / (Tile[id] * 16.0), qx = Gs.Uv(Plane2, Dx) / (Tile[id] * 16.0), qy = Gs.Uv(Plane2, Dy) / (Tile[id] * 16.0);
+            float3 c = TexCH.SampleGrad(TexCHSampler, float3(Gs.Lean(q), id - 1), Gs.Lean(qx), Gs.Lean(qy)).rgb;
+            a *= lerp(1.0, clamp(c / max(Mean[id], 0.01), 0.6, 1.5), 0.55 * Broad);
+        }
+        // Brighter, darker, drier and lusher patches tens of metres wide.
+        a *= (0.84 + 0.32 * Macro) * lerp(float3(1.05, 1.0, 0.9), float3(0.95, 1.01, 1.05), F1);
+        // Bedding: rock on cliffs shows level layers, wandering a little, thick and thin.
+        [branch] if (Strata[id] > 0.0 && Steep > 0.0)
+        {
+            float Lv = AltM + 2.2 * Macro + 0.5 * Mid;
+            float Bed = Nz.Value(float3(Lv / 2.6, id, 0.5), 65536.0) * 0.6 + Nz.Value(float3(Lv / 0.7, id, 7.5), 65536.0) * 0.4;
+            a *= lerp(1.0, lerp(float3(0.66, 0.62, 0.58), float3(1.26, 1.24, 1.18), smoothstep(0.25, 0.75, Bed)), Strata[id] * Steep * (1.0 - 0.7 * FarK));
+        }
+        Alb += a * w;
+        FarAlb += FarCol[id] * w;
+        Rgh += LNR[t4].z * w;
+        Occ += LNR[t4].w * w;
+        Nsum += LN[t4] * w;
+        PatA += Pattern[id] == 1 ? w : 0.0;
+        PatP += Pattern[id] == 2 ? w : 0.0;
+        Wsum += w;
+    }
+}
+Wsum = max(Wsum, 1e-4);
+Alb /= Wsum; FarAlb /= Wsum; Rgh /= Wsum; Occ /= Wsum;
+FarAlb *= lerp(float3(1.06, 1.0, 0.86), float3(0.9, 1.02, 1.07), F2) * (0.72 + 0.56 * Big);
+float3 Nw = normalize(lerp(Nsum / Wsum, Nv, FarK) + Nv * 1e-3);
+// Relief smaller than a pixel still scatters light: without this, distant ground glints.
+Rgh = lerp(Rgh, max(Rgh, 0.6), saturate(Depth * 0.01 / 300.0) * 0.8);
+"""
+
+# Helpers of the textured ground: plane coordinates, the two turned copies, normals to world space.
+GROUND_STRUCT_HLSL = r"""
+struct AVGround
+{
+    float2 Uv(int p, float3 v) { return p == 0 ? v.zy : (p == 1 ? v.xz : v.xy); }
+    float2 Turn(float2 v) { return float2(v.x + v.y, v.y - v.x); }
+    float2 Lean(float2 v) { return float2(2.0 * v.x + v.y, 2.0 * v.y - v.x); }
+    // Whiteout blend: the texture's tilt is added to the surface's own on that plane.
+    float3 World(int p, float2 n, float3 N)
+    {
+        float z = sqrt(saturate(1.0 - dot(n, n)));
+        if (p == 0) return float3(z * N.x, n.y + N.y, n.x + N.z);
+        if (p == 1) return float3(n.x + N.x, z * N.y, n.y + N.z);
+        return float3(n.x + N.x, n.y + N.y, z * N.z);
+    }
+};
+"""
+
+PROCEDURAL_HLSL = r"""
 const float E = 0.05;
+float Fine = Nz.At(Pm, 1.0) * 0.6 + Nz.At(Pm, 4.0) * 0.4;
 float Fx = Nz.At(Pm + float3(E, 0, 0), 1.0) * 0.6 + Nz.At(Pm + float3(E, 0, 0), 4.0) * 0.4;
 float Fy = Nz.At(Pm + float3(0, E, 0), 1.0) * 0.6 + Nz.At(Pm + float3(0, E, 0), 4.0) * 0.4;
 float Fz = Nz.At(Pm + float3(0, 0, E), 1.0) * 0.6 + Nz.At(Pm + float3(0, 0, E), 4.0) * 0.4;
 float3 G = float3(Fx - Fine, Fy - Fine, Fz - Fine) / E;
 G -= dot(G, Nv) * Nv;
-
-// Far field. Kilometres away nothing above is visible any more: the 1024 m texture space averages
-// to one flat colour per layer, vegetation is no longer drawn (forest floor shows instead of
-// canopy) and a vertex per 0.5-2 km turns layer edges into triangles. From orbit that read as
-// flat colour islands with crisp outlines. So with distance (FarK: 1.5 km -> 13.5 km):
-//  * each layer fades to its far colour (canopy green over forest floor, olive over scrub dirt),
-//  * planet-scale noise on planet-relative metres (Pp: not periodic; float precision is ample
-//    at kilometre scales and it is stable under origin rebasing) varies brightness and dryness,
-//  * layer edges blend wider and meander with that noise instead of following triangles.
-float FarK = saturate((Depth * 0.01 - 1500.0) / 12000.0);
-float3 Pk = Pp * 0.01;
-float F1 = Nz.Value(Pk / 1700.0, 4096.0);
-float F2 = Nz.Value(Pk / 6100.0 + 17.0, 4096.0);
-float F3 = Nz.Value(Pk / 23000.0 + 41.0, 4096.0);
-float Big = F1 * 0.3 + F2 * 0.35 + F3 * 0.35;
 
 // Height-blend: each slot's height = its weight + a layer-specific mix of the noise.
 float H[8];
@@ -366,75 +516,68 @@ float PatP = 0;
     Bmp += Bump[id] * w;
     Occ += lerp(1.0, 0.75 + 0.25 * Fine, Bump[id]) * w;
     Wsum += w;
-    // Procedural cut-stone patterns; a layer with scanned textures draws its own.
-    bool Proc = Slice[id] < 0;
-    PatA += (Pattern[id] == 1 && Proc) ? w : 0.0;
-    PatP += (Pattern[id] == 2 && Proc) ? w : 0.0;
+    // Procedural cut-stone patterns.
+    PatA += (Pattern[id] == 1) ? w : 0.0;
+    PatP += (Pattern[id] == 2) ? w : 0.0;
 }
 Wsum = max(Wsum, 1e-4);
 Alb /= Wsum; FarAlb /= Wsum; Rgh /= Wsum; Bmp /= Wsum; Occ /= Wsum;
 // Drier and warmer or lusher and cooler patches, brighter and darker regions.
 FarAlb *= lerp(float3(1.06, 1.0, 0.86), float3(0.9, 1.02, 1.07), F2) * (0.72 + 0.56 * Big);
 float3 Nw = normalize(Nv - G * (0.12 * Bmp * Detail));
-""" + CUT_STONE_HLSL + "\n"
+"""
+
+
+def terrain_hlsl(layers, ground=None):
+    """ground = [(relief m, mean r, g, b)] per material id when the baked textures exist, else None."""
+    n = len(layers)
+    tables = ""
+    tables += hlsl_array("float3", "Col", [[srgb_to_linear(c) for c in L["color_srgb"]] for L in layers],
+                         lambda v: "float3(%.4f, %.4f, %.4f)" % tuple(v))
+    tables += hlsl_array("float3", "FarCol", [[srgb_to_linear(c) for c in L.get("far_color_srgb", L["color_srgb"])] for L in layers],
+                         lambda v: "float3(%.4f, %.4f, %.4f)" % tuple(v))
+    tables += hlsl_array("float", "Rough", [L["roughness"] for L in layers], lambda v: "%.3f" % v)
+    tables += hlsl_array("float", "Bump", [L["bumpiness"] for L in layers], lambda v: "%.3f" % v)
+    tables += hlsl_array("float", "Tile", [float(L["tiling_m"]) for L in layers], lambda v: "%.1f" % v)
+    tables += hlsl_array("int", "Pattern", [PATTERNS.get(L.get("pattern", ""), 0) for L in layers], lambda v: "%d" % v)
+    use_arrays = ground is not None
+    if use_arrays:
+        tables += hlsl_array("float", "ReliefM", [g[0] for g in ground], lambda v: "%.4f" % v)
+        tables += hlsl_array("float3", "Mean", [g[1:4] for g in ground], lambda v: "float3(%.4f, %.4f, %.4f)" % tuple(v))
+        tables += hlsl_array("float", "Strata", [float(L.get("strata", 0.0)) for L in layers], lambda v: "%.2f" % v)
+
+    code = NOISE_HLSL + (GROUND_STRUCT_HLSL if use_arrays else "") + "AVNoise Nz;\n" + tables + r"""
+const int NUM = %d;
+float3 Pm = LocalCm * 0.01 + Org;                 // texture-space metres (periodic in 1024)
+float3 Nv = normalize(N);
+float W[8] = {VC.r, VC.g, VC.b, VC.a, W45.x, W45.y, W67.x, W67.y};
+float Id[8] = {P0, P1, P2, P3, P4, P5, P6, P7};
+float Detail = 1.0 / (1.0 + max(Lod, 0.0));        // coarse chunks: less micro detail
+
+// Shared noise fields (one set for all layers; layers differ by how they use them).
+float Macro = Nz.At(Pm, 1.0 / 64.0) * 0.6 + Nz.At(Pm, 1.0 / 16.0) * 0.4;
+float Mid = Nz.At(Pm, 0.25);
+
+// Far field. Kilometres away nothing above is visible any more: the 1024 m texture space averages
+// to one flat colour per layer, vegetation is no longer drawn (forest floor shows instead of
+// canopy) and a vertex per 0.5-2 km turns layer edges into triangles. From orbit that read as
+// flat colour islands with crisp outlines. So with distance (FarK: 1.5 km -> 13.5 km):
+//  * each layer fades to its far colour (canopy green over forest floor, olive over scrub dirt),
+//  * planet-scale noise on planet-relative metres (Pp: not periodic; float precision is ample
+//    at kilometre scales and it is stable under origin rebasing) varies brightness and dryness,
+//  * layer edges blend wider and meander with that noise instead of following triangles.
+float FarK = saturate((Depth * 0.01 - 1500.0) / 12000.0);
+float3 Pk = Pp * 0.01;
+float F1 = Nz.Value(Pk / 1700.0, 4096.0);
+float F2 = Nz.Value(Pk / 6100.0 + 17.0, 4096.0);
+float F3 = Nz.Value(Pk / 23000.0 + 41.0, 4096.0);
+float Big = F1 * 0.3 + F2 * 0.35 + F3 * 0.35;
+
+"""
+    code = code + (GROUND_HLSL if use_arrays else PROCEDURAL_HLSL) + CUT_STONE_HLSL + "\n"
     # Fill NUM by name: "A + B + C % n" formats only C, and CUT_STONE_HLSL may hold '%' (HLSL modulo).
     code = code.replace("const int NUM = %d;", "const int NUM = %d;" % n, 1)
 
-    if use_arrays:
-        code += r"""
-// Scanned layers: triplanar BaseColor / Normal / ORM for the three heaviest slots (27 samples).
-float3 Bw = pow(abs(Nv), 4.0);
-Bw /= dot(Bw, 1.0);
-int Top[3] = {0, 0, 0};
-float TopW[3] = {-1.0, -1.0, -1.0};
-[unroll] for (int k3 = 0; k3 < 8; ++k3)
-{
-    float w = max(H[k3] - (Hmax - 0.2), 0.0);
-    if (w > TopW[0])      { TopW[2] = TopW[1]; Top[2] = Top[1]; TopW[1] = TopW[0]; Top[1] = Top[0]; TopW[0] = w; Top[0] = k3; }
-    else if (w > TopW[1]) { TopW[2] = TopW[1]; Top[2] = Top[1]; TopW[1] = w; Top[1] = k3; }
-    else if (w > TopW[2]) { TopW[2] = w; Top[2] = k3; }
-}
-float3 TAlb = 0; float TR = 0; float TO = 0; float3 TN = 0; float TW = 0; float PW = 0;
-[unroll] for (int t = 0; t < 3; ++t)
-{
-    int id = clamp(int(Id[Top[t]] + 0.5), 0, NUM - 1);
-    int s = max(Slice[id], 0);
-    float w0 = max(TopW[t], 0.0);
-    float w = Slice[id] >= 0 ? w0 : 0.0;   // no branch around the samples: gradients stay valid
-    PW += w0 - w;
-    float3 P = Pm / Tile[id];
-    float2 Ux = P.zy, Uy = P.xz, Uz = P.xy;
-    float3 Ax = TexBC.Sample(TexBCSampler, float3(Ux, s)).rgb;
-    float3 Ay = TexBC.Sample(TexBCSampler, float3(Uy, s)).rgb;
-    float3 Az = TexBC.Sample(TexBCSampler, float3(Uz, s)).rgb;
-    float3 Ox = TexORM.Sample(TexORMSampler, float3(Ux, s)).rgb;
-    float3 Oy = TexORM.Sample(TexORMSampler, float3(Uy, s)).rgb;
-    float3 Oz = TexORM.Sample(TexORMSampler, float3(Uz, s)).rgb;
-    float2 Nx2 = TexN.Sample(TexNSampler, float3(Ux, s)).rg * 2.0 - 1.0;
-    float2 Ny2 = TexN.Sample(TexNSampler, float3(Uy, s)).rg * 2.0 - 1.0;
-    float2 Nz2 = TexN.Sample(TexNSampler, float3(Uz, s)).rg * 2.0 - 1.0;
-    // Whiteout triplanar normal blend (tangent normals swizzled onto each projection axis).
-    float3 tx = float3(Nx2 + Nv.zy, sqrt(saturate(1.0 - dot(Nx2, Nx2))) * Nv.x);
-    float3 ty = float3(Ny2 + Nv.xz, sqrt(saturate(1.0 - dot(Ny2, Ny2))) * Nv.y);
-    float3 tz = float3(Nz2 + Nv.xy, sqrt(saturate(1.0 - dot(Nz2, Nz2))) * Nv.z);
-    float3 n3 = normalize(tx.zyx * Bw.x + ty.xzy * Bw.y + tz.xyz * Bw.z);
-    float3 orm = Ox * Bw.x + Oy * Bw.y + Oz * Bw.z;
-    // Break up visible tiling with the macro noise.
-    TAlb += (Ax * Bw.x + Ay * Bw.y + Az * Bw.z) * (0.85 + 0.3 * Macro) * w;
-    TR += orm.g * w;
-    TO += orm.r * w;
-    TN += n3 * w;
-    TW += w;
-}
-if (TW > 1e-4)
-{
-    float k = TW / max(TW + PW, 1e-4);   // share of the pixel drawn by scanned layers
-    Alb = lerp(Alb, TAlb / TW, k);
-    Rgh = lerp(Rgh, TR / TW, k);
-    Occ = lerp(Occ, TO / TW, k);
-    Nw = normalize(lerp(Nw, normalize(TN), k));
-}
-"""
     code += r"""
 Alb = lerp(Alb, FarAlb, FarK * 0.85);
 Occ = lerp(Occ, 1.0, FarK);
@@ -447,23 +590,7 @@ return Alb;
 
 
 def build_terrain(layers):
-    slices = [-1] * len(layers)
-    arrays = {k: EAL.load_asset(TEX_DIR + "/" + v) if EAL.does_asset_exist(TEX_DIR + "/" + v) else None
-              for k, v in ARRAY_NAMES.items()}
-    have_arrays = all(arrays.values())
-    if have_arrays:
-        s = 0
-        for L in layers:
-            if L.get("textures"):
-                slices[L["id"]] = s
-                s += 1
-        if s == 0:
-            have_arrays = False
-    if not have_arrays:
-        slices = [-1] * len(layers)
-        log("terrain: procedural layers only (no texture arrays in %s; see --arrays)" % TEX_DIR)
-    else:
-        log("terrain: %d scanned layers from texture arrays" % sum(1 for s in slices if s >= 0))
+    ground, arrays = bake_ground(layers)
 
     mat = fresh_material("M_AVTerrain")
     mat.set_editor_property("tangent_space_normal", False)
@@ -492,9 +619,9 @@ def build_terrain(layers):
     centre = av_mpc.collection_param(MEL, mat, mpc, "PlanetCentre", -600, 1000)
 
     inputs = ["LocalCm", "Org", "N", "VC", "W45", "W67"] + ["P%d" % k for k in range(8)] + ["Lod", "WP", "Centre", "Depth", "Pp"]
-    if have_arrays:
-        inputs += ["TexBC", "TexN", "TexORM"]
-    c = custom(mat, -900, 200, "AV terrain (triplanar, palette blend)", terrain_hlsl(layers, slices), inputs, F3,
+    if ground:
+        inputs += ["TexCH", "TexNR", "CamV", "Parallax"]
+    c = custom(mat, -900, 200, "AV terrain (triplanar, palette blend)", terrain_hlsl(layers, ground), inputs, F3,
                [("Roughness", F1), ("NormalWS", F3), ("AO", F1)])
     link(local, "", c, "LocalCm")
     link(org, "", c, "Org")
@@ -509,14 +636,14 @@ def build_terrain(layers):
     link(centre, "", c, "Centre")
     link(depth, "", c, "Depth")
     link(pp, "", c, "Pp")
-    if have_arrays:
-        samplers = {"BaseColor": unreal.MaterialSamplerType.SAMPLERTYPE_COLOR,
-                    "Normal": unreal.MaterialSamplerType.SAMPLERTYPE_NORMAL,
-                    "ORM": unreal.MaterialSamplerType.SAMPLERTYPE_MASKS}
-        pins = {"BaseColor": "TexBC", "Normal": "TexN", "ORM": "TexORM"}
-        for i, (k, tex) in enumerate(arrays.items()):
-            t = node(mat, unreal.MaterialExpressionTextureObject, -1300, 1600 + 120 * i, texture=tex, sampler_type=samplers[k])
-            link(t, "", c, pins[k])
+    if ground:
+        kinds = (unreal.MaterialSamplerType.SAMPLERTYPE_COLOR, unreal.MaterialSamplerType.SAMPLERTYPE_LINEAR_COLOR)
+        for i, (pin, tex) in enumerate(zip(("TexCH", "TexNR"), arrays)):
+            t = node(mat, unreal.MaterialExpressionTextureObject, -1300, 1600 + 120 * i, texture=tex, sampler_type=kinds[i])
+            link(t, "", c, pin)
+        link(node(mat, unreal.MaterialExpressionCameraVectorWS, -1300, 1860), "", c, "CamV")
+        # 0 turns the parallax off (it costs up to 10 samples per pixel within 11 m).
+        link(node(mat, unreal.MaterialExpressionScalarParameter, -1300, 1960, parameter_name="Parallax", default_value=1.0), "", c, "Parallax")
 
     # Weather on the ground (UAVWeatherSubsystem via MPC_AVSky): wet darkening and glossy puddles
     # on flats, snow cover on up-facing surfaces. "Up" is away from the planet centre, never +Z.
@@ -961,73 +1088,54 @@ def build_placeholder_meshes():
 
 
 # --------------------------------------------------------------------------------------------
-# Scanned textures (optional)
+# Ground textures (generated: Pure/AVGroundTextures.h, nothing third-party)
 # --------------------------------------------------------------------------------------------
 
-SUFFIXES = {"BaseColor": ("_basecolor", "_albedo", "_d", "_bc", "_b", "_diffuse"),
-            "Normal": ("_normal", "_n"),
-            "ORM": ("_orm", "_ordp", "_ord", "_ard", "_arm")}
+GROUND_TAG = "AVGround"
 
 
-def suggest(layers):
-    """Print texture sets whose asset names contain words of each layer's Fab search hint."""
-    reg = unreal.AssetRegistryHelpers.get_asset_registry()
-    flt = unreal.ARFilter(class_paths=[unreal.TopLevelAssetPath("/Script/Engine", "Texture2D")], package_paths=["/Game"], recursive_paths=True)
-    names = [(str(a.asset_name), str(a.package_name)) for a in reg.get_assets(flt)]
-    for L in layers:
-        words = [w for w in L["fab_search"].replace("/", " ").split() if len(w) > 3]
-        hits = [p for n, p in names if any(w in n.lower() for w in words) and n.lower().endswith(SUFFIXES["BaseColor"])]
-        log("%-12s %s" % (L["name"], ", ".join(hits[:4]) if hits else "-"))
-
-
-def build_arrays(layers):
-    """Texture2DArrays of BaseColor/Normal/ORM in material-id order (only layers with textures).
-    All source textures of one kind must share resolution and compression (download every Fab
-    surface at the same size, e.g. 2K)."""
+def bake_ground(layers):
+    """(info, [arrays]) with the baked arrays, reused when they are current; (None, None) without them."""
+    baker = getattr(unreal, "AVGroundTextureBaker", None)
+    if baker is None or "--flat-ground" in sys.argv[1:]:
+        warn("terrain: no ground texture baker (AVRender not built?) or --flat-ground: procedural layers")
+        return None, None
+    size = 2048
+    for a in sys.argv[1:]:
+        if a.startswith("--ground-size="):
+            size = int(a.split("=", 1)[1])
+    stamp = "v%d@%d" % (baker.get_ground_texture_version(), size)
+    paths = [TEX_DIR + "/" + n for n in GROUND_ARRAYS]
+    if all(EAL.does_asset_exist(p) for p in paths):
+        arrays = [EAL.load_asset(p) for p in paths]
+        tags = [(EAL.get_metadata_tag(t, GROUND_TAG) or "").split("|") for t in arrays]
+        if all(t[0] == stamp and len(t) == 2 for t in tags):
+            log("terrain: ground textures %s are current" % stamp)
+            return ground_info(layers, [float(v) for v in tags[0][1].split(",")]), arrays
     if not EAL.does_directory_exist(TEX_DIR):
         EAL.make_directory(TEX_DIR)
-    textured = [L for L in layers if L.get("textures")]
-    if not textured:
-        warn("no layer in av_terrain_layers.json has a 'textures' entry; nothing to build")
-        return
-    for kind, name in ARRAY_NAMES.items():
-        srcs = []
-        for L in textured:
-            path = L["textures"].get(kind)
-            tex = EAL.load_asset(path) if path else None
-            if not tex:
-                warn("layer %s: %s texture '%s' missing; arrays not built" % (L["name"], kind, path))
-                return
-            srcs.append(tex)
-        full = TEX_DIR + "/" + name
-        if EAL.does_asset_exist(full):
-            EAL.delete_asset(full)
-        try:
-            factory = unreal.Texture2DArrayFactory()
-            factory.set_editor_property("initial_textures", srcs)
-            arr = TOOLS.create_asset(name, TEX_DIR, unreal.Texture2DArray, factory)
-            if kind == "Normal":
-                arr.set_editor_property("compression_settings", unreal.TextureCompressionSettings.TC_NORMALMAP)
-            elif kind == "ORM":
-                arr.set_editor_property("compression_settings", unreal.TextureCompressionSettings.TC_MASKS)
-                arr.set_editor_property("srgb", False)
-            EAL.save_loaded_asset(arr)
-            log("built %s (%d slices)" % (full, len(srcs)))
-        except Exception as e:  # editor API names differ between engine versions
-            warn("could not build %s automatically (%s). Create it by hand: select the %s textures in "
-                 "layer-id order > right click > Create Texture Array, name it %s, save under %s." % (name, e, kind, name, TEX_DIR))
-            return
+    log("terrain: baking ground textures %s (a minute or two)" % stamp)
+    info = list(baker.bake_ground_textures(TEX_DIR, size))
+    arrays = [EAL.load_asset(p) for p in paths] if info else []
+    if not info or not all(arrays):
+        warn("terrain: baking failed; procedural layers")
+        return None, None
+    for t in arrays:
+        EAL.set_metadata_tag(t, GROUND_TAG, stamp + "|" + ",".join("%.5f" % v for v in info))
+        EAL.save_loaded_asset(t)
+    return ground_info(layers, info), arrays
+
+
+def ground_info(layers, flat):
+    if len(flat) < 4 * len(layers):
+        raise RuntimeError("AVGroundTextures.h knows %d materials, av_terrain_layers.json %d" % (len(flat) // 4, len(layers)))
+    return [tuple(flat[4 * i:4 * i + 4]) for i in range(len(layers))]
 
 
 def main(argv):
     if not EAL.does_directory_exist(MAT_DIR):
         EAL.make_directory(MAT_DIR)
     layers = load_layers()
-    if "--suggest" in argv:
-        suggest(layers)
-        return
-    if "--arrays" in argv:
-        build_arrays(layers)
     build_terrain(layers)
     build_water()
     build_underwater()
