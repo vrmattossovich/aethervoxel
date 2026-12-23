@@ -208,6 +208,7 @@ namespace AVSeaTestPrivate
 			Frames = 0;
 			bDone = false;
 			Early = 0;
+			bShotTaken = false;
 		}
 
 		void Shot(const TCHAR* Label)
@@ -335,9 +336,15 @@ namespace AVSeaTestPrivate
 					++Early;
 					Shot(*FString::Printf(TEXT("%s_early%d"), G.Name, Early));
 				}
-				if (Time > G.WatchSeconds)
+				// The last shot is drawn at the end of its frame: leave for the next site only after that.
+				const bool bLast = Step + 1 == FirstGuest + Guests().Num();
+				if (Time > G.WatchSeconds && !bShotTaken)
 				{
+					bShotTaken = true;
 					Shot(G.Name);
+				}
+				if (Time > G.WatchSeconds + (bLast ? 1.0 : 0.0))
+				{
 					if (Step + 1 < FirstGuest + Guests().Num())
 					{
 						Next(Step + 1);
@@ -377,7 +384,8 @@ namespace AVSeaTestPrivate
 		int32 Step = 0;
 		int32 Frames = 0;
 		int32 Early = 0;
-		float Balance = 0.8f;
+		float Balance = 1.0f;
+		bool bShotTaken = false;
 		double Time = 0.0;
 		double TargetDepth = 5.0;
 	};

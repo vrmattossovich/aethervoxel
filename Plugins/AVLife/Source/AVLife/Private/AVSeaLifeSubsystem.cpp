@@ -643,7 +643,7 @@ bool UAVSeaLifeSubsystem::GetVegetationMeshes(const FAVVegetationType& Type, FAV
 	{
 		const double T0 = FPlatformTime::Seconds();
 		const FString Name = FString(UTF8_TO_TCHAR(R.Name)).Replace(TEXT(" "), TEXT(""));
-		UMaterialInstanceDynamic* M = UMaterialInstanceDynamic::Create(LoadSeaMaterial(R.bLeaf ? TEXT("M_AVSeaLeaf") : TEXT("M_AVReef")), this);
+		UMaterialInstanceDynamic* M = UMaterialInstanceDynamic::Create(LoadSeaMaterial(R.bLeaf ? TEXT("M_AVSeaLeaf") : (R.Sway > 0.0f ? TEXT("M_AVReef") : TEXT("M_AVReefStill"))), this);
 		M->SetScalarParameterValue(TEXT("Sway"), R.Sway);
 		KeepMaterials.Add(M);
 		TArray<int32>& Mine = ReefMeshIndex.Add(Index);

@@ -402,6 +402,30 @@ namespace AV::LifeTests
 			R.True("Hunt: the shark rushes the school", bHunt);
 			R.True("Hunt: the school panics", Panic > 0.6f);
 		}
+		{
+			// A diver who hangs still is worth a look; one who is not there is not.
+			int Came = 0;
+			float Closest = 1e9f;
+			for (uint64_t Seed = 1; Seed <= 6; ++Seed)
+			{
+				Sim M;
+				M.Bed = FlatSea(12.0f, 26.0f, 1.0f);
+				M.Spawn(FindSpecies("Sergeant Major"), 12, {16.0f, 0.0f, 0.0f}, Seed, 1.0f);
+				Diver D;
+				D.bPresent = true;
+				D.P = {0.0f, 0.0f, -9.0f};
+				float Near = 1e9f;
+				for (int K = 0; K < 60 * 90; ++K)
+				{
+					M.Step(1.0f / 60.0f, D);
+					Near = std::fmin(Near, (M.Groups[0].Centre - D.P).Length());
+					for (const Animal& A : M.Groups[0].Members) Closest = std::fmin(Closest, (A.P - D.P).Length());
+				}
+				Came += Near < 7.0f ? 1 : 0;
+			}
+			R.True("Curiosity: most shoals visit a still diver", Came >= 4);
+			R.True("Curiosity: and keep out of their face", Closest > 0.4f);
+		}
 	}
 
 	inline void RunAll(Reporter& R)

@@ -10,6 +10,8 @@ Creates or rebuilds, under /Game/AVLife/Materials:
                stroke (turtle), bell pulse (jellyfish). Skin: scales, silver flanks, wet highlights,
                gill slits, glossy eyes, thin fins that let light through.
   M_AVReef     corals, sponges, fans, anemones: polyp grain, cavities, soft surge for the soft ones.
+  M_AVReefStill  the same skin with no vertex motion, for stony corals. No motion means no velocity pass and
+               shadow pages that stay cached: a dense reef is mostly this one.
   M_AVSeaLeaf  kelp and seagrass: two-sided leaves with light shining through, swaying in the surge.
 
 Mesh data (Plugins/AVLife, AVLifeMeshBuilder.h):
@@ -392,8 +394,8 @@ def surge(mat, uv, x, y):
     to_prop(s, "", MP.MP_WORLD_POSITION_OFFSET)
 
 
-def build_reef():
-    mat = fresh_material("M_AVReef")
+def build_reef(name, sways):
+    mat = fresh_material(name)
     mat.set_editor_property("used_with_instanced_static_meshes", True)
     mat.set_editor_property("shading_model", unreal.MaterialShadingModel.MSM_TWO_SIDED_FOLIAGE)
     try_set(mat, "two_sided", True)  # plates and sponge tubes show their inside
@@ -407,7 +409,8 @@ def build_reef():
     to_prop(c, "Roughness", MP.MP_ROUGHNESS)
     to_prop(c, "AO", MP.MP_AMBIENT_OCCLUSION)
     to_prop(c, "Through", MP.MP_SUBSURFACE_COLOR)
-    surge(mat, uv, -1500, 700)
+    if sways:
+        surge(mat, uv, -1500, 700)
     finish(mat)
 
 
@@ -428,7 +431,8 @@ def build_leaf():
 
 def main():
     build_fish()
-    build_reef()
+    build_reef("M_AVReef", True)
+    build_reef("M_AVReefStill", False)
     build_leaf()
     log("sea life materials done: try AV.Player.GotoReef warm, then AV.Player.SeaTest.")
 

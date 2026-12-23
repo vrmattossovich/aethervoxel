@@ -199,9 +199,10 @@ namespace AV::Life
 		float InRadius = 85.0f;   // groups whose home comes this close appear
 		float OutRadius = 115.0f; // and vanish past this
 		// Small fish are invisible past a few dozen metres of water, so the crowd is kept to where it shows.
-		float SmallRadius = 48.0f; // InRadius of animals shorter than SmallLength
+		float SmallRadius = 40.0f; // InRadius of animals shorter than SmallLength
 		float SmallLength = 0.45f;
 		float HideRadius = 34.0f; // new groups never appear closer than this, except at arrival
+		float SmallHide = 24.0f;  // the same for small fish, which fade into the haze sooner
 		float Density = 1.0f;
 	};
 
@@ -269,17 +270,22 @@ namespace AV::Life
 			return Temp * Lerp(1.0f, W.Reef, F.Reef) * Lerp(1.0f, W.Kelp, F.Kelp);
 		}
 
-		/** A distance limit, shortened for schools of small fish. Travelling schools (sardines) read from afar. */
-		float RadiusOf(int32_t SpeciesIndex, float Full) const
+		/** Small fish that stay on their reef. Travelling schools (sardines) read from afar and do not count. */
+		bool IsSmall(int32_t SpeciesIndex) const
 		{
 			const std::vector<Species>& Lib = SpeciesLibrary();
 			if (SpeciesIndex < 0 || SpeciesIndex >= static_cast<int32_t>(Lib.size()))
 			{
-				return Full;
+				return false;
 			}
 			const Species& S = Lib[static_cast<size_t>(SpeciesIndex)];
-			const bool bSmall = S.Length < Config.SmallLength && (S.HabitKind == Habit::Shoal || S.HabitKind == Habit::Loner);
-			return bSmall ? Full * (Config.SmallRadius / Config.InRadius) : Full;
+			return S.Length < Config.SmallLength && (S.HabitKind == Habit::Shoal || S.HabitKind == Habit::Loner);
+		}
+
+		/** A distance limit, shortened for small fish. */
+		float RadiusOf(int32_t SpeciesIndex, float Full) const
+		{
+			return IsSmall(SpeciesIndex) ? Full * (Config.SmallRadius / Config.InRadius) : Full;
 		}
 
 		/** Bring in the groups that live near Focus and let distant ones go. Call a few times a second. */
@@ -330,7 +336,7 @@ namespace AV::Life
 						const uint64_t Id = R.Next() | 1ull;
 						Vec3 P = Frame.ToLocal(Grid.Point(K, A, B) * Frame.Radius);
 						const float D = std::hypot(P.X - Focus.X, P.Y - Focus.Y);
-						if (D > RadiusOf(F.Species, Config.InRadius) || !Bed.Covers(P.X, P.Y) || (bArrived && D < Config.HideRadius) || Has(Id))
+						if (D > RadiusOf(F.Species, Config.InRadius) || !Bed.Covers(P.X, P.Y) || (bArrived && D < (IsSmall(F.Species) ? Config.SmallHide : Config.HideRadius)) || Has(Id))
 						{
 							continue;
 						}
@@ -414,6 +420,7 @@ namespace AV::Life
 			}
 			Dt = std::fmin(Dt, 0.1f);
 			const std::vector<Species>& Lib = SpeciesLibrary();
+			Visitor = Who;
 			// What frightens fish: moving predators, and the diver (more when they thrash about).
 			Threats.clear();
 			for (const Group& G : Groups)
@@ -477,6 +484,7 @@ namespace AV::Life
 	private:
 		struct Threat { Vec3 P, V; float Radius, Strength; };
 		std::vector<Threat> Threats;
+		Diver Visitor; // as of the last step
 		bool bArrived = false;
 
 		/** A comfortable height over the bed at (X, Y). */
@@ -568,6 +576,14 @@ namespace AV::Life
 			G.Goal.Z = PickHeight(S, G.Random, G.Goal.X, G.Goal.Y);
 			const bool bBrowse = S.HabitKind == Habit::Loner || S.HabitKind == Habit::Shoal;
 			G.GoalTime = (bBrowse ? G.Random.Range(4.0f, 14.0f) : G.Random.Range(10.0f, 24.0f)) + Rr / std::fmax(0.1f, S.Cruise) * 0.4f;
+			// Reef fish are curious: when a diver hangs still near their home, some come to look.
+			const Vec3 To = G.Centre - Visitor.P;
+			if (IsSmall(G.Species) && Visitor.bPresent && Visitor.V.Length() < 0.9f && To.Length() < 24.0f && G.Random.Unit() < 0.5f)
+			{
+				const float Side = std::atan2(To.Y, To.X) + 0.9f * G.Random.Signed(), Off = G.Random.Range(2.4f, 5.0f);
+				G.Goal = Visitor.P + Vec3{Off * std::cos(Side), Off * std::sin(Side), G.Random.Range(-1.6f, 0.3f)};
+				G.GoalTime = G.Random.Range(10.0f, 18.0f) + To.Length() / std::fmax(0.1f, S.Cruise) * 0.6f;
+			}
 		}
 
 		void StepFish(Group& G, const Species& S, float Dt)

@@ -122,33 +122,33 @@ namespace AV::Life
 				FishShape F = Oval(0.92f, 1.0f);
 				F.Paint = Pattern::Bars; F.Back = {0.72f, 0.62f, 0.12f}; F.Belly = {0.62f, 0.70f, 0.72f}; F.Accent = {0.015f, 0.018f, 0.025f}; F.Fin = {0.30f, 0.32f, 0.30f};
 				F.ShadeAt = 0.45f; F.TailKind = Tail::Forked; F.TailFork = 0.6f;
-				Species& S = Add("Sergeant Major", Habit::Shoal, F, 0.16f, 0.35f, 2.2f);
+				Species& S = Add("Sergeant Major", Habit::Shoal, F, 0.2f, 0.35f, 2.2f);
 				S.Roam = 9.0f; S.MaxAbove = 4.0f; S.Spacing = 2.4f;
 			}
 			{
 				FishShape F = Oval(0.95f, 0.85f);
 				F.Paint = Pattern::Tang; F.Back = F.Belly = {0.02f, 0.12f, 0.62f}; F.Accent = {0.008f, 0.01f, 0.025f}; F.Fin = {0.80f, 0.62f, 0.03f};
-				Species& S = Add("Blue Tang", Habit::Shoal, F, 0.24f, 0.45f, 2.6f);
+				Species& S = Add("Blue Tang", Habit::Shoal, F, 0.28f, 0.45f, 2.6f);
 				S.Roam = 14.0f; S.MaxAbove = 2.5f; S.Spacing = 2.2f;
 			}
 			{
 				FishShape F = Oval(1.12f, 0.75f);
 				F.Outline[0] = {0.0f, 0.012f, 0.03f, 0.01f}; F.Outline[1] = {0.07f, 0.03f, 0.05f, 0.024f}; F.Outline[2] = {0.13f, 0.1f, 0.11f, 0.04f};
 				F.Back = {0.88f, 0.70f, 0.02f}; F.Belly = {0.90f, 0.76f, 0.05f}; F.Fin = {0.88f, 0.70f, 0.02f}; F.EyeS = 0.16f; F.EyeH = 0.5f;
-				Species& S = Add("Yellow Tang", Habit::Shoal, F, 0.18f, 0.4f, 2.4f);
+				Species& S = Add("Yellow Tang", Habit::Shoal, F, 0.22f, 0.4f, 2.4f);
 				S.Roam = 12.0f; S.MaxAbove = 2.0f; S.Spacing = 2.6f;
 			}
 			{
 				FishShape F = Oval(1.2f, 0.7f);
 				F.Outline[0] = {0.0f, 0.008f, 0.02f, 0.008f}; F.Outline[1] = {0.07f, 0.024f, 0.034f, 0.02f}; F.Outline[2] = {0.12f, 0.085f, 0.085f, 0.036f};
 				F.Paint = Pattern::Butterfly; F.Back = {0.86f, 0.62f, 0.03f}; F.Accent = {0.01f, 0.01f, 0.012f}; F.Fin = {0.86f, 0.64f, 0.05f}; F.EyeS = 0.115f; F.EyeH = 0.2f; F.EyeR = 0.02f;
-				Species& S = Add("Butterflyfish", Habit::Loner, F, 0.17f, 0.3f, 2.0f);
+				Species& S = Add("Butterflyfish", Habit::Loner, F, 0.21f, 0.3f, 2.0f);
 				S.Roam = 10.0f; S.MaxAbove = 1.2f; S.MinAbove = 0.3f; S.Spacing = 2.0f;
 			}
 			{
 				FishShape F = Oval(0.72f, 1.35f);
 				F.Paint = Pattern::Bands; F.Back = {0.86f, 0.22f, 0.015f}; F.Belly = {0.86f, 0.27f, 0.03f}; F.Fin = {0.84f, 0.24f, 0.02f}; F.Accent = {0.01f, 0.01f, 0.01f};
-				Species& S = Add("Clownfish", Habit::Loner, F, 0.1f, 0.18f, 1.0f);
+				Species& S = Add("Clownfish", Habit::Loner, F, 0.13f, 0.18f, 1.0f);
 				S.Roam = 1.2f; S.MinAbove = 0.2f; S.MaxAbove = 0.7f; S.Spacing = 2.0f;
 			}
 			{
@@ -160,14 +160,14 @@ namespace AV::Life
 			{
 				FishShape F = Torpedo(1.15f, 1.0f);
 				F.Back = {0.85f, 0.26f, 0.06f}; F.Belly = {0.88f, 0.45f, 0.26f}; F.Fin = {0.75f, 0.22f, 0.32f}; F.DorsalA = 0.28f; F.DorsalB = 0.8f; F.DorsalH = 0.07f; F.TailHeight = 0.24f; F.EyeR = 0.026f; F.EyeS = 0.1f;
-				Species& S = Add("Anthias", Habit::Shoal, F, 0.09f, 0.3f, 1.8f);
+				Species& S = Add("Anthias", Habit::Shoal, F, 0.12f, 0.3f, 1.8f);
 				S.Roam = 4.0f; S.MaxAbove = 2.2f; S.MinAbove = 0.5f; S.Spacing = 2.6f;
 			}
 			{
 				FishShape F = Oval(1.25f, 0.65f);
 				F.Outline[0] = {0.0f, 0.008f, 0.02f, 0.008f}; F.Outline[1] = {0.075f, 0.026f, 0.034f, 0.02f}; F.Outline[2] = {0.13f, 0.095f, 0.08f, 0.036f};
 				F.Paint = Pattern::Bars; F.Back = {0.82f, 0.80f, 0.62f}; F.Belly = {0.84f, 0.83f, 0.74f}; F.Accent = {0.012f, 0.012f, 0.015f}; F.Fin = {0.04f, 0.04f, 0.045f}; F.Filament = 0.55f;
-				Species& S = Add("Moorish Idol", Habit::Loner, F, 0.2f, 0.35f, 2.0f);
+				Species& S = Add("Moorish Idol", Habit::Loner, F, 0.23f, 0.35f, 2.0f);
 				S.Roam = 14.0f; S.MaxAbove = 1.5f; S.Spacing = 1.8f;
 			}
 
@@ -302,7 +302,7 @@ namespace AV::Life
 		const char* Name = "";
 		Mesh (*Build)(uint64_t Seed, int32_t Lod, const ReefColours& C) = nullptr;
 		std::vector<ReefColours> Forms;
-		float Sway = 0.0f;       // m the tips move in the surge
+		float Sway = 0.0f;       // m the tips move in the surge; 0 uses the still material (no motion pass, shadows stay cached)
 		bool bLeaf = false;      // two-sided, light shines through
 		float CullDistance = 90.0f;
 		bool bShadow = true;
@@ -311,17 +311,17 @@ namespace AV::Life
 	inline const std::vector<ReefType>& ReefLibrary()
 	{
 		static const std::vector<ReefType> List = {
-			{"Reef Head", &BuildHead, {{{0.42f, 0.27f, 0.11f}, {0.80f, 0.74f, 0.55f}}, {{0.16f, 0.16f, 0.46f}, {0.60f, 0.62f, 0.88f}}, {{0.36f, 0.42f, 0.14f}, {0.78f, 0.82f, 0.50f}}, {{0.50f, 0.22f, 0.26f}, {0.88f, 0.66f, 0.66f}}}, 0.05f, false, 130.0f, true},
-			{"Coral Garden", &BuildGarden, {{{0.36f, 0.42f, 0.14f}, {0.78f, 0.82f, 0.50f}}, {{0.42f, 0.27f, 0.11f}, {0.80f, 0.74f, 0.55f}}, {{0.20f, 0.18f, 0.48f}, {0.62f, 0.62f, 0.90f}}, {{0.50f, 0.22f, 0.26f}, {0.88f, 0.66f, 0.66f}}}, 0.04f, false, 70.0f, true},
-			{"Staghorn Coral", &BuildStaghorn, {{{0.42f, 0.27f, 0.11f}, {0.80f, 0.74f, 0.55f}}, {{0.16f, 0.16f, 0.46f}, {0.60f, 0.62f, 0.88f}}, {{0.36f, 0.42f, 0.14f}, {0.78f, 0.82f, 0.50f}}}, 0.0f, false, 80.0f, true},
-			{"Table Coral", &BuildTable, {{{0.36f, 0.25f, 0.13f}, {0.72f, 0.64f, 0.46f}}, {{0.24f, 0.33f, 0.21f}, {0.62f, 0.72f, 0.50f}}, {{0.38f, 0.22f, 0.30f}, {0.78f, 0.60f, 0.72f}}}, 0.0f, false, 110.0f, true},
-			{"Brain Coral", &BuildBrain, {{{0.30f, 0.24f, 0.08f}, {0.52f, 0.47f, 0.20f}}, {{0.13f, 0.27f, 0.13f}, {0.50f, 0.42f, 0.24f}}, {{0.30f, 0.20f, 0.14f}, {0.56f, 0.44f, 0.34f}}}, 0.0f, false, 90.0f, true},
-			{"Plate Coral", &BuildPlates, {{{0.52f, 0.24f, 0.07f}, {0.84f, 0.62f, 0.34f}}, {{0.30f, 0.14f, 0.34f}, {0.70f, 0.52f, 0.76f}}, {{0.20f, 0.34f, 0.24f}, {0.56f, 0.72f, 0.54f}}}, 0.0f, false, 90.0f, true},
-			{"Sea Fan", &BuildFan, {{{0.34f, 0.05f, 0.30f}, {0.58f, 0.18f, 0.54f}}, {{0.62f, 0.18f, 0.03f}, {0.84f, 0.38f, 0.10f}}, {{0.55f, 0.04f, 0.04f}, {0.78f, 0.16f, 0.12f}}}, 0.10f, false, 70.0f, true},
-			{"Tube Sponge", &BuildSponge, {{{0.70f, 0.50f, 0.05f}, {0.88f, 0.72f, 0.20f}}, {{0.36f, 0.18f, 0.46f}, {0.58f, 0.36f, 0.68f}}, {{0.08f, 0.32f, 0.46f}, {0.24f, 0.56f, 0.68f}}}, 0.02f, false, 70.0f, true},
-			{"Anemone", &BuildAnemone, {{{0.34f, 0.30f, 0.14f}, {0.62f, 0.42f, 0.70f}}, {{0.16f, 0.36f, 0.20f}, {0.62f, 0.80f, 0.52f}}, {{0.56f, 0.32f, 0.24f}, {0.88f, 0.70f, 0.62f}}}, 0.07f, false, 45.0f, false},
-			{"Giant Kelp", &BuildKelp, {{{0.17f, 0.13f, 0.025f}, {0.42f, 0.34f, 0.07f}}, {{0.13f, 0.12f, 0.025f}, {0.34f, 0.32f, 0.08f}}, {{0.20f, 0.12f, 0.02f}, {0.46f, 0.32f, 0.06f}}}, 1.3f, true, 160.0f, true},
-			{"Seagrass", &BuildSeagrass, {{{0.07f, 0.17f, 0.03f}, {0.20f, 0.38f, 0.08f}}, {{0.09f, 0.18f, 0.03f}, {0.26f, 0.38f, 0.09f}}}, 0.16f, true, 60.0f, false},
+			{"Reef Head", &BuildHead, {{{0.42f, 0.27f, 0.11f}, {0.80f, 0.74f, 0.55f}}, {{0.16f, 0.16f, 0.46f}, {0.60f, 0.62f, 0.88f}}, {{0.36f, 0.42f, 0.14f}, {0.78f, 0.82f, 0.50f}}}, 0.0f, false, 75.0f, true},
+			{"Coral Garden", &BuildGarden, {{{0.36f, 0.42f, 0.14f}, {0.78f, 0.82f, 0.50f}}, {{0.42f, 0.27f, 0.11f}, {0.80f, 0.74f, 0.55f}}}, 0.0f, false, 50.0f, false},
+			{"Staghorn Coral", &BuildStaghorn, {{{0.42f, 0.27f, 0.11f}, {0.80f, 0.74f, 0.55f}}, {{0.16f, 0.16f, 0.46f}, {0.60f, 0.62f, 0.88f}}}, 0.0f, false, 42.0f, false},
+			{"Table Coral", &BuildTable, {{{0.36f, 0.25f, 0.13f}, {0.72f, 0.64f, 0.46f}}, {{0.24f, 0.33f, 0.21f}, {0.62f, 0.72f, 0.50f}}}, 0.0f, false, 50.0f, false},
+			{"Brain Coral", &BuildBrain, {{{0.30f, 0.24f, 0.08f}, {0.52f, 0.47f, 0.20f}}, {{0.13f, 0.27f, 0.13f}, {0.50f, 0.42f, 0.24f}}}, 0.0f, false, 42.0f, false},
+			{"Plate Coral", &BuildPlates, {{{0.52f, 0.24f, 0.07f}, {0.84f, 0.62f, 0.34f}}, {{0.30f, 0.14f, 0.34f}, {0.70f, 0.52f, 0.76f}}}, 0.0f, false, 42.0f, false},
+			{"Sea Fan", &BuildFan, {{{0.34f, 0.05f, 0.30f}, {0.58f, 0.18f, 0.54f}}, {{0.62f, 0.18f, 0.03f}, {0.84f, 0.38f, 0.10f}}}, 0.10f, false, 36.0f, false},
+			{"Tube Sponge", &BuildSponge, {{{0.70f, 0.50f, 0.05f}, {0.88f, 0.72f, 0.20f}}, {{0.36f, 0.18f, 0.46f}, {0.58f, 0.36f, 0.68f}}}, 0.0f, false, 36.0f, false},
+			{"Anemone", &BuildAnemone, {{{0.34f, 0.30f, 0.14f}, {0.62f, 0.42f, 0.70f}}, {{0.16f, 0.36f, 0.20f}, {0.62f, 0.80f, 0.52f}}}, 0.07f, false, 24.0f, false},
+			{"Giant Kelp", &BuildKelp, {{{0.17f, 0.13f, 0.025f}, {0.42f, 0.34f, 0.07f}}, {{0.13f, 0.12f, 0.025f}, {0.34f, 0.32f, 0.08f}}, {{0.20f, 0.12f, 0.02f}, {0.46f, 0.32f, 0.06f}}}, 1.3f, true, 90.0f, true},
+			{"Seagrass", &BuildSeagrass, {{{0.07f, 0.17f, 0.03f}, {0.20f, 0.38f, 0.08f}}, {{0.09f, 0.18f, 0.03f}, {0.26f, 0.38f, 0.09f}}}, 0.16f, true, 40.0f, false},
 		};
 		return List;
 	}

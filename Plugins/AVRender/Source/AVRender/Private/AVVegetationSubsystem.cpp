@@ -41,6 +41,8 @@ static TAutoConsoleVariable<bool> CVarVegLocalLibrary(TEXT("AV.Vegetation.UseLoc
 static TAutoConsoleVariable<bool> CVarVegSeaLifePlaceholders(TEXT("AV.Vegetation.SeaLifePlaceholders"), false,
 	TEXT("Draw engine-shape stand-ins (spheres, cylinders) for coral and kelp that have no bound mesh. Off until the sea-life work:\n")
 	TEXT("under water a 2 m sphere right below the diver filled the view (Kanpeki, PR 28). Takes effect on the next body change."));
+static TAutoConsoleVariable<bool> CVarVegSeaPlants(TEXT("AV.Vegetation.SeaPlants"), true,
+	TEXT("Draw what grows under water (corals, kelp, seagrass, sea boulders). Live, so one run can price the reef on its own."));
 static TAutoConsoleVariable<int32> CVarVegMaxJobs(TEXT("AV.Vegetation.MaxJobs"), 8, TEXT("Scatter jobs in flight at once."));
 static TAutoConsoleVariable<int32> CVarVegFrameBudget(TEXT("AV.Vegetation.InstancesPerFrame"), 40000,
 	TEXT("Instances added to components per frame (at least one chunk is always adopted)."));
@@ -523,6 +525,7 @@ void UAVVegetationSubsystem::ResolveVisuals()
 		FTypeVisual& V = Visuals[T];
 		V.CullDistance = Def.Cull;
 		V.bCollision = Def.bCollision;
+		V.bSea = Type.bAquatic || Type.Kind == EAVVegetationKind::Coral || Type.Kind == EAVVegetationKind::Kelp;
 		// Ground cover casts no shadow by default: thousands of tiny casters cost VSM pages for
 		// contact detail that screen-space shadows already give.
 		V.bCastShadow = Type.Kind != EAVVegetationKind::Grass && Type.Kind != EAVVegetationKind::Flower && Type.Kind != EAVVegetationKind::Fungus;
@@ -1151,6 +1154,7 @@ void UAVVegetationSubsystem::ApplyRenderSettings(UInstancedStaticMeshComponent* 
 		C->SetCullDistances(int32(Cull * 0.8f), int32(Cull));
 	}
 	C->SetCastShadow(V.bCastShadow && bShadowLod);
+	C->SetHiddenInGame(V.bSea && !CVarVegSeaPlants.GetValueOnGameThread());
 	// Foliage sway (weather wind) only near the camera.
 	C->SetWorldPositionOffsetDisableDistance(int32(CVarWindDistance.GetValueOnGameThread() * float(AV::MetresToUU)));
 	ApplyShadowCache(C);
@@ -1216,6 +1220,7 @@ uint32 UAVVegetationSubsystem::RenderSettingsHash() const
 	H = HashCombine(H, GetTypeHash(CVarVegDensity.GetValueOnGameThread()));
 	H = HashCombine(H, GetTypeHash(CVarWindDistance.GetValueOnGameThread()));
 	H = HashCombine(H, GetTypeHash(CVarVegRayTracing.GetValueOnGameThread()));
+	H = HashCombine(H, GetTypeHash(CVarVegSeaPlants.GetValueOnGameThread()));
 	return H;
 }
 
