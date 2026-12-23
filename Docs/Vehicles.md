@@ -65,7 +65,23 @@ dome clamps, emitter claws in the drive groove, leg bays that close, legs with p
 links, and a cabin with a console, seat, side consoles and equipment benches. About 360k triangles.
 Rebuild `av_setup_saucer.py` as well as `av_setup_vehicles.py` after an update.
 
-## 6. Fallback
+## 6. The rocket and the shuttle
+
+As with the saucer, the hull, legs' contact points, engines and flaps come from the flight model
+(`Pure/AVRocketMesh.h`, `av_setup_rocket.py`; seams and weld beads now fade below a pixel's width).
+`Pure/AVRocketDetailMesh.h` adds, shaded by the vehicle material:
+
+- Shuttle: crew hatch, window frames, thruster pods, raceway covers, flap hinges, fuel ports, lettering.
+- Landing legs: struts with pistons, braces, hoses and foot pads. Shown with the legs, after staging.
+- Booster: interstage vents and clamps, feed line, fin roots, feet with pistons, service panels.
+- Engines: stiffening hoops and coolant lines, which turn with the gimballed bell.
+- Cabin: instrument panel, padded seat with harness, armrests with stick and throttle, hull frames,
+  lockers, wiring and handrails. Its own material instance keeps soot and frost outside.
+
+A dropped booster keeps its detail. The detail has no collision, stays out of the ray-tracing scene
+and is culled at 800 m (cabin 150 m). It is built once and shared by all rockets.
+
+## 7. Fallback
 
 Without the materials (a fresh clone) each finish gets a plain tinted section, the glass is left out,
 and the log asks for `av_setup_vehicles.py`.

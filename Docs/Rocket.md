@@ -46,6 +46,9 @@ windows. Sections carry a SectionId so one hull material can tell tiles, steel, 
 zones apart. Winding follows the saucer rule: UE front face is the mirror of the pure winding
 (`AV.Rocket.FlipWinding`).
 
+Hatches, thruster pods, struts, engine hoops and the cabin come from `Pure/AVRocketDetailMesh.h`; see
+[Vehicles.md](Vehicles.md) section 6.
+
 ## 3. Unreal side
 
 - `AAVRocket` (pawn): IAVCockpitBus, IAVCockpitDisplayHost (PFD, MFD and radio on the panel),
