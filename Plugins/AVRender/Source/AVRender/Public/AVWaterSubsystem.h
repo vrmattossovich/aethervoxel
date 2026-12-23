@@ -46,6 +46,7 @@ class APostProcessVolume;
 class UInstancedStaticMeshComponent;
 class UMaterialInstanceDynamic;
 class UMaterialInterface;
+class UPrimitiveComponent;
 class UProceduralMeshComponent;
 class UTexture2D;
 
@@ -129,6 +130,8 @@ private:
 	void RipplePlane(const AV::DVec3& P, double& X, double& Y) const;
 	void Splash(const AV::DVec3& SurfacePoint, const AV::DVec3& Up, double ImpactSpeed, double SizeM, const AV::DVec3& Carry, bool bEntering);
 	double WorldTime() const;
+	/** Texture-space origin for the water material (custom primitive data 8-10, mod 1024 m). */
+	static void SetTexOrigin(UPrimitiveComponent* C, const AV::DVec3& FrameLocalM);
 
 	FName ActiveBody;
 	UPROPERTY() TObjectPtr<UObject> SurfaceObject;
@@ -223,6 +226,7 @@ private:
 	UPROPERTY() TObjectPtr<UMaterialInstanceDynamic> UnderwaterMID;
 	float WetVisor = 0.0f;
 	bool bCameraWasUnder = false;
+	float LogFramesLeft = 0.0f;
 	double CameraDepth = -1.0e9;
 	// Kept for AV.Water.TraceNow (the dark-sea hunt): last underwater post-process inputs.
 	double LastMeanDepth = -1.0e9;
@@ -232,12 +236,19 @@ private:
 	int32 OceanBuilds = 0;
 
 	FDelegateHandle OverlayHandle;
+	FDelegateHandle PostActorTickHandle;
+	void OnPostActorTick(UWorld* InWorld, ELevelTick TickType, float DeltaTime);
 	FAVEventHandle HandoffHandle;
 	FAVEventHandle RebaseHandle;
 	FAVEventHandle ServiceHandle;
 	bool bResetRequested = true;
 	bool bServiceRegistered = false;
 	double LastOceanBuildMs = 0.0;
+	/** Ocean texture space (AV.Water.TexOriginFromBounds): its bounds centre, frame-local, the
+	 *  mesh origin minus that centre (the old texture-space error), and which one CPD 8-10 hold. */
+	AV::DVec3 OceanBoundsCentre;
+	AV::DVec3 OceanOldTexShift;
+	bool bOceanTexFromBounds = true;
 	double LastRippleMs = 0.0;
 	int32 SplashCount = 0;
 };

@@ -9,6 +9,10 @@
 #include "Camera/CameraComponent.h"
 #include "Contracts/AVWaterQuery.h"
 #include "Services/AVServiceRegistry.h"
+#include "HAL/IConsoleManager.h"
+
+static TAutoConsoleVariable<int32> CVarMeniscusHysteresis(TEXT("AV.Player.MeniscusHysteresis"), 1,
+	TEXT("Camera side at the waterline: 1 = with hysteresis (a floating swimmer's view stays above the water as waves pass); 0 = nearest side every frame (flips with each wave)."));
 
 UAVPlayerCameraRig::UAVPlayerCameraRig()
 {
@@ -25,6 +29,7 @@ void UAVPlayerCameraRig::BeginPlay()
 void UAVPlayerCameraRig::Snap()
 {
 	bNeedsSnap = true;
+	Meniscus = AV::Water::MeniscusState();
 }
 
 void UAVPlayerCameraRig::AddLandingImpulse(float ImpactSpeed)
@@ -104,8 +109,10 @@ void UAVPlayerCameraRig::TickComponent(float DeltaTime, ELevelTick TickType, FAc
 	// 4b. Keep the lens out of the water surface. The surface is one-sided (seen from above) and
 	// the underwater view decides per pixel which side it is on; with the lens a few centimetres
 	// from the wavy surface the near clip plane cuts it and a crest overhead hides it, so the sea
-	// seems to vanish. Within MeniscusBand of the surface the camera moves to the nearer side
-	// (a quick dip through the meniscus when diving or surfacing).
+	// seems to vanish. Within the meniscus band (15 cm) the lens moves to one side, chosen with
+	// hysteresis (AV::Water::MeniscusLensShift): a floating head rides the waterline, and the
+	// nearest-side rule flipped the view above and below the water with every passing wave.
+	// AV.Player.MeniscusHysteresis 0 = that old rule.
 	HeadWater = FAVWaterSample();
 	LensShiftM = 0.0;
 	if (const UAVServiceRegistry* Registry = UAVServiceRegistry::Get(this))
@@ -114,12 +121,24 @@ void UAVPlayerCameraRig::TickComponent(float DeltaTime, ELevelTick TickType, FAc
 		{
 			const FAVWaterSample W = Water->QueryWater(GetComponentLocation());
 			HeadWater = W;
-			constexpr double MeniscusBand = 0.15; // m (the near clip plane is 10 cm)
-			if (W.bHasWater && FMath::Abs(W.Depth) < MeniscusBand)
+			if (W.bHasWater && W.Depth > -1.0 && W.Depth < 2.0)
 			{
-				const double Shift = W.Depth >= 0.0 ? -(MeniscusBand - W.Depth) : (MeniscusBand + W.Depth);
-				SetWorldLocation(GetComponentLocation() + W.Up * (Shift * 100.0));
-				LensShiftM = Shift;
+				const bool bWasInit = Meniscus.bInit;
+				const bool bWasUnder = Meniscus.bUnder;
+				const double Shift = AV::Water::MeniscusLensShift(Meniscus, W.Depth, Dt, AV::Water::MeniscusParams(), CVarMeniscusHysteresis.GetValueOnGameThread() != 0);
+				if (bWasInit && Meniscus.bUnder != bWasUnder)
+				{
+					++LensSideFlips;
+				}
+				if (Shift != 0.0)
+				{
+					SetWorldLocation(GetComponentLocation() + W.Up * (Shift * 100.0));
+					LensShiftM = Shift;
+				}
+			}
+			else
+			{
+				Meniscus = AV::Water::MeniscusState(); // away from the surface: re-pick the side on return
 			}
 		}
 	}

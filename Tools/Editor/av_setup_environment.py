@@ -106,6 +106,21 @@ def link_any(src, src_out, dst, names):
     warn("could not connect %s -> %s (%s)" % (src.get_name(), dst.get_name(), "/".join(names)))
 
 
+def wave_time(mat, x, y):
+    """The water's clock: the engine Time node, or the game thread's world time (WaveTime, set every
+    frame by UAVWaterSubsystem) when UseWaveTime is 1 (AV.Water.CpuWaveTime). The physics samples the
+    waves at UWorld::GetTimeSeconds(); if the material's Time ever ran on another clock, the surface
+    drawn and the surface swum in (and the underwater view's side test) would drift apart."""
+    t = node(mat, unreal.MaterialExpressionTime, x, y)
+    wt = node(mat, unreal.MaterialExpressionScalarParameter, x, y + 40, parameter_name="WaveTime", default_value=0.0)
+    use = node(mat, unreal.MaterialExpressionScalarParameter, x, y + 80, parameter_name="UseWaveTime", default_value=0.0)
+    lerp = node(mat, unreal.MaterialExpressionLinearInterpolate, x + 200, y)
+    link(t, "", lerp, "A")
+    link(wt, "", lerp, "B")
+    link(use, "", lerp, "Alpha")
+    return lerp
+
+
 def to_prop(src, src_out, prop):
     if not MEL.connect_material_property(src, src_out, prop):
         warn("could not connect %s.%s -> %s" % (src.get_name(), src_out, prop))
@@ -642,7 +657,7 @@ def build_water():
     mat.set_editor_property("two_sided", False)
     local, org = texture_space_inputs(mat, -1600, -300)
     nrm = node(mat, unreal.MaterialExpressionVertexNormalWS, -1600, 200)
-    t = node(mat, unreal.MaterialExpressionTime, -1600, 300)
+    t = wave_time(mat, -1800, 300)
     depth = node(mat, unreal.MaterialExpressionPixelDepth, -1600, 400)
     chop = node(mat, unreal.MaterialExpressionScalarParameter, -1600, 500, parameter_name="Choppiness", default_value=1.0)
     rough = node(mat, unreal.MaterialExpressionScalarParameter, -1600, 600, parameter_name="Roughness", default_value=0.04)
@@ -762,7 +777,7 @@ def build_underwater():
                   scene_texture_id=unreal.SceneTextureId.PPI_WORLD_NORMAL)
     rel = world_position(mat, -1600, -160, ("WPT_CAMERA_RELATIVE", "WPT_CAMERA_RELATIVE_WORLD_POSITION"))
     sp = node(mat, unreal.MaterialExpressionScreenPosition, -1600, -60)
-    t = node(mat, unreal.MaterialExpressionTime, -1600, 40)
+    t = wave_time(mat, -1800, 40)
     ins = {"Scene": (scene, "Color"), "SceneN": (normal, "Color"), "Rel": (rel, ""), "UV": (sp, "ViewportUV"), "Time": (t, "")}
     y = 140
     for name, default in av_water_hlsl.UNDERWATER_SCALARS:

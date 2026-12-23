@@ -46,6 +46,16 @@ static TAutoConsoleVariable<float> CVarSprayVisualScale(TEXT("AV.Water.SprayVisu
 static TAutoConsoleVariable<int32> CVarLakeTrim(TEXT("AV.Water.LakeTrim"), 48,
 	TEXT("Clip lake discs where they would spill over ground lower than the lake outside its basin (a sea beach next to a lake above sea level): ")
 	TEXT("surface queries per frame for the check; 0 = off."));
+static TAutoConsoleVariable<int32> CVarCpuWaveTime(TEXT("AV.Water.CpuWaveTime"), 1,
+	TEXT("Water materials take their wave clock from the world time the physics uses (WaveTime parameter) instead of the engine Time node: the drawn surface, the swum surface and the underwater view's side test then cannot drift apart. 0 = engine Time node (before PR 44)."));
+static TAutoConsoleVariable<int32> CVarLateUnderwater(TEXT("AV.Water.LateUnderwater"), 1,
+	TEXT("Set up the underwater view after the camera's final position for the frame (world post-actor tick); 0 = from the water subsystem's tick, which can see the previous frame's camera."));
+static TAutoConsoleVariable<int32> CVarTexOriginFromBounds(TEXT("AV.Water.TexOriginFromBounds"), 1,
+	TEXT("Water texture-space origin (custom primitive data 8-10) = the frame-local position of the mesh's bounds centre, the point the material's ObjectPositionWS node returns; ")
+	TEXT("the drawn waves then sit where the swimmer and the camera feel them. 0 = the mesh origin (before PR 44): the drawn waves were shifted against the physics by the ")
+	TEXT("origin-to-bounds-centre offset, and a camera floating in a trough could end up under the drawn surface, which is one-sided (the surface vanished)."));
+static TAutoConsoleVariable<float> CVarLogFrames(TEXT("AV.Water.LogFrames"), 0.0f,
+	TEXT("Log the camera against the water every frame for this many seconds: camera depth (waves and mean), the lens side the underwater view will take, its weight, ocean visibility, world and real time."));
 static TAutoConsoleVariable<float> CVarMinReflectDeg(TEXT("AV.Water.MinReflectDeg"), 5.0f,
 	TEXT("Water reflections are kept at least this many degrees above the horizon: near-level rays hit the shore, which has no Lumen ")
 	TEXT("surface cache and reflects black (calm sea seen from a beach)."));
@@ -192,6 +202,10 @@ TStatId UAVWaterSubsystem::GetStatId() const
 
 void UAVWaterSubsystem::Initialize(FSubsystemCollectionBase& Collection)
 {
+	// The underwater view is set up after the camera's final position for the frame is known
+	// (after every actor tick and the camera managers' update), not from the subsystem's tick,
+	// which can read the previous frame's camera.
+	PostActorTickHandle = FWorldDelegates::OnWorldPostActorTick.AddUObject(this, &UAVWaterSubsystem::OnPostActorTick);
 	Super::Initialize(Collection);
 	Collection.InitializeDependency<UAVFrameSubsystem>();
 	Collection.InitializeDependency<UAVServiceRegistry>();
@@ -254,6 +268,7 @@ void UAVWaterSubsystem::OnWorldBeginPlay(UWorld& InWorld)
 
 void UAVWaterSubsystem::Deinitialize()
 {
+	FWorldDelegates::OnWorldPostActorTick.Remove(PostActorTickHandle);
 	RestoreReflectionLighting();
 	if (bLakeQueryInFlight)
 	{
@@ -407,6 +422,13 @@ UProceduralMeshComponent* UAVWaterSubsystem::NewWaterComponent(const TCHAR* Name
 	return C;
 }
 
+void UAVWaterSubsystem::SetTexOrigin(UPrimitiveComponent* C, const AV::DVec3& FrameLocalM)
+{
+	C->SetCustomPrimitiveDataFloat(8, WrapMetres(FrameLocalM.X));
+	C->SetCustomPrimitiveDataFloat(9, WrapMetres(FrameLocalM.Y));
+	C->SetCustomPrimitiveDataFloat(10, WrapMetres(FrameLocalM.Z));
+}
+
 void UAVWaterSubsystem::UploadCap(UProceduralMeshComponent* C, const FAVCapUpload& Mesh, UMaterialInterface* Material, bool bCollision)
 {
 	const UAVFrameSubsystem* Frames = UAVFrameSubsystem::Get(this);
@@ -421,10 +443,27 @@ void UAVWaterSubsystem::UploadCap(UProceduralMeshComponent* C, const FAVCapUploa
 		C->SetCollisionProfileName(UCollisionProfile::BlockAll_ProfileName);
 	}
 	C->SetMaterial(0, Material);
-	// Same texture-space convention as the terrain: 8-10 = origin frame-local metres mod 1024.
-	C->SetCustomPrimitiveDataFloat(8, WrapMetres(Mesh.Origin.X));
-	C->SetCustomPrimitiveDataFloat(9, WrapMetres(Mesh.Origin.Y));
-	C->SetCustomPrimitiveDataFloat(10, WrapMetres(Mesh.Origin.Z));
+	// Texture space: the material rebuilds the frame-local position as (WorldPosition -
+	// ObjectPositionWS) + CPD 8-10. ObjectPositionWS is the centre of the component's BOUNDS, not
+	// its pivot, so 8-10 must hold that centre in frame-local metres (mod 1024). Using the mesh
+	// origin (the cap's pole, at the sea surface) shifted every drawn wave against the waves the
+	// physics and the camera use by the pole-to-bounds-centre offset (tens of metres for the ocean
+	// cap): a camera kept 15-30 cm above the felt surface sat under the drawn one in some troughs.
+	AV::DVec3 BoundsCentre = Mesh.Origin;
+	if (Frames)
+	{
+		C->UpdateBounds(); // CreateMeshSection updated the local bounds; make the world bounds current
+		BoundsCentre = Frames->EngineToFrameLocal(C->Bounds.Origin);
+	}
+	const bool bFromBounds = CVarTexOriginFromBounds.GetValueOnGameThread() != 0;
+	SetTexOrigin(C, bFromBounds ? BoundsCentre : Mesh.Origin);
+	if (C == Ocean)
+	{
+		// With the old origin the material drew h(X + OldTexShift) at the point X.
+		OceanOldTexShift = Mesh.Origin - BoundsCentre;
+		OceanBoundsCentre = BoundsCentre;
+		bOceanTexFromBounds = bFromBounds;
+	}
 	C->SetVisibility(true);
 }
 
@@ -493,8 +532,20 @@ void UAVWaterSubsystem::Tick(float DeltaTime)
 	UpdatePawns(DeltaTime);
 	UpdateSpray(DeltaTime);
 	UpdateMaterialParameters();
-	UpdateUnderwater(DeltaTime);
+	if (!CVarLateUnderwater.GetValueOnGameThread())
+	{
+		UpdateUnderwater(DeltaTime);
+	}
 	UpdateReflectionLighting();
+}
+
+void UAVWaterSubsystem::OnPostActorTick(UWorld* InWorld, ELevelTick TickType, float DeltaTime)
+{
+	if (InWorld != GetWorld() || !CVarLateUnderwater.GetValueOnGameThread() || !CVarWaterEnable.GetValueOnGameThread() || !Surface)
+	{
+		return;
+	}
+	UpdateUnderwater(DeltaTime);
 }
 
 // --- Query -----------------------------------------------------------------------------------
@@ -571,6 +622,7 @@ FAVWaterSample UAVWaterSubsystem::QueryWater(const FVector& EnginePosition) cons
 	S.SurfaceNormal = AV::ToFVector(W.Normal(Dir));
 	S.SurfacePosition = Frames->FrameLocalToEngine(Dir * (SurfaceR + W.Height));
 	S.SurfaceVerticalSpeed = W.VerticalSpeed;
+	S.SurfaceVerticalAccel = W.VerticalAccel;
 	S.Density = C.WaterKind == EAVWaterKind::Lake ? AV::Water::FreshDensity : AV::Water::OceanDensity;
 	S.Chop = Chop;
 	S.Kind = C.WaterKind;
@@ -872,6 +924,13 @@ void UAVWaterSubsystem::UpdateLakes(const AV::DVec3& Cam)
 		if (Ocean && bOceanBuilt)
 		{
 			Ocean->SetWorldLocation(Frames->FrameLocalToEngine(OceanOrigin));
+			// AV.Water.TexOriginFromBounds flipped (WaterTest A/B): re-point the built ocean.
+			const bool bFromBounds = CVarTexOriginFromBounds.GetValueOnGameThread() != 0;
+			if (bFromBounds != bOceanTexFromBounds)
+			{
+				SetTexOrigin(Ocean, bFromBounds ? OceanBoundsCentre : OceanOrigin);
+				bOceanTexFromBounds = bFromBounds;
+			}
 		}
 	}
 }
@@ -1458,6 +1517,8 @@ void UAVWaterSubsystem::UpdateMaterialParameters()
 			return;
 		}
 		M->SetScalarParameterValue(TEXT("Choppiness"), float(Chop));
+		M->SetScalarParameterValue(TEXT("WaveTime"), float(WorldTime()));
+		M->SetScalarParameterValue(TEXT("UseWaveTime"), CVarCpuWaveTime.GetValueOnGameThread() ? 1.0f : 0.0f);
 		M->SetScalarParameterValue(TEXT("RippleStrength"), (bRipples && CVarRippleShading.GetValueOnGameThread()) ? 1.0f : 0.0f);
 		M->SetScalarParameterValue(TEXT("RippleNormalScale"), CVarRippleNormals.GetValueOnGameThread());
 		M->SetScalarParameterValue(TEXT("RippleFoamScale"), CVarRippleFoam.GetValueOnGameThread());
@@ -1503,6 +1564,39 @@ void UAVWaterSubsystem::UpdateUnderwater(float DeltaTime)
 	const FAVWaterSample W = QueryWater(CamE);
 	CameraDepth = W.bHasWater ? W.Depth : -1.0e9;
 	const bool bUnder = W.bHasWater && W.Depth > 0.0;
+	// Per-frame log (AV.Water.LogFrames seconds): which of the camera's depth, the underwater
+	// view's switch, the ocean's visibility or the clocks is wrong on a frame where the surface
+	// is missing (Kanpeki PR 44: dry seabed under open sky while floating in a moderate sea).
+	if (LogFramesLeft <= 0.0f && CVarLogFrames.GetValueOnGameThread() > 0.0f)
+	{
+		LogFramesLeft = CVarLogFrames.GetValueOnGameThread();
+		IConsoleManager::Get().FindConsoleVariable(TEXT("AV.Water.LogFrames"))->Set(TEXT("0"), ECVF_SetByConsole);
+	}
+	if (LogFramesLeft > 0.0f)
+	{
+		LogFramesLeft -= DeltaTime;
+		// The wave the old texture origin drew under the camera: the camera was under the drawn
+		// (one-sided) surface wherever "cam above old drawn" goes negative.
+		double OldDrawn = 0.0;
+		if (W.bHasWater)
+		{
+			const AV::DVec3 P = Frames->EngineToFrameLocal(CamE);
+			const double R = P.Length();
+			if (R > 1.0)
+			{
+				const AV::DVec3 SurfaceP = P * ((R + W.MeanDepth) / R);
+				OldDrawn = AV::Water::SampleWaves(SurfaceP + OceanOldTexShift, WorldTime(), W.Chop).Height;
+			}
+		}
+		UE_LOG(LogAetherVoxel, Log, TEXT("AVWater frame t %.3f (real %.3f) dt %.4f | cam depth %+.3f mean %+.3f wave %+.3f chop %.2f has %d | underwater active %d weight %.2f wet %.2f | ocean visible %d hidden %d builds %d | tex origin %s (old shift %.2f m): old drawn wave %+.3f, cam above old drawn %+.3f"),
+			World->GetTimeSeconds(), World->GetRealTimeSeconds(), DeltaTime, W.bHasWater ? W.Depth : -999.0, W.bHasWater ? W.MeanDepth : -999.0,
+			W.bHasWater ? W.Depth - W.MeanDepth : 0.0, W.bHasWater ? W.Chop : 0.0, W.bHasWater ? 1 : 0,
+			(CVarUnderwater.GetValueOnGameThread() && ((W.bHasWater && W.Depth > -2.5) || WetVisor > 0.0f)) ? 1 : 0,
+			UnderwaterVolume ? UnderwaterVolume->BlendWeight : 0.0f, WetVisor,
+			(Ocean && Ocean->IsVisible()) ? 1 : 0, bWaterHidden ? 1 : 0, OceanBuilds,
+			bOceanTexFromBounds ? TEXT("bounds centre") : TEXT("mesh origin (old)"), OceanOldTexShift.Length(), OldDrawn,
+			W.bHasWater ? -W.MeanDepth - OldDrawn : -999.0);
+	}
 	if (bCameraWasUnder && !bUnder)
 	{
 		WetVisor = 1.0f; // surfaced: water runs off the visor
@@ -1588,6 +1682,8 @@ void UAVWaterSubsystem::UpdateUnderwater(float DeltaTime)
 	M->SetVectorParameterValue(TEXT("WaterUp"), ToLinear(Up));
 	M->SetVectorParameterValue(TEXT("TexOrigin"), FLinearColor(WrapMetres(CamL.X), WrapMetres(CamL.Y), WrapMetres(CamL.Z), 0.0f));
 	M->SetScalarParameterValue(TEXT("Chop"), float(Chop));
+	M->SetScalarParameterValue(TEXT("WaveTime"), float(WorldTime()));
+	M->SetScalarParameterValue(TEXT("UseWaveTime"), CVarCpuWaveTime.GetValueOnGameThread() ? 1.0f : 0.0f);
 	M->SetVectorParameterValue(TEXT("SunDir"), ToLinear(SunDir));
 	M->SetVectorParameterValue(TEXT("SunDirWater"), ToLinear(SunW));
 	M->SetVectorParameterValue(TEXT("SunE"), SunE);

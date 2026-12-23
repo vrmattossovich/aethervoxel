@@ -275,9 +275,10 @@ namespace AVWaterTestPrivate
 			const FVector Up = W.bHasWater ? W.Up : P->GetActorUpVector();
 			const FVector V = P->GetVelocity();
 			UE_LOG(LogAVPlayer, Log,
-				TEXT("AVWaterTest: [%s] %s | eye depth %.2f m (body eye %.2f, lens %+.2f) (column %.1f m) mode %s | speed %.2f m/s (vertical %+.2f) | buoyancy %.2f g net %+.2f m/s2 submerged %.0f%% | suit %.1f kPa O2 %.0f%% %s%s"),
+				TEXT("AVWaterTest: [%s] %s | eye depth %.2f m (body eye %.2f, lens %+.2f, lens side flips %d) (column %.1f m) mode %s | speed %.2f m/s (vertical %+.2f) | buoyancy %.2f g net %+.2f m/s2 submerged %.0f%% | suit %.1f kPa O2 %.0f%% %s%s"),
 				PhaseName(Phase), Note, W.bHasWater ? W.Depth : -999.0, Body.bHasWater ? Body.Depth : -999.0,
-				W.bHasWater ? W.Depth - (P->GetCameraRigComponent() ? P->GetCameraRigComponent()->GetLensShiftM() : 0.0) : -999.0, W.ColumnDepth,
+				W.bHasWater ? W.Depth - (P->GetCameraRigComponent() ? P->GetCameraRigComponent()->GetLensShiftM() : 0.0) : -999.0,
+				P->GetCameraRigComponent() ? P->GetCameraRigComponent()->GetLensSideFlips() : -1, W.ColumnDepth,
 				P->GetMoveState() == EAVPlayerMoveState::Swimming ? TEXT("Swimming") : (P->GetMoveState() == EAVPlayerMoveState::Grounded ? TEXT("Grounded") : TEXT("Other")),
 				V.Size() * 0.01, (V | Up) * 0.01, F.BuoyancyAccel / 9.81, F.NetVerticalAccel, F.SubmergedFraction * 100.0,
 				S.PressureKPa, S.O2Fraction * 100.0f, S.bHelmetSealed ? TEXT("sealed") : TEXT("open"), S.bDepthWarning ? TEXT(" DEPTH WARNING") : TEXT(""));
@@ -693,6 +694,134 @@ namespace AVWaterTestPrivate
 					W.Depth, W.Depth - Rig->GetLensShiftM(), Move, GlowEyeHeight, FMath::Max(GlowEyeHeight, 0.15));
 			}
 			return true;
+		}
+
+		/**
+		 * Floating at the waterline. Round 1 of PR 44 measured from the moment the phase began, while
+		 * the swimmer was still bobbing up from the arrival drop (the "flip" was the surfacing) or
+		 * still under. Now: settle first (head within 45 cm above to 5 cm under for 1.5 s, at
+		 * most 15 s), then 4 s with the side hysteresis and 4 s with the old rule (no screenshots),
+		 * then 12.5 s in a moderate sea (ForceChop 1) with a shot every second, and 12.5 s more with the
+		 * old water texture origin (AV.Water.TexOriginFromBounds 0) as the A/B. Each part logs the head's
+		 * depth range and how often the lens changed side.
+		 */
+		bool TickFloat(AAVPlayerCharacter* P, float Dt)
+		{
+			const UAVPlayerCameraRig* Rig = P->GetCameraRigComponent();
+			IConsoleVariable* Hyst = IConsoleManager::Get().FindConsoleVariable(TEXT("AV.Player.MeniscusHysteresis"));
+			IConsoleVariable* Chop = IConsoleManager::Get().FindConsoleVariable(TEXT("AV.Water.ForceChop"));
+			if (!Rig)
+			{
+				return PhaseTime > 4.0;
+			}
+			const FAVWaterSample& HW = Rig->GetHeadWater();
+			auto BeginPart = [&](int32 NewPart)
+			{
+				FloatPart = NewPart;
+				FloatPartTime = 0.0;
+				FloatFlips0 = Rig->GetLensSideFlips();
+				FloatHeadMin = 1e9;
+				FloatHeadMax = -1e9;
+			};
+			auto EndPart = [&](const TCHAR* Name)
+			{
+				UE_LOG(LogAVPlayer, Log, TEXT("AVWaterTest: floating (%s): head depth %+.2f to %+.2f m, lens side flips %d."),
+					Name, FloatHeadMin, FloatHeadMax, Rig->GetLensSideFlips() - FloatFlips0);
+			};
+			if (PhaseTime - Dt <= 0.0)
+			{
+				BeginPart(0);
+				FloatSettled = 0.0;
+			}
+			FloatPartTime += Dt;
+			if (HW.bHasWater)
+			{
+				FloatHeadMin = FMath::Min(FloatHeadMin, HW.Depth);
+				FloatHeadMax = FMath::Max(FloatHeadMax, HW.Depth);
+			}
+			switch (FloatPart)
+			{
+			case 0: // settle
+				FloatSettled = (HW.bHasWater && HW.Depth > -0.45 && HW.Depth < 0.05) ? FloatSettled + Dt : 0.0;
+				if (FloatSettled > 1.5 || FloatPartTime > 15.0)
+				{
+					UE_LOG(LogAVPlayer, Log, TEXT("AVWaterTest: floating: %s after %.1f s (head %+.2f m)."),
+						FloatSettled > 1.5 ? TEXT("settled at the surface") : TEXT("NOT settled"), FloatPartTime, HW.bHasWater ? HW.Depth : -999.0);
+					BeginPart(1);
+				}
+				break;
+			case 1: // calm, hysteresis on
+				if (FloatPartTime > 4.0)
+				{
+					EndPart(TEXT("calm, side hysteresis on"));
+					if (Hyst) { SavedHyst = Hyst->GetString(); Hyst->Set(TEXT("0"), ECVF_SetByConsole); }
+					BeginPart(2);
+				}
+				break;
+			case 2: // calm, old rule
+				if (FloatPartTime > 4.0)
+				{
+					EndPart(TEXT("calm, old nearest-side rule"));
+					if (Hyst) { Hyst->Set(SavedHyst.IsEmpty() ? TEXT("1") : *SavedHyst, ECVF_SetByConsole); }
+					if (Chop) { SavedFloatChop = Chop->GetString(); Chop->Set(TEXT("1"), ECVF_SetByConsole); }
+					if (IConsoleVariable* LogV = IConsoleManager::Get().FindConsoleVariable(TEXT("AV.Water.LogFrames")))
+					{
+						LogV->Set(TEXT("12.5"), ECVF_SetByConsole); // the water's side of each frame
+					}
+					BeginPart(3);
+				}
+				break;
+			case 3: // moderate sea, texture origin at the bounds centre (the fix)
+			case 4: // moderate sea, old texture origin (mesh origin)
+			{
+				// The swimmer's side of each frame (round 2: the head went -0.54 to +0.73 m here while
+				// the pure step alone keeps it within 10 cm; this shows which input differs).
+				{
+					const UAVGravityMovementComponent* M = P->GetGravityMovement();
+					const FAVWaterSample& BW = M->GetWaterAtEye();
+					const AV::Water::SwimForces& F = M->GetSwimForces();
+					const FVector Up = BW.bHasWater ? BW.Up : P->GetActorUpVector();
+					UE_LOG(LogAVPlayer, Log, TEXT("AVWaterTest frame t %.3f dt %.4f | mode %s | head %+.3f body eye %+.3f lens shift %+.3f side %s | v up %+.3f m/s surf v %+.3f a %+.3f | in water %.2f net %+.2f buoy %.3f g"),
+						P->GetWorld()->GetTimeSeconds(), Dt,
+						P->GetMoveState() == EAVPlayerMoveState::Swimming ? TEXT("swim") : (P->GetMoveState() == EAVPlayerMoveState::Grounded ? TEXT("ground") : TEXT("other")),
+						HW.bHasWater ? HW.Depth : -999.0, BW.bHasWater ? BW.Depth : -999.0, Rig->GetLensShiftM(), Rig->GetLensShiftM() < 0.0 ? TEXT("under") : (Rig->GetLensShiftM() > 0.0 ? TEXT("above") : (HW.Depth > 0.0 ? TEXT("under") : TEXT("above"))),
+						(P->GetVelocity() | Up) * 0.01, BW.SurfaceVerticalSpeed, BW.SurfaceVerticalAccel,
+						F.SubmergedFraction, F.NetVerticalAccel, F.BuoyancyAccel / 9.81);
+				}
+				// A shot a second. Round 4: the surface was missing in 7 of 21 shots, every one taken in
+				// a trough with the camera below mean sea level, at normal frame times (not the stall).
+				const int32 Slot = FMath::FloorToInt32(FloatPartTime);
+				if (Slot >= 1 && Slot <= 12 && FloatPartTime - Dt < Slot)
+				{
+					const FString L = FString::Printf(TEXT("float_chop_%s_%02ds"), FloatPart == 3 ? TEXT("fixed") : TEXT("old_origin"), Slot);
+					bShotTaken = false;
+					LogState(*L);
+					Shot(*L);
+				}
+				IConsoleVariable* TexV = IConsoleManager::Get().FindConsoleVariable(TEXT("AV.Water.TexOriginFromBounds"));
+				if (FloatPart == 3 && FloatPartTime > 12.5)
+				{
+					EndPart(TEXT("moderate sea, ForceChop 1, texture origin at the bounds centre"));
+					if (TexV) { SavedTexOrigin = TexV->GetString(); TexV->Set(TEXT("0"), ECVF_SetByConsole); }
+					if (IConsoleVariable* LogV = IConsoleManager::Get().FindConsoleVariable(TEXT("AV.Water.LogFrames")))
+					{
+						LogV->Set(TEXT("12.5"), ECVF_SetByConsole);
+					}
+					BeginPart(4);
+				}
+				else if (FloatPart == 4 && FloatPartTime > 12.5)
+				{
+					EndPart(TEXT("moderate sea, ForceChop 1, OLD texture origin"));
+					if (TexV) { TexV->Set(SavedTexOrigin.IsEmpty() ? TEXT("1") : *SavedTexOrigin, ECVF_SetByConsole); }
+					if (Chop) { Chop->Set(SavedFloatChop.IsEmpty() ? TEXT("-1") : *SavedFloatChop, ECVF_SetByConsole); }
+					return true;
+				}
+				break;
+			}
+			default:
+				return true;
+			}
+			return false;
 		}
 
 		bool GlowCheck(const TCHAR* Base, double At, float Dt)
@@ -1179,7 +1308,7 @@ namespace AVWaterTestPrivate
 				break;
 			case EPhase::Float:
 				P->SetViewPitchDegrees(0.0f);
-				if (PhaseTime > 4.0) { Shot(); Enter(EPhase::LookDown); }
+				if (TickFloat(P, Dt)) { Enter(EPhase::LookDown); }
 				break;
 			case EPhase::LookDown:
 				P->SetViewPitchDegrees(-35.0f);
@@ -1717,6 +1846,14 @@ namespace AVWaterTestPrivate
 		FString SavedStepVar;
 		FString SavedChop;
 		FString SavedWetVisor;
+		int32 FloatFlips0 = 0;
+		double FloatHeadMin = 0.0, FloatHeadMax = 0.0;
+		int32 FloatPart = 0;
+		FString SavedTexOrigin;
+		double FloatPartTime = 0.0;
+		double FloatSettled = 0.0;
+		FString SavedHyst;
+		FString SavedFloatChop;
 		int32 GlowHoldMoves = 0;
 		TMap<FString, FString> GlowSaved;
 		bool bImpactShot = false;

@@ -123,6 +123,8 @@ namespace AV::Water
 		DVec3 Gradient;
 		/** d(Height)/dt, m/s: how fast the surface rises here. */
 		double VerticalSpeed = 0.0;
+		/** d2(Height)/dt2, m/s^2: the water's vertical acceleration here (drives a floating body). */
+		double VerticalAccel = 0.0;
 
 		/** Surface normal for a mean-surface normal Up (unit). */
 		DVec3 Normal(const DVec3& Up) const
@@ -156,6 +158,7 @@ namespace AV::Water
 			S.Height += A * Sn;
 			S.Gradient += K * (A * Cs);
 			S.VerticalSpeed -= A * W * Cs;
+			S.VerticalAccel -= A * W * W * Sn;
 		}
 		return S;
 	}
@@ -366,6 +369,10 @@ namespace AV::Water
 		DVec3 Up{0.0, 0.0, 1.0};          // unit, water surface normal (mean)
 		double EyeDepth = 1.0;            // m below the (wavy) surface; negative = eye above water
 		double SurfaceVerticalSpeed = 0.0; // m/s, waves lifting the water here
+		double SurfaceVerticalAccel = 0.0; // m/s^2, the water's vertical acceleration (Froude-Krylov)
+		/** When in the step the wave values (and EyeDepth) were sampled, s from its start. A game
+		 *  samples after the world clock has advanced, i.e. at the END of the step (= Dt). */
+		double SampleTime = 0.0;
 		double Density = OceanDensity;
 		double SurfacePressure = 101325.0; // Pa (the air above)
 	};
@@ -383,6 +390,9 @@ namespace AV::Water
 		double BuoyancyAccel = 0.0; // m/s^2 along Up (net of nothing; gravity separate)
 		double NetVerticalAccel = 0.0;
 		double AbsolutePressure = 0.0;
+		/** Where the sub-steps actually took the body over Dt (m): move by this, not by the final
+		 *  velocity x Dt, which over a long frame is far off (the velocity swings with the swell). */
+		DVec3 Displacement;
 	};
 
 	/**
@@ -402,10 +412,18 @@ namespace AV::Water
 		const double H = Dt / Steps;
 		const double G = Env.Gravity.Length();
 		const DVec3 Up = Env.Up;
-		double EyeDepth = Env.EyeDepth;
+		// Eye depth at the step's start: the surface was SampleTime later (second order).
+		const double Ts = std::clamp(Env.SampleTime, 0.0, Dt);
+		double EyeDepth = Env.EyeDepth - Env.SurfaceVerticalSpeed * Ts + 0.5 * Env.SurfaceVerticalAccel * Ts * Ts;
 		SwimForces F;
+		DVec3 Moved;
 		for (int S = 0; S < Steps; ++S)
 		{
+			// The water's vertical speed through the step, from its speed and acceleration at the
+			// start (second-order). Held constant, a long frame (a 0.35 s hitch: a screenshot, a
+			// load) integrated the body against a frozen swell and left it up to half a metre under
+			// the waves (Kanpeki PR 44 round 3: under in 31 % of frames with a hitch every second).
+			const double SurfV = Env.SurfaceVerticalSpeed + Env.SurfaceVerticalAccel * ((S + 0.5) * H - Ts);
 			const double Fraction = BodySubmergedFraction(P, EyeDepth);
 			const double BodyDepth = std::max(EyeDepth + P.BodyBelowEye, 0.0);
 			const double Pabs = PressureAtDepth(Env.SurfacePressure, Env.Density, G, BodyDepth);
@@ -416,6 +434,12 @@ namespace AV::Water
 			DVec3 Force = Env.Gravity * P.Mass;
 			const DVec3 Buoy = Env.Gravity * (-Env.Density * Vdisp);
 			Force += Buoy;
+			// The water around a floating body accelerates with the waves: its pressure field
+			// (Froude-Krylov) and the water carried along (added mass) push the body with it,
+			// (1 + Ca) rho V a. Without this a floater lagged the swell, riding 0.4 m out on the
+			// way down and 0.75 m under on the way up in a moderate sea (chop 1): Kanpeki PR 44,
+			// a floating swimmer under water between crests.
+			Force += Up * ((1.0 + P.AddedMassCoefficient) * Env.Density * Vdisp * Env.SurfaceVerticalAccel);
 
 			// Thrust: reaches the cruise (sprint) speed against quadratic drag at full input,
 			// scaled by how much of the body is in the water (no swimming through the air).
@@ -451,7 +475,7 @@ namespace AV::Water
 			V += Force * (H / MassEff);
 
 			// Implicit drag relative to the moving water (waves carry you up and down).
-			const DVec3 Water = Up * (Env.SurfaceVerticalSpeed * Fraction);
+			const DVec3 Water = Up * (SurfV * Fraction);
 			DVec3 Rel = V - Water;
 			const double Kq = 0.5 * Env.Density * P.DragArea * Fraction / MassEff; // 1/m
 			const double Speed = Rel.Length();
@@ -459,13 +483,15 @@ namespace AV::Water
 			Rel = Rel / (1.0 + (Kq * Speed + Kl) * H);
 			V = Rel + Water;
 
-			EyeDepth += (Env.SurfaceVerticalSpeed - Dot(V, Up)) * H;
+			EyeDepth += (SurfV - Dot(V, Up)) * H;
+			Moved += V * H;
 
 			F.SubmergedFraction = Fraction;
 			F.BuoyancyAccel = Env.Density * Vdisp * G / P.Mass;
 			F.NetVerticalAccel = Dot(Force, Up) / MassEff;
 			F.AbsolutePressure = Pabs;
 		}
+		F.Displacement = Moved;
 		if (OutForces)
 		{
 			*OutForces = F;
@@ -1356,4 +1382,81 @@ namespace AV::Water
 		std::vector<Droplet> Drops;
 		SprayRandom Rng;
 	};
+
+	/**
+	 * Which side of the surface the camera lens sits on, near the waterline.
+	 *
+	 * The surface is one-sided and the near clip plane is 10 cm, so the lens keeps out of a band
+	 * (Band, 15 cm) each side of the wavy surface. Choosing the nearer side every frame made a
+	 * floating swimmer's view flip above and below the water with every wave that passed the head
+	 * (the head floats at the waterline). The side now has hysteresis. The lens goes under when
+	 * the head is clearly under (DiveDepth), going down fast (a dive: deeper than StartDepth and
+	 * sinking faster than DiveSpeed, which waves past a floating head never reach), or on average
+	 * under (SettleDepth, averaged over SettleSeconds, so waves cancel out). It comes back up as
+	 * soon as the head is above SurfaceDepth. While the lens keeps its side it rides Band clear of
+	 * the surface, following the waves.
+	 */
+	struct MeniscusParams
+	{
+		double Band = 0.15;           // m: the lens keeps this far from the surface
+		double DiveDepth = 0.35;      // m: head this deep = under at once
+		double StartDepth = 0.08;     // m: with DiveSpeed, a dive
+		double DiveSpeed = 0.4;       // m/s: head sinking this fast below StartDepth = under
+		double SettleDepth = 0.10;    // m: mean head depth that takes the lens under
+		double SettleSeconds = 1.5;   // s: time constant of that mean
+		double SurfaceDepth = -0.02;  // m: head above this (negative = out of the water) = back up
+	};
+
+	struct MeniscusState
+	{
+		bool bUnder = false;
+		bool bInit = false;
+		double MeanDepth = 0.0;
+		double PrevDepth = 0.0;
+		double SinkSpeed = 0.0;       // m/s, lightly smoothed
+	};
+
+	/**
+	 * Lens offset along the water's up (m, + = up) for a head HeadDepth below the surface (m,
+	 * negative = above). bHysteresis false = the old nearest-side rule.
+	 */
+	inline double MeniscusLensShift(MeniscusState& S, double HeadDepth, double Dt, const MeniscusParams& P = MeniscusParams(), bool bHysteresis = true)
+	{
+		Dt = std::max(Dt, 1e-4);
+		if (!S.bInit || !bHysteresis)
+		{
+			// First sample: a head at the waterline starts above (floating), unless clearly under.
+			S.bUnder = bHysteresis ? HeadDepth > P.StartDepth : HeadDepth >= 0.0;
+			S.MeanDepth = HeadDepth;
+			S.PrevDepth = HeadDepth;
+			S.SinkSpeed = 0.0;
+			S.bInit = true;
+		}
+		else
+		{
+			const double Speed = (HeadDepth - S.PrevDepth) / Dt;
+			S.PrevDepth = HeadDepth;
+			S.SinkSpeed += (std::clamp(Speed, -5.0, 5.0) - S.SinkSpeed) * (1.0 - std::exp(-Dt / 0.08));
+			S.MeanDepth += (HeadDepth - S.MeanDepth) * (1.0 - std::exp(-Dt / P.SettleSeconds));
+			if (S.bUnder)
+			{
+				if (HeadDepth < P.SurfaceDepth)
+				{
+					S.bUnder = false;
+					S.MeanDepth = std::min(S.MeanDepth, 0.0);
+				}
+			}
+			else if (HeadDepth > P.DiveDepth || (HeadDepth > P.StartDepth && S.SinkSpeed > P.DiveSpeed) || S.MeanDepth > P.SettleDepth)
+			{
+				S.bUnder = true;
+			}
+		}
+		// Lens depth = head depth - shift: under = at least Band deep, above = at least Band up.
+		if (S.bUnder)
+		{
+			return HeadDepth < P.Band ? -(P.Band - HeadDepth) : 0.0;
+		}
+		return HeadDepth > -P.Band ? (P.Band + HeadDepth) : 0.0;
+	}
+
 } // namespace AV::Water

@@ -46,6 +46,8 @@ struct AVCORE_API FAVWaterSample
 
 	/** How fast the surface is rising here, m/s (waves). */
 	UPROPERTY(BlueprintReadOnly, Category = "AetherVoxel|Water") double SurfaceVerticalSpeed = 0.0;
+	/** The water's vertical acceleration at the surface here (m/s^2): carries a floating body with the swell. */
+	UPROPERTY(BlueprintReadOnly, Category = "AetherVoxel|Water") double SurfaceVerticalAccel = 0.0;
 
 	/** kg/m^3 (sea water 1025, fresh 1000). */
 	UPROPERTY(BlueprintReadOnly, Category = "AetherVoxel|Water") double Density = 1025.0;
