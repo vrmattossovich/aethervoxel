@@ -283,6 +283,10 @@ commit check 18 ms, the walk over the target 8-23 ms, plants 7-17 ms. Now:
 A tree whose mesh has no collision shape gets an upright cylinder at its trunk, measured from the mesh
 (`Pure/AVTrunk.h`); a rock without one is solid by its triangles. The log names each mesh and which it got.
 
+Terrain of LOD 4 and coarser beyond `AV.Voxel.RayTracingRange` (1,500) m gets no ray tracing geometry: rays end
+long before it. The geometry pool levels off near 1,250 MB with old and new terrain side by side during a commit,
+and once reached 1,396 of 1,536 MB.
+
 The log warns "flicker risk" when, within 60 frames, terrain was on screen before its buffers existed or was
 left out of the ray tracing scene because its geometry had been evicted. Both last too short for a screenshot.
 

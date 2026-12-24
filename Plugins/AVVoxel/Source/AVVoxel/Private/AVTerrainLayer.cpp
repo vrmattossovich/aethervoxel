@@ -2,6 +2,7 @@
 
 #include "AVTerrainLayer.h"
 
+#include "AVCoreConversions.h"
 #include "AVTerrainMeshComponent.h"
 #include "Pure/AVTerrainClusters.h"
 
@@ -760,13 +761,32 @@ bool FAVTerrainLayer::IsCollisionPending(UPrimitiveComponent* C) const
 	return T && T->IsCollisionPending();
 }
 
+bool FAVTerrainLayer::IsTraced(const FAVTerrainBatch& B) const
+{
+	// From LOD 4 (8 m voxels) on, terrain is refined long before the player gets near it, so a far batch
+	// left out here is replaced by finer ones, with geometry, before any ray could reach it.
+	if (!Settings.bRayTracing || TraceRange <= 0.0 || TraceAround.IsEmpty() || B.Lod < 4)
+	{
+		return Settings.bRayTracing;
+	}
+	const double Reach = TraceRange + double(B.HalfExtent.Size()) * AV::UUToMetres;
+	for (const AV::DVec3& P : TraceAround)
+	{
+		if ((B.Origin - P).Length() < Reach)
+		{
+			return true;
+		}
+	}
+	return false;
+}
+
 void FAVTerrainLayer::Upload(UPrimitiveComponent* C, const TSharedPtr<const FAVTerrainBatch>& Batch, TFunctionRef<FVector(const AV::DVec3&)> ToEngine)
 {
 	const FAVTerrainBatch& B = *Batch;
 	C->SetWorldLocation(ToEngine(B.Origin));
 	C->SetCastShadow(Settings.ShadowMaxLod < 0 || B.Lod <= Settings.ShadowMaxLod);
 	// Set while hidden, so the proxy that SetVisibility(true) creates already has it.
-	C->SetVisibleInRayTracing(Settings.bRayTracing);
+	C->SetVisibleInRayTracing(IsTraced(B));
 	if (Material)
 	{
 		C->SetMaterial(0, Material);

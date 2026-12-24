@@ -136,6 +136,16 @@ public:
 	/** AV.Voxel.UploadMBPerFrame; applies from the next commit. */
 	void SetUploadBytesPerFrame(int64 Bytes) { Settings.UploadBytesPerFrame = Bytes; }
 
+	/**
+	 * AV.Voxel.RayTracingRange: coarse batches farther than this (metres) from every one of these frame-local
+	 * points get no ray tracing geometry. Applies to batches staged from now on.
+	 */
+	void SetRayTracingRange(TArray<AV::DVec3> Around, double Metres)
+	{
+		TraceAround = MoveTemp(Around);
+		TraceRange = Metres;
+	}
+
 	bool IsIdle() const { return Phase == EPhase::Idle; }
 	bool HasDisplayed() const { return !DisplayedChunks->IsEmpty(); }
 
@@ -233,6 +243,9 @@ private:
 	void Release(UPrimitiveComponent* C);
 	/** Clear and pool what the last swap hid: a few per frame, or all of it. */
 	void DrainRetired(double Deadline, bool bAll);
+	bool IsTraced(const FAVTerrainBatch& B) const;
+	TArray<AV::DVec3> TraceAround;
+	double TraceRange = 0.0; // 0: everything
 	void Upload(UPrimitiveComponent* C, const TSharedPtr<const FAVTerrainBatch>& Batch, TFunctionRef<FVector(const AV::DVec3&)> ToEngine);
 	bool IsCollisionPending(UPrimitiveComponent* C) const;
 	bool WantsCollision(int32 Lod) const { return Settings.CollisionMaxLod >= 0 && Lod <= Settings.CollisionMaxLod; }

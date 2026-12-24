@@ -104,6 +104,9 @@ static TAutoConsoleVariable<bool> CVarFlipWinding(TEXT("AV.Voxel.FlipWinding"), 
 static TAutoConsoleVariable<bool> CVarFreeze(TEXT("AV.Voxel.Freeze"), false, TEXT("Freeze LOD selection and commits: the terrain on screen stays exactly as it is (inspect the current leaf set; A/B tests at a fixed terrain)."));
 static TAutoConsoleVariable<bool> CVarRayTracing(TEXT("AV.Voxel.RayTracing"), true,
 	TEXT("Displayed terrain chunks are visible to hardware ray tracing (Lumen HWRT). Staged and pooled chunks never are."));
+static TAutoConsoleVariable<float> CVarRayTracingRange(TEXT("AV.Voxel.RayTracingRange"), 1500.0f,
+	TEXT("Terrain of LOD 4 and coarser that is farther away than this (m) gets no ray tracing geometry when it is built. Lumen's rays end long before it, ")
+	TEXT("yet it is more than a third of all chunks, and the memory it takes drives nearer geometry out. 0 = all terrain has it."));
 static TAutoConsoleVariable<FString> CVarMaterial(TEXT("AV.Voxel.Material"), TEXT("/Game/AVRender/Materials/M_AVTerrain.M_AVTerrain"),
 	TEXT("Terrain material (falls back to WorldGridMaterial when missing). Per-chunk material palette: custom primitive data 0-7 = terrain material ids, ")
 	TEXT("8-10 = chunk origin frame-local metres mod AV::Voxel::TextureWrapMetres, 11 = LOD. Vertex weights of palette slots 0-3 in vertex colour RGBA, 4-5 in UV0, 6-7 in UV1."));
@@ -1817,6 +1820,15 @@ void UAVVoxelWorldSubsystem::TickLayers(double Deadline)
 	const int64 UploadBytes = int64(FMath::Max(0.25f, CVarUploadMBPerFrame.GetValueOnGameThread()) * 1048576.0f);
 	VoxelLayer->SetUploadBytesPerFrame(UploadBytes);
 	ShellLayer->SetUploadBytesPerFrame(UploadBytes);
+
+	const double TraceRange = FMath::Max(0.0f, CVarRayTracingRange.GetValueOnGameThread());
+	TArray<AV::DVec3> TraceAround;
+	for (const AV::Voxel::StreamingFocus& F : Foci)
+	{
+		TraceAround.Add(F.Position);
+	}
+	ShellLayer->SetRayTracingRange(TraceAround, TraceRange);
+	VoxelLayer->SetRayTracingRange(MoveTemp(TraceAround), TraceRange);
 
 	FAVTerrainChunkDiff Diff;
 	const double ShowStart = FPlatformTime::Seconds();

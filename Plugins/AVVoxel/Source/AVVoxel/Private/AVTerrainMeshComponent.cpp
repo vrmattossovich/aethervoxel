@@ -154,7 +154,7 @@ struct FAVTerrainGpu
 	}
 
 	/** Render thread only: create the GPU buffers (and the BLAS) from the batch. */
-	void Init(FRHICommandListBase& RHICmdList, const FAVTerrainBatch& B)
+	void Init(FRHICommandListBase& RHICmdList, const FAVTerrainBatch& B, bool bTraced)
 	{
 		const int32 NumVertices = B.Positions.Num();
 		const int32 NumIndices = B.Indices.Num();
@@ -186,7 +186,7 @@ struct FAVTerrainGpu
 		IndexBuffer.Indices.Empty(); // uploaded; the batch still has them
 
 #if RHI_RAYTRACING && AV_VOXEL_PROXY_RAYTRACING
-		if (IsRayTracingEnabled() && B.bRayTracing)
+		if (IsRayTracingEnabled() && bTraced && B.bRayTracing)
 		{
 			FRayTracingGeometryInitializer Initializer;
 			Initializer.DebugName = FName(TEXT("AVTerrainBatch"));
@@ -264,9 +264,9 @@ public:
 			// The copy into GPU buffers happens on the render thread; this command runs before the
 			// command that adds the primitive to the scene, so the buffers are ready when it draws.
 			ENQUEUE_RENDER_COMMAND(AVTerrainProxyInit)(
-				[this, Data = MoveTemp(InBatch)](FRHICommandListImmediate& RHICmdList)
+				[this, Data = MoveTemp(InBatch), bTraced = IsVisibleInRayTracing()](FRHICommandListImmediate& RHICmdList)
 				{
-					Gpu->Init(RHICmdList, *Data);
+					Gpu->Init(RHICmdList, *Data, bTraced);
 					AdoptGpuState();
 				});
 		}
@@ -652,9 +652,9 @@ void UAVTerrainMeshComponent::PrebuildGpu()
 	PrebuiltGpu = G;
 	PrebuiltFor = Batch.Get();
 	ENQUEUE_RENDER_COMMAND(AVTerrainPrebuild)(
-		[G, Data = Batch](FRHICommandListImmediate& RHICmdList)
+		[G, Data = Batch, bTraced = bVisibleInRayTracing != 0](FRHICommandListImmediate& RHICmdList)
 		{
-			G->Init(RHICmdList, *Data);
+			G->Init(RHICmdList, *Data, bTraced);
 		});
 #endif
 }
