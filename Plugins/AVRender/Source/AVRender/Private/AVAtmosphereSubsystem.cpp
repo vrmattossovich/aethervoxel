@@ -22,6 +22,10 @@
 #include "HAL/IConsoleManager.h"
 #include "HAL/PlatformTime.h"
 
+static TAutoConsoleVariable<int32> CVarLowerHemisphere(TEXT("AV.Sky.LowerHemisphere"), 2,
+	TEXT("Dark lower half of the sky light, which keeps the sea from turning grey. The engine cuts it along world -Z, while up on a\n")
+	TEXT("planet is any direction: on the equator it removes half of the sky's light, on the south side all of it (near-black shade).\n")
+	TEXT("0 = never dark, 1 = always, 2 = only where up is close enough to +Z. Takes up to 5 s to apply."));
 static TAutoConsoleVariable<bool> CVarAtmoEnable(TEXT("AV.Atmosphere.Enable"), true,
 	TEXT("Fit SkyAtmosphere to the active body (planet-centred) and hide flat height fog."));
 static TAutoConsoleVariable<bool> CVarKeepFog(TEXT("AV.Atmosphere.KeepHeightFog"), false,
@@ -150,7 +154,8 @@ void UAVAtmosphereSubsystem::Bind()
 			// A movable real-time sky light captures the atmosphere's "ground" below the horizon
 			// (grey 0.4 albedo by default). That grey lower hemisphere fed the ambient of the
 			// Single Layer Water and turned the ocean grey; the terrain and sea below are lit from
-			// above, so the lower hemisphere is a dark solid colour instead.
+			// above, so the lower hemisphere is a dark solid colour instead. "Lower" there is engine -Z,
+			// not down: see WantsDarkLowerHemisphere.
 			// The ocean is a mirror: Lumen reflection rays that miss the scene read the sky
 			// light's cubemap, so at the default 128 px the clouds reflected in calm water show
 			// as large blurred squares (Kanpeki, PR 28). 256 px costs little with the
@@ -161,14 +166,29 @@ void UAVAtmosphereSubsystem::Bind()
 				L->SetCaptureIsDirty();
 				L->MarkRenderStateDirty();
 			}
-			if (!L->bLowerHemisphereIsBlack)
+			const bool bBlack = WantsDarkLowerHemisphere();
+			if (L->bLowerHemisphereIsBlack != bBlack)
 			{
-				L->bLowerHemisphereIsBlack = true;
+				L->bLowerHemisphereIsBlack = bBlack;
 				L->LowerHemisphereColor = FLinearColor(0.01f, 0.015f, 0.02f);
 				L->MarkRenderStateDirty();
 			}
 		}
 	}
+}
+
+bool UAVAtmosphereSubsystem::WantsDarkLowerHemisphere()
+{
+	const int32 Mode = CVarLowerHemisphere.GetValueOnGameThread();
+	const UAVFrameSubsystem* Frames = UAVFrameSubsystem::Get(this);
+	if (Mode == 0 || Mode == 1 || !bHasAtmosphere || !Frames || ActiveBody.IsNone())
+	{
+		return Mode != 0;
+	}
+	// The engine origin stays near the player, so up is the way from the planet's centre to it.
+	const double UpZ = -Frames->FrameLocalToEngine(AV::DVec3{0.0, 0.0, 0.0}).GetSafeNormal().Z;
+	bDarkLowerHemisphere = UpZ > (bDarkLowerHemisphere ? 0.35 : 0.45); // no flicker at the limit
+	return bDarkLowerHemisphere;
 }
 
 void UAVAtmosphereSubsystem::ApplyBody()

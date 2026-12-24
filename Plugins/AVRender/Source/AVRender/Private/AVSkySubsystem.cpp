@@ -698,7 +698,7 @@ void UAVSkySubsystem::UpdateClouds(const FVector& CamEngine, double AltitudeM, d
 	static const float ViewScale[4] = {0.0f, 0.75f, 2.0f, 3.0f};
 	static const float ShadowScale[4] = {0.0f, 0.5f, 0.75f, 1.0f};
 	static const float ReflectScale[4] = {0.0f, 0.25f, 0.5f, 1.0f};
-	static const float MarchKm[4] = {0.0f, 50.0f, 80.0f, 120.0f};
+	static const float MarchKm[4] = {0.0f, 40.0f, 50.0f, 80.0f};
 	// Above the layer (flying high, orbit) grazing rays cross 100+ km of cloud at the limb: march
 	// a shorter distance with more samples (the deck is opaque within a few km anyway), which
 	// removes the step streaks seen from orbit. Terrain is cheap from up there.

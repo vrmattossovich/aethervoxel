@@ -502,7 +502,7 @@ Emissive = 0;
     // out, and the coverage edge softens, so distant cloud fields are broad soft shapes.
     float Dist = length(WP - Cam) * 0.01;
     float Far = saturate((Dist - 30000.0) / 150000.0);
-    float Top = lerp(0.18, 1.0, Conv); // low stratus (Conv 0) to full-height cumulonimbus (Conv 1)
+    float Top = lerp(0.18, 1.0, Conv * lerp(Conv, 1.0, GasLook.x)); // low stratus (Conv 0) to full-height cumulonimbus (Conv 1)
     float Base;
     [branch] if (GasLook.x > 0.5)
     {
@@ -526,23 +526,33 @@ Emissive = 0;
         float P1 = Fn.Pv(ShapeTex, ShapeTexSampler, Qb / 12800.0, 128.0, 16.0, 8.0).r;
         float P0 = Fn.Pv(ShapeTex, ShapeTexSampler, Qb / 51200.0 + 0.37, 128.0, 16.0, 8.0).r;
         float Place = lerp(P1 * 0.72 + P0 * 0.28, P0 * 0.7 + P1 * 0.3, Far);
-        float M = (Place - (1.0 - Cover)) / max(Cover, 0.05);
+        // Divided by at least 0.5, or a small cover makes every rim a cliff: tall blocks in fair weather.
+        float M = (Place - (1.0 - Cover)) / max(Cover, 0.5);
         if (M <= 0.0)
         {
             break;
         }
-        float Dome = Top * saturate(0.16 + 1.5 * M);          // height of this column's top
+        // The strength read a little aside, by an amount that changes with height, so that sides lean, bulge
+        // and overhang. One value for the whole column gave clouds with walls, like blocks (Kanpeki).
+        float3 Lean = Fn.Pv(DetailTex, DetailTexSampler, Q / 6400.0 + 0.41, 64.0, 8.0, 8.0).rgb - 0.5;
+        float P2 = Fn.Pv(ShapeTex, ShapeTexSampler, (Qb + Lean * 2600.0 * saturate(Hr / 600.0)) / 12800.0, 128.0, 16.0, 8.0).r;
+        M = lerp(M, (P2 * 0.72 + P0 * 0.28 - (1.0 - Cover)) / max(Cover, 0.5), 1.0 - Far);
+        if (M <= 0.0)
+        {
+            break;
+        }
+        float Dome = Top * saturate(0.10 + 1.7 * M);          // height of this column's top
         float X = H / max(Dome, 0.01);
         if (X >= 1.0)
         {
             break;
         }
         // The body narrows upward; the base is cut off within ~120 m.
-        float Body = saturate(M * 3.9) * (1.0 - X * X) * saturate(Hr * Layer.y / 120.0);
+        float Body = saturate(M * 5.0) * (1.0 - X * X) * saturate(Hr * Layer.y / 120.0);
         // Thunderheads spread into an anvil under the top of the layer.
         Body = max(Body, saturate((Conv - 0.75) * 4.0) * saturate(M * 4.0) * smoothstep(Top - 0.25, Top - 0.06, H) * saturate((Top - H) / 0.05));
-        // Billows a few hundred metres across carve the body (51.2 km / 13: the wind offset wraps there).
-        float Lump = Fn.Pv(ShapeTex, ShapeTexSampler, Q * (13.0 / 51200.0) + 0.17, 128.0, 16.0, 8.0).r;
+        // Billows a few hundred metres across carve the body (51.2 km / 19: the wind offset wraps there).
+        float Lump = Fn.Pv(ShapeTex, ShapeTexSampler, Q * (19.0 / 51200.0) + 0.17, 128.0, 16.0, 8.0).r;
         Lump = lerp(Lump, 0.55, Far);
         Base = saturate((Body - (1.0 - Lump) * 0.72) / 0.8);
     }
@@ -553,7 +563,7 @@ Emissive = 0;
     // Erosion, in two sizes: lobes of 50-400 m, and near the eye 10-80 m, so an edge keeps its
     // detail however close it is. It eats the thin rim and leaves the core: wisps at the base, cauliflower above.
     float D = Base;
-    float Fine = saturate(1.6 - Dist / 9000.0);
+    float Fine = saturate(1.5 - Dist / 4000.0);
     [branch] if (Far < 1.0)
     {
         float3 Dn = Fn.Pv(DetailTex, DetailTexSampler, Q / 1600.0, 64.0, 8.0, 8.0).rgb;
@@ -564,11 +574,11 @@ Emissive = 0;
             Fbm = lerp(Fbm, Fbm * 0.72 + (Df.r * 0.5 + Df.g * 0.3 + Df.b * 0.2) * 0.28, Fine);
         }
         float Billow = saturate(Hr * Layer.y / 400.0);
-        float Ero = lerp(Fbm, 1.0 - Fbm, Billow) * 0.68 * (1.0 - Far) * (1.0 - GasLook.x * 0.4);
-        D = saturate((Base - Ero) / (1.0 - Ero) * 2.2);
+        float Ero = lerp(Fbm, 1.0 - Fbm, Billow) * lerp(lerp(0.6, 0.74, saturate(1.5 - Dist / 12000.0)), 0.68, GasLook.x) * (1.0 - Far) * (1.0 - GasLook.x * 0.4);
+        D = saturate((Base - Ero) / (1.0 - Ero) * lerp(1.5, 2.2, GasLook.x)); // soft enough for the ray steps (100-250 m): harder rims came out as grain
     }
     // Thin at the rim and near the base, dense in the core and the towers.
-    D *= lerp(0.35, 1.0, D) * lerp(lerp(0.55, 1.0, saturate(Hr * Layer.y / 900.0)), 1.0, GasLook.x);
+    D *= lerp(lerp(0.12, 0.35, GasLook.x), 1.0, D) * lerp(lerp(0.55, 1.0, saturate(Hr * Layer.y / 900.0)), 1.0, GasLook.x);
     D *= lerp(0.8, 1.2, Conv) * (1.0 + 0.2 * Rain); // rain clouds are denser, so darker underneath
     // A full overcast deck is many kilometres deep; at full density it went near-black at noon on
     // Kanpeki. Real overcast still passes ~10-30% of daylight, so thin solid decks.
@@ -653,8 +663,8 @@ def build_clouds(mpc, shape, detail, default_weather):
     try:
         adv = node(mat, unreal.MaterialExpressionVolumetricAdvancedMaterialOutput, -300, 600)
         for prop, val in (("multi_scattering_approximation_octave_count", 1),
-                          ("const_multi_scattering_contribution", 0.6),
-                          ("const_multi_scattering_occlusion", 0.4),
+                          ("const_multi_scattering_contribution", 0.5),
+                          ("const_multi_scattering_occlusion", 0.5),
                           ("const_multi_scattering_eccentricity", 0.6),
                           # Two lobes: a bright rim towards the sun, and enough light thrown back
                           # that sunlit clouds opposite the sun stay white.

@@ -1385,13 +1385,13 @@ bool AAVPlayerCharacter::GotoGround(const FString& MaterialName, FName BodyId, b
 	auto Probe = [&](const AV::DVec3& Dir) -> bool
 	{
 		const FAVSurfacePoint P = Surface->QuerySurface(FVector3d(Dir.X, Dir.Y, Dir.Z), 0);
-		if (P.bUnderwater || (bSteep ? (P.SlopeDegrees < 28.0 || P.SlopeDegrees > 60.0) : P.SlopeDegrees > 18.0))
+		if (P.bUnderwater || (bSteep ? (P.SlopeDegrees < 28.0 || P.SlopeDegrees > 62.0) : P.SlopeDegrees > 18.0))
 		{
 			return false;
 		}
 		// The analytic height and the SDF surface can differ by dune and rock detail: try just
 		// under the analytic surface and a metre deeper.
-		for (const double Below : {0.25, 1.0})
+		for (const double Below : {0.05, 0.25, 1.0, 2.0})
 		{
 			const AV::DVec3 Q = Dir * (MeanR + P.Height - Below);
 			const uint8 M = Density->Sample(Q.X, Q.Y, Q.Z, 0).Material;
@@ -1412,10 +1412,13 @@ bool AAVPlayerCharacter::GotoGround(const FString& MaterialName, FName BodyId, b
 		Found = Start;
 	}
 	int32 Probes = 1;
-	for (double Arc = 100.0; !bFound && Arc / MeanR < PI; Arc *= 1.5)
+	// Cliffs are small and rare (DuneWorld: 3 sandstone slopes in 8,600 probes), so look closer for them.
+	const double Growth = bSteep ? 1.12 : 1.5;
+	const double Step = bSteep ? 0.05 : 0.2;
+	for (double Arc = 100.0; !bFound && Arc / MeanR < PI; Arc *= Growth)
 	{
 		const double Theta = Arc / MeanR;
-		const int32 N = FMath::Clamp(int32(2.0 * PI * FMath::Sin(Theta) * MeanR / FMath::Max(Arc * 0.2, 50.0)), 12, 1440);
+		const int32 N = FMath::Clamp(int32(2.0 * PI * FMath::Sin(Theta) * MeanR / FMath::Max(Arc * Step, 50.0)), 12, 1440);
 		for (int32 I = 0; I < N && !bFound; ++I)
 		{
 			const double A = 2.0 * PI * (I + 0.5 * (int32(Arc) & 1)) / N;

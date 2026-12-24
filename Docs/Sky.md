@@ -78,8 +78,9 @@ by world XY, which only works on a flat world. `M_AVClouds` works in planet-rela
   the layer; cumulonimbus (G = 1) fills it and grows an anvil.
 * **Shape**: air rises in columns and condenses at one level, so where clouds stand is decided per
   column: Perlin-Worley 128³ (12.8 and 51.2 km tiles) read on the sphere of the cloud base gives a
-  strength `M = (noise − (1 − cover)) / cover`. The base is flat, and the dome above it grows with
-  `M` (thresholding a 3D noise alone gave floating potatoes). A third read (3.94 km tiles) carves
+  strength `M = (noise − (1 − cover)) / max(cover, 0.5)`, read a little aside by an amount that
+  changes with height so sides lean and bulge (one value per column made walls, like blocks). The base is flat, and the dome above it grows with
+  `M` (thresholding a 3D noise alone gave floating potatoes). A third read (2.69 km tiles) carves
   billows a few hundred metres across. Empty columns exit after the two column reads. Gas giants
   keep the plain 3D deck. **Detail**: Worley 64³ erodes the thin rim, wispy at the base and billowy
   on top, at two sizes: 1.6 km tiles, and 320 m tiles that fade out by 14 km from the eye.
@@ -87,6 +88,9 @@ by world XY, which only works on a flat world. `M_AVClouds` works in planet-rela
   The wind drift is wrapped to 51.2 km so float precision never degrades.
 * **Layer data** per archetype: base, thickness, tint. TemperateHome 1.4–9.9 km, DuneWorld
   4.5–7.5 km (dusty tint), CloudGiant 0–20 km (tan ammonia decks).
+* **Sky light**: the engine's dark lower hemisphere is cut along world −Z, not down, so
+  `AV.Sky.LowerHemisphere 2` uses it only where up is near +Z (home start 0.52; Cinder −0.74 and Rime
+  0.01 lost all and half of their sky light). 0 = never, 1 = always.
 * **Far field**: past ~30 km the shape blends toward a 51.2 km octave, detail erosion fades and the
   coverage edge softens, so the 12.8 km tile never reads as a grid of dots from orbit.
 * **Lighting**: a multiple-scattering approximation (one octave) keeps thick clouds white rather
@@ -173,7 +177,7 @@ nothing to save, time warp just works, and every client agrees:
 Kanpeki ran PR 4 at 88–102 fps (9.6 ms GPU at the spawn). The sky costs are designed to scale:
 
 * Clouds: `AV.Clouds.Quality` 1/2/3 sets view/shadow/reflection sample scales (view 0.75/2/3, shadow 0.5/0.75/1, reflection 0.25/0.5/1) and the march
-  distance (50/80/120 km). The material exits after the shape test in empty air, before any detail
+  distance (40/50/80 km). The material exits after the shape test in empty air, before any detail
   sample.
 * Night: the sun's shadow maps turn off; the night light casts only while the sun is down.
 * The stars are skipped by day; rain cylinders exist only while something falls.

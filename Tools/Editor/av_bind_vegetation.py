@@ -159,7 +159,9 @@ def make_look(type_name, look):
     """
     Material for a type whose scans show another stone: {"colour", "normal", "roughness": texture paths
     (":G" picks a channel), "uv": repeats, "tint": [r, g, b], "grey": 0..1 desaturation,
-    "rough": roughness without a texture, "opengl_normal": true}. Written next to the local library.
+    "rough": roughness without a texture, "opengl_normal": true,
+    "lift": [r, g, b, amount] blend towards a plain colour, "glow_through": [r, g, b, opacity] light passing
+    through, as in ice or snow}. Written next to the local library.
     """
     lib = unreal.MaterialEditingLibrary
     name = "M_AVLook_" + "".join(ch for ch in type_name if ch.isalnum())
@@ -212,7 +214,21 @@ def make_look(type_name, look):
         link(node(unreal.MaterialExpressionConstant3Vector, -400, 220, constant=unreal.LinearColor(t[0], t[1], t[2], 1.0)), "", tint, "B")
         clamp = node(unreal.MaterialExpressionSaturate, -50, 0)
         link(tint, "", clamp, "")
-        prop(clamp, "", unreal.MaterialProperty.MP_BASE_COLOR)
+        last = clamp
+        if "lift" in look: # a dark scan cannot be tinted into clean ice: its own albedo is too low
+            v = look["lift"]
+            last = node(unreal.MaterialExpressionLinearInterpolate, 100, 0, const_alpha=float(v[3]))
+            link(clamp, "", last, "A")
+            link(node(unreal.MaterialExpressionConstant3Vector, -50, 160, constant=unreal.LinearColor(v[0], v[1], v[2], 1.0)), "", last, "B")
+        prop(last, "", unreal.MaterialProperty.MP_BASE_COLOR)
+    if "glow_through" in look:
+        # Subsurface is an opaque shading model, so Nanite draws it; real translucency it cannot.
+        v = look["glow_through"]
+        mat.set_editor_property("shading_model", unreal.MaterialShadingModel.MSM_SUBSURFACE)
+        prop(node(unreal.MaterialExpressionConstant3Vector, -300, 900, constant=unreal.LinearColor(v[0], v[1], v[2], 1.0)), "", unreal.MaterialProperty.MP_SUBSURFACE_COLOR)
+        prop(node(unreal.MaterialExpressionConstant, -300, 1050, r=float(v[3])), "", unreal.MaterialProperty.MP_OPACITY)
+    else:
+        mat.set_editor_property("shading_model", unreal.MaterialShadingModel.MSM_DEFAULT_LIT)
     nrm, out, kind = sample("normal", 400) if "normal" in look else (None, "", None)
     if nrm and "NORMAL" not in str(kind):
         warn("%s: %s is not compressed as a normal map; left out" % (name, look["normal"]))

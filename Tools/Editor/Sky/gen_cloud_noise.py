@@ -13,7 +13,7 @@ av_setup_sky.py imports them as ordinary 2D textures. The cloud material samples
                    8 x 8 tiles of 66 px    -> 528 x 528 RGB PNG
 
 Every noise is periodic over the cube, so the material can tile them in metres
-(shape 51.2, 12.8 and 3.94 km, detail 1.6 and 0.32 km; all divide the 51.2 km wind-offset wrap).
+(shape 51.2, 12.8 and 2.69 km, detail 1.6 and 0.32 km; all divide the 51.2 km wind-offset wrap).
 Deterministic: fixed seeds, so re-running reproduces the same files.
 """
 import os

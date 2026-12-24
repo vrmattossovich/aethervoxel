@@ -47,6 +47,7 @@ protected:
 
 private:
 	void Bind();
+	bool WantsDarkLowerHemisphere();
 	void ApplyBody();
 	void ApplyHaze(float DeltaTime);
 	void CollectOverlay(TArray<FString>& Lines) const;
@@ -54,6 +55,7 @@ private:
 	TWeakObjectPtr<USkyAtmosphereComponent> Sky;
 	FName ActiveBody;
 	bool bHasAtmosphere = false;
+	bool bDarkLowerHemisphere = true;
 	bool bRebind = true;
 	double BottomRadiusKm = 0.0;
 	double NextBindSeconds = 0.0;
