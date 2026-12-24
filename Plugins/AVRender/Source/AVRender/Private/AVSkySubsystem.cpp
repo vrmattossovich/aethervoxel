@@ -54,8 +54,8 @@ static TAutoConsoleVariable<float> CVarLensFlare(TEXT("AV.Sky.LensFlare"), 0.0f,
 static TAutoConsoleVariable<bool> CVarSkyEnable(TEXT("AV.Sky.Enable"), true,
 	TEXT("Drive the sun, night light, stars, clouds and exposure from the frames (day/night on the universal clock)."));
 static TAutoConsoleVariable<bool> CVarCloudsEnable(TEXT("AV.Clouds.Enable"), true, TEXT("Volumetric clouds on the active body."));
-static TAutoConsoleVariable<int32> CVarCloudQuality(TEXT("AV.Clouds.Quality"), 2,
-	TEXT("0 off, 1 low (0.75x samples, 50 km), 2 default (2x, 80 km), 3 high (3x, 120 km)."));
+static TAutoConsoleVariable<int32> CVarCloudQuality(TEXT("AV.Clouds.Quality"), 3,
+	TEXT("0 off, 1 low (0.75x samples, 40 km), 2 medium (2x, 50 km; sunlit clouds look grainy), 3 default (3x, 80 km)."));
 static TAutoConsoleVariable<float> CVarCloudSampleScale(TEXT("AV.Clouds.SampleScale"), 1.0f,
 	TEXT("Multiplies the view samples AV.Clouds.Quality picks (0.5 at quality 2 = the engine's default count)."));
 static TAutoConsoleVariable<float> CVarCloudExtinction(TEXT("AV.Clouds.Extinction"), 0.035f,
