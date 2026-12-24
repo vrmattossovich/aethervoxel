@@ -379,6 +379,23 @@ void UAVWeatherSubsystem::UploadAtlas(const TArray<uint8>& Rgba)
 	++AtlasesBuilt;
 }
 
+bool UAVWeatherSubsystem::HasRainShaftsWithin(double DistanceM) const
+{
+	AV::DVec3 Cam;
+	if (!AtlasCpu.IsValid() || !CameraFrameLocal(Cam))
+	{
+		return true;
+	}
+	W::Atlas A;
+	A.FaceSize = FaceSize;
+	const double Radius = Cam.Length();
+	if (AtlasCpu->Num() != A.Width() * A.Height() * 4 || Radius < 1.0)
+	{
+		return true;
+	}
+	return W::AnyShaftsNear(A, AtlasCpu->GetData(), Cam, DistanceM / Radius);
+}
+
 // --- Query -------------------------------------------------------------------------------------
 
 FAVEnvironmentSample UAVWeatherSubsystem::QueryEnvironment(const FVector& EnginePosition) const

@@ -130,6 +130,40 @@ namespace AV::Render::Weather
 		}
 	};
 
+	/**
+	 * True when a cell raining hard enough to draw rain shafts lies within AngleRad of Dir, from the
+	 * RGBA8 atlas (R cover, B precipitation; thresholds as in M_AVClouds). Rings of nearest-texel
+	 * lookups about one texel apart: ~800 lookups for 100 km on a 500 km planet.
+	 */
+	inline bool AnyShaftsNear(const Atlas& A, const uint8_t* Rgba, const DVec3& Dir, double AngleRad)
+	{
+		const DVec3 N = Dir.Normalized();
+		const DVec3 Ref = std::fabs(N.Z) < 0.9 ? DVec3{0, 0, 1} : DVec3{1, 0, 0};
+		const DVec3 T = Cross(Ref, N).Normalized();
+		const DVec3 B = Cross(N, T);
+		const double Texel = Pi / 2.0 / A.FaceSize;
+		const double Wanted = std::ceil(AngleRad / Texel);
+		const int Rings = Wanted < 1.0 ? 1 : (Wanted > 32.0 ? 32 : int(Wanted));
+		for (int R = 0; R <= Rings; ++R)
+		{
+			const double Angle = AngleRad * R / Rings;
+			const int Count = R == 0 ? 1 : 6 * R + 2;
+			for (int I = 0; I < Count; ++I)
+			{
+				const double Phi = 2.0 * Pi * I / Count;
+				const DVec3 D = N * std::cos(Angle) + (T * std::cos(Phi) + B * std::sin(Phi)) * std::sin(Angle);
+				double X = 0.0, Y = 0.0;
+				A.DirectionToTexel(D, X, Y);
+				const uint8_t* P = Rgba + (size_t(Y) * size_t(A.Width()) + size_t(X)) * 4;
+				if (P[2] > 0.08 * 255.0 && P[0] > 0.55 * 255.0)
+				{
+					return true;
+				}
+			}
+		}
+		return false;
+	}
+
 	// --- Noise ----------------------------------------------------------------------------------
 
 	inline double Smooth(double T) { return T * T * T * (T * (T * 6.0 - 15.0) + 10.0); }

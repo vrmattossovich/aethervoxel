@@ -112,6 +112,10 @@ private:
 	TWeakObjectPtr<UVolumetricCloudComponent> MaterialAppliedTo;
 	int32 AppliedQuality = -1;
 	bool bAppliedShafts = false;
+	/** Rain near enough to draw shafts: checked every 2 s, kept for 20 s after the last sighting. */
+	double NextShaftCheckSeconds = 0.0;
+	double ShaftsWantedUntil = 0.0;
+	float AppliedSampleScale = -1.0f;
 	float AppliedStartMaxKm = -1.0f;
 	// Cloud shadows seen from high above the layer (UpdateCloudShadowReach).
 	bool bAtmosphereCloudShadows = true;

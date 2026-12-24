@@ -54,7 +54,9 @@ static TAutoConsoleVariable<bool> CVarSkyEnable(TEXT("AV.Sky.Enable"), true,
 	TEXT("Drive the sun, night light, stars, clouds and exposure from the frames (day/night on the universal clock)."));
 static TAutoConsoleVariable<bool> CVarCloudsEnable(TEXT("AV.Clouds.Enable"), true, TEXT("Volumetric clouds on the active body."));
 static TAutoConsoleVariable<int32> CVarCloudQuality(TEXT("AV.Clouds.Quality"), 2,
-	TEXT("0 off, 1 low (half samples, 50 km), 2 default (80 km), 3 high (double samples, 120 km)."));
+	TEXT("0 off, 1 low (0.75x samples, 50 km), 2 default (2x, 80 km), 3 high (3x, 120 km)."));
+static TAutoConsoleVariable<float> CVarCloudSampleScale(TEXT("AV.Clouds.SampleScale"), 1.0f,
+	TEXT("Multiplies the view samples AV.Clouds.Quality picks (0.5 at quality 2 = the engine's default count)."));
 static TAutoConsoleVariable<float> CVarCloudExtinction(TEXT("AV.Clouds.Extinction"), 0.035f,
 	TEXT("Cloud extinction per metre at full density (thicker, darker clouds when higher)."));
 static TAutoConsoleVariable<float> CVarCloudCover(TEXT("AV.Clouds.CoverOffset"), 0.0f,
@@ -647,7 +649,18 @@ void UAVSkySubsystem::UpdateClouds(const FVector& CamEngine, double AltitudeM, d
 	// Rain shafts hang below the cloud base, outside the cloud layer: when the world can rain, the
 	// traced layer reaches down to sea level and the material draws shafts under raining cells
 	// (the cloud base itself stays CloudBase, passed through MPC_AVSky).
-	const bool bShafts = CVarRainShafts.GetValueOnGameThread() && Info.Precipitation > 0.0 && BottomKm > 0.2;
+	// Only while such a cell is in reach: the extra kilometre or more of empty air under the base
+	// takes samples (and march distance) from the clouds.
+	const double Now = FPlatformTime::Seconds();
+	if (Now >= NextShaftCheckSeconds)
+	{
+		NextShaftCheckSeconds = Now + 2.0;
+		if (Weather->HasRainShaftsWithin(bAppliedShafts ? 110000.0 : 90000.0))
+		{
+			ShaftsWantedUntil = Now + 20.0;
+		}
+	}
+	const bool bShafts = CVarRainShafts.GetValueOnGameThread() && Info.Precipitation > 0.0 && BottomKm > 0.2 && Now < ShaftsWantedUntil;
 	// Disaster volumes (eruption columns, cryo plumes, haboob walls) are raymarched in this layer
 	// too: while one is live the traced layer reaches the ground and up past its top. The top is
 	// stepped in 2 km so a rising column does not re-dirty the component every frame.
@@ -672,7 +685,7 @@ void UAVSkySubsystem::UpdateClouds(const FVector& CamEngine, double AltitudeM, d
 		C->SetStopTracingTransmittanceThreshold(0.005f);
 	}
 	// Quality: sample counts and how far rays march inside the layer.
-	static const float ViewScale[4] = {0.0f, 0.5f, 1.0f, 2.0f};
+	static const float ViewScale[4] = {0.0f, 0.75f, 2.0f, 3.0f};
 	static const float ShadowScale[4] = {0.0f, 0.5f, 0.75f, 1.0f};
 	static const float ReflectScale[4] = {0.0f, 0.25f, 0.5f, 1.0f};
 	static const float MarchKm[4] = {0.0f, 50.0f, 80.0f, 120.0f};
@@ -682,10 +695,12 @@ void UAVSkySubsystem::UpdateClouds(const FVector& CamEngine, double AltitudeM, d
 	const double LayerTopM = (BottomKm + HeightKm) * 1000.0;
 	const bool bAbove = AltitudeM > LayerTopM + 2000.0;
 	const int32 Key = Q * 2 + (bAbove ? 1 : 0);
-	if (AppliedQuality != Key)
+	const float SampleScale = FMath::Clamp(CVarCloudSampleScale.GetValueOnGameThread(), 0.1f, 4.0f);
+	if (AppliedQuality != Key || AppliedSampleScale != SampleScale)
 	{
 		AppliedQuality = Key;
-		const float Boost = bAbove ? 1.5f : 1.0f;
+		AppliedSampleScale = SampleScale;
+		const float Boost = (bAbove ? 1.5f : 1.0f) * SampleScale;
 		C->SetViewSampleCountScale(ViewScale[Q] * Boost);
 		C->SetShadowViewSampleCountScale(ShadowScale[Q]);
 		C->SetReflectionViewSampleCountScale(ReflectScale[Q]);

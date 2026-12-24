@@ -76,6 +76,8 @@ public:
 	bool HasAtmosphere() const { return bHasAtmosphere; }
 	const FAVAtmosphereInfo& GetAtmosphereInfo() const { return Atmosphere; }
 	const FAVLocalWeather& GetLocal() const { return Local; }
+	/** Whether rain shafts could be seen within DistanceM of the camera (true until the atlas exists). Game thread. */
+	bool HasRainShaftsWithin(double DistanceM) const;
 	/** Wind drift of the cloud detail noise, frame-local metres, wrapped to the noise period. */
 	FVector GetCloudWindOffset() const { return CloudWindOffset; }
 

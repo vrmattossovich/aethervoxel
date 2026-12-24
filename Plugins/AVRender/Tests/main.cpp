@@ -112,7 +112,7 @@ namespace
 			double Nx = 0.0, Ny = 0.0, Inner = 0.0, Seam = 0.0;
 			for (int Y = 0; Y < N; ++Y)
 			{
-				const auto Height = [&L, Y](int X) { return double(L.ColourHeight[size_t(Y * N + X) * 4 + 3]); };
+				const auto Height = [&](int X) { return double(L.ColourHeight[size_t(Y * N + X) * 4 + 3]); };
 				Seam += std::fabs(Height(0) - Height(N - 1));
 				Inner += std::fabs(Height(N / 2) - Height(N / 2 - 1)) + std::fabs(Height(N / 4) - Height(N / 4 - 1)) + std::fabs(Height(N / 8) - Height(N / 8 - 1));
 				for (int X = 0; X < N; ++X)
@@ -658,6 +658,33 @@ namespace
 			Max = Px[I] > Max ? Px[I] : Max;
 		}
 		Check(Max - Min > 100, "atlas fill: cover varies across the planet");
+	}
+
+	/** One raining texel is found from inside the search radius, on any face, and not from outside. */
+	void RainShaftSearch()
+	{
+		W::Atlas A;
+		A.FaceSize = 32;
+		const double Texel = AV::Pi / 2.0 / A.FaceSize;
+		std::vector<uint8_t> Px(size_t(A.Width()) * size_t(A.Height()) * 4u, 0);
+		int Found = 0, False = 0;
+		for (int F = 0; F < 6; ++F)
+		{
+			const int X = (F % 3) * A.Stride() + 9, Y = (F / 3) * A.Stride() + 20;
+			uint8_t* P = Px.data() + (size_t(Y) * size_t(A.Width()) + size_t(X)) * 4u;
+			const DVec3 Rain = A.TexelDirection(X, Y);
+			const DVec3 Side = Cross(Rain, DVec3{0.3, 0.5, 0.8}).Normalized();
+			const auto At = [&](double Angle) { return Rain * std::cos(Angle) + Side * std::sin(Angle); };
+			P[2] = 200;
+			False += W::AnyShaftsNear(A, Px.data(), Rain, 5.0 * Texel) ? 1 : 0; // rain without cloud cover draws none
+			P[0] = 220;
+			Found += W::AnyShaftsNear(A, Px.data(), Rain, 0.0) ? 1 : 0;
+			Found += W::AnyShaftsNear(A, Px.data(), At(4.0 * Texel), 8.0 * Texel) ? 1 : 0;
+			False += W::AnyShaftsNear(A, Px.data(), At(12.0 * Texel), 8.0 * Texel) ? 1 : 0;
+			P[0] = P[2] = 0;
+		}
+		Check(Found == 12, "rain search: finds a raining cell in reach (" + std::to_string(Found) + "/12)");
+		Check(False == 0, "rain search: ignores dry, clear and distant cells");
 	}
 
 	/** Climate eras and disasters fold into the weather (AVCore Pure/AVHazards.h). */
@@ -1601,6 +1628,7 @@ int main()
 		{"GroundTextures", GroundTextures},
 		{"GeneratedPlants", GeneratedPlants},
 		{"AtlasFillSmoke", AtlasFillSmoke},
+		{"RainShaftSearch", RainShaftSearch},
 		{"HazardOverlay", HazardOverlay},
 		{"PrecipitationStopsAboveTheClouds", PrecipitationStopsAboveTheClouds},
 		{"TrailMaterialTable", TrailMaterialTable},

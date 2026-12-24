@@ -72,8 +72,13 @@ by world XY, which only works on a flat world. `M_AVClouds` works in planet-rela
   mapping mirrors `AV::Render::Weather::Atlas` line for line.
 * **Vertical profile**: `H` = altitude fraction in the layer. Stratus (G = 0) tops out at 18% of
   the layer; cumulonimbus (G = 1) fills it and grows an anvil.
-* **Shape**: Perlin-Worley 128³ (12.8 km tiles), coverage remap `(shape·profile − (1 − cover)) /
-  cover`. **Detail**: Worley 32³ (1.6 km tiles) erodes edges, wispy at the base and billowy on top.
+* **Shape**: air rises in columns and condenses at one level, so where clouds stand is decided per
+  column: Perlin-Worley 128³ (12.8 and 51.2 km tiles) read on the sphere of the cloud base gives a
+  strength `M = (noise − (1 − cover)) / cover`. The base is flat, and the dome above it grows with
+  `M` (thresholding a 3D noise alone gave floating potatoes). A third read (3.94 km tiles) carves
+  billows a few hundred metres across. Empty columns exit after the two column reads. Gas giants
+  keep the plain 3D deck. **Detail**: Worley 64³ erodes the thin rim, wispy at the base and billowy
+  on top, at two sizes: 1.6 km tiles, and 320 m tiles that fade out by 14 km from the eye.
   Both are padded tile atlases sampled as pseudo-volumes, so `av_setup_sky.py` only imports PNGs.
   The wind drift is wrapped to 51.2 km so float precision never degrades.
 * **Layer data** per archetype: base, thickness, tint. TemperateHome 1.4–9.9 km, DuneWorld
@@ -81,9 +86,12 @@ by world XY, which only works on a flat world. `M_AVClouds` works in planet-rela
 * **Far field**: past ~30 km the shape blends toward a 51.2 km octave, detail erosion fades and the
   coverage edge softens, so the 12.8 km tile never reads as a grid of dots from orbit.
 * **Lighting**: a multiple-scattering approximation (one octave) keeps thick clouds white rather
-  than dark grey. Above the layer, rays march 30 km with 1.5× samples, which removes limb streaks.
-* **Rain shafts**: on worlds that can rain (`Precipitation` > 0) the traced layer reaches down to
-  sea level while the cloud base stays at `CloudBase` (passed in `MPC_AVSky.CloudLayer`). Below
+  than dark grey, a two-lobe phase function gives a bright rim towards the sun without greying the
+  clouds opposite it, and light off the ground lifts the bases. Above the layer, rays march 30 km with 1.5× samples, which removes limb streaks.
+* **Rain shafts**: while a cell raining hard enough lies within 90 km of the camera (`AnyShaftsNear`,
+  checked every 2 s, kept 20 s after the last one so the layer does not flap) the traced layer
+  reaches down to sea level; otherwise it starts at the base and all samples go to the clouds. The
+  cloud base stays at `CloudBase` (passed in `MPC_AVSky.CloudLayer`). Below
   the base the material draws rain curtains under cells that rain at high cover: narrow (1-2 km)
   cores over about a fifth of the raining area, stretched ~10x along local up, thinning to 60% at
   the ground. Cells that do not rain exit
@@ -160,7 +168,7 @@ nothing to save, time warp just works, and every client agrees:
 
 Kanpeki ran PR 4 at 88–102 fps (9.6 ms GPU at the spawn). The sky costs are designed to scale:
 
-* Clouds: `AV.Clouds.Quality` 1/2/3 sets view/shadow/reflection sample scales (0.5/1/2) and the march
+* Clouds: `AV.Clouds.Quality` 1/2/3 sets view/shadow/reflection sample scales (view 0.75/2/3, shadow 0.5/0.75/1, reflection 0.25/0.5/1) and the march
   distance (50/80/120 km). The material exits after the shape test in empty air, before any detail
   sample.
 * Night: the sun's shadow maps turn off; the night light casts only while the sun is down.
@@ -185,6 +193,7 @@ log and on screen. Run it at the spawn, at 2 km and from orbit.
 | `AV.Sky.PerPixelTransmittance` | 1 | per-pixel atmosphere transmittance on the sun |
 | `AV.Sky.Exposure` / `AV.Sky.NightExposureBias` | 1 / −0.75 | post-process volume |
 | `AV.Clouds.Enable` / `AV.Clouds.Quality` | 1 / 2 | volumetric clouds |
+| `AV.Clouds.SampleScale` | 1 | multiplies the view samples (0.5 at quality 2 = the engine's default count, for cost checks) |
 | `AV.Clouds.Extinction` | 0.035 | extinction per metre at full density |
 | `AV.Clouds.CoverOffset` | 0 | added to atlas cover in the material (tuning) |
 | `AV.Clouds.RainShafts` | 1 | rain shafts below raining clouds (layer reaches sea level) |
