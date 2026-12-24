@@ -9,6 +9,7 @@
 
 #if WITH_EDITOR
 #include "AssetRegistry/AssetRegistryModule.h"
+#include "HAL/IConsoleManager.h"
 #include "MeshDescription.h"
 #include "PhysicsEngine/BodySetup.h"
 #include "StaticMeshAttributes.h"
@@ -26,6 +27,9 @@ namespace
 	}
 
 #if WITH_EDITOR
+	TAutoConsoleVariable<bool> CVarBakeVoxelize(TEXT("AV.Plants.BakeVoxelize"), false,
+		TEXT("Bake leafy plants over 4 m so that Nanite draws them as voxels once their leaves are smaller than a pixel.\n")
+		TEXT("Set by av_setup_plants.py --voxelize; needs r.Nanite.Foliage."));
 	const FName SolidSlot(TEXT("Solid"));
 	const FName LeafSlot(TEXT("Leaf"));
 
@@ -134,7 +138,7 @@ namespace
 		E->GetUnderlyingProperty()->SetIntPropertyValue(E->ContainerPtrToValuePtr<void>(Data), Value);
 	}
 
-	void SetNanite(UStaticMesh& Mesh, int32 Triangles, bool bLeafy)
+	void SetNanite(UStaticMesh& Mesh, int32 Triangles, bool bLeafy, bool bVoxelize)
 	{
 		const FStructProperty* P = FindFProperty<FStructProperty>(UStaticMesh::StaticClass(), TEXT("NaniteSettings"));
 		if (!P)
@@ -150,6 +154,10 @@ namespace
 			// crown with distance; this grows the ones that stay.
 			SetSetting(P, Data, TEXT("ShapePreservation"), TEXT("PreserveArea"));
 			SetSetting(P, Data, TEXT("bPreserveArea"), 1.0); // the same setting before 5.7
+			if (bVoxelize)
+			{
+				SetSetting(P, Data, TEXT("ShapePreservation"), TEXT("Voxelize"));
+			}
 		}
 		// The fallback is what hardware ray tracing sees (Lumen, reflections): a few thousand triangles are plenty.
 		SetSetting(P, Data, TEXT("FallbackTarget"), TEXT("PercentTriangles"));
@@ -316,7 +324,7 @@ UStaticMesh* UAVPlantBaker::BakePlant(const FString& Folder, const FString& Spec
 		Build.DistanceFieldResolutionScale = 0.0f; // loose leaves make no useful distance field, and it is slow to build
 	}
 	const int32 Triangles = int32(Grown.Triangles());
-	SetNanite(*Mesh, Triangles, bLeafy);
+	SetNanite(*Mesh, Triangles, bLeafy, HeightM > 4.0f && CVarBakeVoxelize.GetValueOnGameThread());
 	SetCollision(*Mesh, Grown);
 	Mesh->Build(true); // not PostEditChange as well: that builds a second time
 	Package->MarkPackageDirty();

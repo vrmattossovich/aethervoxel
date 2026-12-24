@@ -7,6 +7,7 @@ ground textures):
     py "D:/AetherVoxel/Tools/Editor/av_setup_plants.py"
     options: --only=Birch,Spruce   bake just these     --force   bake again even if current
              --materials           materials only
+             --voxelize            trees as Nanite voxels in the distance (a trial; run without it to go back)
 
 Creates, under /Game/AVRender (nothing third-party, nothing kept in git):
   Materials/M_AVPlantWood    bark, twigs, spines; sways in the wind
@@ -249,17 +250,18 @@ def build_leaf(name, reach):
     return mat
 
 
-def bake(woods, leaves, stone, only, force):
+def bake(woods, leaves, stone, only, force, voxelize):
     baker = unreal.AVPlantBaker
     if not EAL.does_directory_exist(MESH_DIR):
         EAL.make_directory(MESH_DIR)
-    stamp = "v%d" % baker.get_plant_version()
+    unreal.SystemLibrary.execute_console_command(None, "AV.Plants.BakeVoxelize %d" % voxelize)
     jobs = [(n, f) for n in baker.get_plant_names() if not only or n in only for f in range(baker.get_plant_forms(n))]
     done = kept = 0
     with unreal.ScopedSlowTask(len(jobs), "Growing plants and rocks") as task:
         for name, form in jobs:
             task.enter_progress_frame(1, "%s %d" % (name, form))
             path = MESH_DIR + "/" + baker.get_plant_asset_name(name, form)
+            stamp = "v%d%s" % (baker.get_plant_version(), " voxels" if voxelize and name in TREES else "")
             if not force and EAL.does_asset_exist(path) and EAL.get_metadata_tag(EAL.load_asset(path), TAG) == stamp:
                 kept += 1
                 continue
@@ -291,7 +293,7 @@ def main(argv):
     if "--materials" in argv:
         return
     only = [n.strip() for a in argv if a.startswith("--only=") for n in a.split("=", 1)[1].split(",")]
-    bake(woods, leaves, stone, only, "--force" in argv)
+    bake(woods, leaves, stone, only, "--force" in argv, "--voxelize" in argv)
 
 
 main(sys.argv[1:])

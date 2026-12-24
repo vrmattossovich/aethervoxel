@@ -57,9 +57,12 @@ static TAutoConsoleVariable<int32> CVarVegFrameBudget(TEXT("AV.Vegetation.Instan
 static TAutoConsoleVariable<float> CVarWindDistance(TEXT("AV.Vegetation.WindDistance"), 60.0f,
 	TEXT("Vegetation sways in the weather wind within this distance (m); 0 = nowhere, below 0 = everywhere."));
 static TAutoConsoleVariable<bool> CVarVegGeneratedStillShadows(TEXT("AV.Vegetation.GeneratedStillShadows"), true,
-	TEXT("Generated trees and shrubs keep cached shadows that do not sway, and sway themselves at any distance. An instance that\n")
+	TEXT("Generated trees and shrubs keep cached shadows that do not sway; which of them sway is set by GeneratedSwayLod, not by distance. An instance that\n")
 	TEXT("starts or stops swaying redraws the shadow pages it touches: at spawn without local packs the shadows took 67 ms,\n")
 	TEXT("26 ms with still shadows alone, and 3 ms with both."));
+static TAutoConsoleVariable<int32> CVarVegGeneratedSwayLod(TEXT("AV.Vegetation.GeneratedSwayLod"), 2,
+	TEXT("Coarsest chunk LOD whose generated trees and shrubs sway (with GeneratedStillShadows; 99 = all). Nanite draws a mesh\n")
+	TEXT("that moves its vertices with a slower rasteriser and looser bounds, and most trees stand far beyond where sway shows."));
 static TAutoConsoleVariable<float> CVarVegMaskDistance(TEXT("AV.Vegetation.MaskDistance"), 0.0f,
 	TEXT("Past this distance (m) Nanite plants skip their leaf masks and draw the whole leaf card: far cheaper, slightly fuller\n")
 	TEXT("crowns. 0 = masks everywhere. Needs the engine's NanitePixelProgrammableDistance on mesh components."));
@@ -1481,6 +1484,8 @@ void UAVVegetationSubsystem::ApplyRenderSettings(UInstancedStaticMeshComponent* 
 	// (The engine reads 0 as "never stop swaying", so nowhere is a distance of one centimetre.)
 	const float WindM = CVarWindDistance.GetValueOnGameThread();
 	const bool bEverywhere = WindM < 0.0f || (WindM > 0.0f && HasStillShadows(V));
+	// Per component, not by distance: a component never crosses the limit, so nothing starts or stops and shadow pages stay.
+	C->SetEvaluateWorldPositionOffset(!HasStillShadows(V) || ClusterLod <= CVarVegGeneratedSwayLod.GetValueOnGameThread());
 	C->SetWorldPositionOffsetDisableDistance(bEverywhere ? 0 : FMath::Max(1, int32(WindM * float(AV::MetresToUU))));
 	// By name: the engine gives C++ no setter on every component type, and the property may be renamed.
 	static const FFloatProperty* MaskProperty = CastField<FFloatProperty>(UStaticMeshComponent::StaticClass()->FindPropertyByName(TEXT("NanitePixelProgrammableDistance")));
@@ -1586,6 +1591,7 @@ uint32 UAVVegetationSubsystem::RenderSettingsHash() const
 	H = HashCombine(H, GetTypeHash(CVarVegDensity.GetValueOnGameThread()));
 	H = HashCombine(H, GetTypeHash(CVarWindDistance.GetValueOnGameThread()));
 	H = HashCombine(H, GetTypeHash(CVarVegGeneratedStillShadows.GetValueOnGameThread()));
+	H = HashCombine(H, GetTypeHash(CVarVegGeneratedSwayLod.GetValueOnGameThread()));
 	H = HashCombine(H, GetTypeHash(CVarVegMaskDistance.GetValueOnGameThread()));
 	H = HashCombine(H, GetTypeHash(CVarVegRayTracing.GetValueOnGameThread()));
 	H = HashCombine(H, GetTypeHash(CVarVegSeaPlants.GetValueOnGameThread()));
