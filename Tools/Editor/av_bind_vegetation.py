@@ -168,7 +168,14 @@ def make_look(type_name, look):
     path = LOCAL_LIB_DIR + "/" + name
     if EAL.does_asset_exist(path):
         mat = EAL.load_asset(path)
-        lib.delete_all_material_expressions(mat)
+        # One call can leave nodes behind (it removes them from the list it walks), so repeat until empty.
+        # A left-over node still wired to an output compiles with a missing input.
+        for _ in range(12):
+            if lib.get_num_material_expressions(mat) == 0:
+                break
+            lib.delete_all_material_expressions(mat)
+        else:
+            warn("%s: old nodes could not be removed" % name)
     else:
         mat = unreal.AssetToolsHelpers.get_asset_tools().create_asset(name, LOCAL_LIB_DIR, unreal.Material, unreal.MaterialFactoryNew())
     # Without these two flags the packaged game draws the grey default material.
@@ -245,6 +252,12 @@ def make_look(type_name, look):
     else:
         prop(node(unreal.MaterialExpressionConstant, -300, 750, r=float(look.get("rough", 0.85))), "", unreal.MaterialProperty.MP_ROUGHNESS)
     lib.recompile_material(mat)
+    # Says whether the finished material compiled: messages above this line may come from half-built steps.
+    count = lib.get_statistics(mat).num_pixel_shader_instructions
+    if count > 0:
+        log("%s: compiles, %d pixel shader instructions" % (name, count))
+    else:
+        warn("%s: does not compile" % name)
     EAL.save_loaded_asset(mat)
     return mat
 
