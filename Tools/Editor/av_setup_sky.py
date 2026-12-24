@@ -575,10 +575,12 @@ Emissive = 0;
         }
         float Billow = saturate(Hr * Layer.y / 400.0);
         float Ero = lerp(Fbm, 1.0 - Fbm, Billow) * lerp(lerp(0.6, 0.74, saturate(1.5 - Dist / 12000.0)), 0.68, GasLook.x) * (1.0 - Far) * (1.0 - GasLook.x * 0.4);
+        // Only the rim: eaten into the body, it opened pinholes that showed the sky as blue grain (Kanpeki).
+        Ero *= lerp(lerp(1.0, 0.25, smoothstep(0.35, 0.8, Base)), 1.0, GasLook.x);
         D = saturate((Base - Ero) / (1.0 - Ero) * lerp(1.5, 2.2, GasLook.x)); // soft enough for the ray steps (100-250 m): harder rims came out as grain
     }
     // Thin at the rim and near the base, dense in the core and the towers.
-    D *= lerp(lerp(0.12, 0.35, GasLook.x), 1.0, D) * lerp(lerp(0.55, 1.0, saturate(Hr * Layer.y / 900.0)), 1.0, GasLook.x);
+    D *= lerp(lerp(0.2, 0.35, GasLook.x), 1.0, D) * lerp(lerp(0.55, 1.0, saturate(Hr * Layer.y / 900.0)), 1.0, GasLook.x);
     D *= lerp(0.8, 1.2, Conv) * (1.0 + 0.2 * Rain); // rain clouds are denser, so darker underneath
     // A full overcast deck is many kilometres deep; at full density it went near-black at noon on
     // Kanpeki. Real overcast still passes ~10-30% of daylight, so thin solid decks.
@@ -663,8 +665,8 @@ def build_clouds(mpc, shape, detail, default_weather):
     try:
         adv = node(mat, unreal.MaterialExpressionVolumetricAdvancedMaterialOutput, -300, 600)
         for prop, val in (("multi_scattering_approximation_octave_count", 1),
-                          ("const_multi_scattering_contribution", 0.5),
-                          ("const_multi_scattering_occlusion", 0.5),
+                          ("const_multi_scattering_contribution", 0.6),
+                          ("const_multi_scattering_occlusion", 0.45),
                           ("const_multi_scattering_eccentricity", 0.6),
                           # Two lobes: a bright rim towards the sun, and enough light thrown back
                           # that sunlit clouds opposite the sun stay white.

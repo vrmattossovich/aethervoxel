@@ -51,46 +51,8 @@ about the spin axis +Z), the solar day `2π / (ω_spin − n_orbit)` and the pha
 * **Night fill**: when the moon is down, a dim, shadowless, non-atmosphere light from the zenith
   (`AV.Sky.NightFill`, 0.006 of the sun) stands in for starlight and airglow, so moonless nights
   are dark but readable.
-* **Sky light**: moved to the camera. Its real-time capture is taken at the actor, and at the
-  origin of a planet-centred sky it missed the clouds in reflections (Epic forum report on
-  planet-centred SkyAtmosphere and clouds; the suggested fix is moving the sky light).
-* **Shade by day**: Lumen has no surface cache for the voxel terrain, so its rays see sunlit ground
-  as black and shade got no bounced light (forest and foliage were nearly black). `AV.Sky.ShadeFill`
-  stands in for the bounce with Lumen's skylight leaking, off at night and in caves, and local
-  exposure eases the contrast between shade and sunlit ground.
-* **Exposure**: an unbound post-process volume (priority −10) widens auto exposure to EV100 −10..18,
-  biases nights by `AV.Sky.NightExposureBias`, desaturates a little under heavy overcast, and turns
-  motion blur off for half a second after camera jumps and while the clock warp is above 20.
-
-### Clouds on a sphere
-
-A VolumetricCloud inherits the planet centre and bottom radius from the planet-centred
-SkyAtmosphere, so its layer is a spherical shell. The usual cloud material samples a weather map
-by world XY, which only works on a flat world. `M_AVClouds` works in planet-relative metres
-`P = (AbsoluteWorldPosition − PlanetCentre) / 100` and samples the weather atlas **by direction**:
-
-* **Atlas**: 6 cube faces × 128² texels, each with a 1-texel gutter (390 × 260 RGBA8). Face
-  coordinates use the equal-angle warp `w = atan(u)·4/π`, so texels stay within 1.4× of the same
-  size. Gutters hold the field evaluated just past each edge, so bilinear filtering is continuous
-  across faces. Channels: R cover, G convection (cloud type), B precipitation, A dust. The HLSL
-  mapping mirrors `AV::Render::Weather::Atlas` line for line.
-* **Vertical profile**: `H` = altitude fraction in the layer. Stratus (G = 0) tops out at 18% of
-  the layer; cumulonimbus (G = 1) fills it and grows an anvil.
-* **Shape**: air rises in columns and condenses at one level, so where clouds stand is decided per
-  column: Perlin-Worley 128³ (12.8 and 51.2 km tiles) read on the sphere of the cloud base gives a
-  strength `M = (noise − (1 − cover)) / max(cover, 0.5)`, read a little aside by an amount that
-  changes with height so sides lean and bulge (one value per column made walls, like blocks). The base is flat, and the dome above it grows with
-  `M` (thresholding a 3D noise alone gave floating potatoes). A third read (2.69 km tiles) carves
-  billows a few hundred metres across. Empty columns exit after the two column reads. Gas giants
-  keep the plain 3D deck. **Detail**: Worley 64³ erodes the thin rim, wispy at the base and billowy
-  on top, at two sizes: 1.6 km tiles, and 320 m tiles that fade out by 14 km from the eye.
-  Both are padded tile atlases sampled as pseudo-volumes, so `av_setup_sky.py` only imports PNGs.
-  The wind drift is wrapped to 51.2 km so float precision never degrades.
-* **Layer data** per archetype: base, thickness, tint. TemperateHome 1.4–9.9 km, DuneWorld
-  4.5–7.5 km (dusty tint), CloudGiant 0–20 km (tan ammonia decks).
-* **Sky light**: the engine's dark lower hemisphere is cut along world −Z, not down, so
-  `AV.Sky.LowerHemisphere 2` uses it only where up is near +Z (home start 0.52; Cinder −0.74 and Rime
-  0.01 lost all and half of their sky light). 0 = never, 1 = always.
+* **Sky light**: the whole capture is used. The engine's dark lower hemisphere is cut along world −Z,
+  not down, and left a dark patch in the sea's reflections; `AV.Sky.LowerHemisphere 1` brings it back.
 * **Far field**: past ~30 km the shape blends toward a 51.2 km octave, detail erosion fades and the
   coverage edge softens, so the 12.8 km tile never reads as a grid of dots from orbit.
 * **Lighting**: a multiple-scattering approximation (one octave) keeps thick clouds white rather

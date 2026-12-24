@@ -22,10 +22,10 @@
 #include "HAL/IConsoleManager.h"
 #include "HAL/PlatformTime.h"
 
-static TAutoConsoleVariable<int32> CVarLowerHemisphere(TEXT("AV.Sky.LowerHemisphere"), 2,
-	TEXT("Dark lower half of the sky light, which keeps the sea from turning grey. The engine cuts it along world -Z, while up on a\n")
-	TEXT("planet is any direction: on the equator it removes half of the sky's light, on the south side all of it (near-black shade).\n")
-	TEXT("0 = never dark, 1 = always, 2 = only where up is close enough to +Z. Takes up to 5 s to apply."));
+static TAutoConsoleVariable<bool> CVarLowerHemisphere(TEXT("AV.Sky.LowerHemisphere"), false,
+	TEXT("Replace the lower half of the sky light by a dark colour (the old way to keep the sea from turning grey). The engine cuts\n")
+	TEXT("it along world -Z, while up on a planet is any direction, so part of the real sky went dark, also in water reflections.\n")
+	TEXT("Takes up to 5 s to apply. Airless worlds always use it."));
 static TAutoConsoleVariable<bool> CVarAtmoEnable(TEXT("AV.Atmosphere.Enable"), true,
 	TEXT("Fit SkyAtmosphere to the active body (planet-centred) and hide flat height fog."));
 static TAutoConsoleVariable<bool> CVarKeepFog(TEXT("AV.Atmosphere.KeepHeightFog"), false,
@@ -151,11 +151,9 @@ void UAVAtmosphereSubsystem::Bind()
 					L->RecaptureSky(); // one capture of the black sky and the scene
 				}
 			}
-			// A movable real-time sky light captures the atmosphere's "ground" below the horizon
-			// (grey 0.4 albedo by default). That grey lower hemisphere fed the ambient of the
-			// Single Layer Water and turned the ocean grey; the terrain and sea below are lit from
-			// above, so the lower hemisphere is a dark solid colour instead. "Lower" there is engine -Z,
-			// not down: see WantsDarkLowerHemisphere.
+			// The capture sees the atmosphere's "ground" below the horizon. Grey by default, it once turned the
+			// sea grey; its colour now follows the body (SetGroundAlbedo in ApplyBody), so the whole capture
+			// is used (AV.Sky.LowerHemisphere).
 			// The ocean is a mirror: Lumen reflection rays that miss the scene read the sky
 			// light's cubemap, so at the default 128 px the clouds reflected in calm water show
 			// as large blurred squares (Kanpeki, PR 28). 256 px costs little with the
@@ -166,7 +164,7 @@ void UAVAtmosphereSubsystem::Bind()
 				L->SetCaptureIsDirty();
 				L->MarkRenderStateDirty();
 			}
-			const bool bBlack = WantsDarkLowerHemisphere();
+			const bool bBlack = !bHasAtmosphere || CVarLowerHemisphere.GetValueOnGameThread();
 			if (L->bLowerHemisphereIsBlack != bBlack)
 			{
 				L->bLowerHemisphereIsBlack = bBlack;
@@ -175,20 +173,6 @@ void UAVAtmosphereSubsystem::Bind()
 			}
 		}
 	}
-}
-
-bool UAVAtmosphereSubsystem::WantsDarkLowerHemisphere()
-{
-	const int32 Mode = CVarLowerHemisphere.GetValueOnGameThread();
-	const UAVFrameSubsystem* Frames = UAVFrameSubsystem::Get(this);
-	if (Mode == 0 || Mode == 1 || !bHasAtmosphere || !Frames || ActiveBody.IsNone())
-	{
-		return Mode != 0;
-	}
-	// The engine origin stays near the player, so up is the way from the planet's centre to it.
-	const double UpZ = -Frames->FrameLocalToEngine(AV::DVec3{0.0, 0.0, 0.0}).GetSafeNormal().Z;
-	bDarkLowerHemisphere = UpZ > (bDarkLowerHemisphere ? 0.35 : 0.45); // no flicker at the limit
-	return bDarkLowerHemisphere;
 }
 
 void UAVAtmosphereSubsystem::ApplyBody()
