@@ -34,6 +34,7 @@
 #include "Misc/PackageName.h"
 #include "Misc/Paths.h"
 #include "Tasks/Task.h"
+#include "UObject/UnrealType.h"
 
 DECLARE_CYCLE_STAT(TEXT("Vegetation adopt"), STAT_AV_VegetationAdopt, STATGROUP_AetherVoxel);
 DECLARE_CYCLE_STAT(TEXT("Vegetation scatter job"), STAT_AV_VegetationJob, STATGROUP_AetherVoxel);
@@ -55,6 +56,9 @@ static TAutoConsoleVariable<int32> CVarVegFrameBudget(TEXT("AV.Vegetation.Instan
 	TEXT("Instances added to components per frame (at least one chunk is always adopted)."));
 static TAutoConsoleVariable<float> CVarWindDistance(TEXT("AV.Vegetation.WindDistance"), 60.0f,
 	TEXT("Vegetation sways in the weather wind within this distance (m); 0 = never (WPO off)."));
+static TAutoConsoleVariable<float> CVarVegMaskDistance(TEXT("AV.Vegetation.MaskDistance"), 0.0f,
+	TEXT("Past this distance (m) Nanite plants skip their leaf masks and draw the whole leaf card: far cheaper, slightly fuller\n")
+	TEXT("crowns. 0 = masks everywhere. Needs the engine's NanitePixelProgrammableDistance on mesh components."));
 static TAutoConsoleVariable<float> CVarVegDensity(TEXT("AV.Vegetation.CullScale"), 1.0f,
 	TEXT("Multiplies every cull distance (lower on weak GPUs)."));
 static TAutoConsoleVariable<int32> CVarVegCollisionLod(TEXT("AV.Vegetation.CollisionMaxLod"), 1,
@@ -1470,6 +1474,20 @@ void UAVVegetationSubsystem::ApplyRenderSettings(UInstancedStaticMeshComponent* 
 	C->SetCastShadow(V.bCastShadow && bShadowLod);
 	// Foliage sway (weather wind) only near the camera.
 	C->SetWorldPositionOffsetDisableDistance(int32(CVarWindDistance.GetValueOnGameThread() * float(AV::MetresToUU)));
+	// By name: the engine gives C++ no setter on every component type, and the property may be renamed.
+	static const FFloatProperty* MaskProperty = CastField<FFloatProperty>(UStaticMeshComponent::StaticClass()->FindPropertyByName(TEXT("NanitePixelProgrammableDistance")));
+	const float MaskUU = FMath::Max(0.0f, CVarVegMaskDistance.GetValueOnGameThread()) * float(AV::MetresToUU);
+	if (MaskProperty && MaskProperty->GetPropertyValue_InContainer(C) != MaskUU)
+	{
+		MaskProperty->SetPropertyValue_InContainer(C, MaskUU);
+		C->MarkRenderStateDirty();
+	}
+	else if (!MaskProperty && MaskUU > 0.0f)
+	{
+		static bool bSaid = false;
+		UE_CLOG(!bSaid, LogAetherVoxel, Warning, TEXT("AV.Vegetation.MaskDistance: this engine has no NanitePixelProgrammableDistance; nothing changes."));
+		bSaid = true;
+	}
 	ApplyShadowCache(C);
 	// Trees and rocks feed Lumen; ground cover stays out of the BVH, and so do distant chunks unless asked.
 	const int32 RayTracing = CVarVegRayTracing.GetValueOnGameThread();
@@ -1554,6 +1572,7 @@ uint32 UAVVegetationSubsystem::RenderSettingsHash() const
 	uint32 H = GetTypeHash(CVarVegShadowLod.GetValueOnGameThread());
 	H = HashCombine(H, GetTypeHash(CVarVegDensity.GetValueOnGameThread()));
 	H = HashCombine(H, GetTypeHash(CVarWindDistance.GetValueOnGameThread()));
+	H = HashCombine(H, GetTypeHash(CVarVegMaskDistance.GetValueOnGameThread()));
 	H = HashCombine(H, GetTypeHash(CVarVegRayTracing.GetValueOnGameThread()));
 	H = HashCombine(H, GetTypeHash(CVarVegSeaPlants.GetValueOnGameThread()));
 	H = HashCombine(H, GetTypeHash(CVarVegHideOutOfRange.GetValueOnGameThread()));

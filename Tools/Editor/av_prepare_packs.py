@@ -7,6 +7,8 @@ Run inside the UE 5.8 editor (-ExecutePythonScript or Output Log > Cmd), with no
     py "D:/AetherVoxel/Tools/Editor/av_prepare_packs.py" --apply      do it
     ... --root=/Game/ThirdParty                                       every mesh below a folder
                                                                       (default: the bound meshes)
+    ... --apply --voxelize                                            also turn plants over 4 m into voxels
+                                                                      far away (Nanite Foliage)
     ... --restore                                                     put the original files back
 
 Every .uasset is copied to Saved/AetherVoxel/PackBackup before its first change, and never copied over
@@ -33,6 +35,7 @@ LIBRARIES = ("/Game/ThirdParty/AVLocal/DA_AVVegetationLibrary_Local", "/Game/AVR
 CONTENT = unreal.Paths.convert_relative_path_to_full(unreal.Paths.project_content_dir())
 BACKUP = os.path.join(unreal.Paths.convert_relative_path_to_full(unreal.Paths.project_saved_dir()), "AetherVoxel", "PackBackup")
 ROCK_WORDS = ("rock", "cliff", "stone", "boulder", "spire", "pebble", "stump", "trunk", "log")
+VOXEL_MIN_HEIGHT = 400.0  # cm
 COLLECT_EVERY = 25  # meshes between garbage collections: hundreds of scans do not fit in memory at once
 
 
@@ -137,6 +140,28 @@ def set_shape_preservation(settings):
         warn("no area preservation in this engine (%s); far crowns may thin out" % e)
 
 
+def voxelize(mesh, path):
+    """
+    Far leaves of a tall plant become Nanite voxels instead of thousands of masked cards: Epic's advice
+    for forests. True when the mesh changed. Rocks and small plants gain nothing.
+    """
+    enum = getattr(unreal, "NaniteShapePreservation", None)
+    if not enum or not hasattr(enum, "VOXELIZE"):
+        return False
+    if mesh.get_bounding_box().max.z < VOXEL_MIN_HEIGHT or any(w in path.rsplit("/", 1)[1].lower() for w in ROCK_WORDS):
+        return False
+    settings = mesh.get_editor_property("nanite_settings")
+    if not settings.get_editor_property("enabled") or settings.get_editor_property("shape_preservation") == enum.VOXELIZE:
+        return False
+    if not back_up(mesh):
+        warn("%s has no backup, so it was not voxelized" % path)
+        return False
+    settings.set_editor_property("shape_preservation", enum.VOXELIZE)
+    mesh.set_editor_property("nanite_settings", settings)  # rebuilds the mesh
+    log("%s: voxels far away" % path)
+    return True
+
+
 def usages():
     names = (("MATUSAGE_INSTANCED_STATIC_MESHES",), ("MATUSAGE_NANITE",), ("MATUSAGE_VOXELS", "MATUSAGE_NANITE_VOXELS"))
     found = [next((getattr(unreal.MaterialUsage, n) for n in group if hasattr(unreal.MaterialUsage, n)), None) for group in names]
@@ -151,7 +176,7 @@ def main():
     root = next((a.split("=", 1)[1] for a in sys.argv[1:] if a.startswith("--root=")), None)
     paths = mesh_paths(root)
     bases = {}
-    total = {"already": 0, "converted": 0, "translucent": 0, "failed": 0, "filled": 0, "empty": 0}
+    total = {"already": 0, "converted": 0, "translucent": 0, "failed": 0, "filled": 0, "empty": 0, "voxels": 0}
     for n, path in enumerate(paths):
         if n % COLLECT_EVERY == COLLECT_EVERY - 1:
             unreal.SystemLibrary.collect_garbage()
@@ -199,6 +224,9 @@ def main():
             mesh.set_editor_property("nanite_settings", settings)  # rebuilds the mesh
             changed = True
             total["converted"] += 1
+        if apply and "--voxelize" in sys.argv[1:] and voxelize(mesh, path):
+            total["voxels"] += 1
+            changed = True
         if changed and not EAL.save_loaded_asset(mesh):
             warn("%s could not be saved" % path)
             total["failed"] += 1
@@ -216,9 +244,9 @@ def main():
                 MEL.set_material_usage(material, u)
             MEL.recompile_material(material)
             EAL.save_loaded_asset(material)
-    log("%s: %d meshes, %d already Nanite, %d %s, %d translucent (stay as they are), %d failed; empty slots: %d %s, %d left; %d materials %s flags"
+    log("%s: %d meshes, %d already Nanite, %d %s, %d translucent (stay as they are), %d failed; empty slots: %d %s, %d left; %d materials %s flags; %d now voxels far away"
         % ("done" if apply else "REPORT ONLY", len(paths), total["already"], total["converted"], "converted" if apply else "to convert", total["translucent"],
-           total["failed"], total["filled"], "filled" if apply else "to fill", total["empty"], flagged, "given" if apply else "missing"))
+           total["failed"], total["filled"], "filled" if apply else "to fill", total["empty"], flagged, "given" if apply else "missing", total["voxels"]))
 
 
 main()

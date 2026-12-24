@@ -205,6 +205,7 @@ log and on screen. Run it at the spawn, at 2 km and from orbit.
 | `AV.Clouds.CoverOffset` | 0 | added to atlas cover in the material (tuning) |
 | `AV.Clouds.RainShafts` | 1 | rain shafts below raining clouds (layer reaches sea level) |
 | `AV.Vegetation.WindDistance` | 60 | metres past which foliage WPO (wind sway) is skipped |
+| `AV.Vegetation.MaskDistance` | 0 | metres past which Nanite plants skip their leaf masks (0 = never); `AV.Perf.Bench` prices it |
 | `AV.Weather.Enable` | 1 | weather model, atlas, effects |
 | `AV.Weather.AtlasSeconds` | 2 | real seconds between atlas rebuilds (at most 120 game s apart) |
 | `AV.Weather.Wind` | 1 | scale of the weather wind given to aircraft, player and audio |
