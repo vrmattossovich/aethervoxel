@@ -25,6 +25,7 @@
 #include "Camera/CameraComponent.h"
 #include "Camera/PlayerCameraManager.h"
 #include "Components/BoxComponent.h"
+#include "Pure/AVParking.h"
 #include "Components/PointLightComponent.h"
 #include "Components/SpotLightComponent.h"
 #include "Components/StaticMeshComponent.h"
@@ -196,7 +197,7 @@ AAVSaucer::AAVSaucer(const FObjectInitializer& ObjectInitializer)
 	Skirt = CreateDefaultSubobject<UAVSolidComponent>(TEXT("Skirt"));
 	Skirt->SetupAttachment(HullMesh);
 	Skirt->MakeWalkerBlock();
-	Skirt->SetCollisionEnabled(ECollisionEnabled::NoCollision); // until it stands (UpdateSkirt)
+	Skirt->SetCollisionEnabled(ECollisionEnabled::NoCollision); // until it stands (Raise)
 	SaucerMovement = CreateDefaultSubobject<UAVSaucerMovementComponent>(TEXT("SaucerMovement"));
 	SaucerMovement->SetUpdatedComponent(HullMesh);
 
@@ -425,9 +426,10 @@ void AAVSaucer::BuildGeometry()
 	Disc(HullSolid, 4.5, -1.0, 0.85, 4);
 	Disc(HullSolid, 2.3, Dims.LowerZ, 2.1, 4);
 	HullSolid->Finish();
-	// The skirt reaches 1 m below the resting ground, for pads that slope away.
+	// The skirt lies outside the rim, whose underside is above eye height, and reaches 1 m below the resting ground,
+	// for pads that slope away.
 	Skirt->Reset();
-	Disc(Skirt, Dims.RimRadius - 0.15, -AV::Saucer::RestingHeight(AV::Saucer::MakeGasGiantSaucerSpec(), 9.81) - 1.0, 0.0, 8);
+	Disc(Skirt, Dims.RimRadius + AV::Parking::KeepOut, -AV::Saucer::RestingHeight(AV::Saucer::MakeGasGiantSaucerSpec(), 9.81) - 1.0, 0.0, 8);
 	Skirt->Finish();
 
 	BuildDetail(bRightHanded);
@@ -886,6 +888,10 @@ void AAVSaucer::OnExitStarted(const FInputActionValue& V)
 
 void AAVSaucer::OnExitCompleted(const FInputActionValue& V)
 {
+	if (bExitHeld && Occupant.IsValid())
+	{
+		ExitHint.Show(this);
+	}
 	bExitHeld = false;
 	ExitHeldSeconds = 0.0f;
 }
@@ -1266,39 +1272,9 @@ void AAVSaucer::UpdateBoarding(bool bLanded)
 	}
 }
 
-void AAVSaucer::UpdateSkirt(bool bLanded)
-{
-	const bool bSolid = Skirt->GetCollisionEnabled() != ECollisionEnabled::NoCollision;
-	if (bSolid == bLanded)
-	{
-		return;
-	}
-	if (bLanded)
-	{
-		const APlayerController* PC = GetWorld() ? GetWorld()->GetFirstPlayerController() : nullptr;
-		APawn* Player = PC ? PC->GetPawn() : nullptr;
-		if (Player && Player != this && Player != Occupant.Get() && Player->GetActorEnableCollision())
-		{
-			const AV::Saucer::HullMesh::Dimensions Dims{};
-			const FVector Local = GetActorTransform().InverseTransformPosition(Player->GetActorLocation()) / SaucerUUPerMetre;
-			const double Horizontal = FVector2D(Local.X, Local.Y).Size();
-			if (Horizontal < Dims.RimRadius + 0.4 && Local.Z < 0.0 && Local.Z > -4.0)
-			{
-				const FVector2D Dir = Horizontal > 0.1 ? FVector2D(Local.X, Local.Y) / Horizontal : FVector2D(1.0, 0.0);
-				const FVector Beside = GetActorTransform().TransformPosition(FVector(Dir.X * (Dims.RimRadius + 0.9), Dir.Y * (Dims.RimRadius + 0.9), Local.Z + 0.3) * SaucerUUPerMetre);
-				if (!Player->TeleportTo(Beside, Player->GetActorRotation()))
-				{
-					return; // no room there: stay open and look again next frame
-				}
-				UE_LOG(LogAVFlight, Log, TEXT("%s: landed over the player; set them down beside the rim."), *GetName());
-			}
-		}
-	}
-	Skirt->SetCollisionEnabled(bLanded ? ECollisionEnabled::QueryAndPhysics : ECollisionEnabled::NoCollision);
-}
-
 void AAVSaucer::UpdateExitHold(float DeltaSeconds)
 {
+	ExitHint.Tick(this, DeltaSeconds, bExitHeld || !Occupant.IsValid());
 	if (!bExitHeld || !Occupant.IsValid())
 	{
 		return;
@@ -1995,7 +1971,7 @@ void AAVSaucer::Tick(float DeltaSeconds)
 		const bool bLanded = Sst.Phase == AV::Saucer::SaucerPhase::Parked || Sst.Phase == AV::Saucer::SaucerPhase::Grounded
 			|| (Sst.Phase == AV::Saucer::SaucerPhase::Destroyed && (Sst.LegsOnGround > 0 || Sst.bHullContact));
 		UpdateBoarding(bLanded);
-		UpdateSkirt(bLanded);
+		Skirt->Raise(bLanded, Occupant.Get());
 	}
 
 	UpdateExitHold(DeltaSeconds);

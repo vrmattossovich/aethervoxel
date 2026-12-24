@@ -34,6 +34,7 @@
 #include "Contracts/AVCockpitDisplays.h"
 #include "Contracts/AVStreamingFocus.h"
 #include "AVCockpitControlComponent.h"
+#include "AVExitHint.h"
 #include "AVAircraft.generated.h"
 
 class UBoxComponent;
@@ -366,6 +367,7 @@ private:
 	TWeakObjectPtr<AActor> Occupant;
 	bool bExitHeld = false;
 	float ExitHeldSeconds = 0.0f;
+	FAVExitHint ExitHint;
 
 	bool bServicesRegistered = false;
 	FDelegateHandle SteppedHandle;

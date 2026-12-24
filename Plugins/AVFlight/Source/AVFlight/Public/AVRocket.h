@@ -48,6 +48,7 @@
 #include "Contracts/AVOrbitalTravel.h"
 #include "Contracts/AVStreamingFocus.h"
 #include "AVCockpitControlComponent.h"
+#include "AVExitHint.h"
 #include "Pure/AVRocketModel.h"
 #include "AVRocket.generated.h"
 
@@ -250,7 +251,7 @@ protected:
 	/** Visibility-only box around the base of the bottom stage: E boards from there. */
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AetherVoxel|Rocket") TObjectPtr<UBoxComponent> BoardingZone;
 	/** Solid to pawns only: the gap between the ground and the engine bay, where a walker would end up inside the bells. */
-	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AetherVoxel|Rocket") TObjectPtr<UBoxComponent> Skirt;
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AetherVoxel|Rocket") TObjectPtr<UAVSolidComponent> Skirt;
 	/** The hull for collisions: boxes along its outline. */
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AetherVoxel|Rocket") TObjectPtr<UAVSolidComponent> HullSolid;
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AetherVoxel|Rocket") TObjectPtr<UAVRocketMovementComponent> RocketMovement;
@@ -366,6 +367,7 @@ private:
 	TWeakObjectPtr<AActor> Occupant;
 	bool bExitHeld = false;
 	float ExitHeldSeconds = 0.0f;
+	FAVExitHint ExitHint;
 	bool bPilotAboard = false; // a body sat down and has not left: notices when it vanishes
 	FString FlashText;
 	float FlashSeconds = 0.0f;

@@ -6,6 +6,7 @@
 
 #pragma once
 
+#include "Pure/AVRocketDetailMesh.h"
 #include "Pure/AVRocketMesh.h"
 #include "Pure/Tests/AVCoreTestCases.h" // Reporter
 
@@ -117,6 +118,28 @@ namespace AV::Tests::RocketMesh
 		R.Near("RocketMesh: shuttle feet at the contact feet", std::fabs(MinX - FootX(S, 1)), 0.08);
 		Bounds(M.BoosterFeet, MinX, MaxX, MaxR);
 		R.Near("RocketMesh: booster feet at the contact feet", std::fabs(MinX - FootX(S, 0)), 0.1);
+		// What a walker meets around the feet lies inside the outline their stop distance comes from, and close to it.
+		{
+			const DetailMesh::RocketDetailSet D = DetailMesh::BuildRocketDetails(S);
+			for (int First = 0; First < 2; ++First)
+			{
+				double Seen = 0.0;
+				const auto Add = [&](const Section& Part, const DVec3& At)
+				{
+					for (const Vertex& V : Part.Vertices)
+					{
+						const double Above = V.Px + At.X - FootX(S, First);
+						if (Above > -0.3 && Above < 2.4) { Seen = std::fmax(Seen, std::hypot(V.Py + At.Y, V.Pz + At.Z)); }
+					}
+				};
+				const DVec3 Here{0.0, 0.0, 0.0};
+				if (First == 0) { Add(M.BoosterHull, Here); Add(M.BoosterFins, Here); Add(M.BoosterFeet, Here); Add(D.Booster, Here); }
+				else { Add(M.ShipHull, Here); Add(M.ShipLegs, Here); Add(D.Ship, Here); Add(D.ShipLegs, Here); }
+				for (const DVec3& P : First == 0 ? M.BoosterEngineMounts : M.ShipEngineMounts) { Add(First == 0 ? M.BoosterEngine : M.ShipEngine, P); }
+				const double Outline = FootOutline(S, First);
+				R.True(First == 0 ? "RocketMesh: booster fits its foot outline" : "RocketMesh: shuttle fits its foot outline", Seen <= Outline && Seen > Outline - 0.2);
+			}
+		}
 		// Tiles: on the belly, not on the dorsal side.
 		double BellyA = 0.0, DorsalA = 0.0;
 		int Nb = 0, Nd = 0;

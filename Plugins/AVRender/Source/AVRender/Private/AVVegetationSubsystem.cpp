@@ -29,6 +29,7 @@
 #include "Engine/StaticMesh.h"
 #include "Engine/World.h"
 #include "GameFramework/Actor.h"
+#include "GameFramework/Pawn.h"
 #include "HAL/IConsoleManager.h"
 #include "HAL/PlatformProcess.h"
 #include "HAL/PlatformTime.h"
@@ -155,6 +156,16 @@ namespace
 			if (UAVVegetationSubsystem* V = World ? World->GetSubsystem<UAVVegetationSubsystem>() : nullptr)
 			{
 				V->LineUp();
+			}
+		}));
+
+	FAutoConsoleCommandWithWorld GVegSolidCmd(TEXT("AV.Vegetation.Solid"),
+		TEXT("Sweep the player's capsule from 8 sides at the nearest trees and rocks of every mesh within 60 m: what stopped it, how far from the trunk, PASS/FAIL."),
+		FConsoleCommandWithWorldDelegate::CreateLambda([](UWorld* World)
+		{
+			if (UAVVegetationSubsystem* V = World ? World->GetSubsystem<UAVVegetationSubsystem>() : nullptr)
+			{
+				V->CheckSolid();
 			}
 		}));
 
@@ -1627,6 +1638,143 @@ void UAVVegetationSubsystem::ReportSizes() const
 			V.bRock ? TEXT("longest side") : TEXT("height"), V.Planted, V.PlantedMin, V.PlantedMax, bOk ? TEXT("ok") : TEXT("OUTSIDE"), *Meshes);
 	}
 	UE_LOG(LogAetherVoxel, Log, TEXT("AVPlantSizes: %s, %d species entries with a listed size, %d outside their range."), Outside == 0 ? TEXT("PASS") : TEXT("FAIL"), Listed, Outside);
+}
+
+void UAVVegetationSubsystem::CheckSolid()
+{
+	UWorld* World = GetWorld();
+	const APlayerController* PC = World ? World->GetFirstPlayerController() : nullptr;
+	const APawn* Player = PC ? PC->GetPawn() : nullptr;
+	const UAVFrameSubsystem* Frames = UAVFrameSubsystem::Get(this);
+	if (!Player || !Frames)
+	{
+		return;
+	}
+	float Radius = 0.0f, HalfHeight = 0.0f;
+	Player->GetSimpleCollisionCylinder(Radius, HalfHeight);
+	const FCollisionShape Capsule = FCollisionShape::MakeCapsule(Radius, HalfHeight);
+	const AV::DVec3 Here = Frames->EngineToFrameLocal(Player->GetActorLocation());
+	const FVector3d Me = FVector3d(Here.X, Here.Y, Here.Z) * AV::MetresToUU;
+
+	// The nearest three of every mesh that should be solid.
+	struct FPlant
+	{
+		double Distance = 0.0;
+		uint64 Chunk = 0;
+		FTransform At; // frame-local centimetres
+	};
+	TMap<int32, TArray<FPlant>> Near;
+	for (const TPair<uint64, FChunkVegetation>& It : Chunks)
+	{
+		if (!It.Value.bCollides || FVector3d::Distance(It.Value.AnchorM * AV::MetresToUU, Me) > 200.0 * AV::MetresToUU)
+		{
+			continue;
+		}
+		for (const TPair<int32, TArray<FTransform>>& T : It.Value.Transforms)
+		{
+			if (!SlotMeshes.IsValidIndex(T.Key) || !Visuals.IsValidIndex(SlotMeshes[T.Key].Value) || !Visuals[SlotMeshes[T.Key].Value].bCollision)
+			{
+				continue;
+			}
+			TArray<FPlant>& Best = Near.FindOrAdd(T.Key);
+			for (const FTransform& At : T.Value)
+			{
+				const double D = FVector3d::Distance(At.GetLocation(), Me);
+				if (D < 60.0 * AV::MetresToUU && (Best.Num() < 3 || D < Best.Last().Distance))
+				{
+					Best.Add({D, It.Key, At});
+					Best.Sort([](const FPlant& A, const FPlant& B) { return A.Distance < B.Distance; });
+					Best.SetNum(FMath::Min(Best.Num(), 3));
+				}
+			}
+		}
+	}
+
+	int32 Checked = 0, Failed = 0;
+	for (const TPair<int32, TArray<FPlant>>& Slot : Near)
+	{
+		const FSolidShape Solid = SolidShapeFor(Slot.Key);
+		const FTypeVisual& Visual = Visuals[SlotMeshes[Slot.Key].Value];
+		const UStaticMesh* Mesh = SlotMeshes[Slot.Key].Key;
+		if (!Mesh || !Solid.Mesh)
+		{
+			continue;
+		}
+		for (const FPlant& P : Slot.Value)
+		{
+			const FVector3d BaseM = P.At.GetLocation() * AV::UUToMetres;
+			const FVector Base = Frames->FrameLocalToEngine(AV::DVec3{BaseM.X, BaseM.Y, BaseM.Z});
+			const FVector Up = FVector(P.At.GetLocation()).GetSafeNormal(); // out from the planet's centre
+			const FVector E1 = FVector::VectorPlaneProject(FMath::Abs(Up.Z) < 0.9 ? FVector::UpVector : FVector::ForwardVector, Up).GetSafeNormal();
+			const FVector E2 = FVector::CrossProduct(Up, E1);
+			const FQuat Upright = FQuat::FindBetweenNormals(FVector::UpVector, Up);
+			const FBox Box = Mesh->GetBoundingBox().TransformBy(FTransform(P.At.GetRotation(), FVector::ZeroVector, P.At.GetScale3D()));
+			const double Wide = Visual.bTree ? 0.0 : Box.GetExtent().Size();
+			const FVector Target = Base + Up * (HalfHeight + 15.0); // a step above the ground it stands on
+			const double From = Wide + 3.0 * AV::MetresToUU;
+			// Where this plant's own instance sits, to tell it from its neighbours in the same component.
+			const FVector Body = Base + (Solid.bStandIn ? P.At.TransformVector(Solid.Centre) : FVector::ZeroVector);
+
+			const FChunkColliders* Set = Colliders.Find(P.Chunk);
+			int32 Stopped = 0, Through = 0, Blocked = 0;
+			double Nearest = 1.0e9, Farthest = 0.0;
+			FString By;
+			for (int32 K = 0; K < 8; ++K)
+			{
+				const double A = UE_DOUBLE_TWO_PI * K / 8.0;
+				const FVector Start = Target + (E1 * FMath::Cos(A) + E2 * FMath::Sin(A)) * From;
+				FCollisionQueryParams Params(SCENE_QUERY_STAT(AVVegetationSolid), false, Player);
+				bool bDone = false;
+				for (int32 Try = 0; Try < 16 && !bDone; ++Try) // the ground and other meshes are looked past
+				{
+					FHitResult Hit;
+					if (!World->SweepSingleByChannel(Hit, Start, Target, Upright, ECC_Pawn, Capsule, Params))
+					{
+						++Through;
+						bDone = true;
+						break;
+					}
+					UInstancedStaticMeshComponent* C = Cast<UInstancedStaticMeshComponent>(Hit.GetComponent());
+					FTransform Instance;
+					if (C && Set && Set->Components.Contains(C) && C->GetStaticMesh() == Solid.Mesh && C->GetInstanceTransform(Hit.Item, Instance, /*bWorldSpace*/ true))
+					{
+						if (FVector::DistSquared(Instance.GetLocation(), Body) < FMath::Square(10.0))
+						{
+							const double D = FVector::VectorPlaneProject(Hit.Location - Base, Up).Size();
+							Nearest = FMath::Min(Nearest, D);
+							Farthest = FMath::Max(Farthest, D);
+							By = C->GetStaticMesh()->GetName();
+							++Stopped;
+						}
+						else
+						{
+							++Blocked; // a neighbour of the same kind stands in between
+						}
+						bDone = true;
+					}
+					else if (Hit.GetComponent())
+					{
+						Params.AddIgnoredComponent(Hit.GetComponent());
+					}
+					else
+					{
+						break;
+					}
+				}
+			}
+			// A walker steps over what is lower than a step or two, and its sides are never met.
+			const double Top = FVector::DotProduct(Up, P.At.TransformVector(Mesh->GetBoundingBox().GetCenter())) + Box.GetExtent().GetAbsMax();
+			const bool bLow = !Visual.bTree && Top < 60.0;
+			const bool bOk = bLow || (Through == 0 && Stopped > 0);
+			++Checked;
+			Failed += bOk ? 0 : 1;
+			UE_LOG(LogAetherVoxel, Log, TEXT("AV.Vegetation.Solid: %s %s %s, %.0f m away, scale %.2f: stopped from %d of 8 sides (%d behind a neighbour, %d got through) by %s, %.2f to %.2f m from its middle%s%s."),
+				bOk ? TEXT("PASS") : TEXT("FAIL"), Visual.bTree ? TEXT("tree") : TEXT("rock"), *Mesh->GetName(), P.Distance * AV::UUToMetres, P.At.GetScale3D().X, Stopped, Blocked, Through,
+				By.IsEmpty() ? TEXT("nothing") : (Solid.bStandIn ? TEXT("a trunk cylinder") : *By), Stopped ? Nearest * AV::UUToMetres : 0.0, Farthest * AV::UUToMetres,
+				bLow ? TEXT(", low enough to step over") : TEXT(""), Set && Set->bComplete ? TEXT("") : TEXT(", its bodies are NOT THERE YET"));
+		}
+	}
+	UE_LOG(LogAetherVoxel, Log, TEXT("AV.Vegetation.Solid: %s, %d plants and rocks of %d meshes checked, %d not solid."), Checked > 0 && Failed == 0 ? TEXT("PASS") : TEXT("FAIL"), Checked, Near.Num(), Failed);
 }
 
 void UAVVegetationSubsystem::LineUp()

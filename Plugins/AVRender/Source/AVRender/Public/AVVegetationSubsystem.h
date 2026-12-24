@@ -81,6 +81,8 @@ public:
 	void ReportSizes() const;
 	/** AV.Vegetation.LineUp: one full-grown plant of every species in a row before the camera, next to a 1.8 m post. */
 	void LineUp();
+	/** AV.Vegetation.Solid: walks the player's capsule at the nearest trees and rocks of every mesh and says what stopped it, and where. */
+	void CheckSolid();
 
 protected:
 	virtual bool DoesSupportWorldType(const EWorldType::Type WorldType) const override;

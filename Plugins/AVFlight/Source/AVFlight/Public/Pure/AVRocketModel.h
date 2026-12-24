@@ -875,6 +875,23 @@ namespace AV::Rocket
 		return X;
 	}
 
+	/** Radius (m) about the long axis of everything a walker meets at the foot of the standing stack: feet, fins, bells. */
+	inline double FootOutline(const RocketSpec& S, int FirstStage)
+	{
+		const StageSpec& B = S.Stages[FirstStage < S.NumStages ? FirstStage : S.NumStages - 1];
+		double R = B.Radius;
+		for (int I = 0; I < B.NumContacts; ++I)
+		{
+			const ContactSpec& C = B.Contacts[I];
+			if (C.Kind == ContactKind::Gear)
+			{
+				const DVec3 Foot = C.Attach + C.Dir * C.Length;
+				R = std::fmax(R, std::sqrt(Foot.Y * Foot.Y + Foot.Z * Foot.Z) + 0.3); // the pad round the contact point
+			}
+		}
+		return R;
+	}
+
 	inline double ShellInertiaPerp(double M, double R, double L) { return M * (0.5 * R * R + L * L / 12.0); }
 	inline double SolidInertiaPerp(double M, double R, double L) { return M * (0.25 * R * R + L * L / 12.0); }
 

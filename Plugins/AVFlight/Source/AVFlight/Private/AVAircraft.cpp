@@ -980,6 +980,10 @@ void AAVAircraft::OnExitStarted(const FInputActionValue& V)
 
 void AAVAircraft::OnExitCompleted(const FInputActionValue& V)
 {
+	if (bExitHeld && Occupant.IsValid())
+	{
+		ExitHint.Show(this);
+	}
 	bExitHeld = false;
 	ExitHeldSeconds = 0.0f;
 }
@@ -1387,6 +1391,10 @@ bool AAVAircraft::ExitAircraft(bool bEject)
 
 void AAVAircraft::UpdateExitHold(float DeltaSeconds)
 {
+	if (ExitHint.Tick(this, DeltaSeconds, bExitHeld || !Occupant.IsValid()))
+	{
+		LastPublishedPrompt = FText::GetEmpty(); // it lay over the cockpit's own prompt: publish that again
+	}
 	if (!bExitHeld || !Occupant.IsValid())
 	{
 		return;
