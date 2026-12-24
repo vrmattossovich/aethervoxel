@@ -603,9 +603,12 @@ void UAVTerrainMeshComponent::SetBatch(TSharedPtr<const FAVTerrainBatch> InBatch
 			Old->AbortPhysicsMeshAsyncCreation();
 		}
 		AsyncBodySetupQueue.Empty();
+		UBodySetup* Old = BodySetup;
 		BodySetup = nullptr;
 		bCollisionPending = false;
 		RecreatePhysicsState();
+		// The object waits for the garbage collector, minutes maybe; its triangles (megabytes) must not.
+		Old->ClearPhysicsMeshes();
 	}
 }
 
@@ -809,8 +812,13 @@ void UAVTerrainMeshComponent::FinishPhysicsAsyncCook(bool bSuccess, UBodySetup* 
 	}
 	if (bSuccess)
 	{
+		UBodySetup* Old = BodySetup;
 		BodySetup = FinishedBodySetup;
 		RecreatePhysicsState();
+		if (Old && Old != BodySetup)
+		{
+			Old->ClearPhysicsMeshes(); // see SetBatch
+		}
 	}
 	// Drop this setup and every older one; newer ones are still cooking.
 	AsyncBodySetupQueue.RemoveAt(0, FoundIndex + 1);
