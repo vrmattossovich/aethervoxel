@@ -711,15 +711,19 @@ namespace AV::Render::Plants
 			for (int K = 0; K < Arms; ++K)
 			{
 				const float Az = Spin + 2.0f * Pi * (float(K) + R.Range(-0.2f, 0.2f)) / float(Arms), Len = Reach * R.Range(0.72f, 1.1f);
-				const Vec Out{std::cos(Az), std::sin(Az), 0}, Side{-Out.Y, Out.X, 0};
+				// No two sprays lie in one plane: level ones line up from the side into flat shelves.
+				const float Bank = R.Range(-0.4f, 0.4f);
+				const Vec Out{std::cos(Az), std::sin(Az), 0}, Side = Vec{-Out.Y, Out.X, 0} * std::cos(Bank) + Vec{0, 0, std::sin(Bank)};
 				// Branches rise at the top, sag below, and turn up again at the tip.
-				const float Lift = Lerp(-0.45f * Droop, 0.75f, Q * Q);
+				const float ArmZ = Z + R.Range(-0.2f, 0.2f) * (1.0f - Q);
+				const float Lift = std::max(Lerp(-0.45f * Droop - 0.12f, 0.75f, Q * Q) + R.Range(-0.24f, 0.20f),
+					(0.4f - ArmZ) / Len - 0.28f * Droop); // tips stay off the ground
 				std::vector<Ring> Arm;
 				const int Steps = 8;
 				for (int J = 0; J <= Steps; ++J)
 				{
 					const float T = float(J) / float(Steps);
-					Arm.push_back({Vec{C.X, C.Y, Z} + Out * (Len * T) + Vec{0, 0, Len * (Lift * T + 0.28f * Droop * T * T)}, std::max(0.003f, 0.012f * Len * (1.0f - 0.85f * T)), 0.1f + 0.5f * T});
+					Arm.push_back({Vec{C.X, C.Y, ArmZ} + Out * (Len * T) + Vec{0, 0, Len * (Lift * T + 0.28f * Droop * T * T)}, std::max(0.003f, 0.012f * Len * (1.0f - 0.85f * T)), 0.1f + 0.5f * T});
 				}
 				Limb(M.Solid, Arm, 4, BarkPlates, Rgb{0.7f, 0.65f, 0.6f}, 0.5f);
 				const auto Needles = [&](const Vec& S0, const Vec& S1, float Ao0, float Ao1, float Flex)
@@ -765,7 +769,7 @@ namespace AV::Render::Plants
 					for (int Sg = -1; Sg <= 1; Sg += 2)
 					{
 						const float TL = (0.09f + 0.46f * Len * std::sin(Pi * std::min(1.0f, 0.2f + 0.8f * T))) * R.Range(0.7f, 1.1f) * std::min(1.0f, 0.4f + 0.5f / std::max(Len, 0.3f));
-						const Vec End = Pt + Unit(Tn * 0.9f + Side * float(Sg) + Vec{0, 0, -0.28f * Droop + R.Range(-0.12f, 0.12f)}) * TL;
+						const Vec End = Pt + Unit(Tn * 0.9f + Side * float(Sg) + Vec{0, 0, -0.28f * Droop + R.Range(-0.7f, 0.12f)}) * TL;
 						const float Ao = Lerp(0.35f, 0.95f, T);
 						Needles(Pt, End, Ao, std::min(1.0f, Ao + 0.2f), 0.6f + 0.4f * T);
 					}
@@ -1134,7 +1138,7 @@ namespace AV::Render::Plants
 	// ------------------------------------------------------------------------------------------
 
 	/** Raise when any species changes: the setup script bakes the meshes again when it differs. */
-	constexpr int Version = 3;
+	constexpr int Version = 4;
 
 	struct Species
 	{

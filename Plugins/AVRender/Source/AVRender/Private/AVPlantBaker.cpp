@@ -27,9 +27,9 @@ namespace
 	}
 
 #if WITH_EDITOR
-	TAutoConsoleVariable<bool> CVarBakeVoxelize(TEXT("AV.Plants.BakeVoxelize"), false,
+	TAutoConsoleVariable<bool> CVarBakeVoxelize(TEXT("AV.Plants.BakeVoxelize"), true,
 		TEXT("Bake leafy plants over 4 m so that Nanite draws them as voxels once their leaves are smaller than a pixel.\n")
-		TEXT("Set by av_setup_plants.py --voxelize; needs r.Nanite.Foliage."));
+		TEXT("Set by av_setup_plants.py; needs r.Nanite.Foliage."));
 	const FName SolidSlot(TEXT("Solid"));
 	const FName LeafSlot(TEXT("Leaf"));
 

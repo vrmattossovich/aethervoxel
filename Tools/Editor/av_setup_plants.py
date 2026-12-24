@@ -7,7 +7,7 @@ ground textures):
     py "D:/AetherVoxel/Tools/Editor/av_setup_plants.py"
     options: --only=Birch,Spruce   bake just these     --force   bake again even if current
              --materials           materials only
-             --voxelize            trees as Nanite voxels in the distance (a trial; run without it to go back)
+             --no-voxels           trees stay leaves at any distance (about 7 ms slower at the forest spawn)
 
 Creates, under /Game/AVRender (nothing third-party, nothing kept in git):
   Materials/M_AVPlantWood    bark, twigs, spines; sways in the wind
@@ -183,10 +183,10 @@ def set_usage(mat, tree):
     mat.set_editor_property("used_with_instanced_static_meshes", True)
     try_set(mat, "used_with_nanite", True)
     if tree:
-        # For --voxelize. Without the flag a voxelized tree is drawn whole, near and far, in the grey default material.
+        # Far trees are drawn as Nanite voxels (see bake). Without the flag a voxelized tree is drawn whole, near and far, in the grey default material.
         usage = next((getattr(unreal.MaterialUsage, n) for n in ("MATUSAGE_VOXELS", "MATUSAGE_NANITE_VOXELS") if hasattr(unreal.MaterialUsage, n)), None)
         if usage is None:
-            warn("plants: this engine has no voxel usage flag; do not bake with --voxelize")
+            warn("plants: this engine has no voxel usage flag; bake with --no-voxels")
         else:
             MEL.set_material_usage(mat, usage)
             log("plants: %s voxel flag: %s" % (mat.get_name(), MEL.has_material_usage(mat, usage)))
@@ -261,6 +261,7 @@ def build_leaf(name, reach, tree=False):
 
 
 def bake(woods, leaves, stone, only, force, voxelize):
+    # Far leaves are smaller than a pixel: as voxels a crown keeps its shape and costs a third.
     baker = unreal.AVPlantBaker
     if not EAL.does_directory_exist(MESH_DIR):
         EAL.make_directory(MESH_DIR)
@@ -303,7 +304,7 @@ def main(argv):
     if "--materials" in argv:
         return
     only = [n.strip() for a in argv if a.startswith("--only=") for n in a.split("=", 1)[1].split(",")]
-    bake(woods, leaves, stone, only, "--force" in argv, "--voxelize" in argv)
+    bake(woods, leaves, stone, only, "--force" in argv, "--no-voxels" not in argv)
 
 
 main(sys.argv[1:])
