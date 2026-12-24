@@ -156,14 +156,16 @@ class Graph:
         to_prop(w, "", MP.MP_BASE_COLOR)
         to_prop(w, "RoughOut", MP.MP_ROUGHNESS)
 
-    def wind(self, reach):
+    def wind(self, reach, tree):
+        """Sway, and for low plants the ground's footprints and downwash. Trees leave that out: the shader ignores it
+        above 1.6 m, but every vertex of every near tree would still read the trail maps, each frame."""
         mat = self.mat
         press = None
         path = av_trails.TRAIL_DIR + "/MF_AVGrassInteraction"
-        if EAL.does_asset_exist(path):
+        if not tree and EAL.does_asset_exist(path):
             press = node(mat, unreal.MaterialExpressionMaterialFunctionCall, -900, 1500)
             press.set_material_function(EAL.load_asset(path))
-        else:
+        elif not tree:
             warn("plants: MF_AVGrassInteraction missing (run av_setup_trails.py first): grass will not bend underfoot")
         zero = node(mat, unreal.MaterialExpressionConstant3Vector, -900, 1600, constant=unreal.LinearColor(0.0, 0.0, 0.0, 0.0))
         w = custom(mat, -300, 1100, "AV plant wind", av_plant_hlsl.WIND, {
@@ -189,7 +191,7 @@ def finish(mat):
     log("saved " + mat.get_path_name())
 
 
-def build_solid(name, arrays, tiles, reach):
+def build_solid(name, arrays, tiles, reach, tree=False):
     mat = fresh_material(name)
     set_usage(mat)
     mat.set_editor_property("tangent_space_normal", False)
@@ -218,12 +220,12 @@ def build_solid(name, arrays, tiles, reach):
     to_prop(c, "Metal", MP.MP_METALLIC)
     to_prop(c, "Spec", MP.MP_SPECULAR)
     if reach > 0.0:
-        g.wind(reach)
+        g.wind(reach, tree)
     finish(mat)
     return mat
 
 
-def build_leaf(name, reach):
+def build_leaf(name, reach, tree=False):
     mat = fresh_material(name)
     set_usage(mat)
     mat.set_editor_property("shading_model", unreal.MaterialShadingModel.MSM_TWO_SIDED_FOLIAGE)
@@ -245,7 +247,7 @@ def build_leaf(name, reach):
     link(c, "Glow", mul, "A")
     link(nits, "", mul, "B")
     to_prop(mul, "", MP.MP_EMISSIVE_COLOR)
-    g.wind(reach)
+    g.wind(reach, tree)
     finish(mat)
     return mat
 
@@ -287,8 +289,8 @@ def main(argv):
         warn("plants: no baked ground textures; run av_setup_environment.py first")
         return
     tiles = list(unreal.AVPlantBaker.get_surface_tile_metres())
-    woods = {size: build_solid("M_AVPlantWood" + size, arrays, tiles, REACH[size]) for size in ("", "Low")}
-    leaves = {size: build_leaf("M_AVPlantLeaf" + size, reach) for size, reach in REACH.items()}
+    woods = {size: build_solid("M_AVPlantWood" + size, arrays, tiles, REACH[size], size == "") for size in ("", "Low")}
+    leaves = {size: build_leaf("M_AVPlantLeaf" + size, reach, size == "") for size, reach in REACH.items()}
     stone = build_solid("M_AVPlantStone", arrays, tiles, 0.0)
     if "--materials" in argv:
         return
