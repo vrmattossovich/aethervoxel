@@ -11,6 +11,7 @@ ground textures):
 Creates, under /Game/AVRender (nothing third-party, nothing kept in git):
   Materials/M_AVPlantWood    bark, twigs, spines; sways in the wind
   Materials/M_AVPlantLeaf    leaves, blades, petals, skin: two-sided, light shines through; sways
+  Materials/M_AVPlantWoodLow, M_AVPlantLeafLow, M_AVPlantLeafGrass   the same for shrubs and for grass (see REACH)
   Materials/M_AVPlantStone   boulders and crystals: the Wood shader without motion
   Vegetation/Generated/SM_AVPlant_<Species>_<form>   Nanite meshes (UAVPlantBaker)
 
@@ -37,6 +38,15 @@ TAG = "AVPlant"
 MEL = unreal.MaterialEditingLibrary
 EAL = unreal.EditorAssetLibrary
 TOOLS = unreal.AssetToolsHelpers.get_asset_tools()
+
+# The furthest wind and feet may move a vertex, cm. Nanite grows every cluster's bounds by this, and with them
+# the shadow map pages it is drawn into: one 2.5 m for all plants made shrub leaves touch hundreds of pages.
+REACH = {"": 120.0, "Low": 50.0, "Grass": 200.0}  # trees and shrubs cast shadows; grass casts none and lies flat underfoot
+TREES = ("Broadleaf Tree", "Lone Oak", "Canopy Giant", "Birch", "Willow", "Olive Tree", "Acacia", "Swamp Cypress", "Conifer", "Spruce",
+         "Palm", "Beach Palm", "Date Palm", "Balloon Tree", "Saguaro")
+GRASS = ("Meadow Grass", "Tall Grass", "Forest Grass", "Dry Grass", "Bunch Grass", "Tussock Grass", "Dune Grass", "Floating Grass",
+         "Reeds", "Cattails", "Wildflowers", "Orchid Vine")
+
 F1, F3 = unreal.CustomMaterialOutputType.CMOT_FLOAT1, unreal.CustomMaterialOutputType.CMOT_FLOAT3
 MP = unreal.MaterialProperty
 
@@ -145,7 +155,7 @@ class Graph:
         to_prop(w, "", MP.MP_BASE_COLOR)
         to_prop(w, "RoughOut", MP.MP_ROUGHNESS)
 
-    def wind(self):
+    def wind(self, reach):
         mat = self.mat
         press = None
         path = av_trails.TRAIL_DIR + "/MF_AVGrassInteraction"
@@ -163,8 +173,7 @@ class Graph:
             "Sway": (node(mat, unreal.MaterialExpressionScalarParameter, -900, 1340, parameter_name="Sway", default_value=1.0), ""),
             "Press": (press, "WPO") if press else (zero, "")})
         to_prop(w, "", MP.MP_WORLD_POSITION_OFFSET)
-        # Nanite grows every cluster's bounds by this much.
-        try_set(mat, "max_world_position_offset_displacement", 250.0)
+        try_set(mat, "max_world_position_offset_displacement", reach)
 
 
 def set_usage(mat):
@@ -179,7 +188,7 @@ def finish(mat):
     log("saved " + mat.get_path_name())
 
 
-def build_solid(name, arrays, tiles, moves):
+def build_solid(name, arrays, tiles, reach):
     mat = fresh_material(name)
     set_usage(mat)
     mat.set_editor_property("tangent_space_normal", False)
@@ -207,14 +216,14 @@ def build_solid(name, arrays, tiles, moves):
     to_prop(c, "AO", MP.MP_AMBIENT_OCCLUSION)
     to_prop(c, "Metal", MP.MP_METALLIC)
     to_prop(c, "Spec", MP.MP_SPECULAR)
-    if moves:
-        g.wind()
+    if reach > 0.0:
+        g.wind(reach)
     finish(mat)
     return mat
 
 
-def build_leaf():
-    mat = fresh_material("M_AVPlantLeaf")
+def build_leaf(name, reach):
+    mat = fresh_material(name)
     set_usage(mat)
     mat.set_editor_property("shading_model", unreal.MaterialShadingModel.MSM_TWO_SIDED_FOLIAGE)
     mat.set_editor_property("two_sided", True)
@@ -235,12 +244,12 @@ def build_leaf():
     link(c, "Glow", mul, "A")
     link(nits, "", mul, "B")
     to_prop(mul, "", MP.MP_EMISSIVE_COLOR)
-    g.wind()
+    g.wind(reach)
     finish(mat)
     return mat
 
 
-def bake(wood, leaf, stone, only, force):
+def bake(woods, leaves, stone, only, force):
     baker = unreal.AVPlantBaker
     if not EAL.does_directory_exist(MESH_DIR):
         EAL.make_directory(MESH_DIR)
@@ -254,7 +263,8 @@ def bake(wood, leaf, stone, only, force):
             if not force and EAL.does_asset_exist(path) and EAL.get_metadata_tag(EAL.load_asset(path), TAG) == stamp:
                 kept += 1
                 continue
-            mesh = baker.bake_plant(MESH_DIR, name, form, wood, leaf, stone)
+            size = "" if name in TREES else "Grass" if name in GRASS else "Low"
+            mesh = baker.bake_plant(MESH_DIR, name, form, woods.get(size, woods["Low"]), leaves[size], stone)
             if not mesh:
                 warn("plants: %s form %d failed" % (name, form))
                 continue
@@ -275,13 +285,13 @@ def main(argv):
         warn("plants: no baked ground textures; run av_setup_environment.py first")
         return
     tiles = list(unreal.AVPlantBaker.get_surface_tile_metres())
-    wood = build_solid("M_AVPlantWood", arrays, tiles, True)
-    stone = build_solid("M_AVPlantStone", arrays, tiles, False)
-    leaf = build_leaf()
+    woods = {size: build_solid("M_AVPlantWood" + size, arrays, tiles, REACH[size]) for size in ("", "Low")}
+    leaves = {size: build_leaf("M_AVPlantLeaf" + size, reach) for size, reach in REACH.items()}
+    stone = build_solid("M_AVPlantStone", arrays, tiles, 0.0)
     if "--materials" in argv:
         return
     only = [n.strip() for a in argv if a.startswith("--only=") for n in a.split("=", 1)[1].split(",")]
-    bake(wood, leaf, stone, only, "--force" in argv)
+    bake(woods, leaves, stone, only, "--force" in argv)
 
 
 main(sys.argv[1:])

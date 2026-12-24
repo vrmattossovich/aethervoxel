@@ -55,7 +55,7 @@ namespace
 			const std::string Name = List[K].Name;
 			Check(Plants::FindSpecies(List[K].Name) == int(K), Name + ": name is unique");
 			const Plants::Mesh M = Plants::Grow(int(K), 0);
-			Check(M.Triangles() > 200 && M.Triangles() < 700000, Name + ": triangle count " + std::to_string(M.Triangles()));
+			Check(M.Triangles() > 200 && M.Triangles() < 350000, Name + ": triangle count " + std::to_string(M.Triangles()));
 			bool bFinite = true, bUnit = true, bRange = true, bIndex = true, bStill = true;
 			float Low = 1e9f, High = -1e9f;
 			for (const Plants::Part* P : {&M.Solid, &M.Leaf})

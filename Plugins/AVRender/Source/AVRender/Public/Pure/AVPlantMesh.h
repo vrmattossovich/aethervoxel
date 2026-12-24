@@ -234,6 +234,41 @@ namespace AV::Render::Plants
 		M.Tri(Mid, Tip, L);
 	}
 
+	/**
+	 * Leaf of a crown, one of tens of thousands: the same outline from half the triangles. Broad: a six-sided
+	 * outline. Narrow: two halves folded along the midrib. A forest of finer leaves fills Nanite's streaming
+	 * pool, and then everything near the camera is drawn from its coarsest clusters.
+	 */
+	inline void CrownLeaf(Part& M, const Vec& P, const Vec& Dir, const Vec& Normal, float Len, float Wide, const Rgb& C, float Ao, const Vec& Out, bool bRound)
+	{
+		const Vec T = Unit(Dir), S = Unit(Cross(Normal, T), Across(T)), N = Cross(T, S);
+		const Vec Shade = Unit(N * 0.65f + Out * 0.55f, N);
+		const auto Put = [&](float Q, float W, float Z)
+		{
+			Vertex X;
+			X.P = P + T * (Len * Q) + S * (Wide * 0.5f * W) + N * (Z * Len);
+			X.N = Unit(Shade + S * (W * 0.35f) + T * (Q * 0.15f), N);
+			X.C = C;
+			X.Ao = Ao;
+			X.U = 0.5f + 0.5f * W;
+			X.V = Q;
+			X.Flex = 1.0f;
+			return M.Add(X);
+		};
+		const uint32_t Root = Put(0.0f, 0.0f, 0.0f), Tip = Put(1.0f, 0.0f, -0.22f);
+		if (bRound)
+		{
+			const uint32_t R0 = Put(0.3f, 0.95f, 0.04f), R1 = Put(0.7f, 0.74f, -0.05f), L0 = Put(0.3f, -0.95f, 0.04f), L1 = Put(0.7f, -0.74f, -0.05f);
+			M.Tri(Root, R0, L0);
+			M.Quad(R0, R1, L1, L0);
+			M.Tri(R1, Tip, L1);
+			return;
+		}
+		const uint32_t R = Put(0.45f, 1.0f, 0.03f), L = Put(0.45f, -1.0f, 0.03f);
+		M.Tri(Root, R, Tip);
+		M.Tri(Root, Tip, L);
+	}
+
 	/** Curved blade: grass, palm leaflets, reeds. Path points carry the half width in R. */
 	inline void Blade(Part& M, const std::vector<Ring>& Path, const Vec& Side, const Rgb& Root, const Rgb& Tip, float AoRoot, float Fold = 0.25f)
 	{
@@ -550,7 +585,7 @@ namespace AV::Render::Plants
 
 		void Twig(const Vec& P, const Vec& D, float Len)
 		{
-			const std::vector<Ring> Line = Path(P, D, Len, 0.006f * (0.5f + Len), 0.002f, 4, 0.16f, -0.05f - 0.5f * S.Droop, 0.4f, 1.0f);
+			const std::vector<Ring> Line = Path(P, D, Len, 0.006f * (0.5f + Len), 0.002f, S.Stems > 1 || S.Droop > 0.5f ? 4 : 2, 0.16f, -0.05f - 0.5f * S.Droop, 0.4f, 1.0f);
 			Limb(M.Solid, Line, 3, S.Bark, S.BarkTint * 0.8f, Light(P));
 			const float Side0 = R.Next() * 2.0f * Pi;
 			for (int K = 0; K < S.Leaves; ++K)
@@ -565,7 +600,9 @@ namespace AV::Render::Plants
 				const Vec Face = Unit(Vec{0, 0, 1.0f} + Out * 0.5f + Vec{R.Range(-1, 1), R.Range(-1, 1), R.Range(-1, 1)} * 0.55f);
 				const float Size = R.Range(0.7f, 1.2f);
 				const Rgb C = Lerp(S.LeafA, S.LeafB, R.Next()) * R.Range(0.85f, 1.15f);
-				Leaf(M.Leaf, Pos, Dir, Face, S.LeafLen * Size, S.LeafWide * Size, C, Light(Pos), Out, 1.0f, 0.25f, S.LeafLen > 0.045f && S.LeafWide > 0.4f * S.LeafLen);
+				const bool bRound = S.LeafLen > 0.045f && S.LeafWide > 0.4f * S.LeafLen;
+				if (S.Stems == 1) { CrownLeaf(M.Leaf, Pos, Dir, Face, S.LeafLen * Size, S.LeafWide * Size, C, Light(Pos), Out, bRound); }
+				else { Leaf(M.Leaf, Pos, Dir, Face, S.LeafLen * Size, S.LeafWide * Size, C, Light(Pos), Out, 1.0f, 0.25f, bRound); } // shrubs are seen from close by
 			}
 		}
 
@@ -676,7 +713,7 @@ namespace AV::Render::Plants
 				{
 					const Vec T = Unit(S1 - S0), U = Unit(Vec{0, 0, 1} - T * T.Z, Across(T)), S = Cross(T, U);
 					const float L = Length(S1 - S0);
-					const int N = std::max(3, int(L / 0.0135f));
+					const int N = std::max(3, int(L / 0.02f));
 					for (int J = 0; J < N; ++J)
 					{
 						const float T1 = (float(J) + R.Next()) / float(N);
@@ -684,7 +721,7 @@ namespace AV::Render::Plants
 						const float Roll = float(J % 4) * 0.5f * Pi + R.Range(-0.5f, 0.5f) + 0.5f;
 						const Vec Around = Unit(S * std::cos(Roll) + U * (0.75f * std::sin(Roll) + 0.15f));
 						const Vec D = Unit(T * 0.8f + Around);
-						const float NL = NeedleLen * R.Range(0.8f, 1.15f), HW = 0.0048f + 0.0010f * NL / 0.02f;
+						const float NL = NeedleLen * R.Range(0.8f, 1.15f), HW = 1.4f * (0.0048f + 0.0010f * NL / 0.02f);
 						const Vec Wd = Unit(Cross(D, Unit(Around + Vec{0, 0, 0.7f})), S) * HW;
 						const Vec Nn = Unit(Around * 0.6f + Out * 0.35f + Vec{0, 0, 0.55f});
 						const Rgb Col = Lerp(A, B, Saturate(0.65f * T1 + 0.5f * R.Next()));
@@ -1084,7 +1121,7 @@ namespace AV::Render::Plants
 	// ------------------------------------------------------------------------------------------
 
 	/** Raise when any species changes: the setup script bakes the meshes again when it differs. */
-	constexpr int Version = 1;
+	constexpr int Version = 2;
 
 	struct Species
 	{
