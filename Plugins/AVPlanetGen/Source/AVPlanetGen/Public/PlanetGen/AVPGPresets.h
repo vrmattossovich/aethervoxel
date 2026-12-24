@@ -70,6 +70,34 @@ namespace AV::PlanetGen::Presets
 			return B;
 		}
 
+		/**
+		 * Gives every altitude limit that has no fade yet one, so no two biomes meet along a hard contour.
+		 * A hard limit changes the ground within one voxel and, where the reliefs differ, leaves a step
+		 * (up to 13 m between DuneWorld's rock desert and badlands). Call after filling A.Biomes.
+		 */
+		inline void SoftenBiomeBorders(PlanetArchetype& A)
+		{
+			constexpr double Inland = 40.0; // m
+			constexpr double Coast = 2.0;   // m; a beach is only a few metres high
+			for (BiomeDef& B : A.Biomes)
+			{
+				if (B.MinAltitude > -1.0e8 && B.MinAltitudeFade == 0.0)
+				{
+					const bool bShore = A.Terrain.bHasOcean && B.MinAltitude == 0.0;
+					if (bShore)
+					{
+						// Land plants and soil still stop at the waterline: the fade lies above it.
+						B.MinAltitude = Coast;
+					}
+					B.MinAltitudeFade = bShore ? Coast : Inland;
+				}
+				if (B.MaxAltitude < 1.0e8 && B.MaxAltitudeFade == 0.0)
+				{
+					B.MaxAltitudeFade = A.Terrain.bHasOcean && B.MaxAltitude < 10.0 ? Coast : Inland;
+				}
+			}
+		}
+
 		inline VegetationEntry Veg(const char* Name, VegetationKind Kind, double Density, double MaxSlope, double MinScale, double MaxScale,
 			double MinAlt = -1.0e9, double MaxAlt = 1.0e9, bool bAlign = false)
 		{
@@ -385,6 +413,7 @@ namespace AV::PlanetGen::Presets
 			Veg("Limestone Boulder", VK::Rock, 0.2, 1.4, 0.5, 2.2, -1.0e9, 1.0e9, true)};
 
 		A.Biomes = {Ocean, Beach, Forest, Rainforest, Desert, Savanna, Tundra, Glacier, Alpine, Boreal, Grassland, Wetland, Scrub};
+		SoftenBiomeBorders(A);
 		A.BiomeBlendWidth = 0.35;
 		A.BiomeAltitudeSoftness = 60.0;
 
@@ -531,6 +560,7 @@ namespace AV::PlanetGen::Presets
 		Polar.SoilDepth = 20.0;
 
 		A.Biomes = {Highlands, Maria, Polar};
+		SoftenBiomeBorders(A);
 		A.BiomeBlendWidth = 0.4;
 		A.BiomeAltitudeSoftness = 80.0;
 
@@ -679,6 +709,7 @@ namespace AV::PlanetGen::Presets
 			Veg("Bunch Grass", VK::Grass, 4.0, 0.7, 0.6, 1.0, -1.0e9, 1.0e9, true)};
 
 		A.Biomes = {Erg, Hamada, Salt, Badlands, Oasis, Steppe};
+		SoftenBiomeBorders(A);
 
 		// Rare oasis pools: only where the climate is wet enough (the oasis niche). No sea to breach.
 		A.Lakes.bEnabled = true;
@@ -817,6 +848,7 @@ namespace AV::PlanetGen::Presets
 			Veg("Giant Fungus", VK::Fungus, 2.0, 0.7, 1.0, 2.5),
 			Veg("Spore Puff", VK::Fungus, 8.0, 0.9, 0.4, 0.9)};
 		A.Biomes = {Meadow, Reef, Spore};
+		SoftenBiomeBorders(A);
 
 		GasWorldDef& G = A.Gas;
 		G.CoreRadiusFraction = 0.35;
@@ -945,6 +977,7 @@ namespace AV::PlanetGen::Presets
 		Scoria.CliffSlope = 0.75;
 
 		A.Biomes = {Lava, Ash, Pumice, Fumarole, Scoria};
+		SoftenBiomeBorders(A);
 		A.BiomeBlendWidth = 0.3;
 		A.BiomeAltitudeSoftness = 70.0;
 
@@ -1076,6 +1109,7 @@ namespace AV::PlanetGen::Presets
 		Regolith.CliffSlope = 0.8;
 
 		A.Biomes = {Plains, BlueIce, Penitentes, Regolith};
+		SoftenBiomeBorders(A);
 		A.BiomeBlendWidth = 0.35;
 		A.BiomeAltitudeSoftness = 60.0;
 

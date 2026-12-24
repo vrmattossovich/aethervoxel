@@ -348,7 +348,9 @@ if (Sun.w > 0.01 && SunN > 0.03 && D0 > 0.003)
             float Rise = D0 * q / 6.0;
             float Dq;
             AV_DEPTH(T0, 0, uvP + Sl * Rise, Dq);
-            if (Dq < D0 - Rise - 0.003) { Shadow = 1.0; break; }   // the wall is above the sun ray
+            // How far the wall stands above the sun ray: soft over 2 cm, as the sun is a disc and sand
+            // walls slump. A yes/no answer filled whole prints with one flat dark tone (Kanpeki, PR 48).
+            Shadow = max(Shadow, saturate((D0 - Rise - Dq - 0.003) / 0.02));
         }
     }
     else
@@ -359,7 +361,7 @@ if (Sun.w > 0.01 && SunN > 0.03 && D0 > 0.003)
 }
 Shadow *= Sun.w * saturate(SunN * 5.0) * Rest;                // real walls cast real shadows
 
-// Colour: packed snow is smoother and a little bluer, disturbed sand shows damper grains. Up close
+// Colour: packed snow is smoother and a little bluer, disturbed sand shows slightly darker grains. Up close
 // the shape (parallax, walls, berm, sun shadow) carries the print and the tint stays light; with
 // distance the tint grows, as the eye then reads prints by tone (round 3: faint dots at 15 m).
 float FarW = saturate((Dist - 8.0) / 20.0);
@@ -367,14 +369,15 @@ float InPrint = saturate(D0 / lerp(0.03, 0.012, FarW));
 float Rim = saturate(max(Hc, 0.0) / 0.008);
 float SnowW = SnowF / max(SnowF + GranF, 1e-3);
 float3 Packed = BaseColor * lerp(float3(0.93, 0.95, 1.0), float3(0.8, 0.85, 0.97), FarW);
-float3 Damp = BaseColor * lerp(0.9, 0.8, FarW);
+// Dry sand keeps its colour when pressed: up close only the light tells the print from the ground.
+float3 Damp = BaseColor * lerp(0.98, 0.85, FarW);
 float3 C = lerp(BaseColor, lerp(Damp, Packed, SnowW), InPrint * 0.85);
 // Berms: broken crust and loose spill catch the light (snow sparkles, dry sand is paler).
 C *= 1.0 + Rim * lerp(0.07, 0.05, SnowW);
 // Direct light blocked by the wall (base-colour shading: Lumen's sky light still fills it).
 // Snow passes light on from grain to grain, so a print's shade in it is pale and soft (Kanpeki, PR 48:
 // a flat dark pad): a third of the loss, and least along the walls that face the light.
-C *= 1.0 - lerp(0.42, 0.15, SnowW) * Shadow * lerp(1.0, saturate(1.0 - 0.5 * length(Grad)), SnowW);
+C *= 1.0 - lerp(0.34, 0.15, SnowW) * Shadow * lerp(1.0, saturate(1.0 - 0.5 * length(Grad)), SnowW);
 RoughOut = lerp(Rough, lerp(0.75, 0.42, SnowW), InPrint * 0.7);
 RoughOut = lerp(RoughOut, 0.9, Rim * 0.5);
 // Sky occlusion the terrain mesh cannot see (the print is parallax, not geometry): the floor of a
