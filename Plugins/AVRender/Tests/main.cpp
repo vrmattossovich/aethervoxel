@@ -1047,6 +1047,14 @@ namespace
 		}
 	}
 
+	void LakeWaterLook()
+	{
+		const AV::DVec3 Sea = AV::Water::Optics().Albedo(), Lake = AV::Water::LakeOptics().Albedo();
+		Check(Lake.Y > 1.5 * Lake.Z && Lake.Y > 1.5 * Lake.X, "lake water glows green-brown, not blue");
+		Check(Lake.Y < 0.6 * Sea.Y && Lake.Z < 0.2 * Sea.Z, "lake water is much darker than the sea's");
+		Check(AV::Water::LakeOptics().Transmittance(4.0).Y > 0.5, "a lake bed 4 m down still shows");
+	}
+
 	void UnderwaterDepthLook()
 	{
 		namespace UW = AV::Render::Underwater;
@@ -1872,6 +1880,7 @@ int main()
 		{"TrailMaterialTable", TrailMaterialTable},
 		{"TrailSinkFractions", TrailSinkFractions},
 		{"VegetationRange", VegetationRange},
+		{"LakeWaterLook", LakeWaterLook},
 		{"UnderwaterDepthLook", UnderwaterDepthLook},
 		{"TrailClocksAirlessNeverFill", TrailClocksAirlessNeverFill},
 		{"TrailBlizzardFillsTracks", TrailBlizzardFillsTracks},

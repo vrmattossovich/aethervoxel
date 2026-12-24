@@ -47,10 +47,11 @@ namespace AV::PlanetGen::Tests
 		// Re-pinned 2026-12-23: sand and silt blend on the sea floor (Ocean and Beach altitude fades). Heights
 		// moved in 62 of 300,000 sampled places, by at most 0.35 m; elsewhere only the material changed.
 		// Re-pinned 2026-12-24: tunnels keep their cover under beaches and the sea bed.
-		{Presets::Id::TemperateHome, Presets::HomePlanetSeed, 0x9bc6795cc496e753ull},
+		// Home and DuneWorld re-pinned 2026-12-25: tunnel mouths show soil and weathered rock (materials only).
+		{Presets::Id::TemperateHome, Presets::HomePlanetSeed, 0x3e455a09ba5b5cdfull},
 		// The moon, DuneWorld and the volcanic world re-pinned 2026-12-24: every biome altitude limit fades (SoftenBiomeBorders).
 		{Presets::Id::AirlessMoon, Presets::MoonSeed, 0xa98ff1f2869dd8f0ull},
-		{Presets::Id::DuneWorld, Presets::HomePlanetSeed, 0x0b2e2fb0303d4dbcull},
+		{Presets::Id::DuneWorld, Presets::HomePlanetSeed, 0x9efd15f9735ca20eull},
 		{Presets::Id::CloudGiant, Presets::HomePlanetSeed, 0x8b0cfb35ef4138a4ull},
 		// Pinned 2026-12-09 when the volcanic world and the ice moon were added (volcano landmarks).
 		{Presets::Id::VolcanicWorld, Presets::CinderSeed, 0x5ff8a780f0de00d8ull},
@@ -781,6 +782,32 @@ namespace AV::PlanetGen::Tests
 		}
 		R.True("Caves: beaches found near the spawn", Beach > 1000);
 		R.True("Caves: no tunnel breaks through a beach", Holes == 0);
+	}
+
+	/** An entrance shows the ground's own soil at its rim, not the clean pale strata from deep down. */
+	inline void CaveMouthsWearSoil(Reporter& R)
+	{
+		const PlanetGenerator G = MakePlanet(Presets::Id::TemperateHome, Presets::HomePlanetSeed);
+		const double Rad = G.Archetype().DefaultRadius;
+		int Mouths = 0, Pale = 0, Weathered = 0;
+		for (int I = 0; I < 400000; ++I)
+		{
+			const DVec3 D = Fibonacci(I, 400000);
+			const SurfaceInfo S = G.QuerySurface(D, 0);
+			if (S.Biome < 0 || S.Height < 25.0 || G.Sample(D * (Rad + S.Height - 0.5), 0).Distance <= 0.0f)
+			{
+				continue; // no hole here
+			}
+			++Mouths;
+			const BiomeDef& B = G.Archetype().Biomes[static_cast<size_t>(S.Biome)];
+			const VoxelSample Rim = G.Sample(D * (Rad + S.Height - 0.25), 0);
+			Pale += Rim.Material == Mat::Limestone && B.SurfaceMaterial != Mat::Limestone && B.CliffMaterial != Mat::Limestone ? 1 : 0;
+			const VoxelSample Wall = G.Sample(D * (Rad + S.Height - B.SoilDepth - 2.0), 0);
+			Weathered += Wall.Material == B.CliffMaterial || (Wall.SecondaryMaterial == B.CliffMaterial && Wall.Blend > 60) ? 1 : 0;
+		}
+		R.True("Caves: entrances found", Mouths > 20);
+		R.True("Caves: no pale strata at the rim of an entrance", Pale == 0);
+		R.True("Caves: the rock just inside is weathered", Weathered > Mouths / 2);
 	}
 
 	inline void GasGiantIslands(Reporter& R)
@@ -1588,6 +1615,7 @@ namespace AV::PlanetGen::Tests
 		LandmarksExist(R);
 		CavesExist(R);
 		BeachesHaveNoHoles(R);
+		CaveMouthsWearSoil(R);
 		GasGiantIslands(R);
 		ScatterDeterministicAndOnGround(R);
 		ScatterTilesWithoutDuplicates(R);

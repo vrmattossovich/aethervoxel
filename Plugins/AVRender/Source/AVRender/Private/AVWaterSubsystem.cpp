@@ -39,6 +39,8 @@ DECLARE_CYCLE_STAT(TEXT("Water update"), STAT_AV_WaterUpdate, STATGROUP_AetherVo
 
 static TAutoConsoleVariable<bool> CVarWaterEnable(TEXT("AV.Water.Enable"), true, TEXT("Draw the active body's ocean and lakes."));
 static TAutoConsoleVariable<bool> CVarWaterLakes(TEXT("AV.Water.Lakes"), true, TEXT("Draw lakes."));
+static TAutoConsoleVariable<bool> CVarLakeWater(TEXT("AV.Water.LakeWater"), true,
+	TEXT("Lakes hold lake water (dark green-brown) without the sea's swell in the distance. 0 = sea water, as before."));
 static TAutoConsoleVariable<float> CVarLakeRadius(TEXT("AV.Water.LakeSearchKm"), 12.0f, TEXT("Lake search radius on the ground (km); grows with altitude."));
 static TAutoConsoleVariable<bool> CVarRipples(TEXT("AV.Water.Ripples"), true, TEXT("Interactive ripples, wakes and foam around the camera."));
 static TAutoConsoleVariable<float> CVarSprayVisualScale(TEXT("AV.Water.SprayVisualScale"), 10.0f,
@@ -182,6 +184,14 @@ namespace
 
 	FLinearColor ToLinear(const AV::DVec3& V) { return FLinearColor(float(V.X), float(V.Y), float(V.Z), 0.0f); }
 	FLinearColor ToLinear(const FVector& V) { return FLinearColor(float(V.X), float(V.Y), float(V.Z), 0.0f); }
+
+	/** M_AVWater's scattering as a share of the water's own (AV::Water::Optics), for the sea and lakes alike. */
+	constexpr double SurfaceScatter = 0.63;
+
+	AV::Water::Optics OpticsOf(bool bLake)
+	{
+		return bLake && CVarLakeWater.GetValueOnGameThread() ? AV::Water::LakeOptics() : AV::Water::Optics();
+	}
 } // namespace
 
 UAVWaterSubsystem* UAVWaterSubsystem::Get(const UObject* WorldContext)
@@ -1563,6 +1573,16 @@ void UAVWaterSubsystem::UpdateMaterialParameters()
 	};
 	Apply(OceanMID, OceanChop);
 	Apply(LakeMID, LakeChop);
+	if (LakeMID)
+	{
+		const bool bOwnWater = CVarLakeWater.GetValueOnGameThread();
+		const AV::Water::Optics O = OpticsOf(true);
+		LakeMID->SetScalarParameterValue(TEXT("Lake"), bOwnWater ? 1.0f : 0.0f);
+		LakeMID->SetVectorParameterValue(TEXT("AbsorptionCoefficients"), ToLinear(O.Absorption));
+		// The surface material scatters less than the view under water: Single Layer Water counts light
+		// from every side and glowed with the full amount.
+		LakeMID->SetVectorParameterValue(TEXT("ScatteringCoefficients"), ToLinear(O.Scattering * SurfaceScatter));
+	}
 }
 
 void UAVWaterSubsystem::UpdateUnderwater(float DeltaTime)
@@ -1683,7 +1703,7 @@ void UAVWaterSubsystem::UpdateUnderwater(float DeltaTime)
 	AV::DVec3 SunW = -Up;
 	AV::Water::Refract(-AV::ToDVec(SunDir), Up, 1.0, AV::Water::RefractiveIndex, SunW);
 
-	const AV::Water::Optics O;
+	const AV::Water::Optics O = OpticsOf(W.bHasWater && W.Kind == EAVWaterKind::Lake);
 	const FVector CamRight = PC->PlayerCameraManager->GetCameraRotation().Quaternion().GetRightVector();
 	const FVector CamUp = PC->PlayerCameraManager->GetCameraRotation().Quaternion().GetUpVector();
 	FVector RipCentreRel = FVector::ZeroVector;

@@ -103,6 +103,12 @@ so each new lake disc is checked a few vertices a frame (`AV.Water.LakeTrim`, qu
 and the triangles touching them are dropped (`AV::Render::DropTriangles`). `AV.Water.Lakes 0`
 hides the lakes.
 
+Lake water has its own colour (`AV::Water::LakeOptics`): humus and algae swallow blue and green, so a
+lake is dark green-brown where the clear sea is blue. A lake is also too small for the sea's swell, so
+from about 40 m on the material fades waves longer than 4 to 10 m there (they drew rows of white
+dashes, each crest mirroring a cloud); their slope stays in the roughness. Near the eye the waves are
+still the ones a swimmer feels. `AV.Water.LakeWater 0` goes back to sea water.
+
 Coral, kelp and the animals are in `Docs/SeaLife.md`. The engine-shape stand-ins for plants without a mesh are off
 (`AV.Vegetation.SeaLifePlaceholders 0`): under water a 2 m sphere below the diver filled the view.
 

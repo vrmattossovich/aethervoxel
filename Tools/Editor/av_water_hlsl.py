@@ -131,6 +131,10 @@ float3 Bend = float3(sin(dot(Slow, float3(5, -3, 4)) + 0.4) + 0.6 * sin(dot(Slow
     float k = length(K);
     float w = sqrt(9.81 * k);
     float a = Am[i] * Chop * exp(-Dist * k / 250.0);
+    // The wind has too little room on a lake to raise the sea's swell: only waves up to a few metres
+    // long live there. From the air the long ones drew rows of white dashes across every lake (each
+    // crest mirrored a cloud). Near the eye they stay: there they are the waves the swimmer feels.
+    a *= 1.0 - saturate(Lake) * Away * saturate((6.2831853 / k - 4.0) / 6.0);
     float Group = sin(dot(Slow, float3(8 + 3 * i, 5 - 4 * i, 3 * i - 7)) - 0.03 * T + 1.9 * i) * sin(dot(Slow, float3(4 * i - 9, 7 + 2 * i, 6 - 5 * i)) + 2.7 * i);
     a *= 1.0 + 0.9 * Away * Group;
     float ph = dot(K, Pm + Bend) - w * T;

@@ -33,7 +33,8 @@ def main() -> int:
     # Foam must whiten through scattering, never by default through Single Layer Water opacity
     # (opacity shuts the water volume off: the PR 28 dark beach sea).
     shade = av_water_hlsl.water_shade_hlsl()
-    for needle in ("ScatterOut = lerp(ScatBase", "OpacityOut = saturate(Foam * 0.9) * FoamOpS;", "Foam = lerp(Foam, Froth, saturate(FoamCrisp));"):
+    for needle in ("ScatterOut = lerp(ScatBase", "OpacityOut = saturate(Foam * 0.9) * FoamOpS;", "Foam = lerp(Foam, Froth, saturate(FoamCrisp));",
+                   "a *= 1.0 - saturate(Lake) * Away"):
         if needle not in shade:
             errors.append(f"foam step '{needle}' missing from the water HLSL")
     # The shading ripples repeat every 1024 m (whole cycles) and get no shorter than about 9 cm.

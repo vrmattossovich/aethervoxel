@@ -219,6 +219,19 @@ namespace AV::Water
 		}
 	};
 
+	/**
+	 * Lake water: what plants leave in it (humus, algae) swallows blue and then green, so a lake is a
+	 * dark green-brown where the clear sea is blue. With the sea's numbers, lakes in a forest were
+	 * bright cyan from the air.
+	 */
+	inline Optics LakeOptics()
+	{
+		Optics O;
+		O.Absorption = DVec3{0.36, 0.13, 0.24};
+		O.Scattering = DVec3{0.005, 0.009, 0.005};
+		return O;
+	}
+
 	/** Half-angle of Snell's window (radians): the whole sky squeezed into a ~97 degree cone. */
 	inline double SnellWindowHalfAngle(double N = RefractiveIndex) { return std::asin(1.0 / N); }
 
