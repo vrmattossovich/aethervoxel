@@ -51,6 +51,7 @@ class UAVInteractionComponent;
 class UAVSuitComponent;
 class UAVLadderComponent;
 class UAVPlayerTuning;
+class IAVSurfaceTrails;
 
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_TwoParams(FAVMoveStateChanged, EAVPlayerMoveState, Previous, EAVPlayerMoveState, Current);
 
