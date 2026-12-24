@@ -152,6 +152,9 @@ public:
 	void SetVisible(bool bInVisible);
 	bool IsVisible() const { return bVisible; }
 
+	/** Every batch on screen with the component that draws it. */
+	void ForEachDisplayed(TFunctionRef<void(UPrimitiveComponent*, const TSharedPtr<const FAVTerrainBatch>&)> Visit) const;
+
 	/** Drop every component and the commit in progress. OutRemoved lists the non-empty chunks. */
 	void ReleaseAll(TArray<uint64>* OutRemoved = nullptr);
 

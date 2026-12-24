@@ -14,6 +14,7 @@
 #include "Contracts/AVPlanetSurface.h"
 #include "AVVegetationLibrary.generated.h"
 
+class UMaterialInterface;
 class UStaticMesh;
 class UMaterialParameterCollection;
 
@@ -27,7 +28,8 @@ struct AVRENDER_API FAVVegetationBinding
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Vegetation") EAVVegetationKind Kind = EAVVegetationKind::Tree;
 	/** Variants; one is picked per instance. */
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Vegetation") TArray<TSoftObjectPtr<UStaticMesh>> Meshes;
-	/** Multiplies the archetype's scale (Megascans plants are authored at real size: keep 1). */
+	/** Multiplies the archetype's scale (Megascans plants are authored at real size: keep 1).
+	 *  Ignored for species with a known natural size (Pure/AVPlantSizes.h): their meshes are measured. */
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Vegetation", meta = (ClampMin = "0.01")) float ScaleMultiplier = 1.0f;
 	/** Instances fade out at this distance (m); 0 = default for the kind. */
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Vegetation", meta = (ClampMin = "0", Units = "m")) float CullDistance = 0.0f;
@@ -36,6 +38,8 @@ struct AVRENDER_API FAVVegetationBinding
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Vegetation") bool bCollision = false;
 	/** Sink into the ground by this much (m) so trunks and rocks never float on slopes. */
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Vegetation", meta = (Units = "m")) float SinkDepth = 0.1f;
+	/** Drawn on every slot in place of the meshes' own materials: one scan as black lava, pumice or ice. Needs the Nanite and instancing usage flags. */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Vegetation") TSoftObjectPtr<UMaterialInterface> Material;
 };
 
 /**

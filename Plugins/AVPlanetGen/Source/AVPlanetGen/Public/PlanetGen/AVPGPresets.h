@@ -70,6 +70,34 @@ namespace AV::PlanetGen::Presets
 			return B;
 		}
 
+		/**
+		 * Gives every altitude limit that has no fade yet one, so no two biomes meet along a hard contour.
+		 * A hard limit changes the ground within one voxel and, where the reliefs differ, leaves a step
+		 * (up to 13 m between DuneWorld's rock desert and badlands). Call after filling A.Biomes.
+		 */
+		inline void SoftenBiomeBorders(PlanetArchetype& A)
+		{
+			constexpr double Inland = 40.0; // m
+			constexpr double Coast = 2.0;   // m; a beach is only a few metres high
+			for (BiomeDef& B : A.Biomes)
+			{
+				if (B.MinAltitude > -1.0e8 && B.MinAltitudeFade == 0.0)
+				{
+					const bool bShore = A.Terrain.bHasOcean && B.MinAltitude == 0.0;
+					if (bShore)
+					{
+						// Land plants and soil still stop at the waterline: the fade lies above it.
+						B.MinAltitude = Coast;
+					}
+					B.MinAltitudeFade = bShore ? Coast : Inland;
+				}
+				if (B.MaxAltitude < 1.0e8 && B.MaxAltitudeFade == 0.0)
+				{
+					B.MaxAltitudeFade = A.Terrain.bHasOcean && B.MaxAltitude < 10.0 ? Coast : Inland;
+				}
+			}
+		}
+
 		inline VegetationEntry Veg(const char* Name, VegetationKind Kind, double Density, double MaxSlope, double MinScale, double MaxScale,
 			double MinAlt = -1.0e9, double MaxAlt = 1.0e9, bool bAlign = false)
 		{
@@ -385,6 +413,7 @@ namespace AV::PlanetGen::Presets
 			Veg("Limestone Boulder", VK::Rock, 0.2, 1.4, 0.5, 2.2, -1.0e9, 1.0e9, true)};
 
 		A.Biomes = {Ocean, Beach, Forest, Rainforest, Desert, Savanna, Tundra, Glacier, Alpine, Boreal, Grassland, Wetland, Scrub};
+		SoftenBiomeBorders(A);
 		A.BiomeBlendWidth = 0.35;
 		A.BiomeAltitudeSoftness = 60.0;
 
@@ -531,6 +560,7 @@ namespace AV::PlanetGen::Presets
 		Polar.SoilDepth = 20.0;
 
 		A.Biomes = {Highlands, Maria, Polar};
+		SoftenBiomeBorders(A);
 		A.BiomeBlendWidth = 0.4;
 		A.BiomeAltitudeSoftness = 80.0;
 
@@ -670,7 +700,7 @@ namespace AV::PlanetGen::Presets
 		BiomeDef Oasis = Biome("Oasis", {70, 140, 70}, 32.0, 12.0, 0.42, 0.12, Mat::Grass, Mat::Mud, Mat::Rock);
 		Oasis.MaxAltitude = 600.0;
 		Oasis.Vegetation = {
-			Veg("Date Palm", VK::Tree, 1.5, 0.4, 0.8, 1.3),
+			Veg("Date Palm", VK::Tree, 0.45, 0.4, 0.8, 1.3), // 45 a hectare: crowns 6-8 m wide leave sky between them
 			Veg("Reeds", VK::Grass, 10.0, 0.3, 0.7, 1.2, -1.0e9, 1.0e9, true)};
 
 		BiomeDef Steppe = Biome("Cold steppe", {150, 140, 100}, 6.0, 10.0, 0.25, 0.2, Mat::Gravel, Mat::Dirt, Mat::Rock);
@@ -679,6 +709,7 @@ namespace AV::PlanetGen::Presets
 			Veg("Bunch Grass", VK::Grass, 4.0, 0.7, 0.6, 1.0, -1.0e9, 1.0e9, true)};
 
 		A.Biomes = {Erg, Hamada, Salt, Badlands, Oasis, Steppe};
+		SoftenBiomeBorders(A);
 
 		// Rare oasis pools: only where the climate is wet enough (the oasis niche). No sea to breach.
 		A.Lakes.bEnabled = true;
@@ -817,6 +848,7 @@ namespace AV::PlanetGen::Presets
 			Veg("Giant Fungus", VK::Fungus, 2.0, 0.7, 1.0, 2.5),
 			Veg("Spore Puff", VK::Fungus, 8.0, 0.9, 0.4, 0.9)};
 		A.Biomes = {Meadow, Reef, Spore};
+		SoftenBiomeBorders(A);
 
 		GasWorldDef& G = A.Gas;
 		G.CoreRadiusFraction = 0.35;
@@ -917,20 +949,22 @@ namespace AV::PlanetGen::Presets
 		Lava.TopsoilDepth = 0.5;
 		Lava.SoilDepth = 3.0;
 		Lava.Vegetation = {
-			Veg("Lava Boulder", VK::Rock, 0.4, 1.4, 0.4, 2.5, -1.0e9, 1.0e9, true),
-			Veg("Lava Spatter Cone", VK::Rock, 0.02, 0.6, 1.5, 4.0, -1.0e9, 1.0e9, true)};
+			Veg("Lava Boulder", VK::Rock, 1.4, 1.4, 0.4, 2.5, -1.0e9, 1.0e9, true),
+			Veg("Lava Spatter Cone", VK::Rock, 0.06, 0.6, 1.5, 4.0, -1.0e9, 1.0e9, true)};
 
 		BiomeDef Ash = Biome("Ash desert", {96, 94, 96}, 35.0, 30.0, 0.12, 0.15, Mat::Ash, Mat::Ash, Mat::Basalt);
 		Ash.Relief = Layer(NoiseKind::Billow, 300.0, 3, 0.45, 202);
 		Ash.ReliefHeight = 12.0; // ash dunes
 		Ash.TopsoilDepth = 4.0;
 		Ash.SoilDepth = 10.0;
-		Ash.Vegetation = {Veg("Volcanic Bomb", VK::Rock, 0.08, 1.0, 0.3, 1.6, -1.0e9, 1.0e9, true)};
+		Ash.Vegetation = {
+			Veg("Volcanic Bomb", VK::Rock, 0.35, 1.0, 0.3, 1.6, -1.0e9, 1.0e9, true),
+			Veg("Lava Boulder", VK::Rock, 0.12, 1.4, 0.4, 2.5, -1.0e9, 1.0e9, true)}; // half-buried flow blocks
 
 		BiomeDef Pumice = Biome("Pumice slopes", {180, 174, 164}, 15.0, 20.0, 0.25, 0.5, Mat::Pumice, Mat::Ash, Mat::Basalt);
 		Pumice.MinAltitude = 900.0;
 		Pumice.CliffSlope = 0.8;
-		Pumice.Vegetation = {Veg("Pumice Block", VK::Rock, 0.15, 1.2, 0.4, 2.0, -1.0e9, 1.0e9, true)};
+		Pumice.Vegetation = {Veg("Pumice Block", VK::Rock, 0.6, 1.2, 0.4, 2.0, -1.0e9, 1.0e9, true)};
 
 		BiomeDef Fumarole = Biome("Fumarole fields", {170, 150, 90}, 45.0, 15.0, 0.55, 0.15, Mat::Clay, Mat::Ash, Mat::Basalt);
 		Fumarole.MaxAltitude = 1200.0;
@@ -943,8 +977,10 @@ namespace AV::PlanetGen::Presets
 		BiomeDef Scoria = Biome("Scoria highlands", {92, 52, 44}, -2.0, 12.0, 0.3, 0.5, Mat::Gravel, Mat::Basalt, Mat::Granite);
 		Scoria.MinAltitude = 1800.0;
 		Scoria.CliffSlope = 0.75;
+		Scoria.Vegetation = {Veg("Lava Boulder", VK::Rock, 0.5, 1.4, 0.4, 2.5, -1.0e9, 1.0e9, true)};
 
 		A.Biomes = {Lava, Ash, Pumice, Fumarole, Scoria};
+		SoftenBiomeBorders(A);
 		A.BiomeBlendWidth = 0.3;
 		A.BiomeAltitudeSoftness = 70.0;
 
@@ -1076,6 +1112,7 @@ namespace AV::PlanetGen::Presets
 		Regolith.CliffSlope = 0.8;
 
 		A.Biomes = {Plains, BlueIce, Penitentes, Regolith};
+		SoftenBiomeBorders(A);
 		A.BiomeBlendWidth = 0.35;
 		A.BiomeAltitudeSoftness = 60.0;
 

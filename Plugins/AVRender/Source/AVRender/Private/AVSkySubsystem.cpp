@@ -5,6 +5,7 @@
 #include "Engine/Texture2D.h"
 #include "AVRenderSettings.h"
 #include "AVWeatherSubsystem.h"
+#include "AVSurfaceTrailSubsystem.h"
 #include "AVHazardSubsystem.h"
 
 #include "AVCoreConversions.h"
@@ -53,8 +54,10 @@ static TAutoConsoleVariable<float> CVarLensFlare(TEXT("AV.Sky.LensFlare"), 0.0f,
 static TAutoConsoleVariable<bool> CVarSkyEnable(TEXT("AV.Sky.Enable"), true,
 	TEXT("Drive the sun, night light, stars, clouds and exposure from the frames (day/night on the universal clock)."));
 static TAutoConsoleVariable<bool> CVarCloudsEnable(TEXT("AV.Clouds.Enable"), true, TEXT("Volumetric clouds on the active body."));
-static TAutoConsoleVariable<int32> CVarCloudQuality(TEXT("AV.Clouds.Quality"), 2,
-	TEXT("0 off, 1 low (half samples, 50 km), 2 default (80 km), 3 high (double samples, 120 km)."));
+static TAutoConsoleVariable<int32> CVarCloudQuality(TEXT("AV.Clouds.Quality"), 3,
+	TEXT("0 off, 1 low (0.75x samples, 40 km), 2 medium (2x, 50 km; sunlit clouds look grainy), 3 default (6x, 80 km)."));
+static TAutoConsoleVariable<float> CVarCloudSampleScale(TEXT("AV.Clouds.SampleScale"), 1.0f,
+	TEXT("Multiplies the view samples AV.Clouds.Quality picks (0.5 at quality 2 = the engine's default count)."));
 static TAutoConsoleVariable<float> CVarCloudExtinction(TEXT("AV.Clouds.Extinction"), 0.035f,
 	TEXT("Cloud extinction per metre at full density (thicker, darker clouds when higher)."));
 static TAutoConsoleVariable<float> CVarCloudCover(TEXT("AV.Clouds.CoverOffset"), 0.0f,
@@ -85,6 +88,15 @@ static TAutoConsoleVariable<bool> CVarExposure(TEXT("AV.Sky.Exposure"), true,
 	TEXT("Unbound post-process: wide auto-exposure range, darker nights, overcast grading."));
 static TAutoConsoleVariable<float> CVarNightExposureBias(TEXT("AV.Sky.NightExposureBias"), -0.75f,
 	TEXT("Exposure compensation at full night (stops): keeps nights dark after auto exposure adapts."));
+static TAutoConsoleVariable<float> CVarSnowExposureBias(TEXT("AV.Sky.SnowExposureBias"), 0.9f,
+	TEXT("Exposure compensation by day while standing on snow (stops): auto exposure alone renders snow grey."));
+static TAutoConsoleVariable<float> CVarShadeFill(TEXT("AV.Sky.ShadeFill"), 0.12f,
+	TEXT("Sky light added where Lumen rays hit something, as a fraction of the sky. Stands in for sunlight bounced off the ground:\n")
+	TEXT("the voxel terrain has no surface cache, so Lumen sees it black and daytime shade had no bounce at all. Off in caves, 0 = off."));
+static TAutoConsoleVariable<float> CVarShadowContrast(TEXT("AV.Sky.LocalExposureShadows"), 0.7f,
+	TEXT("Local exposure by day: contrast kept between shade and its surroundings (1 = none, lower = lighter shade)."));
+static TAutoConsoleVariable<float> CVarHighlightContrast(TEXT("AV.Sky.LocalExposureHighlights"), 0.85f,
+	TEXT("Local exposure by day: contrast kept between bright areas and their surroundings (1 = none, lower = calmer clouds and sand)."));
 
 namespace
 {
@@ -647,7 +659,18 @@ void UAVSkySubsystem::UpdateClouds(const FVector& CamEngine, double AltitudeM, d
 	// Rain shafts hang below the cloud base, outside the cloud layer: when the world can rain, the
 	// traced layer reaches down to sea level and the material draws shafts under raining cells
 	// (the cloud base itself stays CloudBase, passed through MPC_AVSky).
-	const bool bShafts = CVarRainShafts.GetValueOnGameThread() && Info.Precipitation > 0.0 && BottomKm > 0.2;
+	// Only while such a cell is in reach: the extra kilometre or more of empty air under the base
+	// takes samples (and march distance) from the clouds.
+	const double Now = FPlatformTime::Seconds();
+	if (Now >= NextShaftCheckSeconds)
+	{
+		NextShaftCheckSeconds = Now + 2.0;
+		if (Weather->HasRainShaftsWithin(bAppliedShafts ? 110000.0 : 90000.0))
+		{
+			ShaftsWantedUntil = Now + 20.0;
+		}
+	}
+	const bool bShafts = CVarRainShafts.GetValueOnGameThread() && Info.Precipitation > 0.0 && BottomKm > 0.2 && Now < ShaftsWantedUntil;
 	// Disaster volumes (eruption columns, cryo plumes, haboob walls) are raymarched in this layer
 	// too: while one is live the traced layer reaches the ground and up past its top. The top is
 	// stepped in 2 km so a rising column does not re-dirty the component every frame.
@@ -672,21 +695,23 @@ void UAVSkySubsystem::UpdateClouds(const FVector& CamEngine, double AltitudeM, d
 		C->SetStopTracingTransmittanceThreshold(0.005f);
 	}
 	// Quality: sample counts and how far rays march inside the layer.
-	static const float ViewScale[4] = {0.0f, 0.5f, 1.0f, 2.0f};
+	static const float ViewScale[4] = {0.0f, 0.75f, 2.0f, 6.0f}; // 6 = the engine's cap of 768; 3 left grain in cloud undersides at sea
 	static const float ShadowScale[4] = {0.0f, 0.5f, 0.75f, 1.0f};
 	static const float ReflectScale[4] = {0.0f, 0.25f, 0.5f, 1.0f};
-	static const float MarchKm[4] = {0.0f, 50.0f, 80.0f, 120.0f};
+	static const float MarchKm[4] = {0.0f, 40.0f, 50.0f, 80.0f};
 	// Above the layer (flying high, orbit) grazing rays cross 100+ km of cloud at the limb: march
 	// a shorter distance with more samples (the deck is opaque within a few km anyway), which
 	// removes the step streaks seen from orbit. Terrain is cheap from up there.
 	const double LayerTopM = (BottomKm + HeightKm) * 1000.0;
 	const bool bAbove = AltitudeM > LayerTopM + 2000.0;
 	const int32 Key = Q * 2 + (bAbove ? 1 : 0);
-	if (AppliedQuality != Key)
+	const float SampleScale = FMath::Clamp(CVarCloudSampleScale.GetValueOnGameThread(), 0.1f, 4.0f);
+	if (AppliedQuality != Key || AppliedSampleScale != SampleScale)
 	{
 		AppliedQuality = Key;
-		const float Boost = bAbove ? 1.5f : 1.0f;
-		C->SetViewSampleCountScale(ViewScale[Q] * Boost);
+		AppliedSampleScale = SampleScale;
+		static const float AboveScale[4] = {0.0f, 1.125f, 3.0f, 4.5f};
+		C->SetViewSampleCountScale((bAbove ? AboveScale[Q] : ViewScale[Q]) * SampleScale);
 		C->SetShadowViewSampleCountScale(ShadowScale[Q]);
 		C->SetReflectionViewSampleCountScale(ReflectScale[Q]);
 		C->SetShadowReflectionViewSampleCountScale(ReflectScale[Q] * 0.5f);
@@ -835,7 +860,28 @@ void UAVSkySubsystem::UpdatePostProcess(double Daylight)
 	S.bOverride_AutoExposureSpeedDown = true;
 	S.AutoExposureSpeedDown = 1.0f;
 	S.bOverride_AutoExposureBias = true;
-	S.AutoExposureBias = FMath::Lerp(CVarNightExposureBias.GetValueOnGameThread(), 0.0f, float(Daylight));
+	// A meter turns a view full of snow mid-grey, so open up over deep snow, as a photographer does.
+	// Low over the ground only: from the air the snow is one part of the view.
+	const double Now = FPlatformTime::Seconds();
+	if (Now >= NextSnowCheckSeconds)
+	{
+		NextSnowCheckSeconds = Now + 0.5;
+		const UAVSurfaceTrailSubsystem* Trails = GetWorld()->GetSubsystem<UAVSurfaceTrailSubsystem>();
+		const float Depth = Trails && Weather && Weather->GetLocal().HeightAboveGroundM < 200.0f ? Trails->QueryGround(LastCam).SnowDepthM : 0.0f;
+		SnowUnderfoot = FMath::Clamp(Depth / 0.15f, 0.0f, 1.0f);
+	}
+	SnowExposure += (SnowUnderfoot * ShadeOpenness - SnowExposure) * FMath::Clamp(GetWorld()->GetDeltaSeconds(), 0.0f, 1.0f);
+	S.AutoExposureBias = FMath::Lerp(CVarNightExposureBias.GetValueOnGameThread(), CVarSnowExposureBias.GetValueOnGameThread() * SnowExposure, float(Daylight));
+	// Daytime shade: eased back to the plain image at night (which must stay dark) and in caves.
+	// The camera going under cover is a switch, so follow it over about a second.
+	const float Open = Weather && Weather->GetLocal().bUnderCover ? 0.0f : 1.0f;
+	ShadeOpenness += (Open - ShadeOpenness) * FMath::Clamp(GetWorld()->GetDeltaSeconds() * 2.0f, 0.0f, 1.0f);
+	S.bOverride_LumenSkylightLeaking = true;
+	S.LumenSkylightLeaking = FMath::Clamp(CVarShadeFill.GetValueOnGameThread(), 0.0f, 1.0f) * float(Daylight) * ShadeOpenness;
+	S.bOverride_LocalExposureShadowContrastScale = true;
+	S.LocalExposureShadowContrastScale = FMath::Lerp(1.0f, FMath::Clamp(CVarShadowContrast.GetValueOnGameThread(), 0.0f, 1.0f), float(Daylight));
+	S.bOverride_LocalExposureHighlightContrastScale = true;
+	S.LocalExposureHighlightContrastScale = FMath::Lerp(1.0f, FMath::Clamp(CVarHighlightContrast.GetValueOnGameThread(), 0.0f, 1.0f), float(Daylight));
 	{
 		const float Flare = CVarLensFlare.GetValueOnGameThread();
 		S.bOverride_LensFlareIntensity = Flare >= 0.0f;

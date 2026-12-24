@@ -372,6 +372,40 @@ namespace AV::Player
 		}
 	};
 
+	// --- Soft ground --------------------------------------------------------------------------
+
+	/** What loose ground does to a walker: how far the boots go in, and how much of the speed is left. */
+	struct GroundFeel
+	{
+		double SinkM = 0.0;       // the body stands this much lower than the untouched surface
+		double SpeedFactor = 1.0; // of the walking or running speed
+	};
+
+	/**
+	 * SnowM, GranularM: loose layer depth (m). TraceM: depth already trodden right here (m), which is
+	 * firmer. PressureKPa: boot pressure. Sinking follows the footprint model (AVSurfaceTrails.h):
+	 * snow compacts under little pressure, sand and mud need more.
+	 *   Speed: hip-deep steps cost most in snow; dry sand gives way under the push-off; mud holds the
+	 *   boot. Trodden ground gives half of the loss back.
+	 */
+	inline GroundFeel WalkOn(double SnowM, double GranularM, double TraceM, bool bMud, double PressureKPa)
+	{
+		GroundFeel F;
+		const double Snow = Clamp(SnowM, 0.0, 0.6), Loose = Clamp(GranularM, 0.0, 0.3), P = Clamp(PressureKPa, 0.0, 1000.0);
+		const double SnowSink = Snow * (0.35 + 0.65 * (1.0 - std::exp(-P / 15.0)));
+		const double LooseSink = Loose * Clamp(P / 40.0, 0.25, 1.0);
+		F.SinkM = Clamp(0.9 * (SnowSink > LooseSink ? SnowSink : LooseSink), 0.0, 0.35);
+		const double SnowLoss = Clamp(Snow * 1.4, 0.0, 0.45);
+		const double LooseLoss = Clamp(Loose * (bMud ? 3.5 : 2.2), 0.0, 0.4);
+		double Loss = SnowLoss > LooseLoss ? SnowLoss : LooseLoss;
+		if (F.SinkM > 1.0e-3)
+		{
+			Loss *= 1.0 - 0.5 * Clamp(TraceM / F.SinkM, 0.0, 1.0);
+		}
+		F.SpeedFactor = 1.0 - Loss;
+		return F;
+	}
+
 	// --- Ladder -----------------------------------------------------------------------------
 
 	/** Parameter t of the closest point on segment [A, B] to P, unclamped (t<0 below, t>1 above). */

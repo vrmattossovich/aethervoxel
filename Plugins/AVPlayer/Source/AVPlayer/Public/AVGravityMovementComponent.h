@@ -95,6 +95,10 @@ public:
 	/** Water depth over the soles, metres (0 when dry). Ground speed falls with it (AV::Water::WadeSpeedFactor). */
 	double GetWadeDepth() const { return WadeDepth; }
 
+	/** Share of the ground speed that soft ground leaves (AV::Player::WalkOn; 1 on firm ground). */
+	void SetGroundSpeedFactor(float Factor) { GroundSpeedFactor = FMath::Clamp(Factor, 0.3f, 1.0f); }
+	float GetGroundSpeedFactor() const { return GroundSpeedFactor; }
+
 	/** Eye depth below the wavy surface, metres (negative above; very negative away from water). */
 	double GetEyeDepth() const { return WaterAtEye.bHasWater ? WaterAtEye.Depth : -1.0e9; }
 
@@ -153,6 +157,7 @@ private:
 
 	FAVWaterSample WaterAtEye;
 	double WadeDepth = 0.0;
+	float GroundSpeedFactor = 1.0f;
 	AV::Water::SwimForces SwimForces;
 	float EyeHeight = 68.0f;
 	/** Seconds before another bank climb is tried (stops repeated hops against a wall). */

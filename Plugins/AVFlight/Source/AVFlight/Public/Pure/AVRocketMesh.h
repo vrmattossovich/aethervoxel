@@ -100,6 +100,18 @@ namespace AV::Rocket::Mesh
 		for (Vertex& V : S.Vertices) { V.*Channel = Value; }
 	}
 
+	/** Tangents of a flat plate straight across its span (RoundedBox's circle its middle, which twists the shading there). */
+	inline void PlateTangents(Section& S, const DVec3& Span, const DVec3& Chord)
+	{
+		for (Vertex& V : S.Vertices)
+		{
+			const DVec3 N = NrmOf(V);
+			const DVec3 Along = std::fabs(Dot(N, Span)) < 0.9 ? Span : Chord;
+			const DVec3 T = (Along - N * Dot(Along, N)).Normalized();
+			V.Tx = static_cast<float>(T.X); V.Ty = static_cast<float>(T.Y); V.Tz = static_cast<float>(T.Z);
+		}
+	}
+
 	/** UV1 = (vehicle x, radius from the axis): call after the section is in vehicle coordinates. */
 	inline void StackUv1(Section& S)
 	{
@@ -339,7 +351,13 @@ namespace AV::Rocket::Mesh
 		Section S = HM::RoundedBox("Flap", Flap, 0.5 * Chord, 0.5 * Span, 0.07, 8.0, 18, bRightHanded);
 		Transform(S, DQuat(), {0.0, 0.5 * Span + 0.02, 0.0});
 		// Tiles on the windward face (-Z when deployed straight out), bare edge band elsewhere.
-		for (Vertex& V : S.Vertices) { V.A = V.Nz < -0.5f ? 1.0f : 0.0f; }
+		// UV1 = (chord, span) in metres: the hull material draws plates in these.
+		for (Vertex& V : S.Vertices)
+		{
+			V.A = V.Nz < -0.5f ? 1.0f : 0.0f;
+			V.V1 = V.Py;
+		}
+		PlateTangents(S, {0.0, 1.0, 0.0}, {1.0, 0.0, 0.0});
 		return S;
 	}
 
@@ -397,6 +415,7 @@ namespace AV::Rocket::Mesh
 		const DVec3 X{1.0, 0.0, 0.0};
 		const DQuat Q = BasisToQuat(X, Radial, Cross(X, Radial));
 		Transform(S, Q, DVec3{B.FinX, 0.0, 0.0} + Radial * (B.Radius + 0.5 * (B.FinSpan + 0.1) - 0.1));
+		PlateTangents(S, Radial, X);
 		SetChannel(S, &Vertex::A, 0.0f);
 		return S;
 	}

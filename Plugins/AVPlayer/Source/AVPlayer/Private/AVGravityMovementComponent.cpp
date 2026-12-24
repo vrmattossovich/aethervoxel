@@ -181,7 +181,7 @@ float UAVGravityMovementComponent::GetMaxSpeed() const
 {
 	// Wading: the water over the soles slows the stride (no drag here before PR 34: 4.2 m/s
 	// through 1.1 m of water on Kanpeki).
-	const float Wading = IsMovingOnGround() ? float(AV::Water::WadeSpeedFactor(WadeDepth)) : 1.0f;
+	const float Wading = IsMovingOnGround() ? float(AV::Water::WadeSpeedFactor(WadeDepth)) * GroundSpeedFactor : 1.0f;
 	if (Tuning && bSprinting && (IsMovingOnGround() || IsFalling()))
 	{
 		return Tuning->RunSpeed * Wading;

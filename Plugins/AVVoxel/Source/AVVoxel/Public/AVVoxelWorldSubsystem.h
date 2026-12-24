@@ -46,6 +46,7 @@
 #include "AVVoxelWorldSubsystem.generated.h"
 
 class UMaterialInterface;
+class FAVNearGround;
 class FAVTerrainLayer;
 class IAVDensitySource;
 struct FAVVoxelBodyContext;
@@ -160,6 +161,7 @@ private:
 	void ScheduleShellJobs();
 	void MaybeBeginShellCommit();
 	void TickLayers(double Deadline);
+	void TickNearGround();
 	void DropVoxelDisplay();
 	void PublishChunkEvent(const TArray<uint64>& Added, const TArray<uint64>& Removed, bool bReset);
 	void EvictCaches();
@@ -265,6 +267,8 @@ private:
 	// Display
 	TSharedPtr<FAVTerrainLayer> VoxelLayer;
 	TSharedPtr<FAVTerrainLayer> ShellLayer;
+	/** Fine, displaced ground around the player (Docs/NearGround.md). */
+	TSharedPtr<FAVNearGround> NearGround;
 	UPROPERTY() TObjectPtr<AActor> BodyActor;
 	UPROPERTY() TObjectPtr<UMaterialInterface> TerrainMaterial;
 

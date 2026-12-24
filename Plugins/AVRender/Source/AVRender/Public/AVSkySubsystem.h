@@ -112,6 +112,16 @@ private:
 	TWeakObjectPtr<UVolumetricCloudComponent> MaterialAppliedTo;
 	int32 AppliedQuality = -1;
 	bool bAppliedShafts = false;
+	/** Rain near enough to draw shafts: checked every 2 s, kept for 20 s after the last sighting. */
+	double NextShaftCheckSeconds = 0.0;
+	double ShaftsWantedUntil = 0.0;
+	float AppliedSampleScale = -1.0f;
+	/** 1 in the open, 0 in caves and under water (smoothed): scales the daytime shade fill. */
+	float ShadeOpenness = 1.0f;
+	/** Snow under the camera 0..1 (checked twice a second) and its smoothed value: brightens daytime exposure. */
+	double NextSnowCheckSeconds = 0.0;
+	float SnowUnderfoot = 0.0f;
+	float SnowExposure = 0.0f;
 	float AppliedStartMaxKm = -1.0f;
 	// Cloud shadows seen from high above the layer (UpdateCloudShadowReach).
 	bool bAtmosphereCloudShadows = true;

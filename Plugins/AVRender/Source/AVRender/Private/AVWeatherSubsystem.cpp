@@ -379,6 +379,23 @@ void UAVWeatherSubsystem::UploadAtlas(const TArray<uint8>& Rgba)
 	++AtlasesBuilt;
 }
 
+bool UAVWeatherSubsystem::HasRainShaftsWithin(double DistanceM) const
+{
+	AV::DVec3 Cam;
+	if (!AtlasCpu.IsValid() || !CameraFrameLocal(Cam))
+	{
+		return true;
+	}
+	W::Atlas A;
+	A.FaceSize = FaceSize;
+	const double Radius = Cam.Length();
+	if (AtlasCpu->Num() != A.Width() * A.Height() * 4 || Radius < 1.0)
+	{
+		return true;
+	}
+	return W::AnyShaftsNear(A, AtlasCpu->GetData(), Cam, DistanceM / Radius);
+}
+
 // --- Query -------------------------------------------------------------------------------------
 
 FAVEnvironmentSample UAVWeatherSubsystem::QueryEnvironment(const FVector& EnginePosition) const
@@ -668,6 +685,7 @@ void UAVWeatherSubsystem::UpdateLocal(double UniversalTime, double GameDt, float
 		const double Alt = Cam.Length() - S->GetMeanRadius();
 		Local.bUnderCover = Alt < P.Height - 3.0 || (P.bUnderwater && Alt < P.WaterSurfaceHeight);
 		Local.GroundTemperatureC = float(P.TemperatureC);
+		Local.HeightAboveGroundM = float(Alt - P.Height);
 	}
 
 	// Smooth the visuals over a couple of seconds so cell edges never pop.

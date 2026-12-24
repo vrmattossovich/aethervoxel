@@ -119,3 +119,4 @@ show whether the shade stays or fades by itself.
 That stepped "shade" was no shadow. It was the line where the Beach biome's sand met the Ocean biome's silt: both
 had hard altitude limits (-6 m and -8 m), so the ground changed within one voxel. `MinAltitudeFade` and
 `MaxAltitudeFade` (5 m on these two) make a biome give way over a depth range instead; the default 0 keeps a hard limit.
+The presets give every other limit a fade as well (`SoftenBiomeBorders` in `AVPGPresets.h`); a test walks the borders.

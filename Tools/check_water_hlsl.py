@@ -36,6 +36,11 @@ def main() -> int:
     for needle in ("ScatterOut = lerp(ScatBase", "OpacityOut = saturate(Foam * 0.9) * FoamOpS;", "Foam = lerp(Foam, Froth, saturate(FoamCrisp));"):
         if needle not in shade:
             errors.append(f"foam step '{needle}' missing from the water HLSL")
+    # The shading ripples repeat every 1024 m (whole cycles) and get no shorter than about 9 cm.
+    for x, y, z, _phase in av_water_hlsl.ripples():
+        k = (x * x + y * y + z * z) ** 0.5
+        if not all(isinstance(v, int) for v in (x, y, z)) or not 500.0 < k < 11600.0:
+            errors.append(f"ripple ({x}, {y}, {z}): not whole cycles, or outside 9 cm to 2 m")
     # The underwater view's refracted lookups stay inside the view (PR 34 follow-up: reading one
     # texel past the bottom edge drew red-orange glows there) and the ripple caustics are wired.
     under = av_water_hlsl.underwater_hlsl()

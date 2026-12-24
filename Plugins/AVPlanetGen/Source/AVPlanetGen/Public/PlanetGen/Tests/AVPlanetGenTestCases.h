@@ -46,12 +46,14 @@ namespace AV::PlanetGen::Tests
 	inline constexpr GoldenEntry Golden[] = {
 		// Re-pinned 2026-12-23: sand and silt blend on the sea floor (Ocean and Beach altitude fades). Heights
 		// moved in 62 of 300,000 sampled places, by at most 0.35 m; elsewhere only the material changed.
-		{Presets::Id::TemperateHome, Presets::HomePlanetSeed, 0x3bbf0ce1a63dd4f8ull},
-		{Presets::Id::AirlessMoon, Presets::MoonSeed, 0xa214f43d5da7bca3ull},
-		{Presets::Id::DuneWorld, Presets::HomePlanetSeed, 0x98205e8d41c0ce9dull},
+		// Re-pinned 2026-12-24: tunnels keep their cover under beaches and the sea bed.
+		{Presets::Id::TemperateHome, Presets::HomePlanetSeed, 0x9bc6795cc496e753ull},
+		// The moon, DuneWorld and the volcanic world re-pinned 2026-12-24: every biome altitude limit fades (SoftenBiomeBorders).
+		{Presets::Id::AirlessMoon, Presets::MoonSeed, 0xa98ff1f2869dd8f0ull},
+		{Presets::Id::DuneWorld, Presets::HomePlanetSeed, 0x0b2e2fb0303d4dbcull},
 		{Presets::Id::CloudGiant, Presets::HomePlanetSeed, 0x8b0cfb35ef4138a4ull},
 		// Pinned 2026-12-09 when the volcanic world and the ice moon were added (volcano landmarks).
-		{Presets::Id::VolcanicWorld, Presets::CinderSeed, 0xefd230102be850ddull},
+		{Presets::Id::VolcanicWorld, Presets::CinderSeed, 0x5ff8a780f0de00d8ull},
 		{Presets::Id::FrozenMoon, Presets::RimeSeed, 0xbd214277d9e5142aull},
 	};
 	inline constexpr uint64_t GoldenNoiseHash = 0xf6be9fb3e65c078cull;
@@ -236,6 +238,53 @@ namespace AV::PlanetGen::Tests
 	}
 
 	// --- Determinism --------------------------------------------------------------------------
+
+	/**
+	 * No hard line where two biomes meet: walking across a border, the share of the biome left behind must
+	 * not jump. DuneWorld's sand met its salt pans with a 73 % jump and a 5 m step in the ground.
+	 */
+	inline void BiomeBordersAreSoft(Reporter& R)
+	{
+		for (const GoldenEntry& E : Golden)
+		{
+			const PlanetGenerator G = MakePlanet(E.Preset, E.Seed);
+			if (G.Archetype().Kind != WorldKind::Rocky)
+			{
+				continue;
+			}
+			constexpr double Step = 50.0; // m
+			const double InvR = 1.0 / G.Archetype().DefaultRadius;
+			int Borders = 0, Hard = 0;
+			for (int L = 0; L < 40; ++L)
+			{
+				const DVec3 D = Fibonacci(L, 40);
+				const DVec3 T = DVec3{-D.Y, D.X, 0.0}.Normalized();
+				const auto At = [&](double S) { return G.QuerySurface((D + T * (S * InvR)).Normalized(), 0); };
+				SurfaceInfo Prev = At(0.0);
+				for (double S = Step; S < 30000.0; S += Step)
+				{
+					const SurfaceInfo Here = At(S);
+					if (Here.Biome != Prev.Biome)
+					{
+						double Lo = S - Step, Hi = S;
+						for (int I = 0; I < 18; ++I)
+						{
+							const double Mid = 0.5 * (Lo + Hi);
+							(At(Mid).Biome == Prev.Biome ? Lo : Hi) = Mid;
+						}
+						const SurfaceInfo A = At(Lo), B = At(Hi);
+						const double Before = 1.0 - A.Blend2;
+						const double After = B.Biome2 == A.Biome ? B.Blend2 : 0.0;
+						++Borders;
+						Hard += Before - After > 0.1 ? 1 : 0;
+					}
+					Prev = Here;
+				}
+			}
+			R.True(("Biomes: borders found: " + G.Archetype().Name).c_str(), Borders > 0);
+			R.True(("Biomes: no hard border: " + G.Archetype().Name).c_str(), Hard == 0);
+		}
+	}
 
 	inline void GoldenPlanets(Reporter& R)
 	{
@@ -701,6 +750,37 @@ namespace AV::PlanetGen::Tests
 			}
 		}
 		R.True("Caves: tunnels exist below the surface in cave regions", Air > 0 && Probed > 0);
+	}
+
+	/** Tunnels that broke through a beach left ragged holes with sea water in them. */
+	inline void BeachesHaveNoHoles(Reporter& R)
+	{
+		const PlanetGenerator G = MakePlanet(Presets::Id::TemperateHome, Presets::HomePlanetSeed);
+		DVec3 Up;
+		if (!FindSpawnDirection(G, Up))
+		{
+			R.True("Caves: beach test found the spawn", false);
+			return;
+		}
+		const double Rad = G.Archetype().DefaultRadius;
+		const DVec3 East = DVec3{-Up.Y, Up.X, 0.0}.Normalized();
+		const DVec3 North = DVec3{Up.Y * East.Z - Up.Z * East.Y, Up.Z * East.X - Up.X * East.Z, Up.X * East.Y - Up.Y * East.X};
+		int Beach = 0, Holes = 0;
+		for (int I = -300; I <= 300; ++I)
+		{
+			for (int J = -300; J <= 300; ++J)
+			{
+				const DVec3 D = (Up + East * (I * 16.0 / Rad) + North * (J * 16.0 / Rad)).Normalized();
+				const double H = G.QuerySurface(D, 2).Height;
+				if (H > -4.0 && H < 4.0)
+				{
+					++Beach;
+					Holes += G.Sample(D * (Rad + H - 1.0), 1).Distance > 0.0f ? 1 : 0;
+				}
+			}
+		}
+		R.True("Caves: beaches found near the spawn", Beach > 1000);
+		R.True("Caves: no tunnel breaks through a beach", Holes == 0);
 	}
 
 	inline void GasGiantIslands(Reporter& R)
@@ -1493,6 +1573,7 @@ namespace AV::PlanetGen::Tests
 		PresetsValidate(R);
 		WorldsAreDistinct(R);
 		GoldenPlanets(R);
+		BiomeBordersAreSoft(R);
 		DirectMacroOnlyWhenCoarse(R);
 		SeedsChangeTheWorld(R);
 		BlockEqualsPointSamples(R);
@@ -1506,6 +1587,7 @@ namespace AV::PlanetGen::Tests
 		MoonIsAirlessAndDead(R);
 		LandmarksExist(R);
 		CavesExist(R);
+		BeachesHaveNoHoles(R);
 		GasGiantIslands(R);
 		ScatterDeterministicAndOnGround(R);
 		ScatterTilesWithoutDuplicates(R);

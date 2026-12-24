@@ -120,8 +120,13 @@ have no Lumen surface cache and reflect black, while Fresnel has already faded t
 bed; the far sea stayed dark until ripples spread and tilted the rays into the sky (Kanpeki
 round 12).
 
-Shading adds gravity-capillary ripples (0.4 to 1.7 m, wind-scaled, faded past ~45 m) below the
-wave table, and roughness grows with distance, so the sky's reflection is never a glass mirror.
+Shading adds 22 gravity-capillary ripples (1.9 m down to 9 cm) below the wave table, with pointed
+crests, scaled by the wind and by gust patches tens of metres wide. Each fades out as it nears a
+pixel's size, and the slope that is no longer drawn becomes roughness (`alpha² += 2·variance`, held
+at 0.3), so the far sea blurs reflections instead of mirroring them. Their wave vectors are whole
+cycles per 1,024 m, so they run on across chunk seams (`ripples()` in `av_water_hlsl.py`). From 40 m
+out, the shading (not the surface) of the six physics waves bends and comes in groups: from the air
+they drew a regular grid.
 The sky light's cubemap is raised to 256 px: Lumen reflection rays that miss the scene read it, and
 at 128 px reflected clouds showed as big blurred squares.
 

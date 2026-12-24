@@ -128,6 +128,8 @@ private:
 	FVector CameraEngine = FVector::ZeroVector;
 	float SnowCover = 0.0f;
 	FVector DriftDirection = FVector::ZeroVector; // engine axes, slow (minutes) low-pass of the surface wind
+	FVector RippleDirection = FVector::ZeroVector; // what the ripples follow: held until the wind has really turned
+	float RippleShow = 0.0f;                       // 0..1, ripples fade out and back in around a change
 	float DriftSpeed = 0.0f;
 
 	// Stats

@@ -27,11 +27,22 @@ never includes AVPlanetGen or AVVoxel. It reads the surface contract and the chu
   tiling period and noise period divides 1024 m, so textures are seamless across chunks and keep
   float precision anywhere on a 500 km planet. CPD 11 is the chunk LOD, which fades micro detail
   on coarse chunks.
-* `M_AVTerrain` is a single Custom HLSL node that does three things. It height-blends the
-  palette, using procedural layers (colour, roughness and bumpiness per id) driven by periodic 3D
-  noise. It adds a world-space detail normal. Optionally, it samples triplanar BaseColor, Normal
-  and ORM from Texture2DArrays for the three heaviest layers (27 samples, whiteout normal blend).
-  The layer table is `Tools/Editor/av_terrain_layers.json`.
+* `M_AVTerrain` is a single Custom HLSL node. It height-blends the three heaviest slots of the
+  palette, each drawn from its own generated surface (next section). The layer table is
+  `Tools/Editor/av_terrain_layers.json`. Without the baked textures it falls back to periodic 3D noise.
+* **Ground surfaces** (`Pure/AVGroundTextures.h`, nothing third-party): 28 surfaces built as real
+  relief in metres on tiles that wrap. Stones, grass blades, leaves, needles and twigs are laid into a
+  depth buffer one by one; rock is made of overlapping broken slabs with fractures, bubbles, mineral
+  grain and lichen. Colour and roughness come from whatever lies on top, normals and occlusion are
+  measured from the relief, so all channels agree. `UAVGroundTextureBaker` bakes them at 2048 px
+  (2 mm per texel on a 4 m tile) into two BC7 texture arrays, about 320 MB of video memory. The arrays
+  are made on each machine (`Content/AVRender/Textures` is not in git) and kept until `Ground::Version`
+  changes. `--ground-size=1024` quarters the memory.
+* **How they are drawn**: triplanar with sharp weights and explicit gradients, so most pixels sample
+  one plane, unused layers are skipped by a branch, and ray tracing hit shaders compile. Two copies of
+  each layer, one turned 45 degrees, trade places in patches so the tile never shows. A 7 x larger copy
+  adds broad colour past 25 m. Within 11 m the relief has parallax (material parameter `Parallax`).
+  Layers with `strata` show level bedding on cliffs.
 * **Far field** (kilometres away, flight and orbit): the 1024 m texture space averages to one flat
   colour per layer, vegetation is no longer drawn and a vertex per 0.5-2 km turns layer edges into
   triangles. From 1.5 km to 13.5 km of pixel depth each layer fades to its `far_color_srgb` (canopy
@@ -85,6 +96,16 @@ never includes AVPlanetGen or AVVoxel. It reads the surface contract and the chu
   sphere and cylinder in /Game/AVRender/Vegetation.
 * **Coarse-chunk speed**: the sample caches never evict, so scatter walks 16×16-cell tiles with
   fresh caches. A 1 km chunk went from 4.2 s to 97 ms.
+* **Generated plants and rocks** (`Pure/AVPlantMesh.h`, nothing third-party): 60 species under the
+  archetypes' own names, one to four shapes each: trees grown trunk to leaf, conifers, palms, ferns,
+  shrubs, grasses, flowers, fungi, a cactus, boulders, crystals. Leaves and needles are geometry, not
+  cards. `av_setup_plants.py` bakes them through `UAVPlantBaker` into Nanite meshes under
+  /Game/AVRender/Vegetation/Generated (not in git) and builds three materials: wood and leaf sway in
+  the wind and bend underfoot, stone has no motion so its shadows stay cached. Bark is baked behind
+  the terrain's slices in the ground texture arrays; boulders use the terrain's own surfaces, so they
+  match the ground. Trunks collide as capsules, stones as one hull. A bound scan always wins, by name
+  or by kind; `AV.Vegetation.Generated 0` goes back to placeholder shapes (read when a body's
+  vegetation is resolved). Raise `Plants::Version` when a shape changes.
 * **No popping**: a refined chunk keeps its vegetation until its children have theirs, or until
   `AV.Vegetation.HoldSeconds` passes.
 * **Mesh lookup**: the archetype entry's own mesh first, then `DA_AVVegetationLibrary` by type
@@ -129,16 +150,11 @@ listings before shipping; we do not restate legal terms here.
    * **Megaplants** (Nanite foliage): broadleaf trees (oak, beech), conifers (pine, spruce, fir),
      birch, willow, palms, ferns, grasses, reeds and cattails, shrubs, wildflowers.
    * **3D scans**: boulders (mossy, granite, sandstone, basalt).
-   * **Surfaces**: one per terrain layer. The search hints are in `av_terrain_layers.json`
-     (`fab_search`).
-
-   Download every surface at the **same resolution (2K)** so that they fit in texture arrays.
-2. Run `Tools/Editor/av_setup_environment.py`. It builds the terrain, water, ice and placeholder
-   materials, with procedural layers until textures are bound.
-3. Optionally, scan the imports for candidate surfaces with `av_setup_environment.py --suggest`.
-   Fill each layer's `"textures": {"BaseColor": ..., "Normal": ..., "ORM": ...,
-   "orm_b_is_height": true}` in `av_terrain_layers.json`, then run with `--arrays`.
-4. Run `Tools/Editor/av_bind_vegetation.py`. It matches mesh names to the 53 archetype vegetation
+2. Run `Tools/Editor/av_setup_environment.py`. It bakes the ground textures (a minute or two the
+   first time) and builds the terrain, water, ice and placeholder materials.
+   Then run `Tools/Editor/av_setup_plants.py`: it bakes the generated plants and rocks (several
+   minutes the first time, one mesh at a time; run it again if it was interrupted).
+3. Run `Tools/Editor/av_bind_vegetation.py`. It matches mesh names to the 53 archetype vegetation
    names by keyword (`av_vegetation_keywords.json`) and writes `DA_AVVegetationLibrary`. It keeps
    any binding you edited by hand.
 
@@ -166,6 +182,21 @@ Paid or licensed packs (Fab, Marketplace) must never be committed: the repositor
   keyword file's `"pack"` block fills `FAVPackParameters` (wind direction, strength and speed
   parameter names and scales, plus a snow amount driven by the local ground snow cover). The
   shared library never refers to a licensed collection.
+* `av_check_pack_materials.py` lists every bound mesh with its materials and names the ones that will
+  draw in the engine's grey checker in game: empty slots, or materials never flagged for instancing or
+  Nanite (the editor flags them by itself, `-game` cannot). `--fix` sets the flags and saves.
+* **Ground**: `Content/ThirdParty/AVLocal/ground.json` names the pack textures that replace generated
+  ground surfaces. `av_setup_environment.py` reads it and bakes them into the terrain's texture arrays,
+  which are gitignored too. Surfaces it does not name, and textures that cannot be read, stay
+  generated; `--no-scans` ignores the file. A changed file bakes again. `:R/G/B/A` picks a channel:
+
+      {"layers": {"Sand": {"colour": "/Game/ThirdParty/Pack/T_Sand_BaseColor",
+                           "normal": "/Game/ThirdParty/Pack/T_Sand_Normal",
+                           "roughness": "/Game/ThirdParty/Pack/T_Sand_ORM:G",
+                           "ao": "/Game/ThirdParty/Pack/T_Sand_ORM:R",
+                           "size_m": 2.0, "tint": [1, 1, 1], "opengl_normal": false}}}
+
+  `height` is optional: without it the relief is integrated from the normal map (`Pure/AVGroundScan.h`).
 * The shared run (no `--local`) skips `/Game/ThirdParty`, so the committed library can never
   point at licensed content.
 * Ray tracing: ground cover never enters the ray-tracing scene (hardware Lumen); shadow casters

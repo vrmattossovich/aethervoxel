@@ -1,6 +1,7 @@
 // Copyright AetherVoxel. All rights reserved.
 
 #include "AVVegetationSubsystem.h"
+#include "AVPlantBaker.h"
 #include "AVRenderSettings.h"
 #include "AVWeatherSubsystem.h"
 #include "AVVegetationLibrary.h"
@@ -11,11 +12,13 @@
 #include "Debug/AVDebugSubsystem.h"
 #include "Debug/AVStats.h"
 #include "Frames/AVFrameSubsystem.h"
+#include "Pure/AVPlantSizes.h"
 #include "Pure/AVVegetationRange.h"
 #include "Services/AVServiceRegistry.h"
 
 #include "Components/HierarchicalInstancedStaticMeshComponent.h"
 #include "Components/InstancedStaticMeshComponent.h"
+#include "Components/StaticMeshComponent.h"
 #include "Camera/PlayerCameraManager.h"
 #include "Engine/CollisionProfile.h"
 #include "GameFramework/PlayerController.h"
@@ -31,6 +34,7 @@
 #include "Misc/PackageName.h"
 #include "Misc/Paths.h"
 #include "Tasks/Task.h"
+#include "UObject/UnrealType.h"
 
 DECLARE_CYCLE_STAT(TEXT("Vegetation adopt"), STAT_AV_VegetationAdopt, STATGROUP_AetherVoxel);
 DECLARE_CYCLE_STAT(TEXT("Vegetation scatter job"), STAT_AV_VegetationJob, STATGROUP_AetherVoxel);
@@ -51,7 +55,17 @@ static TAutoConsoleVariable<int32> CVarVegMaxJobs(TEXT("AV.Vegetation.MaxJobs"),
 static TAutoConsoleVariable<int32> CVarVegFrameBudget(TEXT("AV.Vegetation.InstancesPerFrame"), 40000,
 	TEXT("Instances added to components per frame (at least one chunk is always adopted)."));
 static TAutoConsoleVariable<float> CVarWindDistance(TEXT("AV.Vegetation.WindDistance"), 60.0f,
-	TEXT("Vegetation sways in the weather wind within this distance (m); 0 = never (WPO off)."));
+	TEXT("Vegetation sways in the weather wind within this distance (m); 0 = nowhere, below 0 = everywhere."));
+static TAutoConsoleVariable<bool> CVarVegGeneratedStillShadows(TEXT("AV.Vegetation.GeneratedStillShadows"), true,
+	TEXT("Generated trees and shrubs keep cached shadows that do not sway; which of them sway is set by GeneratedSwayLod, not by distance. An instance that\n")
+	TEXT("starts or stops swaying redraws the shadow pages it touches: at spawn without local packs the shadows took 67 ms,\n")
+	TEXT("26 ms with still shadows alone, and 3 ms with both."));
+static TAutoConsoleVariable<int32> CVarVegGeneratedSwayLod(TEXT("AV.Vegetation.GeneratedSwayLod"), 2,
+	TEXT("Coarsest chunk LOD whose generated trees and shrubs sway (with GeneratedStillShadows; 99 = all). Nanite draws a mesh\n")
+	TEXT("that moves its vertices with a slower rasteriser and looser bounds, and most trees stand far beyond where sway shows."));
+static TAutoConsoleVariable<float> CVarVegMaskDistance(TEXT("AV.Vegetation.MaskDistance"), 0.0f,
+	TEXT("Past this distance (m) Nanite plants skip their leaf masks and draw the whole leaf card: far cheaper, slightly fuller\n")
+	TEXT("crowns. 0 = masks everywhere. Needs the engine's NanitePixelProgrammableDistance on mesh components."));
 static TAutoConsoleVariable<float> CVarVegDensity(TEXT("AV.Vegetation.CullScale"), 1.0f,
 	TEXT("Multiplies every cull distance (lower on weak GPUs)."));
 static TAutoConsoleVariable<int32> CVarVegCollisionLod(TEXT("AV.Vegetation.CollisionMaxLod"), 1,
@@ -91,6 +105,8 @@ static TAutoConsoleVariable<float> CVarVegShadowSwayDistance(TEXT("AV.Vegetation
 	TEXT("With AV.Vegetation.ShadowCache 2: components whose bounds come within this distance (m) of the camera keep swaying shadows."));
 static TAutoConsoleVariable<int32> CVarVegTreeFullDensityLod(TEXT("AV.Vegetation.TreeFullDensityLod"), 3,
 	TEXT("Finest chunk LOD at which trees thin nothing; past it each LOD keeps AV.Vegetation.Thinning of them. Changing it re-scatters."));
+static TAutoConsoleVariable<bool> CVarVegGenerated(TEXT("AV.Vegetation.Generated"), true,
+	TEXT("Draw the baked generated plants and rocks (av_setup_plants.py) for species with no scan bound. 0 = placeholder shapes."));
 static TAutoConsoleVariable<float> CVarVegHoldSeconds(TEXT("AV.Vegetation.HoldSeconds"), 1.5f,
 	TEXT("Longest time a replaced chunk keeps its vegetation while the new chunks scatter."));
 
@@ -103,6 +119,26 @@ namespace
 			if (const UAVVegetationSubsystem* V = World ? World->GetSubsystem<UAVVegetationSubsystem>() : nullptr)
 			{
 				V->Report();
+			}
+		}));
+
+	FAutoConsoleCommandWithWorld GVegSizesCmd(TEXT("AV.Vegetation.Sizes"),
+		TEXT("Log every species: its real-world size range, its meshes' own sizes, and the smallest and largest planted here."),
+		FConsoleCommandWithWorldDelegate::CreateLambda([](UWorld* World)
+		{
+			if (const UAVVegetationSubsystem* V = World ? World->GetSubsystem<UAVVegetationSubsystem>() : nullptr)
+			{
+				V->ReportSizes();
+			}
+		}));
+
+	FAutoConsoleCommandWithWorld GVegLineUpCmd(TEXT("AV.Vegetation.LineUp"),
+		TEXT("Stand one full-grown plant of every species in a row before the camera, next to a 1.8 m post. Again = remove."),
+		FConsoleCommandWithWorldDelegate::CreateLambda([](UWorld* World)
+		{
+			if (UAVVegetationSubsystem* V = World ? World->GetSubsystem<UAVVegetationSubsystem>() : nullptr)
+			{
+				V->LineUp();
 			}
 		}));
 
@@ -163,6 +199,28 @@ namespace
 			return M;
 		}
 		return LoadObject<UStaticMesh>(nullptr, EnginePath);
+	}
+
+	/**
+	 * Generated species (Pure/AVPlantMesh.h) baked by Tools/Editor/av_setup_plants.py: every form of
+	 * the archetype's plant name. Empty when the script has not run on this machine.
+	 */
+	TArray<UStaticMesh*> LoadGeneratedPlant(FName TypeName)
+	{
+		TArray<UStaticMesh*> Out;
+		for (int32 Form = 0;; ++Form)
+		{
+			const FString Name = UAVPlantBaker::GetPlantAssetName(TypeName.ToString(), Form);
+			const FString Package = TEXT("/Game/AVRender/Vegetation/Generated/") + Name;
+			if (!FPackageName::DoesPackageExist(Package))
+			{
+				return Out;
+			}
+			if (UStaticMesh* M = LoadObject<UStaticMesh>(nullptr, *(Package + TEXT(".") + Name), nullptr, LOAD_NoWarn | LOAD_Quiet))
+			{
+				Out.Add(M);
+			}
+		}
 	}
 
 	uint32 HashPosition(const FVector3d& P)
@@ -518,6 +576,7 @@ void UAVVegetationSubsystem::ResolveVisuals()
 	TMap<EAVVegetationKind, UMaterialInstanceDynamic*> KindMaterials; // one per kind, so equal placeholders share slots
 	MaxScatterLod = -1;
 	int32 Placeholders = 0;
+	int32 GeneratedPlants = 0;
 	TArray<FString> PlaceholderNames;
 	const UAVServiceRegistry* Registry = UAVServiceRegistry::Get(this);
 	IAVVegetationMeshProvider* Provider = Registry ? Registry->Get<IAVVegetationMeshProvider>() : nullptr;
@@ -567,6 +626,26 @@ void UAVVegetationSubsystem::ResolveVisuals()
 			V.bCastShadow = B->bCastShadow;
 			V.bCollision = B->bCollision;
 			V.SinkDepth = B->SinkDepth;
+			if (!V.Meshes.IsEmpty() && !B->Material.IsNull())
+			{
+				V.OverrideMaterial = B->Material.LoadSynchronous();
+			}
+		}
+		// No scan bound: the generated species of that name. Bound scans keep first place.
+		if (V.Meshes.IsEmpty() && CVarVegGenerated.GetValueOnGameThread())
+		{
+			for (UStaticMesh* M : LoadGeneratedPlant(Type.Name))
+			{
+				V.Meshes.Add(M);
+			}
+			if (!V.Meshes.IsEmpty())
+			{
+				// A binding that did not load was tuned for its own mesh: these are true size and rooted at 0.
+				V.ScaleMultiplier = 1.0f;
+				V.SinkDepth = 0.0f;
+				V.bGenerated = true;
+				++GeneratedPlants;
+			}
 		}
 		const bool bSeaLife = Type.Kind == EAVVegetationKind::Coral || Type.Kind == EAVVegetationKind::Kelp || (Type.bAquatic && Type.Kind == EAVVegetationKind::Grass);
 		if (V.Meshes.IsEmpty() && Settings->bUsePlaceholderMeshes && (!bSeaLife || CVarVegSeaLifePlaceholders.GetValueOnGameThread()))
@@ -592,6 +671,23 @@ void UAVVegetationSubsystem::ResolveVisuals()
 				PlaceholderNames.Add(Type.Name.ToString());
 			}
 		}
+		// Real-world size: measure what will be drawn (as placed, above its pivot) once.
+		if (const AV::Render::PlantSizes::Range* Size = AV::Render::PlantSizes::Find(TCHAR_TO_UTF8(*Type.Name.ToString())))
+		{
+			V.SizeMin = Size->Min;
+			V.SizeMax = Size->Max;
+			V.bRock = Size->Rock;
+			for (const UStaticMesh* M : V.Meshes)
+			{
+				const FBox Box = M->GetBoundingBox();
+				const FVector Side = Box.GetSize() * FVector(V.PlaceholderSize) * 0.01;
+				// Packs keep a little root or stem below the pivot; a centred shape is lifted onto the ground.
+				const double Above = V.PivotLift > 0.0f ? Side.Z : FMath::Max(Box.Max.Z * 0.01, Side.Z * 0.5);
+				const float Metres = float(V.bRock ? Side.GetMax() : Above);
+				V.MeshSizes.Add(Metres);
+				V.LargestMesh = FMath::Max(V.LargestMesh, Metres);
+			}
+		}
 		V.Slots.Reset();
 		for (UStaticMesh* M : V.Meshes)
 		{
@@ -608,12 +704,24 @@ void UAVVegetationSubsystem::ResolveVisuals()
 	{
 		NaniteSlots += (Slot.Key && Slot.Key->HasValidNaniteData()) ? 1 : 0;
 	}
-	UE_LOG(LogAetherVoxel, Log, TEXT("AVRender: body %s has %d vegetation types (%d placeholders) in %d mesh slots (%d Nanite), scattered up to LOD %d."),
-		*ActiveBody.ToString(), Types.Num(), Placeholders, SlotMeshes.Num(), NaniteSlots, MaxScatterLod);
+	UE_LOG(LogAetherVoxel, Log, TEXT("AVRender: body %s has %d vegetation types (%d generated, %d placeholders) in %d mesh slots (%d Nanite), scattered up to LOD %d."),
+		*ActiveBody.ToString(), Types.Num(), GeneratedPlants, Placeholders, SlotMeshes.Num(), NaniteSlots, MaxScatterLod);
 	if (Placeholders > 0)
 	{
 		UE_LOG(LogAetherVoxel, Verbose, TEXT("AVRender: placeholder shapes for: %s"), *FString::Join(PlaceholderNames, TEXT(", ")));
 	}
+}
+
+float UAVVegetationSubsystem::PlantScale(const FTypeVisual& V, int32 Type, int32 Variant, float ArchetypeScale) const
+{
+	if (V.SizeMax <= 0.0f || !V.MeshSizes.IsValidIndex(Variant) || !Surface)
+	{
+		return ArchetypeScale * V.ScaleMultiplier;
+	}
+	const FAVVegetationType& T = Surface->GetVegetationTypes()[Type];
+	const float Span = T.MaxScale - T.MinScale;
+	const float Vary = Span > 1.0e-4f ? (ArchetypeScale - T.MinScale) / Span : 0.5f;
+	return AV::Render::PlantSizes::ScaleFor(V.SizeMin, V.SizeMax, Vary, V.MeshSizes[Variant], V.LargestMesh);
 }
 
 int32 UAVVegetationSubsystem::FindOrAddSlot(UStaticMesh* Mesh, int32 Type)
@@ -922,7 +1030,7 @@ void UAVVegetationSubsystem::BuildChunk(const FAVVegetationJobResult& R)
 		{
 			continue;
 		}
-		const FTypeVisual& V = Visuals[I.Type];
+		FTypeVisual& V = Visuals[I.Type];
 		if (V.Meshes.IsEmpty())
 		{
 			continue;
@@ -939,8 +1047,16 @@ void UAVVegetationSubsystem::BuildChunk(const FAVVegetationJobResult& R)
 		const FVector Up(I.Up.X, I.Up.Y, I.Up.Z);
 		const FQuat Tilt = FQuat::FindBetweenNormals(FVector::UpVector, Up);
 		const FQuat Yaw(FVector::UpVector, double(I.Yaw01) * UE_DOUBLE_TWO_PI);
+		const float Natural = PlantScale(V, I.Type, Variant, I.Scale);
+		if (V.MeshSizes.IsValidIndex(Variant))
+		{
+			const float Size = Natural * V.MeshSizes[Variant];
+			V.PlantedMin = V.Planted > 0 ? FMath::Min(V.PlantedMin, Size) : Size;
+			V.PlantedMax = FMath::Max(V.PlantedMax, Size);
+			++V.Planted;
+		}
 		// Survivors grow a little so thinned distant forests keep their canopy cover.
-		const double S = double(I.Scale) * V.ScaleMultiplier * FMath::Min(1.0 + 0.1 * Steps, 1.3);
+		const double S = double(Natural) * FMath::Min(1.0 + 0.1 * Steps, 1.3);
 		const FVector Scale = FVector(V.PlaceholderSize.X, V.PlaceholderSize.Y, V.PlaceholderSize.Z) * S;
 		// Sink so trunks and rocks never float on slopes; lift placeholders off their centre pivot.
 		const double Lift = (double(V.PivotLift) - double(V.SinkDepth)) * S;
@@ -1068,6 +1184,187 @@ void UAVVegetationSubsystem::RebuildCluster(uint64 ClusterKey, FCluster& Cluster
 	Cluster.Instances = Instances;
 }
 
+void UAVVegetationSubsystem::ReportSizes() const
+{
+	const TConstArrayView<FAVVegetationType> Types = Surface ? Surface->GetVegetationTypes() : TConstArrayView<FAVVegetationType>();
+	int32 Outside = 0, Listed = 0;
+	TSet<FName> Seen;
+	for (int32 T = 0; T < Types.Num() && T < Visuals.Num(); ++T)
+	{
+		const FTypeVisual& V = Visuals[T];
+		if (V.Meshes.IsEmpty())
+		{
+			continue;
+		}
+		FString Meshes;
+		for (int32 M = 0; M < V.Meshes.Num(); ++M)
+		{
+			Meshes += FString::Printf(TEXT("%s%s %.0f cm"), M > 0 ? TEXT(", ") : TEXT(""), *GetNameSafe(V.Meshes[M]), V.MeshSizes.IsValidIndex(M) ? V.MeshSizes[M] * 100.0f : 0.0f);
+		}
+		if (V.SizeMax <= 0.0f)
+		{
+			if (!Seen.Contains(Types[T].Name))
+			{
+				UE_LOG(LogAetherVoxel, Log, TEXT("AVPlantSizes: %-20s no size listed, scale %.2f-%.2f x %.2f | %s"), *Types[T].Name.ToString(), Types[T].MinScale, Types[T].MaxScale, V.ScaleMultiplier, *Meshes);
+			}
+			Seen.Add(Types[T].Name);
+			continue;
+		}
+		++Listed;
+		// A smaller variant may stand at half the range's low end (ScaleFor).
+		const bool bOk = V.Planted == 0 || (V.PlantedMin >= V.SizeMin * 0.499f && V.PlantedMax <= V.SizeMax * 1.001f);
+		Outside += bOk ? 0 : 1;
+		UE_LOG(LogAetherVoxel, Log, TEXT("AVPlantSizes: %-20s real %.2f-%.2f m (%s) | planted %d: %.2f-%.2f m %s | meshes as authored: %s"), *Types[T].Name.ToString(), V.SizeMin, V.SizeMax,
+			V.bRock ? TEXT("longest side") : TEXT("height"), V.Planted, V.PlantedMin, V.PlantedMax, bOk ? TEXT("ok") : TEXT("OUTSIDE"), *Meshes);
+	}
+	UE_LOG(LogAetherVoxel, Log, TEXT("AVPlantSizes: %s, %d species entries with a listed size, %d outside their range."), Outside == 0 ? TEXT("PASS") : TEXT("FAIL"), Listed, Outside);
+}
+
+void UAVVegetationSubsystem::LineUp()
+{
+	if (IsValid(LineUpActor))
+	{
+		LineUpActor->Destroy();
+		LineUpActor = nullptr;
+		if (VegetationActor)
+		{
+			VegetationActor->SetActorHiddenInGame(false);
+		}
+		UE_LOG(LogAetherVoxel, Log, TEXT("AVPlantSizes: line-up removed"));
+		return;
+	}
+	UWorld* World = GetWorld();
+	const APlayerController* PC = World ? World->GetFirstPlayerController() : nullptr;
+	const APlayerCameraManager* Camera = PC ? PC->PlayerCameraManager.Get() : nullptr;
+	const UAVFrameSubsystem* Frames = UAVFrameSubsystem::Get(this);
+	if (!Camera || !Frames || !Surface)
+	{
+		return;
+	}
+	struct FPlant
+	{
+		int32 Type = 0;
+		int32 Variant = 0;
+		float Scale = 1.0f;
+		float Size = 0.0f;
+		float Width = 0.0f;
+	};
+	const TConstArrayView<FAVVegetationType> Types = Surface->GetVegetationTypes();
+	TArray<FPlant> Row;
+	TSet<FName> Seen;
+	for (int32 T = 0; T < Types.Num() && T < Visuals.Num(); ++T)
+	{
+		const FTypeVisual& V = Visuals[T];
+		if (V.SizeMax <= 0.0f || V.MeshSizes.IsEmpty() || V.bSea || Seen.Contains(Types[T].Name))
+		{
+			continue;
+		}
+		Seen.Add(Types[T].Name);
+		FPlant P;
+		P.Type = T;
+		for (int32 M = 1; M < V.MeshSizes.Num(); ++M)
+		{
+			P.Variant = V.MeshSizes[M] > V.MeshSizes[P.Variant] ? M : P.Variant;
+		}
+		P.Scale = PlantScale(V, T, P.Variant, Types[T].MaxScale);
+		P.Size = P.Scale * V.MeshSizes[P.Variant];
+		const FVector Side = V.Meshes[P.Variant]->GetBoundingBox().GetSize() * FVector(V.PlaceholderSize) * 0.01 * P.Scale;
+		P.Width = float(FMath::Max(Side.X, Side.Y));
+		Row.Add(P);
+	}
+	if (Row.IsEmpty())
+	{
+		UE_LOG(LogAetherVoxel, Warning, TEXT("AVPlantSizes: line-up: no plants are resolved yet; run it again once the terrain is in."));
+		return;
+	}
+	Row.Sort([](const FPlant& A, const FPlant& B) { return A.Size < B.Size; });
+
+	const FVector Eye = Camera->GetCameraLocation();
+	const AV::DVec3 EyeLocal = Frames->EngineToFrameLocal(Eye);
+	const AV::DVec3 UpLocal = EyeLocal.Normalized();
+	const FVector Up(UpLocal.X, UpLocal.Y, UpLocal.Z); // engine axes == frame-local axes
+	FVector Forward = Camera->GetCameraRotation().Vector();
+	Forward = (Forward - Up * (Forward | Up)).GetSafeNormal();
+	const FVector Right = FVector::CrossProduct(Up, Forward);
+	const FQuat Stand = FRotationMatrix::MakeFromZX(Up, Forward).ToQuat();
+
+	FActorSpawnParameters Params;
+	Params.ObjectFlags |= RF_Transient;
+	LineUpActor = World->SpawnActor<AActor>(AActor::StaticClass(), FTransform(Eye), Params);
+	if (!LineUpActor)
+	{
+		return;
+	}
+	USceneComponent* Root = NewObject<USceneComponent>(LineUpActor, TEXT("Root"));
+	LineUpActor->SetRootComponent(Root);
+	if (VegetationActor)
+	{
+		VegetationActor->SetActorHiddenInGame(true); // reeds and trunks would stand in front of the row
+	}
+	Root->SetWorldLocation(Eye);
+	Root->RegisterComponent();
+	auto Place = [&](UStaticMesh* Mesh, UMaterialInterface* Material, double Along, double Ahead, const FVector& Scale, double LiftM)
+	{
+		FVector At = Eye + Right * (Along * 100.0) + Forward * (Ahead * 100.0);
+		FHitResult Hit;
+		FCollisionQueryParams Query(SCENE_QUERY_STAT(AVPlantLineUp), true, PC->GetPawn());
+		Query.AddIgnoredActor(VegetationActor);
+		if (World->LineTraceSingleByChannel(Hit, At + Up * 5000.0, At - Up * 5000.0, ECC_WorldStatic, Query))
+		{
+			At = Hit.ImpactPoint;
+		}
+		else
+		{
+			At -= Up * 170.0;
+		}
+		UStaticMeshComponent* C = NewObject<UStaticMeshComponent>(LineUpActor);
+		C->SetMobility(EComponentMobility::Movable);
+		C->SetStaticMesh(Mesh);
+		if (Material)
+		{
+			C->SetMaterial(0, Material);
+		}
+		C->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+		C->SetupAttachment(Root);
+		C->RegisterComponent();
+		C->SetWorldTransform(FTransform(Stand, At + Up * (LiftM * 100.0), Scale));
+	};
+	// Three rows, each centred on the view: ankle to knee high, up to head height, and the trees.
+	struct FRow { float UpTo; double Ahead; };
+	const FRow Rows[] = {{0.8f, 5.0}, {4.0f, 14.0}, {1000.0f, 45.0}};
+	const auto HalfWidth = [](const FPlant& P) { return FMath::Clamp(double(P.Width) * 0.5, 0.15, 6.0); };
+	constexpr double Gap = 0.6; // m, with the post in it
+	UStaticMesh* Post = LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Cylinder.Cylinder"));
+	int32 First = 0;
+	for (const FRow& R : Rows)
+	{
+		int32 End = First;
+		double Total = 0.0;
+		for (; End < Row.Num() && Row[End].Size <= R.UpTo; ++End)
+		{
+			Total += 2.0 * HalfWidth(Row[End]) + Gap;
+		}
+		double Along = -0.5 * Total;
+		for (int32 I = First; I < End; ++I)
+		{
+			const FPlant& P = Row[I];
+			const FTypeVisual& V = Visuals[P.Type];
+			const double Half = HalfWidth(P);
+			Along += Half;
+			Place(V.Meshes[P.Variant], V.OverrideMaterial, Along, R.Ahead, FVector(V.PlaceholderSize) * P.Scale, double(V.PivotLift) * P.Scale);
+			UE_LOG(LogAetherVoxel, Log, TEXT("AVPlantSizes: line-up %-20s %.2f m, %.1f m right, %.0f m ahead"), *Types[P.Type].Name.ToString(), P.Size, Along, R.Ahead);
+			Along += Half + 0.5 * Gap;
+			if (Post)
+			{
+				Place(Post, nullptr, Along, R.Ahead, FVector(0.08, 0.08, 1.8), 0.9);
+			}
+			Along += 0.5 * Gap;
+		}
+		First = End;
+	}
+	UE_LOG(LogAetherVoxel, Log, TEXT("AVPlantSizes: line-up of %d species, posts are 1.8 m; the other plants are hidden until the command is run again"), Row.Num());
+}
+
 void UAVVegetationSubsystem::Report() const
 {
 	struct FRow { int32 Slot = 0; int32 Instances = 0; int32 Components = 0; int32 Hidden = 0; int32 AutoComponents = 0; int32 AutoInstances = 0; };
@@ -1184,8 +1481,27 @@ void UAVVegetationSubsystem::ApplyRenderSettings(UInstancedStaticMeshComponent* 
 	}
 	C->SetCastShadow(V.bCastShadow && bShadowLod);
 	// Foliage sway (weather wind) only near the camera.
-	C->SetWorldPositionOffsetDisableDistance(int32(CVarWindDistance.GetValueOnGameThread() * float(AV::MetresToUU)));
-	ApplyShadowCache(C);
+	// (The engine reads 0 as "never stop swaying", so nowhere is a distance of one centimetre.)
+	const float WindM = CVarWindDistance.GetValueOnGameThread();
+	const bool bEverywhere = WindM < 0.0f || (WindM > 0.0f && HasStillShadows(V));
+	// Per component, not by distance: a component never crosses the limit, so nothing starts or stops and shadow pages stay.
+	C->SetEvaluateWorldPositionOffset(!HasStillShadows(V) || ClusterLod <= CVarVegGeneratedSwayLod.GetValueOnGameThread());
+	C->SetWorldPositionOffsetDisableDistance(bEverywhere ? 0 : FMath::Max(1, int32(WindM * float(AV::MetresToUU))));
+	// By name: the engine gives C++ no setter on every component type, and the property may be renamed.
+	static const FFloatProperty* MaskProperty = CastField<FFloatProperty>(UStaticMeshComponent::StaticClass()->FindPropertyByName(TEXT("NanitePixelProgrammableDistance")));
+	const float MaskUU = FMath::Max(0.0f, CVarVegMaskDistance.GetValueOnGameThread()) * float(AV::MetresToUU);
+	if (MaskProperty && MaskProperty->GetPropertyValue_InContainer(C) != MaskUU)
+	{
+		MaskProperty->SetPropertyValue_InContainer(C, MaskUU);
+		C->MarkRenderStateDirty();
+	}
+	else if (!MaskProperty && MaskUU > 0.0f)
+	{
+		static bool bSaid = false;
+		UE_CLOG(!bSaid, LogAetherVoxel, Warning, TEXT("AV.Vegetation.MaskDistance: this engine has no NanitePixelProgrammableDistance; nothing changes."));
+		bSaid = true;
+	}
+	ApplyShadowCache(C, V);
 	// Trees and rocks feed Lumen; ground cover stays out of the BVH, and so do distant chunks unless asked.
 	const int32 RayTracing = CVarVegRayTracing.GetValueOnGameThread();
 	C->SetVisibleInRayTracing(V.bCastShadow && (RayTracing >= 2 || (RayTracing == 1 && bShadowLod)));
@@ -1208,11 +1524,16 @@ void UAVVegetationSubsystem::ApplyVisibility(UInstancedStaticMeshComponent* C, c
 	C->SetHiddenInGame(!bDraw); // does nothing when it already is
 }
 
-void UAVVegetationSubsystem::ApplyShadowCache(UInstancedStaticMeshComponent* C) const
+bool UAVVegetationSubsystem::HasStillShadows(const FTypeVisual& V)
+{
+	return V.bGenerated && V.bCastShadow && CVarVegGeneratedStillShadows.GetValueOnGameThread();
+}
+
+void UAVVegetationSubsystem::ApplyShadowCache(UInstancedStaticMeshComponent* C, const FTypeVisual& V) const
 {
 	const int32 Mode = CVarVegShadowCache.GetValueOnGameThread();
-	bool bRigid = Mode == 1;
-	if (Mode == 2 && bHaveRingCamera)
+	bool bRigid = Mode == 1 || (Mode == 2 && HasStillShadows(V));
+	if (Mode == 2 && !bRigid && bHaveRingCamera)
 	{
 		// Ring with 10 m of hysteresis, so a component on the edge does not flip back and forth.
 		const double R = double(FMath::Max(0.0f, CVarVegShadowSwayDistance.GetValueOnGameThread())) * AV::MetresToUU;
@@ -1253,10 +1574,10 @@ void UAVVegetationSubsystem::UpdateCameraRings()
 		{
 			if (P.Value)
 			{
-				ApplyShadowCache(P.Value);
 				const int32 Slot = P.Key / 2;
 				if (SlotMeshes.IsValidIndex(Slot) && Visuals.IsValidIndex(SlotMeshes[Slot].Value))
 				{
+					ApplyShadowCache(P.Value, Visuals[SlotMeshes[Slot].Value]);
 					ApplyVisibility(P.Value, Visuals[SlotMeshes[Slot].Value]);
 				}
 			}
@@ -1269,6 +1590,9 @@ uint32 UAVVegetationSubsystem::RenderSettingsHash() const
 	uint32 H = GetTypeHash(CVarVegShadowLod.GetValueOnGameThread());
 	H = HashCombine(H, GetTypeHash(CVarVegDensity.GetValueOnGameThread()));
 	H = HashCombine(H, GetTypeHash(CVarWindDistance.GetValueOnGameThread()));
+	H = HashCombine(H, GetTypeHash(CVarVegGeneratedStillShadows.GetValueOnGameThread()));
+	H = HashCombine(H, GetTypeHash(CVarVegGeneratedSwayLod.GetValueOnGameThread()));
+	H = HashCombine(H, GetTypeHash(CVarVegMaskDistance.GetValueOnGameThread()));
 	H = HashCombine(H, GetTypeHash(CVarVegRayTracing.GetValueOnGameThread()));
 	H = HashCombine(H, GetTypeHash(CVarVegSeaPlants.GetValueOnGameThread()));
 	H = HashCombine(H, GetTypeHash(CVarVegHideOutOfRange.GetValueOnGameThread()));
@@ -1332,7 +1656,10 @@ UInstancedStaticMeshComponent* UAVVegetationSubsystem::AcquireComponent(const FT
 	C->EmptyOverrideMaterials();
 	if (V.OverrideMaterial)
 	{
-		C->SetMaterial(0, V.OverrideMaterial);
+		for (int32 M = 0; M < FMath::Max(1, C->GetNumMaterials()); ++M)
+		{
+			C->SetMaterial(M, V.OverrideMaterial);
+		}
 	}
 	ApplyRenderSettings(C, V, ClusterLod);
 	C->SetCollisionEnabled(bCollide ? ECollisionEnabled::QueryAndPhysics : ECollisionEnabled::NoCollision);

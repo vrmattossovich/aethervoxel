@@ -19,6 +19,7 @@
 #include "Pure/AVVoxelEdits.h"
 #include "Pure/AVVoxelOctree.h"
 #include "Pure/AVSurfaceNets.h"
+#include "Pure/AVGroundTessellation.h"
 #include "Pure/AVTerrainClusters.h"
 #include "Pure/AVHeightShell.h"
 
@@ -28,6 +29,7 @@
 #include <cstdint>
 #include <cstring>
 #include <map>
+#include <set>
 #include <unordered_map>
 #include <vector>
 
@@ -1091,6 +1093,144 @@ namespace AV::Voxel::Tests
 		R.True("Shore priority: the budget-limited set is still 2:1 balanced", TightOn.IsBalanced());
 	}
 
+	/** Fine ground near the player: no cracks, the rim unchanged, edges short enough, nothing lost. */
+	inline void GroundTessellation(Reporter& R)
+	{
+		// A 40 m bumpy sheet of 0.5 m cells.
+		const int32_t N = 81;
+		std::vector<Tess::Vertex> V;
+		std::vector<uint32_t> I;
+		auto Height = [](float X, float Y) { return 40.0f * std::sin(X * 0.01f) * std::cos(Y * 0.013f); };
+		for (int32_t Y = 0; Y < N; ++Y)
+		{
+			for (int32_t X = 0; X < N; ++X)
+			{
+				Tess::Vertex P;
+				P.P[0] = float(X - N / 2) * 50.0f;
+				P.P[1] = float(Y - N / 2) * 50.0f;
+				P.P[2] = Height(P.P[0], P.P[1]);
+				const float Dx = (Height(P.P[0] + 1.0f, P.P[1]) - Height(P.P[0] - 1.0f, P.P[1])) * 0.5f;
+				const float Dy = (Height(P.P[0], P.P[1] + 1.0f) - Height(P.P[0], P.P[1] - 1.0f)) * 0.5f;
+				const float L = std::sqrt(Dx * Dx + Dy * Dy + 1.0f);
+				P.N[0] = -Dx / L;
+				P.N[1] = -Dy / L;
+				P.N[2] = 1.0f / L;
+				P.W[0] = float(X) / float(N - 1);
+				P.W[1] = 1.0f - P.W[0];
+				V.push_back(P);
+				if (X + 1 < N && Y + 1 < N)
+				{
+					const uint32_t A = uint32_t(Y * N + X), B = A + 1, C = A + uint32_t(N), D = C + 1;
+					for (const uint32_t K : {A, B, D, A, D, C})
+					{
+						I.push_back(K);
+					}
+				}
+			}
+		}
+		auto Get = [&V](uint32_t K) { return V[K]; };
+		auto PlanArea = [](const std::vector<Tess::Vertex>& Vs, const std::vector<uint32_t>& Is, bool& bAllUp)
+		{
+			double Sum = 0.0;
+			for (size_t T = 0; T < Is.size(); T += 3)
+			{
+				const float* A = Vs[Is[T]].P;
+				const float* B = Vs[Is[T + 1]].P;
+				const float* C = Vs[Is[T + 2]].P;
+				const double Z = double(B[0] - A[0]) * double(C[1] - A[1]) - double(B[1] - A[1]) * double(C[0] - A[0]);
+				bAllUp = bAllUp && Z > 0.0;
+				Sum += Z * 0.5;
+			}
+			return Sum;
+		};
+
+		for (const float Smooth : {0.0f, 0.5f})
+		{
+			Tess::Params P;
+			P.Centre[0] = 37.0f;
+			P.Centre[1] = -61.0f;
+			P.Centre[2] = Height(P.Centre[0], P.Centre[1]);
+			P.Smooth = Smooth;
+			const Tess::Result T = Tess::Refine(P, V.size(), I.data(), I.size(), Get);
+
+			// Each edge belongs to two triangles, except the rim, which must be coarse edges as they were.
+			std::map<std::pair<uint32_t, uint32_t>, int32_t> Uses;
+			for (size_t K = 0; K < T.Indices.size(); ++K)
+			{
+				const uint32_t A = T.Indices[K], B = T.Indices[K % 3 == 2 ? K - 2 : K + 1];
+				++Uses[{std::min(A, B), std::max(A, B)}];
+			}
+			bool bManifold = true, bShort = true, bRimWhole = true;
+			for (const auto& E : Uses)
+			{
+				const Tess::Vertex &A = T.Vertices[E.first.first], &B = T.Vertices[E.first.second];
+				bShort = bShort && !Tess::WantsSplit(P, A.P, B.P);
+				if (E.second == 1)
+				{
+					const double L = std::hypot(double(A.P[0] - B.P[0]), double(A.P[1] - B.P[1]));
+					bRimWhole = bRimWhole && L > 49.0 && Tess::DistanceTo(P, A.P) >= P.CutRadius && Tess::DistanceTo(P, B.P) >= P.CutRadius;
+				}
+				else
+				{
+					bManifold = bManifold && E.second == 2;
+				}
+			}
+			bool bUp = true;
+			std::vector<Tess::Vertex> Flat = T.Vertices;
+			const double Fine = PlanArea(Flat, T.Indices, bUp);
+			const double Rest = PlanArea(V, T.Kept, bUp);
+			const double All = PlanArea(V, I, bUp);
+			char Buf[200];
+			std::snprintf(Buf, sizeof(Buf), "Ground tessellation (smooth %.1f): %zu triangles, no cracks", double(Smooth), T.Indices.size() / 3);
+			R.True(Buf, bManifold && !T.Truncated);
+			R.True("Ground tessellation: every edge meets the target length", bShort);
+			R.True("Ground tessellation: the rim is the coarse mesh's own edges", bRimWhole);
+			R.True("Ground tessellation: every triangle still faces up", bUp);
+			R.Near("Ground tessellation: patch and rest cover the same ground", std::abs(Fine + Rest - All) / All, 1e-4);
+			R.True("Ground tessellation: 60-300 thousand triangles", T.Indices.size() / 3 > 60000 && T.Indices.size() / 3 < 300000);
+			if (Smooth > 0.0f)
+			{
+				double Worst = 0.0;
+				for (const Tess::Vertex& Q : T.Vertices)
+				{
+					if (Tess::DistanceTo(P, Q.P) < 400.0f)
+					{
+						Worst = std::max(Worst, std::abs(double(Q.P[2] - Height(Q.P[0], Q.P[1]))));
+					}
+				}
+				R.Near("Ground tessellation: smoothing stays within 3 cm of the true surface", Worst, 3.0);
+			}
+		}
+
+		// Following the player keeps the points that both patches have in place.
+		Tess::Params A, B;
+		B.Centre[0] = 100.0f;
+		const Tess::Result Ta = Tess::Refine(A, V.size(), I.data(), I.size(), Get), Tb = Tess::Refine(B, V.size(), I.data(), I.size(), Get);
+		std::set<std::pair<float, float>> Pa;
+		for (const Tess::Vertex& Q : Ta.Vertices)
+		{
+			Pa.insert({Q.P[0], Q.P[1]});
+		}
+		size_t Shared = 0, Inner = 0;
+		for (const Tess::Vertex& Q : Tb.Vertices)
+		{
+			if (Tess::DistanceTo(B, Q.P) < 150.0f)
+			{
+				++Inner;
+				Shared += Pa.count({Q.P[0], Q.P[1]});
+			}
+		}
+		R.True("Ground tessellation: points stay put when the patch moves a metre", Inner > 0 && Shared * 10 > Inner * 5);
+
+		Tess::Params Capped;
+		Capped.MaxTriangles = 5000;
+		const Tess::Result Tc = Tess::Refine(Capped, V.size(), I.data(), I.size(), Get);
+		R.True("Ground tessellation: the triangle cap holds", Tc.Truncated && Tc.Indices.size() / 3 <= 5000);
+		Tess::Params Away;
+		Away.Centre[2] = 5000.0f;
+		R.True("Ground tessellation: nothing near, nothing refined", Tess::Refine(Away, V.size(), I.data(), I.size(), Get).Empty());
+	}
+
 	inline void RunAll(Reporter& R)
 	{
 		LatticeResolution(R);
@@ -1110,5 +1250,6 @@ namespace AV::Voxel::Tests
 		HeightShell(R);
 		ShoreClamp(R);
 		ShorePriority(R);
+		GroundTessellation(R);
 	}
 } // namespace AV::Voxel::Tests

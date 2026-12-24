@@ -48,7 +48,7 @@ TRAIL_RESPONSE = {
     "Regolith": (0.0, 0.035, 0.0),
     "DarkRegolith": (0.0, 0.035, 0.0),
     "Pumice": (0.0, 0.03, 0.0),
-    "Mud": (0.0, 0.06, 0.0),
+    "Mud": (0.0, 0.10, 0.0),
     "Clay": (0.0, 0.025, 0.0),
     "Dirt": (0.0, 0.03, 0.1),
     "Gravel": (0.0, 0.015, 0.0),
@@ -244,9 +244,11 @@ if (Clock.w > 0.5)
 }
 if (SnowF + GranF < 0.01 || K > 2) return BaseColor;
 
+// (Arguments in brackets: "uv + step / texel" read a far-off texel, so for a week prints had no slope,
+// no parallax and no wall shadow, only a colour. Tools/check_trail_table.py looks for this now.)
 // Bilinear depth (m) on cascade k at plane point p: the material factors weight snow and sand.
 #define AV_DEPTH(TT, kk, p, outD) { \
-    float tx_ = Tr.TexelOf(kk); float2 g_ = p / tx_ - 0.5; int2 i_ = int2(floor(g_)); float2 f_ = g_ - floor(g_); \
+    float tx_ = Tr.TexelOf(kk); float2 g_ = (p) / tx_ - 0.5; int2 i_ = int2(floor(g_)); float2 f_ = g_ - floor(g_); \
     float4 a_ = Tr.Decode(AV_FETCH(TT, i_), h), b_ = Tr.Decode(AV_FETCH(TT, i_ + int2(1, 0)), h); \
     float4 c_ = Tr.Decode(AV_FETCH(TT, i_ + int2(0, 1)), h), d_ = Tr.Decode(AV_FETCH(TT, i_ + int2(1, 1)), h); \
     float4 m_ = lerp(lerp(a_, b_, f_.x), lerp(c_, d_, f_.x), f_.y); \
@@ -259,9 +261,11 @@ float Dc = 0.0;
 if (K < 2) { AV_DEPTH_K(K + 1, uv, Dc); }
 if (K < 2 && Fade < 1.0) { D0 = lerp(Dc, D0, Fade); }
 else if (K == 2) { D0 *= Fade; }
-if (abs(D0) < 0.0005 && abs(Dc) < 0.0005)
+// Loose ground: wind ripples (sand) and sastrugi (snow) across the prevailing wind. They run on around
+// a print and end only where the ground is pressed or heaped: left out of the whole stamped area, they
+// made it a patch of another colour with hard edges (Kanpeki, PR 48, red sand under a low sun).
+float3 Rip = 0.0;
 {
-    // Untouched loose ground: wind ripples (sand) and sastrugi (snow) across the prevailing wind.
     float3 Wd = Drift.xyz - Up * dot(Drift.xyz, Up);
     float Ws = saturate((Drift.w - 3.0) / 9.0) * saturate(1.0 - Dist / 40.0);
     if (Ws > 0.01 && dot(Wd, Wd) > 1e-4)
@@ -273,8 +277,12 @@ if (abs(D0) < 0.0005 && abs(Dc) < 0.0005)
         float lam = lerp(0.12, 0.55, SnowF);            // sand ripples ~12 cm, sastrugi ~0.5 m
         float ph = (s + warp * lam) * 6.2831853 / lam;
         float slope = cos(ph) * 0.22 * Ws * max(GranF, SnowF * 0.6);
-        NormalOut = normalize(Nv - Wd * slope);
+        Rip = Wd * slope;
     }
+}
+if (abs(D0) < 0.0005 && abs(Dc) < 0.0005)
+{
+    NormalOut = normalize(Nv - Rip);
     return BaseColor;
 }
 
@@ -282,21 +290,24 @@ if (abs(D0) < 0.0005 && abs(Dc) < 0.0005)
 // ray moves at most ~1.5 texels sideways per step (an 8-step march at grazing angles jumped
 // 15-20 cm, past whole prints, and drew them as flat, jagged decals), then 4 bisection steps.
 float2 uvP = uv;
-if (Dist < 12.0 && K == 0 && D0 > 0.0005)
+// NearK: how much of the depth the near ground's vertices already show (M_AVTerrainNear; 0 elsewhere).
+float Rest = 1.0 - NearK;
+if (Dist < 12.0 && K == 0 && D0 > 0.0005 && Rest > 0.02)
 {
     float3 V = normalize(CamPos - WP);
     float2 Vt = float2(dot(V, Tr.X), dot(V, Tr.Y));
     float Vn = max(dot(V, Tr.U), 0.25);
-    float MaxD = min(max(SnowM * SnowF, GranM * GranF), 0.35) + 0.01;
+    float MaxD = (min(max(SnowM * SnowF, GranM * GranF), 0.35) + 0.01) * Rest;
     float2 Slope = Vt / Vn;                                   // sideways m per m of depth
     float Run = MaxD * length(Slope);
     int N = clamp(int(ceil(Run / (1.5 * Tr.TexelOf(0)))), 6, 28);
-    float tPrev = 0.0, dPrev = D0, tHit = -1.0, dHit = 0.0;
+    float tPrev = 0.0, dPrev = D0 * Rest, tHit = -1.0, dHit = 0.0;
     [loop] for (int s = 1; s <= N; ++s)
     {
         float t = MaxD * s / N;
         float d;
         AV_DEPTH(T0, 0, uv - Slope * t, d);
+        d *= Rest;
         if (t >= d) { tHit = t; dHit = d; break; }
         tPrev = t; dPrev = d;
     }
@@ -306,6 +317,7 @@ if (Dist < 12.0 && K == 0 && D0 > 0.0005)
         {
             float tm = 0.5 * (tPrev + tHit), dm;
             AV_DEPTH(T0, 0, uv - Slope * tm, dm);
+            dm *= Rest;
             if (tm >= dm) { tHit = tm; dHit = dm; } else { tPrev = tm; dPrev = dm; }
         }
         float a = (dPrev - tPrev) / max((dPrev - tPrev) - (dHit - tHit), 1e-5);
@@ -326,7 +338,7 @@ AV_DEPTH_K(K, uvP - float2(0, Tk), Dym);
 float2 Grad = float2(Dxm - Dxp, Dym - Dyp) / (2.0 * Tk);     // gradient of -depth
 Grad = clamp(Grad, -3.0, 3.0);
 float3 Tilt = Tr.X * Grad.x + Tr.Y * Grad.y;
-NormalOut = normalize(Nv - Tilt);
+NormalOut = normalize(Nv - Tilt - Rip * saturate(1.0 - abs(D0) / 0.006));
 
 // Sun shadow inside the print: what makes a dent read as a dent (Kanpeki round 3: soft grey blobs
 // under a low sun). Near the camera, march from the floor point toward the sun through the depth
@@ -344,7 +356,9 @@ if (Sun.w > 0.01 && SunN > 0.03 && D0 > 0.003)
             float Rise = D0 * q / 6.0;
             float Dq;
             AV_DEPTH(T0, 0, uvP + Sl * Rise, Dq);
-            if (Dq < D0 - Rise - 0.003) { Shadow = 1.0; break; }   // the wall is above the sun ray
+            // How far the wall stands above the sun ray: soft over 2 cm, as the sun is a disc and sand
+            // walls slump. A yes/no answer filled whole prints with one flat dark tone (Kanpeki, PR 48).
+            Shadow = max(Shadow, saturate((D0 - Rise - Dq - 0.003) / 0.02));
         }
     }
     else
@@ -353,9 +367,9 @@ if (Sun.w > 0.01 && SunN > 0.03 && D0 > 0.003)
         Shadow = 0.85 * saturate(D0 * TanZ / 0.12);
     }
 }
-Shadow *= Sun.w * saturate(SunN * 5.0);
+Shadow *= Sun.w * saturate(SunN * 5.0) * Rest;                // real walls cast real shadows
 
-// Colour: packed snow is smoother and a little bluer, disturbed sand shows damper grains. Up close
+// Colour: packed snow is smoother and a little bluer, disturbed sand shows slightly darker grains. Up close
 // the shape (parallax, walls, berm, sun shadow) carries the print and the tint stays light; with
 // distance the tint grows, as the eye then reads prints by tone (round 3: faint dots at 15 m).
 float FarW = saturate((Dist - 8.0) / 20.0);
@@ -363,12 +377,15 @@ float InPrint = saturate(D0 / lerp(0.03, 0.012, FarW));
 float Rim = saturate(max(Hc, 0.0) / 0.008);
 float SnowW = SnowF / max(SnowF + GranF, 1e-3);
 float3 Packed = BaseColor * lerp(float3(0.93, 0.95, 1.0), float3(0.8, 0.85, 0.97), FarW);
-float3 Damp = BaseColor * lerp(0.9, 0.8, FarW);
+// Dry sand keeps its colour when pressed: up close only the light tells the print from the ground.
+float3 Damp = BaseColor * lerp(0.95, 0.85, FarW);
 float3 C = lerp(BaseColor, lerp(Damp, Packed, SnowW), InPrint * 0.85);
 // Berms: broken crust and loose spill catch the light (snow sparkles, dry sand is paler).
 C *= 1.0 + Rim * lerp(0.07, 0.05, SnowW);
 // Direct light blocked by the wall (base-colour shading: Lumen's sky light still fills it).
-C *= 1.0 - 0.42 * Shadow;
+// Snow passes light on from grain to grain, so a print's shade in it is pale and soft (Kanpeki, PR 48:
+// a flat dark pad): a third of the loss, and least along the walls that face the light.
+C *= 1.0 - lerp(0.34, 0.15, SnowW) * Shadow * lerp(1.0, saturate(1.0 - 0.5 * length(Grad)), SnowW);
 RoughOut = lerp(Rough, lerp(0.75, 0.42, SnowW), InPrint * 0.7);
 RoughOut = lerp(RoughOut, 0.9, Rim * 0.5);
 // Sky occlusion the terrain mesh cannot see (the print is parallax, not geometry): the floor of a
@@ -376,7 +393,7 @@ RoughOut = lerp(RoughOut, 0.9, Rim * 0.5);
 // shading a snow print gets (Kanpeki round 4: faint prints in flat light), so the floor term grows
 // as direct sun fades.
 float Direct = Sun.w * saturate(SunN * 3.0);
-float FloorOcc = (lerp(0.05, 0.12, SnowW) + 0.3 * SnowW * (1.0 - Direct)) * saturate(D0 / 0.2);
+float FloorOcc = (lerp(0.05, 0.12, SnowW) + 0.2 * SnowW * (1.0 - Direct)) * saturate(D0 / 0.2);
 AOOut = AO * (1.0 - 0.35 * saturate(D0 / 0.25) * saturate(length(Grad) * 0.5)) * (1.0 - FloorOcc);
 // Overcast light is blue: an occluded snow floor reads cooler.
 C *= lerp(float3(1, 1, 1), float3(0.9, 0.94, 1.0), SnowW * (1.0 - Direct) * saturate(D0 / 0.15));
@@ -387,6 +404,111 @@ return C;
 def terrain_trail_hlsl(layers):
     return (response_tables(layers) + TRAIL_COMMON_HLSL +
             TERRAIN_TRAIL_HLSL_BODY.replace("NUMTR", str(len(layers))).replace("FRESH", "%.3f" % FRESH_SNOW_DEPTH))
+
+
+# Near ground (M_AVTerrainNear, Docs/NearGround.md): moves the fine triangles around the player.
+# Vertex shader. The depth is the one the terrain pixel shader reads, along the trail plane's
+# normal, so shape and shading agree. RELIEF is the scanned or generated ground height, when the
+# baked arrays exist (av_setup_environment.py fills it in).
+NEAR_WPO_HLSL_BODY = r"""
+float NearD = length(LocalCm - NearC.xyz) * 0.01;
+float Kt = saturate((NearC.w - 2.0 - NearD) / 2.0);        // trails
+float Kr = saturate((NearC.w - 0.3 - NearD) / 2.5);        // ground relief
+if (Kr <= 0.0) return float3(0, 0, 0);
+float3 Nv = normalize(N);
+float W[8] = {VC.r, VC.g, VC.b, VC.a, W45.x, W45.y, W67.x, W67.y};
+float Id[8] = {P0, P1, P2, P3, P4, P5, P6, P7};
+float3 Move = 0;
+float Pressed = 0.0;
+[branch] if (AX.w > 0.5 && Kt > 0.0)
+{
+    float SnowM = 0.0, GranM = 0.0;
+    [unroll] for (int k = 0; k < 8; ++k)
+    {
+        int id = clamp(int(Id[k] + 0.5), 0, NUMTR - 1);
+        SnowM += W[k] * TrSnow[id];
+        GranM += W[k] * TrGran[id];
+    }
+    float3 Up = normalize(WP - Centre.xyz);
+    SnowM = max(SnowM, Weather.y * FRESH * saturate((dot(Nv, Up) - 0.55) / 0.35));
+    float SnowF = saturate(SnowM / 0.05), GranF = saturate(GranM / 0.02);
+    float3 Rel = (WP - Tr.O) * 0.01;
+    float2 uv = float2(dot(Rel, Tr.X), dot(Rel, Tr.Y));
+    float h = dot(Rel, Tr.U);
+    float D = 0.0;
+    float2 g = uv / Tr.TexelOf(0) - 0.5;
+    int2 i = int2(floor(g));
+    float2 f = g - floor(g);
+    float In = Tr.Inside(0, uv);
+    [branch] if (In > 0.0)
+    {
+        float4 a = Tr.Decode(AV_FETCH(T0, i), h), b = Tr.Decode(AV_FETCH(T0, i + int2(1, 0)), h);
+        float4 c = Tr.Decode(AV_FETCH(T0, i + int2(0, 1)), h), d = Tr.Decode(AV_FETCH(T0, i + int2(1, 1)), h);
+        float4 m = lerp(lerp(a, b, f.x), lerp(c, d, f.x), f.y);
+        D = (min(m.x, SnowM) * SnowF + min(m.y, max(GranM, 0.0)) * GranF) * In;
+    }
+    Move -= Tr.U * (D * Kt);                                 // berms are negative depth: they rise
+    Pressed = saturate(D / 0.02);
+}
+RELIEF
+return Move * 100.0;
+"""
+
+# Ground relief for the near ground: the same height, tiles and patch swap as the pixel shader
+# (GROUND_HLSL), read at the mip whose texel matches the triangle size, so nothing aliases.
+NEAR_RELIEF_HLSL = r"""
+{
+    AVNoise Nz;
+    AVGround Gs;
+    float3 Pm = LocalCm * 0.01 + Org;
+    float3 Bw = abs(Nv);
+    Bw *= Bw; Bw *= Bw;
+    Bw = max(Bw / dot(Bw, 1.0) - 0.06, 0.0);
+    Bw /= dot(Bw, 1.0);
+    float Mid = Nz.At(Pm, 0.25);
+    float Swap = smoothstep(0.42, 0.58, Nz.At(Pm + 31.0, 0.125) * 0.7 + Mid * 0.3);
+    float Tw, Th, Tn;
+    TexCH.GetDimensions(Tw, Th, Tn);
+    float Tri = max(0.04, 0.022 * NearD);                   // triangle edge, m (AV.Ground.NearEdge*)
+    float Lift = 0.0;
+    [loop] for (int s = 0; s < 8; ++s)
+    {
+        int id = clamp(int(Id[s] + 0.5), 0, NUMTR - 1);
+        [branch] if (W[s] > 0.02 && id > 0 && id < 29)
+        {
+            float Mip = max(log2(Tri * Tw / Tile[id]), 0.0);
+            float H = 0.0;
+            [loop] for (int p = 0; p < 3; ++p)
+            {
+                float bw = p == 0 ? Bw.x : (p == 1 ? Bw.y : Bw.z);
+                [branch] if (bw > 0.0)
+                {
+                    float2 q = Gs.Uv(p, Pm) / Tile[id];
+                    float ha = TexCH.SampleLevel(TexCHSampler, float3(q, id - 1), Mip).a;
+                    float hb = TexCH.SampleLevel(TexCHSampler, float3(Gs.Turn(q) * 0.5 + 0.37, id - 1), max(Mip - 0.5, 0.0)).a;
+                    H += lerp(ha, hb, Swap) * bw;
+                }
+            }
+            Lift += (H - 0.5) * min(ReliefM[id], 0.12) * W[s];
+        }
+    }
+    Move += Nv * (Lift * Kr * (1.0 - 0.8 * Pressed));       // a print presses the stones in
+}
+"""
+
+
+def near_wpo_hlsl(layers, relief_tables="", structs=""):
+    body = NEAR_WPO_HLSL_BODY.replace("RELIEF", NEAR_RELIEF_HLSL if relief_tables else "")
+    return (structs + response_tables(layers) + relief_tables + TRAIL_COMMON_HLSL +
+            body.replace("NUMTR", str(len(layers))).replace("FRESH", "%.3f" % FRESH_SNOW_DEPTH))
+
+
+# Pixel shader side: what the vertices already did (x trails, y relief), so the painted relief gives way.
+NEAR_SHARE_HLSL = r"""
+float d = length(LocalCm - NearC.xyz) * 0.01;
+Relief = saturate((NearC.w - 0.3 - d) / 2.5);
+return saturate((NearC.w - 2.0 - d) / 2.0);
+"""
 
 
 # Grass and plants: bend about the plant's base. Mirrors nothing in C++ beyond the decode; the

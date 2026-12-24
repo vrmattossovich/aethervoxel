@@ -22,6 +22,10 @@
 #include "HAL/IConsoleManager.h"
 #include "HAL/PlatformTime.h"
 
+static TAutoConsoleVariable<bool> CVarLowerHemisphere(TEXT("AV.Sky.LowerHemisphere"), false,
+	TEXT("Replace the lower half of the sky light by a dark colour (the old way to keep the sea from turning grey). The engine cuts\n")
+	TEXT("it along world -Z, while up on a planet is any direction, so part of the real sky went dark, also in water reflections.\n")
+	TEXT("Takes up to 5 s to apply. Airless worlds always use it."));
 static TAutoConsoleVariable<bool> CVarAtmoEnable(TEXT("AV.Atmosphere.Enable"), true,
 	TEXT("Fit SkyAtmosphere to the active body (planet-centred) and hide flat height fog."));
 static TAutoConsoleVariable<bool> CVarKeepFog(TEXT("AV.Atmosphere.KeepHeightFog"), false,
@@ -147,10 +151,9 @@ void UAVAtmosphereSubsystem::Bind()
 					L->RecaptureSky(); // one capture of the black sky and the scene
 				}
 			}
-			// A movable real-time sky light captures the atmosphere's "ground" below the horizon
-			// (grey 0.4 albedo by default). That grey lower hemisphere fed the ambient of the
-			// Single Layer Water and turned the ocean grey; the terrain and sea below are lit from
-			// above, so the lower hemisphere is a dark solid colour instead.
+			// The capture sees the atmosphere's "ground" below the horizon. Grey by default, it once turned the
+			// sea grey; its colour now follows the body (SetGroundAlbedo in ApplyBody), so the whole capture
+			// is used (AV.Sky.LowerHemisphere).
 			// The ocean is a mirror: Lumen reflection rays that miss the scene read the sky
 			// light's cubemap, so at the default 128 px the clouds reflected in calm water show
 			// as large blurred squares (Kanpeki, PR 28). 256 px costs little with the
@@ -161,9 +164,10 @@ void UAVAtmosphereSubsystem::Bind()
 				L->SetCaptureIsDirty();
 				L->MarkRenderStateDirty();
 			}
-			if (!L->bLowerHemisphereIsBlack)
+			const bool bBlack = !bHasAtmosphere || CVarLowerHemisphere.GetValueOnGameThread();
+			if (L->bLowerHemisphereIsBlack != bBlack)
 			{
-				L->bLowerHemisphereIsBlack = true;
+				L->bLowerHemisphereIsBlack = bBlack;
 				L->LowerHemisphereColor = FLinearColor(0.01f, 0.015f, 0.02f);
 				L->MarkRenderStateDirty();
 			}

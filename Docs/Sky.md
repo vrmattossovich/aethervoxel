@@ -51,39 +51,17 @@ about the spin axis +Z), the solar day `2π / (ω_spin − n_orbit)` and the pha
 * **Night fill**: when the moon is down, a dim, shadowless, non-atmosphere light from the zenith
   (`AV.Sky.NightFill`, 0.006 of the sun) stands in for starlight and airglow, so moonless nights
   are dark but readable.
-* **Sky light**: moved to the camera. Its real-time capture is taken at the actor, and at the
-  origin of a planet-centred sky it missed the clouds in reflections (Epic forum report on
-  planet-centred SkyAtmosphere and clouds; the suggested fix is moving the sky light).
-* **Exposure**: an unbound post-process volume (priority −10) widens auto exposure to EV100 −10..18,
-  biases nights by `AV.Sky.NightExposureBias`, desaturates a little under heavy overcast, and turns
-  motion blur off for half a second after camera jumps and while the clock warp is above 20.
-
-### Clouds on a sphere
-
-A VolumetricCloud inherits the planet centre and bottom radius from the planet-centred
-SkyAtmosphere, so its layer is a spherical shell. The usual cloud material samples a weather map
-by world XY, which only works on a flat world. `M_AVClouds` works in planet-relative metres
-`P = (AbsoluteWorldPosition − PlanetCentre) / 100` and samples the weather atlas **by direction**:
-
-* **Atlas**: 6 cube faces × 128² texels, each with a 1-texel gutter (390 × 260 RGBA8). Face
-  coordinates use the equal-angle warp `w = atan(u)·4/π`, so texels stay within 1.4× of the same
-  size. Gutters hold the field evaluated just past each edge, so bilinear filtering is continuous
-  across faces. Channels: R cover, G convection (cloud type), B precipitation, A dust. The HLSL
-  mapping mirrors `AV::Render::Weather::Atlas` line for line.
-* **Vertical profile**: `H` = altitude fraction in the layer. Stratus (G = 0) tops out at 18% of
-  the layer; cumulonimbus (G = 1) fills it and grows an anvil.
-* **Shape**: Perlin-Worley 128³ (12.8 km tiles), coverage remap `(shape·profile − (1 − cover)) /
-  cover`. **Detail**: Worley 32³ (1.6 km tiles) erodes edges, wispy at the base and billowy on top.
-  Both are padded tile atlases sampled as pseudo-volumes, so `av_setup_sky.py` only imports PNGs.
-  The wind drift is wrapped to 51.2 km so float precision never degrades.
-* **Layer data** per archetype: base, thickness, tint. TemperateHome 1.4–9.9 km, DuneWorld
-  4.5–7.5 km (dusty tint), CloudGiant 0–20 km (tan ammonia decks).
+* **Sky light**: the whole capture is used. The engine's dark lower hemisphere is cut along world −Z,
+  not down, and left a dark patch in the sea's reflections; `AV.Sky.LowerHemisphere 1` brings it back.
 * **Far field**: past ~30 km the shape blends toward a 51.2 km octave, detail erosion fades and the
   coverage edge softens, so the 12.8 km tile never reads as a grid of dots from orbit.
 * **Lighting**: a multiple-scattering approximation (one octave) keeps thick clouds white rather
-  than dark grey. Above the layer, rays march 30 km with 1.5× samples, which removes limb streaks.
-* **Rain shafts**: on worlds that can rain (`Precipitation` > 0) the traced layer reaches down to
-  sea level while the cloud base stays at `CloudBase` (passed in `MPC_AVSky.CloudLayer`). Below
+  than dark grey, a two-lobe phase function gives a bright rim towards the sun without greying the
+  clouds opposite it, and light off the ground lifts the bases. Above the layer, rays march 30 km with 1.5× samples, which removes limb streaks.
+* **Rain shafts**: while a cell raining hard enough lies within 90 km of the camera (`AnyShaftsNear`,
+  checked every 2 s, kept 20 s after the last one so the layer does not flap) the traced layer
+  reaches down to sea level; otherwise it starts at the base and all samples go to the clouds. The
+  cloud base stays at `CloudBase` (passed in `MPC_AVSky.CloudLayer`). Below
   the base the material draws rain curtains under cells that rain at high cover: narrow (1-2 km)
   cores over about a fifth of the raining area, stretched ~10x along local up, thinning to 60% at
   the ground. Cells that do not rain exit
@@ -160,8 +138,8 @@ nothing to save, time warp just works, and every client agrees:
 
 Kanpeki ran PR 4 at 88–102 fps (9.6 ms GPU at the spawn). The sky costs are designed to scale:
 
-* Clouds: `AV.Clouds.Quality` 1/2/3 sets view/shadow/reflection sample scales (0.5/1/2) and the march
-  distance (50/80/120 km). The material exits after the shape test in empty air, before any detail
+* Clouds: `AV.Clouds.Quality` 1/2/3 sets view/shadow/reflection sample scales (view 0.75/2/6 below the clouds and 1.1/3/4.5 above them, shadow 0.5/0.75/1, reflection 0.25/0.5/1) and the march
+  distance (40/50/80 km). The material exits after the shape test in empty air, before any detail
   sample.
 * Night: the sun's shadow maps turn off; the night light casts only while the sun is down.
 * The stars are skipped by day; rain cylinders exist only while something falls.
@@ -184,11 +162,18 @@ log and on screen. Run it at the spawn, at 2 km and from orbit.
 | `AV.Sky.NightShadows` | 1 | night light casts while the sun is down |
 | `AV.Sky.PerPixelTransmittance` | 1 | per-pixel atmosphere transmittance on the sun |
 | `AV.Sky.Exposure` / `AV.Sky.NightExposureBias` | 1 / −0.75 | post-process volume |
-| `AV.Clouds.Enable` / `AV.Clouds.Quality` | 1 / 2 | volumetric clouds |
+| `AV.Sky.SnowExposureBias` | 0.9 | stops of extra exposure by day while standing on snow, which auto exposure alone renders grey |
+| `AV.Sky.ShadeFill` | 0.12 | daytime sky light added where Lumen rays hit something (stand-in for bounce off the terrain); 0 = off |
+| `AV.Sky.LocalExposureShadows` / `AV.Sky.LocalExposureHighlights` | 0.7 / 0.85 | local exposure contrast by day; 1 = none |
+| `AV.Clouds.Enable` / `AV.Clouds.Quality` | 1 / 3 | volumetric clouds |
+| `AV.Clouds.SampleScale` | 1 | multiplies the view samples (0.5 at quality 2 = the engine's default count, for cost checks) |
 | `AV.Clouds.Extinction` | 0.035 | extinction per metre at full density |
 | `AV.Clouds.CoverOffset` | 0 | added to atlas cover in the material (tuning) |
 | `AV.Clouds.RainShafts` | 1 | rain shafts below raining clouds (layer reaches sea level) |
-| `AV.Vegetation.WindDistance` | 60 | metres past which foliage WPO (wind sway) is skipped |
+| `AV.Vegetation.WindDistance` | 60 | metres past which foliage WPO (wind sway) is skipped; 0 = nowhere, below 0 = everywhere |
+| `AV.Vegetation.GeneratedStillShadows` | 1 | generated trees and shrubs keep cached shadows that do not sway (plants bound from local packs are unaffected) |
+| `AV.Vegetation.GeneratedSwayLod` | 2 | coarsest chunk LOD whose generated trees and shrubs sway; farther ones use Nanite's faster rasteriser (99 = all) |
+| `AV.Vegetation.MaskDistance` | 0 | metres past which Nanite plants skip their leaf masks (0 = never); `AV.Perf.Bench` prices it |
 | `AV.Weather.Enable` | 1 | weather model, atlas, effects |
 | `AV.Weather.AtlasSeconds` | 2 | real seconds between atlas rebuilds (at most 120 game s apart) |
 | `AV.Weather.Wind` | 1 | scale of the weather wind given to aircraft, player and audio |

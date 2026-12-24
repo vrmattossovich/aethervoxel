@@ -285,7 +285,7 @@ if (Hz0.w > 0.5)
             Dens = Bil;
             if (Bil < 0.97) // the solid core needs no erosion detail
             {
-                float3 Dt = Fn.Pv(DetailTex, DetailTexSampler, Qh / 380.0, 32.0, 8.0, 4.0).rgb;
+                float3 Dt = Fn.Pv(DetailTex, DetailTexSampler, Qh / 380.0, 64.0, 8.0, 8.0).rgb;
                 float Fb = Dt.r * 0.625 + Dt.g * 0.25 + Dt.b * 0.125;
                 Dens = saturate((Bil - Fb * 0.4) / 0.6);
             }
@@ -356,7 +356,7 @@ if (Hz0.w > 0.5)
             Dens = Bil;
             if (Bil < 0.97)
             {
-                float3 Dt = Fn.Pv(DetailTex, DetailTexSampler, Qw / 430.0, 32.0, 8.0, 4.0).rgb;
+                float3 Dt = Fn.Pv(DetailTex, DetailTexSampler, Qw / 430.0, 64.0, 8.0, 8.0).rgb;
                 float Fb = Dt.r * 0.625 + Dt.g * 0.25 + Dt.b * 0.125;
                 Dens = saturate((Bil - Fb * 0.3) / 0.7);
             }
@@ -461,13 +461,6 @@ Emissive = 0;
     float Conv = Wx.g;
     float Rain = Wx.b;
 
-    // Vertical profile: flat low stratus (Conv 0) to full-height cumulonimbus with an anvil (Conv 1).
-    float Top = lerp(0.18, 1.0, Conv);
-    float Bottom = 0.02 * Conv;
-    float Profile = saturate((H - Bottom) / 0.07) * saturate((Top - H) / (0.35 * Top));
-    float Anvil = saturate((Conv - 0.75) * 4.0) * smoothstep(Top - 0.25, Top - 0.06, H) * saturate((Top - H) / 0.05);
-    Profile = saturate(Profile + Anvil * 0.6);
-
     float3 Q = Pp + Wind.xyz;
     Extinction = 0;
     Emissive = 0;
@@ -509,20 +502,85 @@ Emissive = 0;
     // out, and the coverage edge softens, so distant cloud fields are broad soft shapes.
     float Dist = length(WP - Cam) * 0.01;
     float Far = saturate((Dist - 30000.0) / 150000.0);
-    float Shape = Fn.Pv(ShapeTex, ShapeTexSampler, Q / 12800.0, 128.0, 16.0, 8.0).r;
-    float ShapeFar = Fn.Pv(ShapeTex, ShapeTexSampler, Q / 51200.0 + 0.37, 128.0, 16.0, 8.0).r;
-    Shape = lerp(Shape, ShapeFar * 0.7 + Shape * 0.3, Far);
-    float Soft = lerp(1.0, 1.6, Far);
-    float Base = saturate((Shape * Profile - (1.0 - Cover)) / max(Cover * Soft, 0.05));
+    float Top = lerp(0.18, 1.0, Conv * lerp(Conv, 1.0, GasLook.x)); // low stratus (Conv 0) to full-height cumulonimbus (Conv 1)
+    float Base;
+    [branch] if (GasLook.x > 0.5)
+    {
+        // Gas giant: an unbroken deck of broad billows.
+        float Shape = Fn.Pv(ShapeTex, ShapeTexSampler, Q / 12800.0, 128.0, 16.0, 8.0).r;
+        float ShapeFar = Fn.Pv(ShapeTex, ShapeTexSampler, Q / 51200.0 + 0.37, 128.0, 16.0, 8.0).r;
+        Shape = lerp(Shape, ShapeFar * 0.7 + Shape * 0.3, Far);
+        float Profile = saturate((H - 0.02 * Conv) / 0.07) * saturate((Top - H) / (0.35 * Top));
+        Base = saturate((Shape * Profile - (1.0 - Cover)) / max(Cover * lerp(1.0, 1.6, Far), 0.05));
+    }
+    else
+    {
+        if (H > Top + 0.02 || Cover < 0.02)
+        {
+            break;
+        }
+        // Where clouds stand: noise read on the sphere of the cloud base, so a whole column shares one
+        // strength M. Air rises in columns and condenses at one level: flat bases, and the strongest
+        // columns grow the highest domes. (Thresholding a 3D noise alone gave floating potatoes.)
+        float3 Qb = Dir * (Centre.w * 0.01 + Layer.x) + Wind.xyz;
+        float P1 = Fn.Pv(ShapeTex, ShapeTexSampler, Qb / 12800.0, 128.0, 16.0, 8.0).r;
+        float P0 = Fn.Pv(ShapeTex, ShapeTexSampler, Qb / 51200.0 + 0.37, 128.0, 16.0, 8.0).r;
+        float Place = lerp(P1 * 0.72 + P0 * 0.28, P0 * 0.7 + P1 * 0.3, Far);
+        // Divided by at least 0.5, or a small cover makes every rim a cliff: tall blocks in fair weather.
+        float M = (Place - (1.0 - Cover)) / max(Cover, 0.5);
+        if (M <= 0.0)
+        {
+            break;
+        }
+        // The strength read a little aside, by an amount that changes with height, so that sides lean, bulge
+        // and overhang. One value for the whole column gave clouds with walls, like blocks (Kanpeki).
+        float3 Lean = Fn.Pv(DetailTex, DetailTexSampler, Q / 6400.0 + 0.41, 64.0, 8.0, 8.0).rgb - 0.5;
+        float P2 = Fn.Pv(ShapeTex, ShapeTexSampler, (Qb + Lean * 2600.0 * saturate(Hr / 600.0)) / 12800.0, 128.0, 16.0, 8.0).r;
+        M = lerp(M, (P2 * 0.72 + P0 * 0.28 - (1.0 - Cover)) / max(Cover, 0.5), 1.0 - Far);
+        if (M <= 0.0)
+        {
+            break;
+        }
+        float Dome = Top * saturate(0.10 + 1.7 * M);          // height of this column's top
+        float X = H / max(Dome, 0.01);
+        if (X >= 1.0)
+        {
+            break;
+        }
+        // The body narrows upward; the base is cut off within ~120 m.
+        float Body = saturate(M * 5.0) * (1.0 - X * X) * saturate(Hr * Layer.y / 120.0);
+        // Thunderheads spread into an anvil under the top of the layer.
+        Body = max(Body, saturate((Conv - 0.75) * 4.0) * saturate(M * 4.0) * smoothstep(Top - 0.25, Top - 0.06, H) * saturate((Top - H) / 0.05));
+        // Billows a few hundred metres across carve the body (51.2 km / 19: the wind offset wraps there).
+        float Lump = Fn.Pv(ShapeTex, ShapeTexSampler, Q * (19.0 / 51200.0) + 0.17, 128.0, 16.0, 8.0).r;
+        Lump = lerp(Lump, 0.55, Far);
+        Base = saturate((Body - (1.0 - Lump) * 0.72) / 0.8);
+    }
     if (Base <= 0.0)
     {
-        CloudAlb = TintG.rgb;
         break;
     }
-    float3 Dn = Fn.Pv(DetailTex, DetailTexSampler, Q / 1600.0 + float3(0.0, 0.0, H * 0.37), 32.0, 8.0, 4.0).rgb;
-    float Fbm = Dn.r * 0.625 + Dn.g * 0.25 + Dn.b * 0.125;
-    float Ero = lerp(Fbm, 1.0 - Fbm, saturate(H * 4.0)) * 0.35 * (1.0 - Far); // wispy bases, billowy tops
-    float D = saturate((Base - Ero) / (1.0 - Ero));
+    // Erosion, in two sizes: lobes of 50-400 m, and near the eye 10-80 m, so an edge keeps its
+    // detail however close it is. It eats the thin rim and leaves the core: wisps at the base, cauliflower above.
+    float D = Base;
+    float Fine = saturate(1.5 - Dist / 4000.0);
+    [branch] if (Far < 1.0)
+    {
+        float3 Dn = Fn.Pv(DetailTex, DetailTexSampler, Q / 1600.0, 64.0, 8.0, 8.0).rgb;
+        float Fbm = Dn.r * 0.55 + Dn.g * 0.29 + Dn.b * 0.16;
+        [branch] if (Fine > 0.0)
+        {
+            float3 Df = Fn.Pv(DetailTex, DetailTexSampler, Q / 320.0 + 0.29, 64.0, 8.0, 8.0).rgb;
+            Fbm = lerp(Fbm, Fbm * 0.72 + (Df.r * 0.5 + Df.g * 0.3 + Df.b * 0.2) * 0.28, Fine);
+        }
+        float Billow = saturate(Hr * Layer.y / 400.0);
+        float Ero = lerp(Fbm, 1.0 - Fbm, Billow) * lerp(lerp(0.6, 0.74, saturate(1.5 - Dist / 12000.0)), 0.68, GasLook.x) * (1.0 - Far) * (1.0 - GasLook.x * 0.4);
+        // Only the rim: eaten into the body, it opened pinholes that showed the sky as blue grain (Kanpeki).
+        Ero *= lerp(lerp(1.0, 0.25, smoothstep(0.35, 0.8, Base)), 1.0, GasLook.x);
+        D = saturate((Base - Ero) / (1.0 - Ero) * lerp(1.5, 2.2, GasLook.x)); // soft enough for the ray steps (100-250 m): harder rims came out as grain
+    }
+    // Thin at the rim and near the base, dense in the core and the towers.
+    D *= lerp(lerp(0.2, 0.35, GasLook.x), 1.0, D) * lerp(lerp(0.55, 1.0, saturate(Hr * Layer.y / 900.0)), 1.0, GasLook.x);
     D *= lerp(0.8, 1.2, Conv) * (1.0 + 0.2 * Rain); // rain clouds are denser, so darker underneath
     // A full overcast deck is many kilometres deep; at full density it went near-black at noon on
     // Kanpeki. Real overcast still passes ~10-30% of daylight, so thin solid decks.
@@ -608,8 +666,15 @@ def build_clouds(mpc, shape, detail, default_weather):
         adv = node(mat, unreal.MaterialExpressionVolumetricAdvancedMaterialOutput, -300, 600)
         for prop, val in (("multi_scattering_approximation_octave_count", 1),
                           ("const_multi_scattering_contribution", 0.6),
-                          ("const_multi_scattering_occlusion", 0.4),
-                          ("const_multi_scattering_eccentricity", 0.6)):
+                          ("const_multi_scattering_occlusion", 0.45),
+                          ("const_multi_scattering_eccentricity", 0.6),
+                          # Two lobes: a bright rim towards the sun, and enough light thrown back
+                          # that sunlit clouds opposite the sun stay white.
+                          ("const_phase_g", 0.6),
+                          ("const_phase_g2", -0.25),
+                          ("const_phase_blend", 0.4),
+                          # Light off the ground lifts the flat bases.
+                          ("ground_contribution", True)):
             try_set(adv, prop, val)
     except Exception as e:
         warn("no VolumetricAdvancedMaterialOutput (%s): clouds without multiple scattering" % e)
@@ -762,6 +827,10 @@ float DustA = Dust * saturate(0.25 + 0.75 * N) * 0.55;
 
 Opacity = saturate(RainA + SnowA + DustA) * EndFade;
 float Wt = max(RainA + SnowA + DustA, 1e-4);
+// How softly the cylinder meets what is behind it (cm). Drops and flakes are separate, 60 cm is enough.
+// Dust is a closed sheet: with 60 cm each cylinder cut the ground in a visible ring around the player
+// (Kanpeki, PR 48: a "dark disc" on the salt pans). Over its own radius the haze builds up evenly.
+FadeCm = lerp(60.0, 100.0 * UV1.y, DustA / Wt);
 float3 Alb = (float3(0.36, 0.38, 0.41) * RainA + float3(0.95, 0.96, 0.98) * SnowA + DustC.rgb * DustA) / Wt;
 // Skylight: the translucency lighting volume misses most of the sky's light near the camera, so
 // under a storm deck snow read as black blobs against a grey sky (Kanpeki, round 2). A particle is
@@ -793,12 +862,14 @@ def build_precipitation(mpc):
                         default_value=unreal.LinearColor(0.75, 0.55, 0.35, 1.0))
     ins["RainGlow"] = av_mpc.collection_param(MEL, mat, mpc, "RainGlow", -1300, y + 120)
     ins["AmbientScale"] = node(mat, unreal.MaterialExpressionScalarParameter, -1300, y + 220, parameter_name="AmbientScale", default_value=4.0)
-    c = custom(mat, -700, 100, "AV rain / snow / dust", PRECIP_HLSL, list(ins.keys()), F3, [("Opacity", F1), ("Emissive", F3)])
+    c = custom(mat, -700, 100, "AV rain / snow / dust", PRECIP_HLSL, list(ins.keys()), F3, [("Opacity", F1), ("Emissive", F3), ("FadeCm", F1)])
     for n, src in ins.items():
         link(src, "", c, n)
     fade = node(mat, unreal.MaterialExpressionDepthFade, -300, 300)
     link(c, "Opacity", fade, "Opacity")
     try_set(fade, "fade_distance_default", 60.0)
+    if not any(MEL.connect_material_expressions(c, "FadeCm", fade, pin) for pin in ("FadeDistance", "Fade Distance")):
+        warn("precipitation: DepthFade has no FadeDistance input; dust sheets will show as rings on the ground")
     to_prop(c, "", unreal.MaterialProperty.MP_BASE_COLOR)
     to_prop(c, "Emissive", unreal.MaterialProperty.MP_EMISSIVE_COLOR)
     to_prop(fade, "", unreal.MaterialProperty.MP_OPACITY)

@@ -77,7 +77,15 @@ namespace AV::Render::Trails
 		double SnowDepth = 0.0;      // m, refills with the snow clock
 		double GranularDepth = 0.0;  // m, refills with the sand clock (sand, ash, regolith, soils)
 		double Grass = 0.0;          // 0..1
+		bool bSlumps = false;        // dry and loose: print walls slide to the angle of repose (GroundResponse)
 	};
+
+	/** Dry grains do not hold a wall. Mud, soils, silt and airless regolith do. */
+	inline bool SlumpsWhenPressed(uint8_t MaterialId)
+	{
+		namespace M = AV::Mat;
+		return MaterialId == M::Sand || MaterialId == M::RedSand || MaterialId == M::Ash || MaterialId == M::Gravel;
+	}
 
 	inline MaterialResponse ResponseOf(uint8_t MaterialId)
 	{
@@ -93,7 +101,7 @@ namespace AV::Render::Trails
 		case M::Regolith: return {0.0, 0.035, 0.0};
 		case M::DarkRegolith: return {0.0, 0.035, 0.0};
 		case M::Pumice: return {0.0, 0.03, 0.0};
-		case M::Mud: return {0.0, 0.06, 0.0};
+		case M::Mud: return {0.0, 0.10, 0.0};
 		case M::Clay: return {0.0, 0.025, 0.0};
 		case M::Dirt: return {0.0, 0.03, 0.1};
 		case M::Gravel: return {0.0, 0.015, 0.0};
@@ -113,6 +121,7 @@ namespace AV::Render::Trails
 	inline MaterialResponse GroundResponse(uint8_t MaterialId, double SnowCover01)
 	{
 		MaterialResponse R = ResponseOf(MaterialId);
+		R.bSlumps = SlumpsWhenPressed(MaterialId);
 		const double Fresh = Sat(SnowCover01) * FreshSnowDepthAtFullCover;
 		if (Fresh > R.SnowDepth)
 		{
@@ -325,6 +334,7 @@ namespace AV::Render::Trails
 		double SandClock = 0.0, SandDepth = 0.0;
 		double Time = 0.0, GrassHold = 0.0;
 		double Bowl = 0.0;       // 0 = flat-bottomed imprint, 1 = smooth dish
+		bool bSlumps = false;    // sand walls slide to the angle of repose (Coverage)
 		bool bScour = false;     // blown out by outwash (MakeScour): deposit ring, not a pushed berm
 		uint64_t Serial = 0;     // set by Field::Add; Field::Deepen finds a stamp by it
 
@@ -395,6 +405,9 @@ namespace AV::Render::Trails
 	/** Deposit ring of a scour dish, as a fraction of the dish depth (most of it blows further). */
 	constexpr double ScourSnowRimFraction = 0.3;
 	constexpr double ScourSandRimFraction = 0.4;
+
+	/** Tangent of the steepest slope loose dry grains keep, ~34 degrees. */
+	constexpr double ReposeSlope = 0.67;
 
 	/** Berm profile across the rim, x = 0 at the print edge .. 1 at the outer toe; peak 1 at x = 1/3. */
 	inline double RimProfile(double X)
@@ -485,7 +498,14 @@ namespace AV::Render::Trails
 			break;
 		}
 		}
-		const double Inside = SmoothStep(Edge, -Edge, D);
+		double Inside = SmoothStep(Edge, -Edge, D);
+		if (S.bSlumps && !S.bScour && S.SandDepth > 1e-4)
+		{
+			// Dry sand stands no steeper than ~34 degrees. With 1 cm wide walls a boot print was a slot 66
+			// degrees steep whose walls shaded each other: a near-black hole at midday (Kanpeki, PR 48).
+			// The depth grows inward at the slope of repose instead, rounded where it meets the floor.
+			Inside = Sat(SmoothMin((Edge - D) * ReposeSlope / S.SandDepth, 1.0, 0.25));
+		}
 		if (OutRim)
 		{
 			// A berm narrower than 1.5 texels would only alias: coarse cascades skip it.
@@ -1248,6 +1268,7 @@ namespace AV::Render::Trails
 		Out.Time = C.Time;
 		Out.SnowDepth = Ground.SnowDepth * SnowSinkFraction(Pa);
 		Out.SandDepth = Ground.GranularDepth * GranularSinkFraction(Pa);
+		Out.bSlumps = Ground.bSlumps && Out.SnowDepth < Out.SandDepth;
 		const double BaseHold = P.Kind == Shape::Foot ? FootGrassHold : WheelGrassHold;
 		Out.GrassHold = Ground.Grass * BaseHold * P.GrassHoldScale;
 		Out.Bowl = P.Kind == Shape::Disc ? 0.3 : 0.0;

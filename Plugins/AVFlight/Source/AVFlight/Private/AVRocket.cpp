@@ -1,6 +1,7 @@
 // Copyright AetherVoxel. All rights reserved.
 
 #include "AVRocket.h"
+#include "AVNaniteTwins.h"
 #include "AVFlightModule.h"
 #include "AVFlightStats.h"
 #include "AVRocketMovementComponent.h"
@@ -275,6 +276,7 @@ AAVRocket::AAVRocket(const FObjectInitializer& ObjectInitializer)
 {
 	PrimaryActorTick.bCanEverTick = true;
 	PrimaryActorTick.TickGroup = TG_PrePhysics;
+	CreateDefaultSubobject<UAVNaniteTwins>(TEXT("NaniteTwins")); // draws the generated parts with Nanite where they are baked
 	AutoPossessPlayer = EAutoReceiveInput::Disabled;
 	AutoPossessAI = EAutoPossessAI::Disabled;
 	bFindCameraComponentWhenViewTarget = true;
@@ -2180,7 +2182,7 @@ void AAVRocket::UpdateVisuals(float DeltaSeconds)
 		DetailMID->SetVectorParameterValue(TEXT("LocalUp"), FLinearColor(Up.X, Up.Y, Up.Z, 0.0f));
 		DetailMID->SetScalarParameterValue(TEXT("SkinHeat"), HeatSteel);
 		DetailMID->SetScalarParameterValue(TEXT("Soot"), Soot01);
-		DetailMID->SetScalarParameterValue(TEXT("Frost"), 0.6f * Frost01);
+		DetailMID->SetScalarParameterValue(TEXT("Frost"), 0.0f); // legs, rails and brackets sit off the cold tank walls
 		DetailMID->SetScalarParameterValue(TEXT("Damage"), 0.6f * Damage);
 	}
 	const float NozzleHeat = static_cast<float>(FMath::Clamp((St.NozzleTemperature - 300.0) / 1400.0, 0.0, 1.0));

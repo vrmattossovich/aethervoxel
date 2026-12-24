@@ -9,11 +9,11 @@ av_setup_sky.py imports them as ordinary 2D textures. The cloud material samples
 
   T_AVCloudShape   128^3, one channel: Perlin-Worley (fBm Perlin remapped by inverted Worley),
                    16 x 8 tiles of 130 px  -> 2080 x 1040 grey PNG
-  T_AVCloudDetail  32^3, RGB: inverted Worley at 3 frequencies (erodes edges into billows),
-                   8 x 4 tiles of 34 px    -> 272 x 136 RGB PNG
+  T_AVCloudDetail  64^3, RGB: inverted Worley at 3 frequencies (erodes edges into billows),
+                   8 x 8 tiles of 66 px    -> 528 x 528 RGB PNG
 
 Every noise is periodic over the cube, so the material can tile them in metres
-(shape 12.8 km, detail 1.6 km; both divide the 51.2 km wind-offset wrap).
+(shape 51.2, 12.8 and 2.69 km, detail 1.6 and 0.32 km; all divide the 51.2 km wind-offset wrap).
 Deterministic: fixed seeds, so re-running reproduces the same files.
 """
 import os
@@ -99,9 +99,9 @@ def main():
     shape = np.clip((shape - lo) / (hi - lo), 0.0, 1.0)  # use the full 8-bit range
     Image.fromarray(atlas(shape, 16), "L").save(os.path.join(HERE, "T_AVCloudShape.png"), optimize=True)
 
-    print("detail noise 32^3 ...")
-    m = 32
-    det = np.stack([1.0 - worley(m, 2, rng), 1.0 - worley(m, 4, rng), 1.0 - worley(m, 8, rng)], axis=-1)
+    print("detail noise 64^3 ...")
+    m = 64
+    det = np.stack([1.0 - worley(m, 4, rng), 1.0 - worley(m, 8, rng), 1.0 - worley(m, 16, rng)], axis=-1)
     for k in range(3):
         lo, hi = np.percentile(det[..., k], 0.5), np.percentile(det[..., k], 99.5)
         det[..., k] = np.clip((det[..., k] - lo) / (hi - lo), 0.0, 1.0)

@@ -37,7 +37,7 @@ function (see "Hooks" below).
 sink = depth × (0.35 + 0.65 (1 − e^(−p/15 kPa))), so a 95 kg boot (~30 kPa) sinks ~90% through,
 a tyre all the way. Granular ground needs more: sink = depth × clamp(p / 40 kPa, 0.25, 1).
 Loose-layer depth per terrain material (`ResponseOf`): snowfield 30 cm, fresh snow up to 25 cm
-(weather snow cover), sand 7 cm, ash 9 cm, regolith 3.5 cm, mud 6 cm, forest floor 4 cm, turf 3 cm, rock 0.
+(weather snow cover), sand 7 cm, ash 9 cm, regolith 3.5 cm, mud 10 cm, forest floor 4 cm, turf 3 cm, rock 0.
 
 **Refill without touching texels.** Two global monotonic clocks at the camera, metres of fill:
 `SnowClock += (snowfall + drift + melt) dt` and `SandClock += (saltation + rain slump) dt`, where
@@ -100,7 +100,9 @@ through the depth field, further out the expected shaded share of the floor, dep
 (the shape carries the print) and stronger with distance (the eye then reads prints by tone), a
 lighter loose berm, wall and floor AO. The floor occlusion grows as direct sun fades (a deep print
 sees under half the sky, and under overcast that is all the shading it gets), with a cooler tint. Untouched loose ground gets ripples (sand, 12 cm) or sastrugi (snow, 0.5 m) across the
-prevailing wind (5-minute low-pass, `TrailDrift`). Trails off or nothing deformable: one branch.
+prevailing wind (5-minute low-pass, `TrailDrift`). Dry sand, ash and gravel do not hold a wall: their
+prints deepen inward at the angle of repose (~34°, `ReposeSlope`), so they are shallow dishes that the
+midday sun still reaches, while mud, snow and airless regolith keep sharp walls. Trails off or nothing deformable: one branch.
 
 ## Hooks (for the Frostscape / Fab assets on Kanpeki)
 
@@ -125,7 +127,7 @@ green = deformable ground, red = a stamp in this texel, bright red = its height 
 = still deep, gold = a berm. `AV.Trails.Check` logs assets, the window, the nearest stamp, its CPU texel and the
 same texel read back from the GPU, the deepest print and highest berm around it, and the MPC values. `AV.Player.GotoGround Snow` (or Sand,
 RedSand, Grass, Regolith, ... and an optional body id) stands you on the nearest flat, dry ground
-of that material (names are case-insensitive; Sand also finds RedSand, Regolith also DarkRegolith).
+of that material (names are case-insensitive; Sand also finds RedSand, Regolith also DarkRegolith). `AV.Player.GotoGround Rock - slope` finds a 28-45 degree slope instead.
 Vehicles: `AV.Flight.Spawn` + `AV.Flight.Board`, `AV.Saucer.Spawn` + `AV.Saucer.Board`; scripted
 without a keyboard: `AV.Flight.Input <Throttle> <Rudder> <Brake> <Seconds>`, `AV.Flight.Exit`,
 `AV.Saucer.Input <Fwd> <Strafe> <Yaw> <Collective> <Seconds>`, `AV.Saucer.Hover <HeightM> <Seconds>`,

@@ -2,6 +2,11 @@
 //
 // Tests for AVRender's pure layer (water surfaces, weather model). Built by CI without Unreal.
 
+#include "Pure/AVGroundScan.h"
+#include "Pure/AVGroundTextures.h"
+#include "Pure/AVPlantMesh.h"
+#include "Pure/AVLooseStones.h"
+#include "Pure/AVPlantSizes.h"
 #include "Pure/AVWaterMesh.h"
 #include "Pure/AVWeatherModel.h"
 #include "Pure/AVSurfaceTrails.h"
@@ -37,6 +42,239 @@ namespace
 	DVec3 Vertex(const SphereCapMesh& M, size_t I)
 	{
 		return DVec3{M.Positions[3 * I], M.Positions[3 * I + 1], M.Positions[3 * I + 2]} + M.Origin;
+	}
+
+	/** Generated plants and rocks: repeatable, whole, true to size, rooted, and with something to walk into. */
+	void GeneratedPlants()
+	{
+		namespace Plants = AV::Render::Plants;
+		const std::vector<Plants::Species>& List = Plants::Library();
+		Check(Plants::FindSpecies("Spruce") >= 0 && Plants::FindSpecies("No Such Plant") < 0, "plants are found by name");
+		for (size_t K = 0; K < List.size(); ++K)
+		{
+			const std::string Name = List[K].Name;
+			Check(Plants::FindSpecies(List[K].Name) == int(K), Name + ": name is unique");
+			const Plants::Mesh M = Plants::Grow(int(K), 0);
+			Check(M.Triangles() > 200 && M.Triangles() < 350000, Name + ": triangle count " + std::to_string(M.Triangles()));
+			bool bFinite = true, bUnit = true, bRange = true, bIndex = true, bStill = true;
+			float Low = 1e9f, High = -1e9f;
+			for (const Plants::Part* P : {&M.Solid, &M.Leaf})
+			{
+				for (const Plants::Vertex& V : P->V)
+				{
+					bFinite = bFinite && std::isfinite(V.P.X + V.P.Y + V.P.Z + V.U + V.V);
+					bUnit = bUnit && std::fabs(Plants::Length(V.N) - 1.0f) < 0.01f;
+					bRange = bRange && V.C.R >= 0.0f && V.C.R <= 2.0f && V.C.G >= 0.0f && V.C.G <= 2.0f && V.C.B >= 0.0f && V.C.B <= 2.0f && V.Ao >= 0.0f && V.Ao <= 1.001f && V.Flex >= 0.0f && V.Flex <= 1.001f;
+					Low = std::min(Low, V.P.Z);
+					High = std::max(High, V.P.Z);
+				}
+				for (const uint32_t I : P->I) { bIndex = bIndex && I < P->V.size(); }
+			}
+			for (const Plants::Vertex& V : M.Solid.V) { bStill = bStill && V.Surface >= 0.0f && V.Surface < float(AV::Render::Ground::NumSurfaces); }
+			Check(bFinite && bIndex, Name + ": finite and well indexed");
+			Check(bUnit, Name + ": unit normals");
+			Check(bRange, Name + ": colour, shade and flex in range");
+			Check(bStill, Name + ": surfaces exist");
+			Check(Low < 0.03f && Low > -1.0f && High > 0.05f && High < 40.0f, Name + ": stands on the ground");
+			if (List[K].Forms > 1)
+			{
+				const Plants::Mesh Again = Plants::Grow(int(K), 0), Other = Plants::Grow(int(K), 1);
+				Check(Again.Solid.V.size() == M.Solid.V.size() && Again.Leaf.V.size() == M.Leaf.V.size() && (M.Leaf.V.empty() ? Again.Solid.V.back().P.X == M.Solid.V.back().P.X : Again.Leaf.V.back().P.X == M.Leaf.V.back().P.X), Name + ": grows the same twice");
+				const Plants::Part& A = M.Leaf.V.empty() ? M.Solid : M.Leaf;
+				const Plants::Part& B = M.Leaf.V.empty() ? Other.Solid : Other.Leaf;
+				Check(A.V.size() != B.V.size() || Plants::Length(A.V.back().P - B.V.back().P) > 1e-4f || Plants::Length(A.V[A.V.size() / 2].P - B.V[B.V.size() / 2].P) > 1e-4f, Name + ": forms differ");
+			}
+		}
+		for (const char* Name : {"Broadleaf Tree", "Lone Oak", "Canopy Giant", "Birch", "Willow", "Olive Tree", "Acacia", "Swamp Cypress", "Conifer", "Spruce", "Palm", "Beach Palm", "Date Palm", "Balloon Tree", "Saguaro"})
+		{
+			const std::vector<Plants::Ring> Line = Plants::Grow(Plants::FindSpecies(Name), 0).Trunk;
+			bool bThin = Line.size() >= 2;
+			for (const Plants::Ring& R : Line) { bThin = bThin && R.R > 0.03f && R.R < 1.6f; }
+			Check(bThin, std::string(Name) + ": a trunk to walk into (" + std::to_string(Line.size()) + " rings, " + std::to_string(Line.empty() ? 0.0f : Line[0].R) + " m)");
+		}
+		for (const float H : {0.05f, 0.5f, 2.88f, 14.0f, 45.0f})
+		{
+			for (const float F : {0.0f, 0.4f, 1.0f})
+			{
+				const float P = Plants::PackSway(F, H), Off = Plants::SwayHeight(P) / H;
+				Check(std::fabs(Plants::SwayFlex(P) - F) < 0.01f && Off > 0.95f && Off < 1.05f && P < 256.0f, "sway: flex and height survive packing");
+				// What Nanite's 14-bit mantissa and simplification may do to it.
+				Check(Plants::SwayHeight(P + 0.05f) == Plants::SwayHeight(P) && Plants::SwayHeight(P - 0.05f) == Plants::SwayHeight(P), "sway: small errors keep the height");
+			}
+		}
+		for (const char* Name : {"Mossy Boulder", "Wind-carved Boulder", "Crystal Cluster"})
+		{
+			Check(Plants::HullPoints(Plants::Grow(Plants::FindSpecies(Name), 0).Solid).size() >= 8, std::string(Name) + ": hull points");
+		}
+	}
+
+	/** Generated ground textures: repeatable, seamless, level on average, and with real relief. */
+	void GroundTextures()
+	{
+		namespace Ground = AV::Render::Ground;
+		constexpr int N = 256;
+		for (int Id = 1; Id < Ground::NumSurfaces; ++Id)
+		{
+			if (Id == 29) { continue; } // water: flat
+			const std::string Name = "ground " + std::to_string(Id);
+			const Ground::Layer L = Ground::Bake(Id, N);
+			Check(std::fmod(1024.0f, Ground::TileMetres(Id)) == 0.0f, Name + ": tile divides the texture-space wrap");
+			Check(L.DepthM > 0.001f && L.DepthM < 1.5f, Name + ": relief depth");
+			const float Bright = 0.2126f * L.Mean.R + 0.7152f * L.Mean.G + 0.0722f * L.Mean.B;
+			Check(Bright > 0.015f && Bright < 0.9f, Name + ": plausible albedo");
+			double Nx = 0.0, Ny = 0.0, Inner = 0.0, Seam = 0.0;
+			for (int Y = 0; Y < N; ++Y)
+			{
+				const auto Height = [&](int X) { return double(L.ColourHeight[size_t(Y * N + X) * 4 + 3]); };
+				Seam += std::fabs(Height(0) - Height(N - 1));
+				Inner += std::fabs(Height(N / 2) - Height(N / 2 - 1)) + std::fabs(Height(N / 4) - Height(N / 4 - 1)) + std::fabs(Height(N / 8) - Height(N / 8 - 1));
+				for (int X = 0; X < N; ++X)
+				{
+					Nx += double(L.NormalRoughAo[size_t(Y * N + X) * 4]) - 127.5;
+					Ny += double(L.NormalRoughAo[size_t(Y * N + X) * 4 + 1]) - 127.5;
+				}
+			}
+			Check(std::fabs(Nx) / double(N * N) < 4.0 && std::fabs(Ny) / double(N * N) < 4.0, Name + ": level on average");
+			Check(Seam < Inner / 3.0 * 2.5 + double(N) * 2.0, Name + ": no seam at the tile edge");
+		}
+		const Ground::Layer A = Ground::Bake(9, N), B = Ground::Bake(9, N);
+		Check(A.ColourHeight == B.ColourHeight && A.NormalRoughAo == B.NormalRoughAo, "ground: repeatable");
+	}
+
+	/** A scan becomes a layer: relief recovered from its normal map, tiled, level, same byte layout. */
+	/** Loose stones: the same place has the same stones, a kick sends them off, and they come to rest. */
+	void LooseStones()
+	{
+		namespace St = AV::Render::Stones;
+		using AV::DVec3;
+		const double R = 60000.0;
+		bool bInside = true, bSizes = true;
+		double Total = 0.0;
+		for (int I = 0; I < 4000; ++I)
+		{
+			const double A = 0.0137 * I, H = -0.95 + 1.9 * I / 3999.0, W = std::sqrt(1.0 - H * H);
+			const DVec3 D{W * std::cos(A), W * std::sin(A), H};
+			const St::Cell C = St::CellAt(D * R, R);
+			const double Fu = 0.5, Fv = 0.5;
+			bInside = bInside && St::CellAt(St::Direction(C, Fu, Fv, R) * (R + 40.0), R) == C && ((St::Direction(C, Fu, Fv, R) - D) * R).Length() < 1.0;
+			const int N = St::Count(C, 7, AV::Mat::Gravel);
+			Total += N;
+			for (int K = 0; K < N; ++K)
+			{
+				const double S = St::Size(C, 7, K);
+				bSizes = bSizes && S >= 0.025 && S <= 0.14;
+			}
+		}
+		Check(bInside, "a cell contains the point it was looked up for, all over the planet");
+		Check(bSizes, "stones are pebbles to hand-sized");
+		Check(std::abs(Total / 4000.0 - St::Density(AV::Mat::Gravel)) < 0.05, "gravel has its density on average");
+		Check(St::Density(AV::Mat::Snow) == 0.0 && St::Density(AV::Mat::Water) == 0.0, "no stones on snow and water");
+
+		const DVec3 Up{0.0, 0.0, 1.0}, G{0.0, 0.0, -9.81};
+		auto Roll = [&](double Radius, double Speed, double Dt, bool& bRested)
+		{
+			St::Body B;
+			B.Radius = Radius;
+			B.P = {0.12, 0.0, 0.6 * Radius};
+			Check(!St::Kick(B, {}, {}, Up) && !St::Kick(B, {}, {-Speed, 0.0, 0.0}, Up), "standing beside a stone or walking away leaves it");
+			Check(St::Kick(B, {}, {Speed, 0.0, 0.0}, Up), "a boot moving into a stone kicks it");
+			for (double T = 0.0; T < 20.0 && B.bMoving; T += Dt)
+			{
+				St::Step(B, {}, Up, G, Dt);
+			}
+			bRested = !B.bMoving && std::abs(B.P.Z - 0.6 * Radius) < 0.004;
+			return B.P.X - 0.12;
+		};
+		bool bA = false, bB = false, bC = false, bD = false;
+		const double Pebble = Roll(0.015, 1.8, 1.0 / 60.0, bA), Stone = Roll(0.07, 1.8, 1.0 / 60.0, bB), Slow = Roll(0.015, 1.8, 1.0 / 20.0, bC), Fast = Roll(0.015, 6.0, 1.0 / 60.0, bD);
+		Check(bA && bB && bC && bD, "kicked stones come to rest on the ground");
+		Check(Pebble > 0.4 && Pebble < 4.0, "a walking boot sends a pebble a step or two");
+		Check(Stone > 0.02 && Stone < 0.7 * Pebble, "a heavy stone moves less");
+		Check(Fast > Pebble && Fast < 25.0, "running kicks farther, within reason");
+		Check(std::abs(Slow - Pebble) < 0.6 * Pebble, "the frame rate changes little");
+		St::Body Odd;
+		Odd.bMoving = true;
+		Odd.V = {50.0, 0.0, -400.0};
+		St::Step(Odd, {}, Up, G, 10.0);
+		Check(Odd.P.Z >= 0.0 && Odd.P.Length() < 10.0, "a hitch or a hard hit does not throw a stone through the ground");
+	}
+
+	void PlantHeights()
+	{
+		namespace Sz = AV::Render::PlantSizes;
+		bool bRanges = true, bCovered = true;
+		for (const auto& S : AV::Render::Plants::Library())
+		{
+			const Sz::Range* R = Sz::Find(S.Name);
+			// Landmarks of volcanic worlds keep their designed size.
+			const bool bLandmark = std::strcmp(S.Name, "Lava Spatter Cone") == 0 || std::strcmp(S.Name, "Fumarole Chimney") == 0;
+			bCovered = bCovered && (R != nullptr || bLandmark);
+			bRanges = bRanges && (!R || (R->Min > 0.0f && R->Max > R->Min && R->Max <= 45.0f));
+		}
+		Check(bCovered, "every generated plant and rock has a real-world size");
+		Check(bRanges, "size ranges are sane");
+		// A mesh in the wrong unit, or authored far too big, still ends up at the species' size.
+		for (const float Mesh : {0.01f, 0.9f, 80.0f})
+		{
+			Check(std::abs(Sz::ScaleFor(0.4f, 1.1f, 0.0f, Mesh, Mesh) * Mesh - 0.4f) < 1e-4f, "smallest plant is at the low end");
+			Check(std::abs(Sz::ScaleFor(0.4f, 1.1f, 1.0f, Mesh, Mesh) * Mesh - 1.1f) < 1e-4f, "largest plant is at the high end");
+		}
+		Check(std::abs(Sz::ScaleFor(10.0f, 20.0f, 1.0f, 6.0f, 12.0f) * 6.0f - 10.0f) < 1e-3f, "a sapling mesh keeps its proportion to the full-grown one");
+		Check(std::abs(Sz::ScaleFor(10.0f, 20.0f, 1.0f, 0.5f, 12.0f) * 0.5f - 5.0f) < 1e-3f, "a tiny variant is grown to half the low end");
+		Check(Sz::ScaleFor(1.0f, 2.0f, 0.5f, 0.0f, 0.0f) == 1.0f, "an empty mesh does not divide by zero");
+		Check(Sz::Find("Giant Kelp") == nullptr && Sz::Find(nullptr) == nullptr, "sea life is left alone");
+	}
+
+	void GroundScan()
+	{
+		namespace Ground = AV::Render::Ground;
+		constexpr int M = 128;
+		const float Size = 2.0f, K = 2.0f * 3.14159265f / Size;
+		Ground::Scan S;
+		S.M = M;
+		S.SizeM = Size;
+		std::vector<float> Want(size_t(M * M));
+		for (int Y = 0; Y < M; ++Y)
+		{
+			for (int X = 0; X < M; ++X)
+			{
+				const float U = (float(X) + 0.5f) / M * Size, V = (float(Y) + 0.5f) / M * Size;
+				Want[size_t(Y * M + X)] = 0.03f * std::sin(3.0f * K * U + 0.4f) + 0.02f * std::cos(2.0f * K * V + K * U);
+				const float Du = 0.09f * K * std::cos(3.0f * K * U + 0.4f) - 0.02f * K * std::sin(2.0f * K * V + K * U) + 0.05f; // 0.05: a leaning scan
+				const float Dv = -0.04f * K * std::sin(2.0f * K * V + K * U);
+				const float L = 1.0f / std::sqrt(1.0f + Du * Du + Dv * Dv);
+				S.Nx.push_back(-Du * L);
+				S.Ny.push_back(-Dv * L);
+				S.Colour.push_back({0.2f, 0.1f, X < M / 2 ? 0.0f : 0.1f});
+				S.Rough.push_back(0.7f);
+			}
+		}
+		const Ground::Layer L = Ground::FromScan(S, 2 * M);
+		Check(L.N == 2 * M && L.ColourHeight.size() == size_t(16 * M * M), "scan: layer size");
+		if (L.N != 2 * M) { return; }
+		const auto Range = std::minmax_element(Want.begin(), Want.end());
+		const float Depth = *Range.second - *Range.first;
+		Check(std::fabs(L.DepthM - Depth) < 0.05f * Depth, "scan: relief depth from the normals (" + std::to_string(L.DepthM) + " of " + std::to_string(Depth) + " m)");
+		float Worst = 0.0f;
+		bool bTiles = true;
+		for (int Y = 0; Y < M; ++Y)
+		{
+			for (int X = 0; X < M; ++X)
+			{
+				const size_t I = size_t(Y * 2 * M + X) * 4, J = size_t((Y + M) * 2 * M + X + M) * 4;
+				const float H = float(L.ColourHeight[I + 3]) / 255.0f * Depth + *Range.first;
+				Worst = std::fmax(Worst, std::fabs(H - Want[size_t(Y * M + X)]));
+				bTiles = bTiles && L.ColourHeight[I + 3] == L.ColourHeight[J + 3] && L.NormalRoughAo[I] == L.NormalRoughAo[J];
+			}
+		}
+		Check(Worst < 0.05f * Depth, "scan: heights match the surface the normals came from");
+		Check(bTiles, "scan: repeats inside the layer");
+		Check(std::fabs(L.Mean.B - 0.05f) < 1e-4f && L.NormalRoughAo[2] == 179 && L.NormalRoughAo[3] == 255, "scan: mean colour, roughness, open occlusion");
+		S.Height.assign(size_t(M * M), 0.0f);
+		for (size_t I = 0; I < S.Height.size(); ++I) { S.Height[I] = 0.5f + 4.0f * Want[I]; }
+		Check(std::fabs(Ground::FromScan(S, M).DepthM - Depth) < 0.05f * Depth, "scan: a height map takes its depth from the normals");
+		S.Rough.pop_back();
+		Check(Ground::FromScan(S, M).N == 0, "scan: incomplete input is refused");
 	}
 
 	void CapIsOnSphereAndWoundOutward(const SphereCapParams& P, const char* Name)
@@ -571,6 +809,33 @@ namespace
 		Check(Max - Min > 100, "atlas fill: cover varies across the planet");
 	}
 
+	/** One raining texel is found from inside the search radius, on any face, and not from outside. */
+	void RainShaftSearch()
+	{
+		W::Atlas A;
+		A.FaceSize = 32;
+		const double Texel = AV::Pi / 2.0 / A.FaceSize;
+		std::vector<uint8_t> Px(size_t(A.Width()) * size_t(A.Height()) * 4u, 0);
+		int Found = 0, False = 0;
+		for (int F = 0; F < 6; ++F)
+		{
+			const int X = (F % 3) * A.Stride() + 9, Y = (F / 3) * A.Stride() + 20;
+			uint8_t* P = Px.data() + (size_t(Y) * size_t(A.Width()) + size_t(X)) * 4u;
+			const DVec3 Rain = A.TexelDirection(X, Y);
+			const DVec3 Side = Cross(Rain, DVec3{0.3, 0.5, 0.8}).Normalized();
+			const auto At = [&](double Angle) { return Rain * std::cos(Angle) + Side * std::sin(Angle); };
+			P[2] = 200;
+			False += W::AnyShaftsNear(A, Px.data(), Rain, 5.0 * Texel) ? 1 : 0; // rain without cloud cover draws none
+			P[0] = 220;
+			Found += W::AnyShaftsNear(A, Px.data(), Rain, 0.0) ? 1 : 0;
+			Found += W::AnyShaftsNear(A, Px.data(), At(4.0 * Texel), 8.0 * Texel) ? 1 : 0;
+			False += W::AnyShaftsNear(A, Px.data(), At(12.0 * Texel), 8.0 * Texel) ? 1 : 0;
+			P[0] = P[2] = 0;
+		}
+		Check(Found == 12, "rain search: finds a raining cell in reach (" + std::to_string(Found) + "/12)");
+		Check(False == 0, "rain search: ignores dry, clear and distant cells");
+	}
+
 	/** Climate eras and disasters fold into the weather (AVCore Pure/AVHazards.h). */
 	void HazardOverlay()
 	{
@@ -1046,8 +1311,9 @@ namespace
 			}
 		}
 		const double Area = N * K.GetTexel() * K.GetTexel();
-		Check(Area > 0.75 && Area < 0.95, "4 m x 20 cm track (" + std::to_string(Area) + " m2)");
-		Check(std::fabs(MaxD - 0.07) < 1e-3, "tyre ruts the full 7 cm of loose sand");
+		// Half its depth or more over the middle ~11 cm: the sides of a rut in dry sand lie at the angle of repose.
+		Check(Area > 0.35 && Area < 0.6, "4 m x 20 cm track, sloping sides (" + std::to_string(Area) + " m2)");
+		Check(MaxD > 0.06 && MaxD <= 0.07 + 1e-6, "tyre ruts nearly the full 7 cm of loose sand (" + std::to_string(MaxD) + ")");
 		const TR::Decoded Mid = F.Query(GGround, C);
 		Check(Mid.bValid && std::fabs(std::cos(Mid.Heading)) > 0.99, "track heading follows the wheel");
 		Check(Mid.Flatten == 0.0, "no grass on sand");
@@ -1421,6 +1687,41 @@ namespace
 		for (const TR::Texel& T : F.GetCascade(0).Storage()) { bEmpty = bEmpty && T.A == 0.0f; }
 		Check(bEmpty, "the cleared cascade is empty");
 	}
+	void TrailSandWallsSlump()
+	{
+		// Steepest slope between neighbouring texels of a boot print, and its deepest point.
+		const auto Measure = [](uint8_t Material, double& OutSlope, double& OutDepth)
+		{
+			const TR::Clocks C;
+			TR::Field F = MakeField(512);
+			F.Follow(GGround, GUp);
+			TR::ContactParams P;
+			P.A = P.B = GGround;
+			P.Forward = F.GetPlane().AxisX;
+			TR::Stamp S;
+			Check(TR::MakeStamp(P, TR::GroundResponse(Material, 0.0), C, S), "leaves a print");
+			F.Add(S);
+			const TR::Cascade& K = F.GetCascade(0);
+			OutSlope = OutDepth = 0.0;
+			for (int J = -16; J < 16; ++J)
+			{
+				for (int I = -16; I < 16; ++I)
+				{
+					const double D = TR::Decode(K.At(I, J), C, 0.0).SandDepth;
+					const double Dx = TR::Decode(K.At(I + 1, J), C, 0.0).SandDepth - D, Dy = TR::Decode(K.At(I, J + 1), C, 0.0).SandDepth - D;
+					OutSlope = std::max(OutSlope, std::sqrt(Dx * Dx + Dy * Dy) / K.GetTexel());
+					OutDepth = std::max(OutDepth, D);
+				}
+			}
+		};
+		double Slope = 0.0, Depth = 0.0;
+		Measure(AV::Mat::RedSand, Slope, Depth);
+		Check(Slope < 1.25 * TR::ReposeSlope, "sand print walls lie near the angle of repose (slope " + std::to_string(Slope) + ")");
+		Check(Depth > 0.02, "and the print is still cm deep (" + std::to_string(Depth) + ")");
+		Measure(AV::Mat::Mud, Slope, Depth);
+		Check(Slope > 1.2, "mud keeps a wall (slope " + std::to_string(Slope) + ")");
+		Check(!TR::GroundResponse(AV::Mat::Snow, 0.0).bSlumps && !TR::GroundResponse(AV::Mat::Regolith, 0.0).bSlumps, "snow and regolith hold their shape");
+	}
 	void TrailRimsAroundPrints()
 	{
 		const TR::Clocks C;
@@ -1509,7 +1810,13 @@ int main()
 		{"WindProfileAloft", WindProfileAloft},
 		{"WindGustsAndStorms", WindGustsAndStorms},
 		{"ForceZone", ForceZone},
+		{"GroundTextures", GroundTextures},
+		{"GeneratedPlants", GeneratedPlants},
 		{"AtlasFillSmoke", AtlasFillSmoke},
+		{"PlantHeights", PlantHeights},
+		{"LooseStones", LooseStones},
+		{"GroundScan", GroundScan},
+		{"RainShaftSearch", RainShaftSearch},
 		{"HazardOverlay", HazardOverlay},
 		{"PrecipitationStopsAboveTheClouds", PrecipitationStopsAboveTheClouds},
 		{"TrailMaterialTable", TrailMaterialTable},
@@ -1535,6 +1842,7 @@ int main()
 		{"TrailAmortisedRebuild", TrailAmortisedRebuild},
 		{"TrailResetClearsOnlyOccupiedTiles", TrailResetClearsOnlyOccupiedTiles},
 		{"TrailRimsAroundPrints", TrailRimsAroundPrints},
+		{"TrailSandWallsSlump", TrailSandWallsSlump},
 		{"TrailJumpIsAmortised", TrailJumpIsAmortised},
 	};
 	for (const auto& T : Tests)

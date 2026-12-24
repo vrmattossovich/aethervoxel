@@ -45,6 +45,7 @@ struct FAVLocalWeather
 	float SnowCover = 0.0f;
 	float Flash = 0.0f;      // lightning flash 0..1, decays in ~0.3 s
 	float GroundTemperatureC = 15.0f;
+	float HeightAboveGroundM = 0.0f;
 	bool bUnderCover = false;
 	FVector WindEngine = FVector::ZeroVector; // cm/s
 };
@@ -76,6 +77,8 @@ public:
 	bool HasAtmosphere() const { return bHasAtmosphere; }
 	const FAVAtmosphereInfo& GetAtmosphereInfo() const { return Atmosphere; }
 	const FAVLocalWeather& GetLocal() const { return Local; }
+	/** Whether rain shafts could be seen within DistanceM of the camera (true until the atlas exists). Game thread. */
+	bool HasRainShaftsWithin(double DistanceM) const;
 	/** Wind drift of the cloud detail noise, frame-local metres, wrapped to the noise period. */
 	FVector GetCloudWindOffset() const { return CloudWindOffset; }
 

@@ -51,6 +51,7 @@ class UAVInteractionComponent;
 class UAVSuitComponent;
 class UAVLadderComponent;
 class UAVPlayerTuning;
+class IAVSurfaceTrails;
 
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_TwoParams(FAVMoveStateChanged, EAVPlayerMoveState, Previous, EAVPlayerMoveState, Current);
 
@@ -94,8 +95,9 @@ public:
 	 * Debug travel: stand on the nearest flat, dry ground whose surface terrain material is
 	 * MaterialName ("Snow", "Sand", "Grass", ...; AV::DefaultMaterialTable names), on BodyId (None =
 	 * the current body). Searches outward in rings up to the whole body. For testing footprints.
+	 * bSteep looks for a slope of 28-45 degrees instead: bare rock and gravel hardly ever lie flat.
 	 */
-	bool GotoGround(const FString& MaterialName, FName BodyId = NAME_None);
+	bool GotoGround(const FString& MaterialName, FName BodyId = NAME_None, bool bSteep = false);
 
 	/** Debug travel on the current body: stand on the ground above frame-local direction Dir, at rest. */
 	bool GotoDirection(const AV::DVec3& Dir);
@@ -268,6 +270,8 @@ private:
 	void UpdateJump(float DeltaSeconds);
 	/** Footprints in snow/sand, trampled grass, grass parting around the body (IAVSurfaceTrails). */
 	void UpdateSurfaceTrails(float DeltaSeconds);
+	/** Snow, sand and mud: the boots sink in and the walk slows (AV::Player::WalkOn). */
+	void UpdateGroundFeel(const IAVSurfaceTrails* Trails, const FVector& Up);
 	void EmitFootprint(bool bLeft, float LoadScale);
 	void UpdateSeatBlend(float DeltaSeconds);
 	void RegisterServices();

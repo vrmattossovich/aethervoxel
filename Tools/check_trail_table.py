@@ -34,7 +34,23 @@ def py_table():
     raise SystemExit("TRAIL_RESPONSE not found in av_trails.py")
 
 
+def bare_macro_arguments():
+    """HLSL macro arguments used next to an operator without brackets: they break when a sum is passed."""
+    text = open(PY, encoding="utf-8").read()
+    bad = []
+    for name, args, body in re.findall(r"#define (\w+)\(([^)]*)\)((?:[^\n]*\\\n)*[^\n]*)", text):
+        for arg in (a.strip() for a in args.split(",")):
+            if re.search(r"(?<![\w.])%s\s*[-+*/]|[-+*/]\s*%s(?![\w])" % (arg, arg), body):
+                bad.append("%s: argument '%s' needs brackets" % (name, arg))
+    return bad
+
+
 def main():
+    bare = bare_macro_arguments()
+    for line in bare:
+        print("FAIL: " + line)
+    if bare:
+        return 1
     c, p = cpp_table(), py_table()
     if not c:
         print("FAIL: no ResponseOf cases parsed from AVSurfaceTrails.h")

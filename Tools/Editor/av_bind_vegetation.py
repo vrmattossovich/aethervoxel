@@ -17,17 +17,20 @@ empty or was written by this script (tag "auto" in the asset's metadata).
 
 Megascans plants are authored at real size and are Nanite-ready; keep ScaleMultiplier at 1.
 
+"Loose Stones" is not a plant type: its meshes are the pebbles a walking player kicks (AVLooseStones.h).
+
 Licensed packs (Fab) live under the gitignored /Game/ThirdParty and must never be referenced by a
 committed asset. Bind them with --local: it scans /Game/ThirdParty and writes
 /Game/ThirdParty/AVLocal/DA_AVVegetationLibrary_Local, which AVRender prefers when it exists
 (UAVRenderSettings::LocalVegetationLibrary) and ignores when it is missing.
     py "D:/AetherVoxel/Tools/Editor/av_bind_vegetation.py" --local [--keywords file.json]
+Add --add to replace only the types the file lists and keep every other binding, scripted ones too.
 --keywords names a keyword file (same layout as av_vegetation_keywords.json). With --local it is
 the ONLY spec used, so a pack only replaces the types it lists (no kind fallbacks unless it lists
 "kinds"): a conifer pack must not turn every placeholder tree on the planet into its dead tree.
 Without --local it is merged in front of the shared keywords. Keep pack-specific keyword files
 next to the pack under Content/ThirdParty, not in the repo. A type may also give "scale", "cull"
-(m), "sink" (m) and "shadow" (true/false) for its binding, and the file may give "pack" (FAVPackParameters fields).
+(m), "sink" (m), "shadow" (true/false), "variants" (how many meshes at most) and "look" (see make_look) for its binding, and the file may give "pack" (FAVPackParameters fields).
 """
 
 import json
@@ -78,14 +81,14 @@ def static_meshes(root):
     return out
 
 
-def matches(meshes, keywords):
+def matches(meshes, keywords, limit=MAX_VARIANTS):
     found = []
     for kw in keywords:
         k = kw.lower()
         for low, path in meshes:
             if k in low and path not in found:
                 found.append(path)
-                if len(found) >= MAX_VARIANTS:
+                if len(found) >= limit:
                     return found
     return found
 
@@ -134,6 +137,131 @@ def kind_enum(kind):
     return getattr(unreal.AVVegetationKind, kind.upper())
 
 
+def sampler_type(tex):
+    """The sampler a texture's own compression asks for; a mismatch fails the material."""
+    c = unreal.TextureCompressionSettings
+    comp = tex.get_editor_property("compression_settings")
+    srgb = tex.get_editor_property("srgb")
+    if comp == c.TC_NORMALMAP:
+        name = "NORMAL"
+    elif comp == c.TC_MASKS:
+        name = "MASKS"
+    elif comp in (c.TC_GRAYSCALE, c.TC_ALPHA):
+        name = "GRAYSCALE" if srgb else "LINEAR_GRAYSCALE"
+    else:
+        name = "COLOR" if srgb else "LINEAR_COLOR"
+    if tex.get_editor_property("virtual_texture_streaming"):
+        name = "VIRTUAL_" + name
+    return getattr(unreal.MaterialSamplerType, "SAMPLERTYPE_" + name)
+
+
+def make_look(type_name, look):
+    """
+    Material for a type whose scans show another stone: {"colour", "normal", "roughness": texture paths
+    (":G" picks a channel), "uv": repeats, "tint": [r, g, b], "grey": 0..1 desaturation,
+    "rough": roughness without a texture, "opengl_normal": true,
+    "lift": [r, g, b, amount] blend towards a plain colour, "glow_through": [r, g, b, opacity] light passing
+    through, as in ice or snow}. Written next to the local library.
+    """
+    lib = unreal.MaterialEditingLibrary
+    name = "M_AVLook_" + "".join(ch for ch in type_name if ch.isalnum())
+    path = LOCAL_LIB_DIR + "/" + name
+    if EAL.does_asset_exist(path):
+        mat = EAL.load_asset(path)
+        # One call can leave nodes behind (it removes them from the list it walks), so repeat until empty.
+        # A left-over node still wired to an output compiles with a missing input.
+        for _ in range(12):
+            if lib.get_num_material_expressions(mat) == 0:
+                break
+            lib.delete_all_material_expressions(mat)
+        else:
+            warn("%s: old nodes could not be removed" % name)
+    else:
+        mat = unreal.AssetToolsHelpers.get_asset_tools().create_asset(name, LOCAL_LIB_DIR, unreal.Material, unreal.MaterialFactoryNew())
+    # Without these two flags the packaged game draws the grey default material.
+    mat.set_editor_property("used_with_nanite", True)
+    mat.set_editor_property("used_with_instanced_static_meshes", True)
+
+    def node(cls, x, y, **props):
+        e = lib.create_material_expression(mat, cls, x, y)
+        for k, v in props.items():
+            e.set_editor_property(k, v)
+        return e
+
+    def link(a, out, b, pin):
+        if not lib.connect_material_expressions(a, out, b, pin):
+            warn("%s: could not connect %s to %s" % (name, a.get_name(), pin or b.get_name()))
+
+    def prop(a, out, p):
+        if not lib.connect_material_property(a, out, p):
+            warn("%s: could not connect %s" % (name, p))
+
+    uv = float(look.get("uv", 1.0))
+    coord = node(unreal.MaterialExpressionTextureCoordinate, -900, 0, u_tiling=uv, v_tiling=uv)
+
+    def sample(key, y):
+        asset, _, channel = look[key].partition(":")
+        tex = unreal.load_asset(asset)
+        if not tex:
+            warn("%s: no texture %s" % (name, asset))
+            return None, "", None
+        kind = sampler_type(tex)
+        s = node(unreal.MaterialExpressionTextureSample, -650, y, texture=tex, sampler_type=kind)
+        link(coord, "", s, "UVs")
+        return s, channel or "RGB", kind
+
+    col, out, _ = sample("colour", 0)
+    if col:
+        grey = node(unreal.MaterialExpressionDesaturation, -400, 0)
+        link(col, out, grey, "")
+        link(node(unreal.MaterialExpressionConstant, -550, 160, r=float(look.get("grey", 0.0))), "", grey, "Fraction")
+        tint = node(unreal.MaterialExpressionMultiply, -200, 0)
+        t = look.get("tint", [1.0, 1.0, 1.0])
+        link(grey, "", tint, "A")
+        link(node(unreal.MaterialExpressionConstant3Vector, -400, 220, constant=unreal.LinearColor(t[0], t[1], t[2], 1.0)), "", tint, "B")
+        clamp = node(unreal.MaterialExpressionSaturate, -50, 0)
+        link(tint, "", clamp, "")
+        last = clamp
+        if "lift" in look: # a dark scan cannot be tinted into clean ice: its own albedo is too low
+            v = look["lift"]
+            last = node(unreal.MaterialExpressionLinearInterpolate, 100, 0, const_alpha=float(v[3]))
+            link(clamp, "", last, "A")
+            link(node(unreal.MaterialExpressionConstant3Vector, -50, 160, constant=unreal.LinearColor(v[0], v[1], v[2], 1.0)), "", last, "B")
+        prop(last, "", unreal.MaterialProperty.MP_BASE_COLOR)
+    if "glow_through" in look:
+        # Subsurface is an opaque shading model, so Nanite draws it; real translucency it cannot.
+        v = look["glow_through"]
+        mat.set_editor_property("shading_model", unreal.MaterialShadingModel.MSM_SUBSURFACE)
+        prop(node(unreal.MaterialExpressionConstant3Vector, -300, 900, constant=unreal.LinearColor(v[0], v[1], v[2], 1.0)), "", unreal.MaterialProperty.MP_SUBSURFACE_COLOR)
+        prop(node(unreal.MaterialExpressionConstant, -300, 1050, r=float(v[3])), "", unreal.MaterialProperty.MP_OPACITY)
+    else:
+        mat.set_editor_property("shading_model", unreal.MaterialShadingModel.MSM_DEFAULT_LIT)
+    nrm, out, kind = sample("normal", 400) if "normal" in look else (None, "", None)
+    if nrm and "NORMAL" not in str(kind):
+        warn("%s: %s is not compressed as a normal map; left out" % (name, look["normal"]))
+    elif nrm:
+        flip = node(unreal.MaterialExpressionMultiply, -300, 400)
+        link(nrm, out, flip, "A")
+        # OpenGL maps have green pointing up, Unreal's point down.
+        g = -1.0 if look.get("opengl_normal") else 1.0
+        link(node(unreal.MaterialExpressionConstant3Vector, -500, 560, constant=unreal.LinearColor(1.0, g, 1.0, 1.0)), "", flip, "B")
+        prop(flip, "", unreal.MaterialProperty.MP_NORMAL)
+    rgh, out, _ = sample("roughness", 750) if "roughness" in look else (None, "", None)
+    if rgh:
+        prop(rgh, "R" if out == "RGB" else out, unreal.MaterialProperty.MP_ROUGHNESS)
+    else:
+        prop(node(unreal.MaterialExpressionConstant, -300, 750, r=float(look.get("rough", 0.85))), "", unreal.MaterialProperty.MP_ROUGHNESS)
+    lib.recompile_material(mat)
+    # Says whether the finished material compiled: messages above this line may come from half-built steps.
+    count = lib.get_statistics(mat).num_pixel_shader_instructions
+    if count > 0:
+        log("%s: compiles, %d pixel shader instructions" % (name, count))
+    else:
+        warn("%s: does not compile" % name)
+    EAL.save_loaded_asset(mat)
+    return mat
+
+
 def make_binding(type_name, kind, paths, extra=None):
     extra = extra or {}
     b = unreal.AVVegetationBinding()
@@ -145,6 +273,8 @@ def make_binding(type_name, kind, paths, extra=None):
     b.set_editor_property("cast_shadow", bool(extra.get("shadow", kind not in NO_SHADOW)))
     b.set_editor_property("collision", kind in COLLIDES)
     b.set_editor_property("sink_depth", float(extra.get("sink", 0.25 if kind in ("Tree", "Rock") else 0.05)))
+    if extra.get("look"):
+        b.set_editor_property("material", make_look(type_name, extra["look"]))
     return b
 
 
@@ -164,12 +294,16 @@ def main():
     if lib:
         auto_names = set((EAL.get_metadata_tag(lib, AUTO_TAG) or "").split("|"))
     existing = list(lib.get_editor_property("bindings")) if lib else []
+    add = "--add" in sys.argv[1:]
     keep = []
+    carried = {}  # --add: scripted bindings the file doesn't mention, or finds no mesh for
     for b in existing:
         tn = str(b.get_editor_property("type_name"))
         key = tn if tn != "None" else "kind:" + str(b.get_editor_property("kind"))
         if b.get_editor_property("meshes") and key not in auto_names:
             keep.append(b)  # edited by hand: leave it
+        elif add and b.get_editor_property("meshes"):
+            carried[key] = b
     kept_keys = set(str(b.get_editor_property("type_name")) for b in keep)
 
     new = []
@@ -178,7 +312,7 @@ def main():
     for t in spec["types"]:
         if t["name"] in kept_keys:
             continue
-        paths = matches(meshes, t["keywords"])
+        paths = matches(meshes, t["keywords"], int(t.get("variants", MAX_VARIANTS)))
         if paths:
             log("%-20s <- %s" % (t["name"], ", ".join(p.split(".")[-1] for p in paths)))
             if not dry:
@@ -198,6 +332,9 @@ def main():
     if dry:
         log("dry run: library not changed")
         return
+    carried = {k: b for k, b in carried.items() if k not in written}
+    new += list(carried.values())
+    written += list(carried)
     lib.set_editor_property("bindings", keep + new)
     pack = spec.get("pack")
     if pack:

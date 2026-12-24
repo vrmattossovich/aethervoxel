@@ -25,6 +25,7 @@
 
 #include "Camera/CameraComponent.h"
 #include "Components/CapsuleComponent.h"
+#include "Components/StaticMeshComponent.h"
 #include "Engine/LocalPlayer.h"
 #include "Engine/World.h"
 #include "EnhancedInputComponent.h"
@@ -44,6 +45,9 @@ namespace
 {
 	/** Passenger seats allow looking around this far from the seat's forward. */
 	constexpr double SeatHeadYawLimitRad = 2.1; // ~120 degrees
+
+	TAutoConsoleVariable<bool> CVarSoftGround(TEXT("AV.Player.SoftGround"), true,
+		TEXT("Snow, sand and mud: the boots sink in and walking slows down. 0 = every ground is firm."));
 }
 
 AAVPlayerCharacter::AAVPlayerCharacter(const FObjectInitializer& ObjectInitializer)
@@ -605,11 +609,16 @@ void AAVPlayerCharacter::UpdateSurfaceTrails(float DeltaSeconds)
 {
 	const UAVServiceRegistry* Registry = UAVServiceRegistry::Get(this);
 	IAVSurfaceTrails* Trails = Registry ? Registry->Get<IAVSurfaceTrails>() : nullptr;
-	if (!Trails || !GravityMovement)
+	if (!GravityMovement)
 	{
 		return;
 	}
 	const FVector Up = AV::ToFVector(Basis.Up());
+	UpdateGroundFeel(Trails, Up);
+	if (!Trails)
+	{
+		return;
+	}
 	const float HalfHeight = GetCapsuleComponent() ? GetCapsuleComponent()->GetScaledCapsuleHalfHeight() : 90.0f;
 	// Grass parts around the legs whenever we stand or walk in it.
 	if (MoveState == EAVPlayerMoveState::Grounded)
@@ -635,6 +644,29 @@ void AAVPlayerCharacter::UpdateSurfaceTrails(float DeltaSeconds)
 		StrideDistance -= Stride;
 		EmitFootprint(bNextFootLeft, 1.0f + FMath::Clamp((Speed - 1.5f) * 0.12f, 0.0f, 0.6f));
 		bNextFootLeft = !bNextFootLeft;
+	}
+}
+
+void AAVPlayerCharacter::UpdateGroundFeel(const IAVSurfaceTrails* Trails, const FVector& Up)
+{
+	AV::Player::GroundFeel Feel;
+	if (Trails && CVarSoftGround.GetValueOnGameThread() && MoveState == EAVPlayerMoveState::Grounded && GravityMovement->IsMovingOnGround())
+	{
+		// Standing on a deck, a ramp or a rock: the terrain under it does not matter.
+		const UPrimitiveComponent* Floor = GravityMovement->CurrentFloor.HitResult.GetComponent();
+		if (Floor && Floor->IsA<UMeshComponent>() && !Floor->IsA<UStaticMeshComponent>() && !Cast<APawn>(Floor->GetOwner()))
+		{
+			const float HalfHeight = GetCapsuleComponent() ? GetCapsuleComponent()->GetScaledCapsuleHalfHeight() : 90.0f;
+			const FAVGroundSoftness G = Trails->QueryGround(GetActorLocation() - Up * HalfHeight);
+			// A 95 kg explorer on one 10.5 x 29 cm sole.
+			const double PressureKPa = 95.0 * GravityMovement->GetGravityMagnitudeMs2() / (0.105 * 0.29) * 0.001;
+			Feel = AV::Player::WalkOn(G.SnowDepthM, G.GranularDepthM, G.TraceDepthM, G.Material == uint8(AV::Mat::Mud), PressureKPa);
+		}
+	}
+	GravityMovement->SetGroundSpeedFactor(float(Feel.SpeedFactor));
+	if (CameraRig)
+	{
+		CameraRig->SetGroundSink(float(Feel.SinkM * 100.0));
 	}
 }
 
@@ -710,6 +742,8 @@ bool AAVPlayerCharacter::EnterSeat(const FAVSeatRequest& Request)
 	}
 
 	bSeated = true;
+	GravityMovement->SetGroundSpeedFactor(1.0f);
+	CameraRig->SetGroundSink(0.0f);
 	SeatRequest = Request;
 	SeatBlendElapsed = 0.0f;
 	bSeatBlendDone = false;
@@ -870,16 +904,21 @@ namespace
 		double MinR = 0.0, MaxR = 0.0;
 		Density.GetRadiusBounds(MinR, MaxR);
 		constexpr double Step = 4.0;
-		auto IsSolid = [&](double R) { return Density.Sample(Dir.X * R, Dir.Y * R, Dir.Z * R, 0).Distance < 0.0f; };
+		auto DistanceAt = [&](double R) { return double(Density.Sample(Dir.X * R, Dir.Y * R, Dir.Z * R, 0).Distance); };
+		auto IsSolid = [&](double R) { return DistanceAt(R) < 0.0; };
 		double Air = MaxR + Step, Solid = Air;
-		for (double R = MaxR; R >= MinR - Step; R -= Step)
+		// Steps shrink with the distance to the ground: fixed 4 m steps passed through cave roofs thinner
+		// than that and put the player in the dark below (2 of 4,000 random places on DuneWorld).
+		for (double R = MaxR; R >= MinR - Step;)
 		{
-			if (IsSolid(R))
+			const double Distance = DistanceAt(R);
+			if (Distance < 0.0)
 			{
 				Solid = R;
 				break;
 			}
 			Air = R;
+			R -= FMath::Clamp(0.6 * Distance, 0.2, Step);
 		}
 		if (Solid >= Air)
 		{
@@ -1302,7 +1341,7 @@ static FAutoConsoleCommandWithWorldAndArgs GAVPlayerGotoPoiCmd(
 		}
 	}));
 
-bool AAVPlayerCharacter::GotoGround(const FString& MaterialName, FName BodyId)
+bool AAVPlayerCharacter::GotoGround(const FString& MaterialName, FName BodyId, bool bSteep)
 {
 	UAVFrameSubsystem* Frames = UAVFrameSubsystem::Get(this);
 	const UAVServiceRegistry* Registry = UAVServiceRegistry::Get(this);
@@ -1351,19 +1390,20 @@ bool AAVPlayerCharacter::GotoGround(const FString& MaterialName, FName BodyId)
 	auto Probe = [&](const AV::DVec3& Dir) -> bool
 	{
 		const FAVSurfacePoint P = Surface->QuerySurface(FVector3d(Dir.X, Dir.Y, Dir.Z), 0);
-		if (P.bUnderwater || P.SlopeDegrees > 18.0)
+		if (P.bUnderwater || (bSteep ? (P.SlopeDegrees < 28.0 || P.SlopeDegrees > 62.0) : P.SlopeDegrees > 18.0))
 		{
 			return false;
 		}
 		// The analytic height and the SDF surface can differ by dune and rock detail: try just
-		// under the analytic surface and a metre deeper.
-		for (const double Below : {0.25, 1.0})
+		// under the analytic surface, then deeper. The first solid one is what lies on top: sandstone under
+		// a metre of clay is not sandstone ground.
+		for (const double Below : {0.05, 0.25, 1.0, 2.0})
 		{
 			const AV::DVec3 Q = Dir * (MeanR + P.Height - Below);
 			const uint8 M = Density->Sample(Q.X, Q.Y, Q.Z, 0).Material;
-			if (M == Wanted || M == Alias)
+			if (M != AV::Mat::None)
 			{
-				return true;
+				return M == Wanted || M == Alias;
 			}
 		}
 		return false;
@@ -1378,10 +1418,13 @@ bool AAVPlayerCharacter::GotoGround(const FString& MaterialName, FName BodyId)
 		Found = Start;
 	}
 	int32 Probes = 1;
-	for (double Arc = 100.0; !bFound && Arc / MeanR < PI; Arc *= 1.5)
+	// Cliffs are small and rare (DuneWorld: 3 sandstone slopes in 8,600 probes), so look closer for them.
+	const double Growth = bSteep ? 1.12 : 1.5;
+	const double Step = bSteep ? 0.05 : 0.2;
+	for (double Arc = 100.0; !bFound && Arc / MeanR < PI; Arc *= Growth)
 	{
 		const double Theta = Arc / MeanR;
-		const int32 N = FMath::Clamp(int32(2.0 * PI * FMath::Sin(Theta) * MeanR / FMath::Max(Arc * 0.2, 50.0)), 12, 1440);
+		const int32 N = FMath::Clamp(int32(2.0 * PI * FMath::Sin(Theta) * MeanR / FMath::Max(Arc * Step, 50.0)), 12, 1440);
 		for (int32 I = 0; I < N && !bFound; ++I)
 		{
 			const double A = 2.0 * PI * (I + 0.5 * (int32(Arc) & 1)) / N;
@@ -1396,7 +1439,7 @@ bool AAVPlayerCharacter::GotoGround(const FString& MaterialName, FName BodyId)
 	}
 	if (!bFound)
 	{
-		UE_LOG(LogAVPlayer, Warning, TEXT("AV.Player.GotoGround: no flat, dry %s on %s (%d probes)."), *MaterialName, *BodyId.ToString(), Probes);
+		UE_LOG(LogAVPlayer, Warning, TEXT("AV.Player.GotoGround: no %s, dry %s on %s (%d probes)."), bSteep ? TEXT("sloping") : TEXT("flat"), *MaterialName, *BodyId.ToString(), Probes);
 		return false;
 	}
 	double Air = 0.0;
@@ -1447,7 +1490,7 @@ bool AAVPlayerCharacter::GotoDirection(const AV::DVec3& Dir)
 
 static FAutoConsoleCommandWithWorldAndArgs GAVPlayerGotoGroundCmd(
 	TEXT("AV.Player.GotoGround"),
-	TEXT("AV.Player.GotoGround <Material> [BodyId] — debug travel: nearest flat, dry ground of that terrain material (Snow, Sand, RedSand, Grass, Regolith, Ash, Mud, ...)."),
+	TEXT("AV.Player.GotoGround <Material> [BodyId|-] [slope] — debug travel: nearest flat, dry ground of that terrain material (Snow, Sand, RedSand, Grass, Regolith, Ash, Mud, ...); with slope, the nearest 28-60 degree slope of it (Rock, Gravel, ...)."),
 	FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& Args, UWorld* World)
 	{
 		if (!World || Args.Num() == 0)
@@ -1457,7 +1500,7 @@ static FAutoConsoleCommandWithWorldAndArgs GAVPlayerGotoGroundCmd(
 		APlayerController* PC = World->GetFirstPlayerController();
 		if (AAVPlayerCharacter* Player = PC ? Cast<AAVPlayerCharacter>(PC->GetPawn()) : nullptr)
 		{
-			Player->GotoGround(Args[0], Args.Num() > 1 ? FName(*Args[1]) : NAME_None);
+			Player->GotoGround(Args[0], Args.Num() > 1 && Args[1] != TEXT("-") ? FName(*Args[1]) : NAME_None, Args.Num() > 2 && Args[2] == TEXT("slope"));
 		}
 	}));
 

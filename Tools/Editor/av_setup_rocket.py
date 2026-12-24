@@ -116,6 +116,8 @@ def vector(mat, name, rgb, x, y):
 
 def finish(mat):
     MEL.layout_material_expressions(mat)
+    if mat.get_editor_property("blend_mode") in (unreal.BlendMode.BLEND_OPAQUE, unreal.BlendMode.BLEND_MASKED):
+        MEL.set_material_usage(mat, unreal.MaterialUsage.MATUSAGE_NANITE)  # baked parts (av_setup_nanite_vehicles.py)
     MEL.recompile_material(mat)
     EAL.save_loaded_asset(mat)
     log("saved " + mat.get_path_name())
@@ -160,7 +162,13 @@ float rad = max(UV1.y, 0.2);
 float circ = 6.2831853 * rad;
 float2 p = float2(th * circ, x);     // unrolled skin, metres
 bool cabin = sec > 7.5;
-bool flap = sec > 2.5 && sec < 3.5;
+bool plate = (sec > 2.5 && sec < 3.5) || (sec > 4.5 && sec < 5.5); // flaps and fins: flat, not wrapped
+bool leg = sec > 5.5 && sec < 6.5;
+// UV0 runs around a plate's middle, so a pattern in it pinched to a point there. Plates are drawn
+// in plain metres instead: across the span (UV1.y) and along the chord (x). A leg is a thin tube
+// far from the axis: its own radius, not its distance from the axis, sets the scale around it.
+if (plate) { circ = 1.0; p = float2(UV1.y, x); }
+if (leg) { circ = 0.6; p = float2(th * circ, x); }
 float tileMask = saturate(VA);
 
 // Stainless: 1.8 m tank rings with weld beads, vertical seams every 1/12 turn, brushing along x.
@@ -176,11 +184,12 @@ float px = max(max(length(float3(ddx(s), ddx(x), 0.0)), length(float3(ddy(s), dd
 float2 dth = float2(ddx(th), ddy(th));
 dth -= round(dth);
 px = max(px, length(dth) * circ);
-seam *= saturate(0.006 / px);
+if (plate) { px = max(max(length(ddx(p)), length(ddy(p))), 1e-5); }
+seam *= saturate(0.006 / px) * (plate || leg ? 0.0 : 1.0);
 weld *= saturate(0.018 / px);
 float brush = AVR.noise(float2(p.x * 2.0, p.y * 140.0)) * 0.5 + AVR.noise(float2(p.x * 8.0, p.y * 600.0)) * 0.5;
 float macro = AVR.fbm(p * 0.25 + sec * 3.1);
-float panel = AVR.hash(floor(float2(th * 12.0, x / 1.8)) + sec * 17.0);
+float panel = AVR.hash(floor(float2(plate || leg ? 0.0 : th * 12.0, x / 1.8)) + sec * 17.0);
 float3 steel = Color * (0.94 + 0.08 * panel) * (0.96 + 0.08 * macro);
 float metal = 1.0;
 float rough = 0.24 + 0.06 * panel + 0.08 * (brush - 0.5) + 0.05 * weld;
@@ -238,9 +247,14 @@ base = lerp(base, float3(0.02, 0.018, 0.016), soot);
 rough = lerp(rough, 0.92, soot);
 metal = lerp(metal, 0.0, soot);
 
-// Cryogenic frost on the tank sections (not the cabin, not the tiles' glassy coat as much).
-float frostN = AVR.fbm(p * 6.0 + 3.0);
-float frost = saturate(Frost * (frostN * 1.4 + 0.15) - 0.1) * (cabin ? 0.0 : 1.0) * (1.0 - 0.6 * tileMask);
+// Cryogenic frost: an even white coat over the propellant tanks that ends at the tank domes, with
+// bare streaks where it ran or fell off. Blobs of it over the whole stack read as dirt (PR 46).
+float2 tank = sec < 0.5 ? float2(0.8, 10.2) : float2(-24.0, -4.3);   // vehicle x of the cold walls
+float frostN = AVR.fbm(p * 9.0 + 3.0);
+float ragged = 0.35 * (AVR.fbm(float2(p.x * 1.7, sec * 5.0)) - 0.47);
+float zone = (sec < 1.5 ? 1.0 : 0.0) * smoothstep(tank.x - 0.25, tank.x + 0.25, x + ragged) * (1.0 - smoothstep(tank.y - 0.12, tank.y + 0.12, x + ragged));
+float ran = AVR.noise(float2(p.x * 5.0, p.y * 0.22 + 9.0)) * AVR.noise(float2(p.x * 17.0, p.y * 0.6));
+float frost = saturate(Frost * 1.15 - 0.15) * zone * saturate(0.88 + 0.25 * (frostN - 0.47) - 0.9 * smoothstep(0.42, 0.75, ran) - 0.35 * weld) * (1.0 - 0.85 * tileMask);
 base = lerp(base, float3(0.86, 0.9, 0.96), frost);
 rough = lerp(rough, 0.6, frost);
 metal = lerp(metal, 0.0, frost);
