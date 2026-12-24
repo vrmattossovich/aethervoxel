@@ -15,7 +15,7 @@
 namespace
 {
 	constexpr int32 FirstId = 1;
-	constexpr int32 NumSlices = 28; // ids 1-28; 0 is None and 29 Water, both flat
+	constexpr int32 NumSlices = AV::Render::Ground::NumSurfaces - FirstId; // terrain ids 1-29 (29 Water is flat), then the plants' bark
 
 #if WITH_EDITOR
 	UTexture2DArray* MakeArray(const FString& Folder, const TCHAR* Name, int32 Size, const TArray64<uint8>& Bgra, bool bSrgb)
@@ -67,7 +67,7 @@ TArray<float> UAVGroundTextureBaker::BakeGroundTextures(const FString& Folder, i
 	TArray64<uint8> Colour, Normal;
 	Colour.SetNumUninitialized(SliceBytes * NumSlices);
 	Normal.SetNumUninitialized(SliceBytes * NumSlices);
-	Info.SetNumZeroed(Ground::NumMaterials * 4);
+	Info.SetNumZeroed(Ground::NumSurfaces * 4);
 	const double Start = FPlatformTime::Seconds();
 	// One layer per worker: a layer is built serially, so the result never depends on thread timing.
 	ParallelFor(NumSlices, [&](int32 Slice)

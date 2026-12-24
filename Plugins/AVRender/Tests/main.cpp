@@ -3,6 +3,7 @@
 // Tests for AVRender's pure layer (water surfaces, weather model). Built by CI without Unreal.
 
 #include "Pure/AVGroundTextures.h"
+#include "Pure/AVPlantMesh.h"
 #include "Pure/AVWaterMesh.h"
 #include "Pure/AVWeatherModel.h"
 #include "Pure/AVSurfaceTrails.h"
@@ -40,13 +41,68 @@ namespace
 		return DVec3{M.Positions[3 * I], M.Positions[3 * I + 1], M.Positions[3 * I + 2]} + M.Origin;
 	}
 
+	/** Generated plants and rocks: repeatable, whole, true to size, rooted, and with something to walk into. */
+	void GeneratedPlants()
+	{
+		namespace Plants = AV::Render::Plants;
+		const std::vector<Plants::Species>& List = Plants::Library();
+		Check(Plants::FindSpecies("Spruce") >= 0 && Plants::FindSpecies("No Such Plant") < 0, "plants are found by name");
+		for (size_t K = 0; K < List.size(); ++K)
+		{
+			const std::string Name = List[K].Name;
+			Check(Plants::FindSpecies(List[K].Name) == int(K), Name + ": name is unique");
+			const Plants::Mesh M = Plants::Grow(int(K), 0);
+			Check(M.Triangles() > 200 && M.Triangles() < 700000, Name + ": triangle count " + std::to_string(M.Triangles()));
+			bool bFinite = true, bUnit = true, bRange = true, bIndex = true, bStill = true;
+			float Low = 1e9f, High = -1e9f;
+			for (const Plants::Part* P : {&M.Solid, &M.Leaf})
+			{
+				for (const Plants::Vertex& V : P->V)
+				{
+					bFinite = bFinite && std::isfinite(V.P.X + V.P.Y + V.P.Z + V.U + V.V);
+					bUnit = bUnit && std::fabs(Plants::Length(V.N) - 1.0f) < 0.01f;
+					bRange = bRange && V.C.R >= 0.0f && V.C.R <= 2.0f && V.C.G >= 0.0f && V.C.G <= 2.0f && V.C.B >= 0.0f && V.C.B <= 2.0f && V.Ao >= 0.0f && V.Ao <= 1.001f && V.Flex >= 0.0f && V.Flex <= 1.001f;
+					Low = std::min(Low, V.P.Z);
+					High = std::max(High, V.P.Z);
+				}
+				for (const uint32_t I : P->I) { bIndex = bIndex && I < P->V.size(); }
+			}
+			for (const Plants::Vertex& V : M.Solid.V) { bStill = bStill && V.Surface >= 0.0f && V.Surface < float(AV::Render::Ground::NumSurfaces); }
+			Check(bFinite && bIndex, Name + ": finite and well indexed");
+			Check(bUnit, Name + ": unit normals");
+			Check(bRange, Name + ": colour, shade and flex in range");
+			Check(bStill, Name + ": surfaces exist");
+			Check(Low < 0.03f && Low > -1.0f && High > 0.05f && High < 40.0f, Name + ": stands on the ground");
+			if (List[K].Forms > 1)
+			{
+				const Plants::Mesh Again = Plants::Grow(int(K), 0), Other = Plants::Grow(int(K), 1);
+				Check(Again.Solid.V.size() == M.Solid.V.size() && Again.Leaf.V.size() == M.Leaf.V.size() && (M.Leaf.V.empty() ? Again.Solid.V.back().P.X == M.Solid.V.back().P.X : Again.Leaf.V.back().P.X == M.Leaf.V.back().P.X), Name + ": grows the same twice");
+				const Plants::Part& A = M.Leaf.V.empty() ? M.Solid : M.Leaf;
+				const Plants::Part& B = M.Leaf.V.empty() ? Other.Solid : Other.Leaf;
+				Check(A.V.size() != B.V.size() || Plants::Length(A.V.back().P - B.V.back().P) > 1e-4f || Plants::Length(A.V[A.V.size() / 2].P - B.V[B.V.size() / 2].P) > 1e-4f, Name + ": forms differ");
+			}
+		}
+		for (const char* Name : {"Broadleaf Tree", "Lone Oak", "Canopy Giant", "Birch", "Willow", "Olive Tree", "Acacia", "Swamp Cypress", "Conifer", "Spruce", "Palm", "Beach Palm", "Date Palm", "Balloon Tree", "Saguaro"})
+		{
+			const std::vector<Plants::Ring> Line = Plants::Grow(Plants::FindSpecies(Name), 0).Trunk;
+			bool bThin = Line.size() >= 2;
+			for (const Plants::Ring& R : Line) { bThin = bThin && R.R > 0.03f && R.R < 1.6f; }
+			Check(bThin, std::string(Name) + ": a trunk to walk into (" + std::to_string(Line.size()) + " rings, " + std::to_string(Line.empty() ? 0.0f : Line[0].R) + " m)");
+		}
+		for (const char* Name : {"Mossy Boulder", "Wind-carved Boulder", "Crystal Cluster"})
+		{
+			Check(Plants::HullPoints(Plants::Grow(Plants::FindSpecies(Name), 0).Solid).size() >= 8, std::string(Name) + ": hull points");
+		}
+	}
+
 	/** Generated ground textures: repeatable, seamless, level on average, and with real relief. */
 	void GroundTextures()
 	{
 		namespace Ground = AV::Render::Ground;
 		constexpr int N = 256;
-		for (int Id = 1; Id <= 28; ++Id)
+		for (int Id = 1; Id < Ground::NumSurfaces; ++Id)
 		{
+			if (Id == 29) { continue; } // water: flat
 			const std::string Name = "ground " + std::to_string(Id);
 			const Ground::Layer L = Ground::Bake(Id, N);
 			Check(std::fmod(1024.0f, Ground::TileMetres(Id)) == 0.0f, Name + ": tile divides the texture-space wrap");
@@ -1543,6 +1599,7 @@ int main()
 		{"WindGustsAndStorms", WindGustsAndStorms},
 		{"ForceZone", ForceZone},
 		{"GroundTextures", GroundTextures},
+		{"GeneratedPlants", GeneratedPlants},
 		{"AtlasFillSmoke", AtlasFillSmoke},
 		{"HazardOverlay", HazardOverlay},
 		{"PrecipitationStopsAboveTheClouds", PrecipitationStopsAboveTheClouds},

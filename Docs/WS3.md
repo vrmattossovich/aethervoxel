@@ -96,6 +96,16 @@ never includes AVPlanetGen or AVVoxel. It reads the surface contract and the chu
   sphere and cylinder in /Game/AVRender/Vegetation.
 * **Coarse-chunk speed**: the sample caches never evict, so scatter walks 16×16-cell tiles with
   fresh caches. A 1 km chunk went from 4.2 s to 97 ms.
+* **Generated plants and rocks** (`Pure/AVPlantMesh.h`, nothing third-party): 59 species under the
+  archetypes' own names, one to four shapes each: trees grown trunk to leaf, conifers, palms, ferns,
+  shrubs, grasses, flowers, fungi, a cactus, boulders, crystals. Leaves and needles are geometry, not
+  cards. `av_setup_plants.py` bakes them through `UAVPlantBaker` into Nanite meshes under
+  /Game/AVRender/Vegetation/Generated (not in git) and builds three materials: wood and leaf sway in
+  the wind and bend underfoot, stone has no motion so its shadows stay cached. Bark is baked behind
+  the terrain's slices in the ground texture arrays; boulders use the terrain's own surfaces, so they
+  match the ground. Trunks collide as capsules, stones as one hull. A bound scan always wins, by name
+  or by kind; `AV.Vegetation.Generated 0` goes back to placeholder shapes (read when a body's
+  vegetation is resolved). Raise `Plants::Version` when a shape changes.
 * **No popping**: a refined chunk keeps its vegetation until its children have theirs, or until
   `AV.Vegetation.HoldSeconds` passes.
 * **Mesh lookup**: the archetype entry's own mesh first, then `DA_AVVegetationLibrary` by type
@@ -142,6 +152,8 @@ listings before shipping; we do not restate legal terms here.
    * **3D scans**: boulders (mossy, granite, sandstone, basalt).
 2. Run `Tools/Editor/av_setup_environment.py`. It bakes the ground textures (a minute or two the
    first time) and builds the terrain, water, ice and placeholder materials.
+   Then run `Tools/Editor/av_setup_plants.py`: it bakes the generated plants and rocks (several
+   minutes the first time, one mesh at a time; run it again if it was interrupted).
 3. Run `Tools/Editor/av_bind_vegetation.py`. It matches mesh names to the 53 archetype vegetation
    names by keyword (`av_vegetation_keywords.json`) and writes `DA_AVVegetationLibrary`. It keeps
    any binding you edited by hand.

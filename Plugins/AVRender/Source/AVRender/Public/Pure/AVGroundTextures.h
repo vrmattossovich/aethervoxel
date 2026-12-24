@@ -76,12 +76,13 @@ namespace AV::Render::Ground
 	}
 
 	/** Gradient noise, about -1..1, periodic in P cells. X and Y in cells. */
-	inline float Noise(float X, float Y, int P, uint32_t Seed)
+	inline float Noise(float X, float Y, int P, uint32_t Seed, int PY0 = 0)
 	{
+		const int PY = PY0 > 0 ? PY0 : P;
 		const float FX = std::floor(X), FY = std::floor(Y);
 		const float A = X - FX, B = Y - FY;
-		const int X0 = WrapI(int(FX), P), Y0 = WrapI(int(FY), P);
-		const int X1 = X0 + 1 == P ? 0 : X0 + 1, Y1 = Y0 + 1 == P ? 0 : Y0 + 1;
+		const int X0 = WrapI(int(FX), P), Y0 = WrapI(int(FY), PY);
+		const int X1 = X0 + 1 == P ? 0 : X0 + 1, Y1 = Y0 + 1 == PY ? 0 : Y0 + 1;
 		const auto Corner = [Seed](int CX, int CY, float DX, float DY)
 		{
 			// 16 directions from a table: no trigonometry per texel.
@@ -117,9 +118,10 @@ namespace AV::Render::Ground
 		uint32_t Id = 0;
 	};
 
-	/** Voronoi cells, periodic in P. */
-	inline CellHit Cells(float X, float Y, int P, uint32_t Seed)
+	/** Voronoi cells, periodic in P (and in PY along Y when that differs). */
+	inline CellHit Cells(float X, float Y, int P, uint32_t Seed, int PY0 = 0)
 	{
+		const int PeriodY = PY0 > 0 ? PY0 : P;
 		const int IX = int(std::floor(X)), IY = int(std::floor(Y));
 		CellHit Best;
 		float BestD = 1e9f;
@@ -129,7 +131,7 @@ namespace AV::Render::Ground
 		{
 			for (int I = -2; I <= 2; ++I)
 			{
-				const uint32_t CX = uint32_t(WrapI(IX + I, P)), CY = uint32_t(WrapI(IY + J, P));
+				const uint32_t CX = uint32_t(WrapI(IX + I, P)), CY = uint32_t(WrapI(IY + J, PeriodY));
 				const float DX = X - (float(IX + I) + 0.1f + 0.8f * Hash01(CX, CY, Seed));
 				const float DY = Y - (float(IY + J) + 0.1f + 0.8f * Hash01(CX, CY, Seed + 9u));
 				const int K = (J + 2) * 5 + I + 2;
@@ -720,20 +722,84 @@ namespace AV::Render::Ground
 		}
 	}
 
+	enum class BarkKind { Ridged, Smooth, Plates, Birch };
+
+	/** Tree bark on a 1 m tile: furrows and plates stretched along the trunk. */
+	inline void Bark(Canvas& G, BarkKind Kind, const Rgb& Ridge, const Rgb& Furrow, const Rgb& Growth, uint32_t Seed)
+	{
+		G.Each([&](float U, float V, size_t I)
+		{
+			const float Fine = Fbm(U, V, 24, 5, Seed + 1u, 0.62f), Grain = Hash01(uint32_t(I), 1u, Seed);
+			// Stretched noise: many cells round, few along.
+			const float Warp = 0.045f * Fbm(U, V, 5, 4, Seed + 2u);
+			float H = 0.0f, K = 0.0f, R = 0.9f;
+			Rgb C;
+			if (Kind == BarkKind::Ridged)
+			{
+				// Furrows follow the zero lines of noise stretched along the trunk, so ridges run, fork and join.
+				const float X = (U + Warp) * 11.0f;
+				const float N = 0.62f * Noise(X, V * 2.0f, 11, Seed + 3u, 2) + 0.40f * Noise(X * 2.0f, V * 5.0f, 22, Seed + 4u, 5) + 0.16f * Noise(X * 4.0f, V * 14.0f, 44, Seed + 5u, 14);
+				const float Level = std::fabs(N) + 0.02f * Fine;
+				const float Crack = Smooth(0.0f, 0.05f, std::fabs(Noise(X + 0.5f, V * 9.0f, 11, Seed + 6u, 9)));
+				K = Smooth(0.015f, 0.26f, Level) * (0.82f + 0.18f * Crack);
+				H = 0.017f * K + 0.0045f * Fine;
+				C = Lerp(Furrow, Ridge * (0.85f + 0.5f * std::min(0.6f, Level)), Smooth(0.05f, 0.75f, K)) * (0.88f + 0.3f * Fine + 0.15f * Grain);
+			}
+			else if (Kind == BarkKind::Plates)
+			{
+				const int Round = 9, Along = 7;
+				const CellHit A = Cells((U + Warp) * float(Round), V * float(Along) + 1.4f * Warp * float(Round), Round, Seed + 3u, Along);
+				const float Edge = Smooth(0.0f, 0.16f, A.Edge + 0.05f * Fine);
+				const float Split = Smooth(0.0f, 0.12f, std::fabs(Fbm(U + Warp, V, 18, 3, Seed + 4u)));
+				K = Edge * (0.65f + 0.35f * Split);
+				H = 0.016f * K + 0.0045f * Fine + 0.003f * float(A.Id & 255u) / 255.0f;
+				C = Lerp(Furrow, Ridge * (0.8f + 0.35f * float((A.Id >> 8) & 255u) / 255.0f), Smooth(0.1f, 0.8f, K)) * (0.88f + 0.3f * Fine + 0.15f * Grain);
+			}
+			else
+			{
+				const float Lines = Fbm(U, V, 60, 3, Seed + 5u);
+				H = 0.003f * Fbm(U, V, 6, 5, Seed + 6u) + 0.0010f * Fine + 0.0006f * Lines;
+				C = Lerp(Furrow, Ridge, Saturate(0.65f + 0.7f * Fbm(U, V, 5, 6, Seed + 7u, 0.6f))) * (0.92f + 0.16f * Fine + 0.08f * Grain);
+				R = 0.75f;
+				// Short level slits (lenticels); on birch they are long, black and curl the bark.
+				const int P = Kind == BarkKind::Birch ? 9 : 16;
+				const CellHit A = Cells(U * float(P) + 0.3f * Fine, V * float(P * 3), P, Seed + 8u, P * 3);
+				const float Q = float(A.Id & 255u) / 255.0f;
+				const float Slit = (1.0f - Smooth(0.05f, 0.16f, std::fabs(A.DY))) * (1.0f - Smooth(0.25f + 0.3f * Q, 0.35f + 0.35f * Q, std::fabs(A.DX))) * (Q > 0.45f ? 1.0f : 0.0f);
+				H -= (Kind == BarkKind::Birch ? 0.0022f : 0.0010f) * Slit;
+				C = Lerp(C, Kind == BarkKind::Birch ? Srgb(44, 38, 34) : Furrow * 0.6f, 0.85f * Slit);
+				if (Kind == BarkKind::Birch)
+				{
+					const float Scar = Smooth(0.32f, 0.5f, Fbm(U, V, 3, 6, Seed + 9u, 0.62f));
+					H += 0.005f * Scar * (0.5f + Fine);
+					C = Lerp(C, Srgb(56, 48, 42) * (0.8f + 0.5f * Fine), Scar);
+				}
+			}
+			const float Moss = 0.55f * Smooth(0.2f, 0.55f, Fbm(U, V, 4, 6, Seed + 10u, 0.62f));
+			G.H[I] = H + 0.0004f * Grain;
+			G.C[I] = Lerp(C, Growth * (0.7f + 0.5f * Grain), Moss);
+			G.R[I] = R;
+		});
+	}
+
 	// ------------------------------------------------------------------------------------------
 	// The materials (ids from AVCore's AVTerrainMaterials.h; they never change)
 	// ------------------------------------------------------------------------------------------
 
 	constexpr int NumMaterials = 30;
 
+	// Plant surfaces, baked behind the terrain's (AVPlantMesh.h). u runs round the trunk, v along it.
+	constexpr int BarkRidged = 30, BarkSmooth = 31, BarkPlates = 32, BarkBirch = 33;
+	constexpr int NumSurfaces = 34;
+
 	/** Raise when any surface changes: setup scripts bake again when it differs. */
-	constexpr int Version = 1;
+	constexpr int Version = 2;
 
 	/** Tile size, metres. Each divides 1024 (the texture-space wrap) and matches av_terrain_layers.json. */
 	inline float TileMetres(int Id)
 	{
 		static const float T[NumMaterials] = {4, 4, 8, 4, 4, 8, 16, 8, 4, 2, 4, 4, 8, 8, 4, 4, 4, 4, 8, 8, 4, 4, 8, 4, 4, 4, 4, 8, 4, 4};
-		return T[Id < 0 || Id >= NumMaterials ? 0 : Id];
+		return Id >= NumMaterials ? 1.0f : T[Id < 0 ? 0 : Id];
 	}
 
 	inline void BuildRelief(int Id, Canvas& G)
@@ -860,6 +926,10 @@ namespace AV::Render::Ground
 		case 28: // Sandstone blocks
 			Rock(G, {Srgb(184, 146, 106), Srgb(158, 116, 80), Srgb(96, 66, 44), 0.014f, 0.006f, 5, 0.005f, 0.0022f, 0.11f, 0.003f, 0.4f, 0.0f, Rgb{}, 0.9f}, S);
 			break;
+		case BarkRidged: Bark(G, BarkKind::Ridged, Srgb(114, 100, 84), Srgb(66, 56, 46), Srgb(98, 104, 74), S); break;
+		case BarkSmooth: Bark(G, BarkKind::Smooth, Srgb(138, 128, 114), Srgb(102, 92, 80), Srgb(110, 118, 88), S); break;
+		case BarkPlates: Bark(G, BarkKind::Plates, Srgb(122, 94, 74), Srgb(52, 38, 30), Srgb(108, 110, 86), S); break;
+		case BarkBirch: Bark(G, BarkKind::Birch, Srgb(206, 200, 190), Srgb(172, 160, 146), Srgb(168, 168, 146), S); break;
 		default: // None, Water: flat
 			G.Each([&](float, float, size_t I) { G.C[I] = Id == 29 ? Srgb(24, 48, 66) : Rgb{}; G.R[I] = Id == 29 ? 0.06f : 0.9f; });
 			break;

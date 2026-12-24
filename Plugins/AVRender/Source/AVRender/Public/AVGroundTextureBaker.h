@@ -23,9 +23,9 @@ public:
 	static int32 GetGroundTextureVersion();
 
 	/**
-	 * Bakes one slice per terrain material (id - 1; ids 1-28) at Size x Size into
+	 * Bakes one slice per surface (id - 1: terrain materials 1-29, then the plants' bark) at Size x Size into
 	 * <Folder>/TA_AVGround_ColourHeight and <Folder>/TA_AVGround_NormalRoughAo. The caller saves them.
-	 * Returns four numbers per material id (30 ids): relief in metres and mean linear colour; empty on failure.
+	 * Returns four numbers per surface id (Ground::NumSurfaces ids): relief in metres and mean linear colour; empty on failure.
 	 */
 	UFUNCTION(BlueprintCallable, Category = "AetherVoxel|Editor")
 	static TArray<float> BakeGroundTextures(const FString& Folder, int32 Size);

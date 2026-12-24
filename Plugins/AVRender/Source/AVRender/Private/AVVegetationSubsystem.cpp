@@ -1,6 +1,7 @@
 // Copyright AetherVoxel. All rights reserved.
 
 #include "AVVegetationSubsystem.h"
+#include "AVPlantBaker.h"
 #include "AVRenderSettings.h"
 #include "AVWeatherSubsystem.h"
 #include "AVVegetationLibrary.h"
@@ -91,6 +92,8 @@ static TAutoConsoleVariable<float> CVarVegShadowSwayDistance(TEXT("AV.Vegetation
 	TEXT("With AV.Vegetation.ShadowCache 2: components whose bounds come within this distance (m) of the camera keep swaying shadows."));
 static TAutoConsoleVariable<int32> CVarVegTreeFullDensityLod(TEXT("AV.Vegetation.TreeFullDensityLod"), 3,
 	TEXT("Finest chunk LOD at which trees thin nothing; past it each LOD keeps AV.Vegetation.Thinning of them. Changing it re-scatters."));
+static TAutoConsoleVariable<bool> CVarVegGenerated(TEXT("AV.Vegetation.Generated"), true,
+	TEXT("Draw the baked generated plants and rocks (av_setup_plants.py) for species with no scan bound. 0 = placeholder shapes."));
 static TAutoConsoleVariable<float> CVarVegHoldSeconds(TEXT("AV.Vegetation.HoldSeconds"), 1.5f,
 	TEXT("Longest time a replaced chunk keeps its vegetation while the new chunks scatter."));
 
@@ -163,6 +166,28 @@ namespace
 			return M;
 		}
 		return LoadObject<UStaticMesh>(nullptr, EnginePath);
+	}
+
+	/**
+	 * Generated species (Pure/AVPlantMesh.h) baked by Tools/Editor/av_setup_plants.py: every form of
+	 * the archetype's plant name. Empty when the script has not run on this machine.
+	 */
+	TArray<UStaticMesh*> LoadGeneratedPlant(FName TypeName)
+	{
+		TArray<UStaticMesh*> Out;
+		for (int32 Form = 0;; ++Form)
+		{
+			const FString Name = UAVPlantBaker::GetPlantAssetName(TypeName.ToString(), Form);
+			const FString Package = TEXT("/Game/AVRender/Vegetation/Generated/") + Name;
+			if (!FPackageName::DoesPackageExist(Package))
+			{
+				return Out;
+			}
+			if (UStaticMesh* M = LoadObject<UStaticMesh>(nullptr, *(Package + TEXT(".") + Name), nullptr, LOAD_NoWarn | LOAD_Quiet))
+			{
+				Out.Add(M);
+			}
+		}
 	}
 
 	uint32 HashPosition(const FVector3d& P)
@@ -518,6 +543,7 @@ void UAVVegetationSubsystem::ResolveVisuals()
 	TMap<EAVVegetationKind, UMaterialInstanceDynamic*> KindMaterials; // one per kind, so equal placeholders share slots
 	MaxScatterLod = -1;
 	int32 Placeholders = 0;
+	int32 GeneratedPlants = 0;
 	TArray<FString> PlaceholderNames;
 	const UAVServiceRegistry* Registry = UAVServiceRegistry::Get(this);
 	IAVVegetationMeshProvider* Provider = Registry ? Registry->Get<IAVVegetationMeshProvider>() : nullptr;
@@ -568,6 +594,21 @@ void UAVVegetationSubsystem::ResolveVisuals()
 			V.bCollision = B->bCollision;
 			V.SinkDepth = B->SinkDepth;
 		}
+		// No scan bound: the generated species of that name. Bound scans keep first place.
+		if (V.Meshes.IsEmpty() && CVarVegGenerated.GetValueOnGameThread())
+		{
+			for (UStaticMesh* M : LoadGeneratedPlant(Type.Name))
+			{
+				V.Meshes.Add(M);
+			}
+			if (!V.Meshes.IsEmpty())
+			{
+				// A binding that did not load was tuned for its own mesh: these are true size and rooted at 0.
+				V.ScaleMultiplier = 1.0f;
+				V.SinkDepth = 0.0f;
+				++GeneratedPlants;
+			}
+		}
 		const bool bSeaLife = Type.Kind == EAVVegetationKind::Coral || Type.Kind == EAVVegetationKind::Kelp || (Type.bAquatic && Type.Kind == EAVVegetationKind::Grass);
 		if (V.Meshes.IsEmpty() && Settings->bUsePlaceholderMeshes && (!bSeaLife || CVarVegSeaLifePlaceholders.GetValueOnGameThread()))
 		{
@@ -608,8 +649,8 @@ void UAVVegetationSubsystem::ResolveVisuals()
 	{
 		NaniteSlots += (Slot.Key && Slot.Key->HasValidNaniteData()) ? 1 : 0;
 	}
-	UE_LOG(LogAetherVoxel, Log, TEXT("AVRender: body %s has %d vegetation types (%d placeholders) in %d mesh slots (%d Nanite), scattered up to LOD %d."),
-		*ActiveBody.ToString(), Types.Num(), Placeholders, SlotMeshes.Num(), NaniteSlots, MaxScatterLod);
+	UE_LOG(LogAetherVoxel, Log, TEXT("AVRender: body %s has %d vegetation types (%d generated, %d placeholders) in %d mesh slots (%d Nanite), scattered up to LOD %d."),
+		*ActiveBody.ToString(), Types.Num(), GeneratedPlants, Placeholders, SlotMeshes.Num(), NaniteSlots, MaxScatterLod);
 	if (Placeholders > 0)
 	{
 		UE_LOG(LogAetherVoxel, Verbose, TEXT("AVRender: placeholder shapes for: %s"), *FString::Join(PlaceholderNames, TEXT(", ")));
