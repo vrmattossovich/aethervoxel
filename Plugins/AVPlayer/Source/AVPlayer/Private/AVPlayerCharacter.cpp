@@ -25,6 +25,7 @@
 
 #include "Camera/CameraComponent.h"
 #include "Components/CapsuleComponent.h"
+#include "Components/StaticMeshComponent.h"
 #include "Engine/LocalPlayer.h"
 #include "Engine/World.h"
 #include "EnhancedInputComponent.h"
@@ -44,6 +45,9 @@ namespace
 {
 	/** Passenger seats allow looking around this far from the seat's forward. */
 	constexpr double SeatHeadYawLimitRad = 2.1; // ~120 degrees
+
+	TAutoConsoleVariable<bool> CVarSoftGround(TEXT("AV.Player.SoftGround"), true,
+		TEXT("Snow, sand and mud: the boots sink in and walking slows down. 0 = every ground is firm."));
 }
 
 AAVPlayerCharacter::AAVPlayerCharacter(const FObjectInitializer& ObjectInitializer)
@@ -605,11 +609,16 @@ void AAVPlayerCharacter::UpdateSurfaceTrails(float DeltaSeconds)
 {
 	const UAVServiceRegistry* Registry = UAVServiceRegistry::Get(this);
 	IAVSurfaceTrails* Trails = Registry ? Registry->Get<IAVSurfaceTrails>() : nullptr;
-	if (!Trails || !GravityMovement)
+	if (!GravityMovement)
 	{
 		return;
 	}
 	const FVector Up = AV::ToFVector(Basis.Up());
+	UpdateGroundFeel(Trails, Up);
+	if (!Trails)
+	{
+		return;
+	}
 	const float HalfHeight = GetCapsuleComponent() ? GetCapsuleComponent()->GetScaledCapsuleHalfHeight() : 90.0f;
 	// Grass parts around the legs whenever we stand or walk in it.
 	if (MoveState == EAVPlayerMoveState::Grounded)
@@ -635,6 +644,29 @@ void AAVPlayerCharacter::UpdateSurfaceTrails(float DeltaSeconds)
 		StrideDistance -= Stride;
 		EmitFootprint(bNextFootLeft, 1.0f + FMath::Clamp((Speed - 1.5f) * 0.12f, 0.0f, 0.6f));
 		bNextFootLeft = !bNextFootLeft;
+	}
+}
+
+void AAVPlayerCharacter::UpdateGroundFeel(const IAVSurfaceTrails* Trails, const FVector& Up)
+{
+	AV::Player::GroundFeel Feel;
+	if (Trails && CVarSoftGround.GetValueOnGameThread() && MoveState == EAVPlayerMoveState::Grounded && GravityMovement->IsMovingOnGround())
+	{
+		// Standing on a deck, a ramp or a rock: the terrain under it does not matter.
+		const UPrimitiveComponent* Floor = GravityMovement->CurrentFloor.HitResult.GetComponent();
+		if (Floor && Floor->IsA<UMeshComponent>() && !Floor->IsA<UStaticMeshComponent>() && !Cast<APawn>(Floor->GetOwner()))
+		{
+			const float HalfHeight = GetCapsuleComponent() ? GetCapsuleComponent()->GetScaledCapsuleHalfHeight() : 90.0f;
+			const FAVGroundSoftness G = Trails->QueryGround(GetActorLocation() - Up * HalfHeight);
+			// A 95 kg explorer on one 10.5 x 29 cm sole.
+			const double PressureKPa = 95.0 * GravityMovement->GetGravityMagnitudeMs2() / (0.105 * 0.29) * 0.001;
+			Feel = AV::Player::WalkOn(G.SnowDepthM, G.GranularDepthM, G.TraceDepthM, G.Material == uint8(AV::Mat::Mud), PressureKPa);
+		}
+	}
+	GravityMovement->SetGroundSpeedFactor(float(Feel.SpeedFactor));
+	if (CameraRig)
+	{
+		CameraRig->SetGroundSink(float(Feel.SinkM * 100.0));
 	}
 }
 
@@ -710,6 +742,8 @@ bool AAVPlayerCharacter::EnterSeat(const FAVSeatRequest& Request)
 	}
 
 	bSeated = true;
+	GravityMovement->SetGroundSpeedFactor(1.0f);
+	CameraRig->SetGroundSink(0.0f);
 	SeatRequest = Request;
 	SeatBlendElapsed = 0.0f;
 	bSeatBlendDone = false;

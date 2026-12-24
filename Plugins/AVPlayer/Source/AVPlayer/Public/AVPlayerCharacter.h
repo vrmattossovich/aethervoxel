@@ -269,6 +269,8 @@ private:
 	void UpdateJump(float DeltaSeconds);
 	/** Footprints in snow/sand, trampled grass, grass parting around the body (IAVSurfaceTrails). */
 	void UpdateSurfaceTrails(float DeltaSeconds);
+	/** Snow, sand and mud: the boots sink in and the walk slows (AV::Player::WalkOn). */
+	void UpdateGroundFeel(const IAVSurfaceTrails* Trails, const FVector& Up);
 	void EmitFootprint(bool bLeft, float LoadScale);
 	void UpdateSeatBlend(float DeltaSeconds);
 	void RegisterServices();

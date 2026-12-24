@@ -608,6 +608,17 @@ void FAVTerrainLayer::SetVisible(bool bInVisible)
 	}
 }
 
+void FAVTerrainLayer::ForEachDisplayed(TFunctionRef<void(UPrimitiveComponent*, const TSharedPtr<const FAVTerrainBatch>&)> Visit) const
+{
+	for (const auto& It : Displayed)
+	{
+		for (int32 I = 0; I < It.Value.Components.Num(); ++I)
+		{
+			Visit(It.Value.Components[I], It.Value.Batches[I]);
+		}
+	}
+}
+
 void FAVTerrainLayer::ReleaseAll(TArray<uint64>* OutRemoved)
 {
 	AbortCommit();

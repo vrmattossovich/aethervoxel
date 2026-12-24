@@ -5,6 +5,7 @@
 #include "Pure/AVGroundScan.h"
 #include "Pure/AVGroundTextures.h"
 #include "Pure/AVPlantMesh.h"
+#include "Pure/AVPlantSizes.h"
 #include "Pure/AVWaterMesh.h"
 #include "Pure/AVWeatherModel.h"
 #include "Pure/AVSurfaceTrails.h"
@@ -130,6 +131,32 @@ namespace
 	}
 
 	/** A scan becomes a layer: relief recovered from its normal map, tiled, level, same byte layout. */
+	void PlantHeights()
+	{
+		namespace Sz = AV::Render::PlantSizes;
+		bool bRanges = true, bCovered = true;
+		for (const auto& S : AV::Render::Plants::Library())
+		{
+			const Sz::Range* R = Sz::Find(S.Name);
+			// Landmarks of volcanic worlds keep their designed size.
+			const bool bLandmark = std::strcmp(S.Name, "Lava Spatter Cone") == 0 || std::strcmp(S.Name, "Fumarole Chimney") == 0;
+			bCovered = bCovered && (R != nullptr || bLandmark);
+			bRanges = bRanges && (!R || (R->Min > 0.0f && R->Max > R->Min && R->Max <= 45.0f));
+		}
+		Check(bCovered, "every generated plant and rock has a real-world size");
+		Check(bRanges, "size ranges are sane");
+		// A mesh in the wrong unit, or authored far too big, still ends up at the species' size.
+		for (const float Mesh : {0.01f, 0.9f, 80.0f})
+		{
+			Check(std::abs(Sz::ScaleFor(0.4f, 1.1f, 0.0f, Mesh, Mesh) * Mesh - 0.4f) < 1e-4f, "smallest plant is at the low end");
+			Check(std::abs(Sz::ScaleFor(0.4f, 1.1f, 1.0f, Mesh, Mesh) * Mesh - 1.1f) < 1e-4f, "largest plant is at the high end");
+		}
+		Check(std::abs(Sz::ScaleFor(10.0f, 20.0f, 1.0f, 6.0f, 12.0f) * 6.0f - 10.0f) < 1e-3f, "a sapling mesh keeps its proportion to the full-grown one");
+		Check(std::abs(Sz::ScaleFor(10.0f, 20.0f, 1.0f, 0.5f, 12.0f) * 0.5f - 5.0f) < 1e-3f, "a tiny variant is grown to half the low end");
+		Check(Sz::ScaleFor(1.0f, 2.0f, 0.5f, 0.0f, 0.0f) == 1.0f, "an empty mesh does not divide by zero");
+		Check(Sz::Find("Giant Kelp") == nullptr && Sz::Find(nullptr) == nullptr, "sea life is left alone");
+	}
+
 	void GroundScan()
 	{
 		namespace Ground = AV::Render::Ground;
@@ -1682,6 +1709,7 @@ int main()
 		{"GroundTextures", GroundTextures},
 		{"GeneratedPlants", GeneratedPlants},
 		{"AtlasFillSmoke", AtlasFillSmoke},
+		{"PlantHeights", PlantHeights},
 		{"GroundScan", GroundScan},
 		{"RainShaftSearch", RainShaftSearch},
 		{"HazardOverlay", HazardOverlay},

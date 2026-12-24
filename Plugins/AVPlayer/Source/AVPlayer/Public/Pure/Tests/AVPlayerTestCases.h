@@ -458,6 +458,22 @@ namespace AV::Tests::Player
 		}
 	}
 
+	/** Soft ground: deeper is slower, trodden is easier, firm ground changes nothing. */
+	inline void SoftGround(Reporter& R)
+	{
+		const double Boot = 30.0; // kPa, a suited explorer at 1 g
+		const GroundFeel Rock = WalkOn(0.0, 0.0, 0.0, false, Boot), Sand = WalkOn(0.0, 0.07, 0.0, false, Boot), Snow = WalkOn(0.3, 0.0, 0.0, false, Boot),
+			Mud = WalkOn(0.0, 0.10, 0.0, true, Boot), Turf = WalkOn(0.0, 0.03, 0.0, false, Boot);
+		R.True("Soft ground: rock is firm", Rock.SinkM == 0.0 && Rock.SpeedFactor == 1.0);
+		R.True("Soft ground: turf, sand, mud and snow slow the walk more and more",
+			Turf.SpeedFactor > Sand.SpeedFactor && Sand.SpeedFactor > Mud.SpeedFactor && Mud.SpeedFactor > Snow.SpeedFactor && Snow.SpeedFactor > 0.5);
+		R.True("Soft ground: snow swallows the boot, sand a few centimetres", Snow.SinkM > 0.2 && Snow.SinkM < 0.3 && Sand.SinkM > 0.03 && Sand.SinkM < 0.07);
+		R.True("Soft ground: a trodden path is easier", WalkOn(0.3, 0.0, 0.25, false, Boot).SpeedFactor > Snow.SpeedFactor + 0.1);
+		R.True("Soft ground: low gravity sinks less", WalkOn(0.3, 0.0, 0.0, false, Boot * 0.16).SinkM < Snow.SinkM);
+		const GroundFeel Odd = WalkOn(-1.0, 50.0, -5.0, true, 1.0e9);
+		R.True("Soft ground: odd input stays in range", Odd.SinkM <= 0.35 && Odd.SpeedFactor >= 0.55 && Odd.SpeedFactor <= 1.0);
+	}
+
 	inline void RunAll(Reporter& R)
 	{
 		MinimalRotationCases(R);
@@ -472,5 +488,6 @@ namespace AV::Tests::Player
 		SuitUnderwaterCases(R);
 		LadderMath(R);
 		ShotMetricsCases(R);
+		SoftGround(R);
 	}
 } // namespace AV::Tests::Player

@@ -93,7 +93,7 @@ namespace AV::Render::Trails
 		case M::Regolith: return {0.0, 0.035, 0.0};
 		case M::DarkRegolith: return {0.0, 0.035, 0.0};
 		case M::Pumice: return {0.0, 0.03, 0.0};
-		case M::Mud: return {0.0, 0.06, 0.0};
+		case M::Mud: return {0.0, 0.10, 0.0};
 		case M::Clay: return {0.0, 0.025, 0.0};
 		case M::Dirt: return {0.0, 0.03, 0.1};
 		case M::Gravel: return {0.0, 0.015, 0.0};

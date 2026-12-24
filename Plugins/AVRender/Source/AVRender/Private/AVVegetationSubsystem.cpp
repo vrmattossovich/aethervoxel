@@ -12,11 +12,13 @@
 #include "Debug/AVDebugSubsystem.h"
 #include "Debug/AVStats.h"
 #include "Frames/AVFrameSubsystem.h"
+#include "Pure/AVPlantSizes.h"
 #include "Pure/AVVegetationRange.h"
 #include "Services/AVServiceRegistry.h"
 
 #include "Components/HierarchicalInstancedStaticMeshComponent.h"
 #include "Components/InstancedStaticMeshComponent.h"
+#include "Components/StaticMeshComponent.h"
 #include "Camera/PlayerCameraManager.h"
 #include "Engine/CollisionProfile.h"
 #include "GameFramework/PlayerController.h"
@@ -106,6 +108,26 @@ namespace
 			if (const UAVVegetationSubsystem* V = World ? World->GetSubsystem<UAVVegetationSubsystem>() : nullptr)
 			{
 				V->Report();
+			}
+		}));
+
+	FAutoConsoleCommandWithWorld GVegSizesCmd(TEXT("AV.Vegetation.Sizes"),
+		TEXT("Log every species: its real-world size range, its meshes' own sizes, and the smallest and largest planted here."),
+		FConsoleCommandWithWorldDelegate::CreateLambda([](UWorld* World)
+		{
+			if (const UAVVegetationSubsystem* V = World ? World->GetSubsystem<UAVVegetationSubsystem>() : nullptr)
+			{
+				V->ReportSizes();
+			}
+		}));
+
+	FAutoConsoleCommandWithWorld GVegLineUpCmd(TEXT("AV.Vegetation.LineUp"),
+		TEXT("Stand one full-grown plant of every species in a row before the camera, next to a 1.8 m post. Again = remove."),
+		FConsoleCommandWithWorldDelegate::CreateLambda([](UWorld* World)
+		{
+			if (UAVVegetationSubsystem* V = World ? World->GetSubsystem<UAVVegetationSubsystem>() : nullptr)
+			{
+				V->LineUp();
 			}
 		}));
 
@@ -633,6 +655,23 @@ void UAVVegetationSubsystem::ResolveVisuals()
 				PlaceholderNames.Add(Type.Name.ToString());
 			}
 		}
+		// Real-world size: measure what will be drawn (as placed, above its pivot) once.
+		if (const AV::Render::PlantSizes::Range* Size = AV::Render::PlantSizes::Find(TCHAR_TO_UTF8(*Type.Name.ToString())))
+		{
+			V.SizeMin = Size->Min;
+			V.SizeMax = Size->Max;
+			V.bRock = Size->Rock;
+			for (const UStaticMesh* M : V.Meshes)
+			{
+				const FBox Box = M->GetBoundingBox();
+				const FVector Side = Box.GetSize() * FVector(V.PlaceholderSize) * 0.01;
+				// Packs keep a little root or stem below the pivot; a centred shape is lifted onto the ground.
+				const double Above = V.PivotLift > 0.0f ? Side.Z : FMath::Max(Box.Max.Z * 0.01, Side.Z * 0.5);
+				const float Metres = float(V.bRock ? Side.GetMax() : Above);
+				V.MeshSizes.Add(Metres);
+				V.LargestMesh = FMath::Max(V.LargestMesh, Metres);
+			}
+		}
 		V.Slots.Reset();
 		for (UStaticMesh* M : V.Meshes)
 		{
@@ -655,6 +694,18 @@ void UAVVegetationSubsystem::ResolveVisuals()
 	{
 		UE_LOG(LogAetherVoxel, Verbose, TEXT("AVRender: placeholder shapes for: %s"), *FString::Join(PlaceholderNames, TEXT(", ")));
 	}
+}
+
+float UAVVegetationSubsystem::PlantScale(const FTypeVisual& V, int32 Type, int32 Variant, float ArchetypeScale) const
+{
+	if (V.SizeMax <= 0.0f || !V.MeshSizes.IsValidIndex(Variant) || !Surface)
+	{
+		return ArchetypeScale * V.ScaleMultiplier;
+	}
+	const FAVVegetationType& T = Surface->GetVegetationTypes()[Type];
+	const float Span = T.MaxScale - T.MinScale;
+	const float Vary = Span > 1.0e-4f ? (ArchetypeScale - T.MinScale) / Span : 0.5f;
+	return AV::Render::PlantSizes::ScaleFor(V.SizeMin, V.SizeMax, Vary, V.MeshSizes[Variant], V.LargestMesh);
 }
 
 int32 UAVVegetationSubsystem::FindOrAddSlot(UStaticMesh* Mesh, int32 Type)
@@ -963,7 +1014,7 @@ void UAVVegetationSubsystem::BuildChunk(const FAVVegetationJobResult& R)
 		{
 			continue;
 		}
-		const FTypeVisual& V = Visuals[I.Type];
+		FTypeVisual& V = Visuals[I.Type];
 		if (V.Meshes.IsEmpty())
 		{
 			continue;
@@ -980,8 +1031,16 @@ void UAVVegetationSubsystem::BuildChunk(const FAVVegetationJobResult& R)
 		const FVector Up(I.Up.X, I.Up.Y, I.Up.Z);
 		const FQuat Tilt = FQuat::FindBetweenNormals(FVector::UpVector, Up);
 		const FQuat Yaw(FVector::UpVector, double(I.Yaw01) * UE_DOUBLE_TWO_PI);
+		const float Natural = PlantScale(V, I.Type, Variant, I.Scale);
+		if (V.MeshSizes.IsValidIndex(Variant))
+		{
+			const float Size = Natural * V.MeshSizes[Variant];
+			V.PlantedMin = V.Planted > 0 ? FMath::Min(V.PlantedMin, Size) : Size;
+			V.PlantedMax = FMath::Max(V.PlantedMax, Size);
+			++V.Planted;
+		}
 		// Survivors grow a little so thinned distant forests keep their canopy cover.
-		const double S = double(I.Scale) * V.ScaleMultiplier * FMath::Min(1.0 + 0.1 * Steps, 1.3);
+		const double S = double(Natural) * FMath::Min(1.0 + 0.1 * Steps, 1.3);
 		const FVector Scale = FVector(V.PlaceholderSize.X, V.PlaceholderSize.Y, V.PlaceholderSize.Z) * S;
 		// Sink so trunks and rocks never float on slopes; lift placeholders off their centre pivot.
 		const double Lift = (double(V.PivotLift) - double(V.SinkDepth)) * S;
@@ -1107,6 +1166,155 @@ void UAVVegetationSubsystem::RebuildCluster(uint64 ClusterKey, FCluster& Cluster
 		ApplyVisibility(C, Visuals[SlotMeshes[Slot].Value]);
 	}
 	Cluster.Instances = Instances;
+}
+
+void UAVVegetationSubsystem::ReportSizes() const
+{
+	const TConstArrayView<FAVVegetationType> Types = Surface ? Surface->GetVegetationTypes() : TConstArrayView<FAVVegetationType>();
+	int32 Outside = 0, Listed = 0;
+	TSet<FName> Seen;
+	for (int32 T = 0; T < Types.Num() && T < Visuals.Num(); ++T)
+	{
+		const FTypeVisual& V = Visuals[T];
+		if (V.Meshes.IsEmpty())
+		{
+			continue;
+		}
+		FString Meshes;
+		for (int32 M = 0; M < V.Meshes.Num(); ++M)
+		{
+			Meshes += FString::Printf(TEXT("%s%s %.0f cm"), M > 0 ? TEXT(", ") : TEXT(""), *GetNameSafe(V.Meshes[M]), V.MeshSizes.IsValidIndex(M) ? V.MeshSizes[M] * 100.0f : 0.0f);
+		}
+		if (V.SizeMax <= 0.0f)
+		{
+			if (!Seen.Contains(Types[T].Name))
+			{
+				UE_LOG(LogAetherVoxel, Log, TEXT("AVPlantSizes: %-20s no size listed, scale %.2f-%.2f x %.2f | %s"), *Types[T].Name.ToString(), Types[T].MinScale, Types[T].MaxScale, V.ScaleMultiplier, *Meshes);
+			}
+			Seen.Add(Types[T].Name);
+			continue;
+		}
+		++Listed;
+		// A smaller variant may stand at half the range's low end (ScaleFor).
+		const bool bOk = V.Planted == 0 || (V.PlantedMin >= V.SizeMin * 0.499f && V.PlantedMax <= V.SizeMax * 1.001f);
+		Outside += bOk ? 0 : 1;
+		UE_LOG(LogAetherVoxel, Log, TEXT("AVPlantSizes: %-20s real %.2f-%.2f m (%s) | planted %d: %.2f-%.2f m %s | meshes as authored: %s"), *Types[T].Name.ToString(), V.SizeMin, V.SizeMax,
+			V.bRock ? TEXT("longest side") : TEXT("height"), V.Planted, V.PlantedMin, V.PlantedMax, bOk ? TEXT("ok") : TEXT("OUTSIDE"), *Meshes);
+	}
+	UE_LOG(LogAetherVoxel, Log, TEXT("AVPlantSizes: %s, %d species entries with a listed size, %d outside their range."), Outside == 0 ? TEXT("PASS") : TEXT("FAIL"), Listed, Outside);
+}
+
+void UAVVegetationSubsystem::LineUp()
+{
+	if (IsValid(LineUpActor))
+	{
+		LineUpActor->Destroy();
+		LineUpActor = nullptr;
+		return;
+	}
+	UWorld* World = GetWorld();
+	const APlayerController* PC = World ? World->GetFirstPlayerController() : nullptr;
+	const APlayerCameraManager* Camera = PC ? PC->PlayerCameraManager.Get() : nullptr;
+	const UAVFrameSubsystem* Frames = UAVFrameSubsystem::Get(this);
+	if (!Camera || !Frames || !Surface)
+	{
+		return;
+	}
+	struct FPlant
+	{
+		int32 Type = 0;
+		int32 Variant = 0;
+		float Scale = 1.0f;
+		float Size = 0.0f;
+		float Width = 0.0f;
+	};
+	const TConstArrayView<FAVVegetationType> Types = Surface->GetVegetationTypes();
+	TArray<FPlant> Row;
+	TSet<FName> Seen;
+	for (int32 T = 0; T < Types.Num() && T < Visuals.Num(); ++T)
+	{
+		const FTypeVisual& V = Visuals[T];
+		if (V.SizeMax <= 0.0f || V.MeshSizes.IsEmpty() || V.bSea || Seen.Contains(Types[T].Name))
+		{
+			continue;
+		}
+		Seen.Add(Types[T].Name);
+		FPlant P;
+		P.Type = T;
+		for (int32 M = 1; M < V.MeshSizes.Num(); ++M)
+		{
+			P.Variant = V.MeshSizes[M] > V.MeshSizes[P.Variant] ? M : P.Variant;
+		}
+		P.Scale = PlantScale(V, T, P.Variant, Types[T].MaxScale);
+		P.Size = P.Scale * V.MeshSizes[P.Variant];
+		const FVector Side = V.Meshes[P.Variant]->GetBoundingBox().GetSize() * FVector(V.PlaceholderSize) * 0.01 * P.Scale;
+		P.Width = float(FMath::Max(Side.X, Side.Y));
+		Row.Add(P);
+	}
+	Row.Sort([](const FPlant& A, const FPlant& B) { return A.Size < B.Size; });
+
+	const FVector Eye = Camera->GetCameraLocation();
+	const AV::DVec3 EyeLocal = Frames->EngineToFrameLocal(Eye);
+	const AV::DVec3 UpLocal = EyeLocal.Normalized();
+	const FVector Up(UpLocal.X, UpLocal.Y, UpLocal.Z); // engine axes == frame-local axes
+	FVector Forward = Camera->GetCameraRotation().Vector();
+	Forward = (Forward - Up * (Forward | Up)).GetSafeNormal();
+	const FVector Right = FVector::CrossProduct(Up, Forward);
+	const FQuat Stand = FRotationMatrix::MakeFromZX(Up, Forward).ToQuat();
+
+	FActorSpawnParameters Params;
+	Params.ObjectFlags |= RF_Transient;
+	LineUpActor = World->SpawnActor<AActor>(AActor::StaticClass(), FTransform(Eye), Params);
+	if (!LineUpActor)
+	{
+		return;
+	}
+	USceneComponent* Root = NewObject<USceneComponent>(LineUpActor, TEXT("Root"));
+	LineUpActor->SetRootComponent(Root);
+	Root->SetWorldLocation(Eye);
+	Root->RegisterComponent();
+	auto Place = [&](UStaticMesh* Mesh, UMaterialInterface* Material, double Along, double Ahead, const FVector& Scale, double LiftM)
+	{
+		FVector At = Eye + Right * (Along * 100.0) + Forward * (Ahead * 100.0);
+		FHitResult Hit;
+		FCollisionQueryParams Query(SCENE_QUERY_STAT(AVPlantLineUp), true, PC->GetPawn());
+		if (World->LineTraceSingleByChannel(Hit, At + Up * 5000.0, At - Up * 5000.0, ECC_WorldStatic, Query))
+		{
+			At = Hit.ImpactPoint;
+		}
+		else
+		{
+			At -= Up * 170.0;
+		}
+		UStaticMeshComponent* C = NewObject<UStaticMeshComponent>(LineUpActor);
+		C->SetMobility(EComponentMobility::Movable);
+		C->SetStaticMesh(Mesh);
+		if (Material)
+		{
+			C->SetMaterial(0, Material);
+		}
+		C->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+		C->SetupAttachment(Root);
+		C->RegisterComponent();
+		C->SetWorldTransform(FTransform(Stand, At + Up * (LiftM * 100.0), Scale));
+	};
+	// Left to right by size. The larger ones stand further back, so the whole row fits a wide view.
+	double Along = -14.0;
+	UStaticMesh* Post = LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Cylinder.Cylinder"));
+	for (const FPlant& P : Row)
+	{
+		const FTypeVisual& V = Visuals[P.Type];
+		const double Half = FMath::Clamp(double(P.Width) * 0.5, 0.25, 6.0);
+		Along += Half;
+		const double Ahead = 12.0 + P.Size * 1.2;
+		Place(V.Meshes[P.Variant], V.OverrideMaterial, Along, Ahead, FVector(V.PlaceholderSize) * P.Scale, double(V.PivotLift) * P.Scale);
+		if (Post)
+		{
+			Place(Post, nullptr, Along + Half + 0.2, Ahead, FVector(0.12, 0.12, 1.8), 0.9);
+		}
+		Along += Half + 0.5;
+		UE_LOG(LogAetherVoxel, Log, TEXT("AVPlantSizes: line-up %-20s %.2f m, %.0f m right, %.0f m ahead"), *Types[P.Type].Name.ToString(), P.Size, Along, Ahead);
+	}
 }
 
 void UAVVegetationSubsystem::Report() const

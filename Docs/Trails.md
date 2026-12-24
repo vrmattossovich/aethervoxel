@@ -37,7 +37,7 @@ function (see "Hooks" below).
 sink = depth × (0.35 + 0.65 (1 − e^(−p/15 kPa))), so a 95 kg boot (~30 kPa) sinks ~90% through,
 a tyre all the way. Granular ground needs more: sink = depth × clamp(p / 40 kPa, 0.25, 1).
 Loose-layer depth per terrain material (`ResponseOf`): snowfield 30 cm, fresh snow up to 25 cm
-(weather snow cover), sand 7 cm, ash 9 cm, regolith 3.5 cm, mud 6 cm, forest floor 4 cm, turf 3 cm, rock 0.
+(weather snow cover), sand 7 cm, ash 9 cm, regolith 3.5 cm, mud 10 cm, forest floor 4 cm, turf 3 cm, rock 0.
 
 **Refill without touching texels.** Two global monotonic clocks at the camera, metres of fill:
 `SnowClock += (snowfall + drift + melt) dt` and `SandClock += (saltation + rain slump) dt`, where

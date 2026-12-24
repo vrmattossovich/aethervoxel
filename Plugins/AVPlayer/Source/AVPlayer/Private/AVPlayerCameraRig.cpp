@@ -65,6 +65,8 @@ void UAVPlayerCameraRig::TickComponent(float DeltaTime, ELevelTick TickType, FAc
 		SmoothedUp = BodyUp;
 		HeadSpring = {};
 		LeanSpring = {};
+		SinkSpring = {};
+		SinkSpring.Value = GroundSink;
 		FovSpring.Value = 0.0;
 		FovSpring.Velocity = 0.0;
 		PreviousVelocity = Velocity;
@@ -93,6 +95,9 @@ void UAVPlayerCameraRig::TickComponent(float DeltaTime, ELevelTick TickType, FAc
 	HeadSpring.Step(BobVertical, T.HeadSpringFrequency, T.HeadSpringDamping, Dt);
 	HeadSpring.Value = FMath::Clamp(HeadSpring.Value, -static_cast<double>(T.MaxLandingDip), static_cast<double>(T.MaxLandingDip));
 
+	// Soft ground: the body stands lower than the untouched surface (about a quarter second to settle).
+	SinkSpring.Step(static_cast<double>(GroundSink), 9.0, Dt);
+
 	// 3. Strafe lean from lateral acceleration.
 	const FVector Accel = (Velocity - PreviousVelocity) / Dt;
 	PreviousVelocity = Velocity;
@@ -104,7 +109,7 @@ void UAVPlayerCameraRig::TickComponent(float DeltaTime, ELevelTick TickType, FAc
 	const FQuat Lean(FVector::ForwardVector, FMath::DegreesToRadians(LeanSpring.Value));
 	const FQuat View = Character->GetViewQuat();
 	SetWorldRotation(UpCorrection * View * Lean);
-	SetRelativeLocation(FVector(0.0, BobLateral, T.EyeHeight + HeadSpring.Value));
+	SetRelativeLocation(FVector(0.0, BobLateral, T.EyeHeight + HeadSpring.Value - SinkSpring.Value));
 
 	// 4b. Keep the lens out of the water surface. The surface is one-sided (seen from above) and
 	// the underwater view decides per pixel which side it is on; with the lens a few centimetres

@@ -48,7 +48,7 @@ TRAIL_RESPONSE = {
     "Regolith": (0.0, 0.035, 0.0),
     "DarkRegolith": (0.0, 0.035, 0.0),
     "Pumice": (0.0, 0.03, 0.0),
-    "Mud": (0.0, 0.06, 0.0),
+    "Mud": (0.0, 0.10, 0.0),
     "Clay": (0.0, 0.025, 0.0),
     "Dirt": (0.0, 0.03, 0.1),
     "Gravel": (0.0, 0.015, 0.0),
@@ -282,21 +282,24 @@ if (abs(D0) < 0.0005 && abs(Dc) < 0.0005)
 // ray moves at most ~1.5 texels sideways per step (an 8-step march at grazing angles jumped
 // 15-20 cm, past whole prints, and drew them as flat, jagged decals), then 4 bisection steps.
 float2 uvP = uv;
-if (Dist < 12.0 && K == 0 && D0 > 0.0005)
+// NearK: how much of the depth the near ground's vertices already show (M_AVTerrainNear; 0 elsewhere).
+float Rest = 1.0 - NearK;
+if (Dist < 12.0 && K == 0 && D0 > 0.0005 && Rest > 0.02)
 {
     float3 V = normalize(CamPos - WP);
     float2 Vt = float2(dot(V, Tr.X), dot(V, Tr.Y));
     float Vn = max(dot(V, Tr.U), 0.25);
-    float MaxD = min(max(SnowM * SnowF, GranM * GranF), 0.35) + 0.01;
+    float MaxD = (min(max(SnowM * SnowF, GranM * GranF), 0.35) + 0.01) * Rest;
     float2 Slope = Vt / Vn;                                   // sideways m per m of depth
     float Run = MaxD * length(Slope);
     int N = clamp(int(ceil(Run / (1.5 * Tr.TexelOf(0)))), 6, 28);
-    float tPrev = 0.0, dPrev = D0, tHit = -1.0, dHit = 0.0;
+    float tPrev = 0.0, dPrev = D0 * Rest, tHit = -1.0, dHit = 0.0;
     [loop] for (int s = 1; s <= N; ++s)
     {
         float t = MaxD * s / N;
         float d;
         AV_DEPTH(T0, 0, uv - Slope * t, d);
+        d *= Rest;
         if (t >= d) { tHit = t; dHit = d; break; }
         tPrev = t; dPrev = d;
     }
@@ -306,6 +309,7 @@ if (Dist < 12.0 && K == 0 && D0 > 0.0005)
         {
             float tm = 0.5 * (tPrev + tHit), dm;
             AV_DEPTH(T0, 0, uv - Slope * tm, dm);
+            dm *= Rest;
             if (tm >= dm) { tHit = tm; dHit = dm; } else { tPrev = tm; dPrev = dm; }
         }
         float a = (dPrev - tPrev) / max((dPrev - tPrev) - (dHit - tHit), 1e-5);
@@ -353,7 +357,7 @@ if (Sun.w > 0.01 && SunN > 0.03 && D0 > 0.003)
         Shadow = 0.85 * saturate(D0 * TanZ / 0.12);
     }
 }
-Shadow *= Sun.w * saturate(SunN * 5.0);
+Shadow *= Sun.w * saturate(SunN * 5.0) * Rest;                // real walls cast real shadows
 
 // Colour: packed snow is smoother and a little bluer, disturbed sand shows damper grains. Up close
 // the shape (parallax, walls, berm, sun shadow) carries the print and the tint stays light; with
@@ -389,6 +393,111 @@ return C;
 def terrain_trail_hlsl(layers):
     return (response_tables(layers) + TRAIL_COMMON_HLSL +
             TERRAIN_TRAIL_HLSL_BODY.replace("NUMTR", str(len(layers))).replace("FRESH", "%.3f" % FRESH_SNOW_DEPTH))
+
+
+# Near ground (M_AVTerrainNear, Docs/NearGround.md): moves the fine triangles around the player.
+# Vertex shader. The depth is the one the terrain pixel shader reads, along the trail plane's
+# normal, so shape and shading agree. RELIEF is the scanned or generated ground height, when the
+# baked arrays exist (av_setup_environment.py fills it in).
+NEAR_WPO_HLSL_BODY = r"""
+float NearD = length(LocalCm - NearC.xyz) * 0.01;
+float Kt = saturate((NearC.w - 2.0 - NearD) / 2.0);        // trails
+float Kr = saturate((NearC.w - 0.3 - NearD) / 2.5);        // ground relief
+if (Kr <= 0.0) return float3(0, 0, 0);
+float3 Nv = normalize(N);
+float W[8] = {VC.r, VC.g, VC.b, VC.a, W45.x, W45.y, W67.x, W67.y};
+float Id[8] = {P0, P1, P2, P3, P4, P5, P6, P7};
+float3 Move = 0;
+float Pressed = 0.0;
+[branch] if (AX.w > 0.5 && Kt > 0.0)
+{
+    float SnowM = 0.0, GranM = 0.0;
+    [unroll] for (int k = 0; k < 8; ++k)
+    {
+        int id = clamp(int(Id[k] + 0.5), 0, NUMTR - 1);
+        SnowM += W[k] * TrSnow[id];
+        GranM += W[k] * TrGran[id];
+    }
+    float3 Up = normalize(WP - Centre.xyz);
+    SnowM = max(SnowM, Weather.y * FRESH * saturate((dot(Nv, Up) - 0.55) / 0.35));
+    float SnowF = saturate(SnowM / 0.05), GranF = saturate(GranM / 0.02);
+    float3 Rel = (WP - Tr.O) * 0.01;
+    float2 uv = float2(dot(Rel, Tr.X), dot(Rel, Tr.Y));
+    float h = dot(Rel, Tr.U);
+    float D = 0.0;
+    float2 g = uv / Tr.TexelOf(0) - 0.5;
+    int2 i = int2(floor(g));
+    float2 f = g - floor(g);
+    float In = Tr.Inside(0, uv);
+    [branch] if (In > 0.0)
+    {
+        float4 a = Tr.Decode(AV_FETCH(T0, i), h), b = Tr.Decode(AV_FETCH(T0, i + int2(1, 0)), h);
+        float4 c = Tr.Decode(AV_FETCH(T0, i + int2(0, 1)), h), d = Tr.Decode(AV_FETCH(T0, i + int2(1, 1)), h);
+        float4 m = lerp(lerp(a, b, f.x), lerp(c, d, f.x), f.y);
+        D = (min(m.x, SnowM) * SnowF + min(m.y, max(GranM, 0.0)) * GranF) * In;
+    }
+    Move -= Tr.U * (D * Kt);                                 // berms are negative depth: they rise
+    Pressed = saturate(D / 0.02);
+}
+RELIEF
+return Move * 100.0;
+"""
+
+# Ground relief for the near ground: the same height, tiles and patch swap as the pixel shader
+# (GROUND_HLSL), read at the mip whose texel matches the triangle size, so nothing aliases.
+NEAR_RELIEF_HLSL = r"""
+{
+    AVNoise Nz;
+    AVGround Gs;
+    float3 Pm = LocalCm * 0.01 + Org;
+    float3 Bw = abs(Nv);
+    Bw *= Bw; Bw *= Bw;
+    Bw = max(Bw / dot(Bw, 1.0) - 0.06, 0.0);
+    Bw /= dot(Bw, 1.0);
+    float Mid = Nz.At(Pm, 0.25);
+    float Swap = smoothstep(0.42, 0.58, Nz.At(Pm + 31.0, 0.125) * 0.7 + Mid * 0.3);
+    float Tw, Th, Tn;
+    TexCH.GetDimensions(Tw, Th, Tn);
+    float Tri = max(0.04, 0.022 * NearD);                   // triangle edge, m (AV.Ground.NearEdge*)
+    float Lift = 0.0;
+    [loop] for (int s = 0; s < 8; ++s)
+    {
+        int id = clamp(int(Id[s] + 0.5), 0, NUMTR - 1);
+        [branch] if (W[s] > 0.02 && id > 0 && id < 29)
+        {
+            float Mip = max(log2(Tri * Tw / Tile[id]), 0.0);
+            float H = 0.0;
+            [loop] for (int p = 0; p < 3; ++p)
+            {
+                float bw = p == 0 ? Bw.x : (p == 1 ? Bw.y : Bw.z);
+                [branch] if (bw > 0.0)
+                {
+                    float2 q = Gs.Uv(p, Pm) / Tile[id];
+                    float ha = TexCH.SampleLevel(TexCHSampler, float3(q, id - 1), Mip).a;
+                    float hb = TexCH.SampleLevel(TexCHSampler, float3(Gs.Turn(q) * 0.5 + 0.37, id - 1), max(Mip - 0.5, 0.0)).a;
+                    H += lerp(ha, hb, Swap) * bw;
+                }
+            }
+            Lift += (H - 0.5) * min(ReliefM[id], 0.12) * W[s];
+        }
+    }
+    Move += Nv * (Lift * Kr * (1.0 - 0.8 * Pressed));       // a print presses the stones in
+}
+"""
+
+
+def near_wpo_hlsl(layers, relief_tables="", structs=""):
+    body = NEAR_WPO_HLSL_BODY.replace("RELIEF", NEAR_RELIEF_HLSL if relief_tables else "")
+    return (structs + response_tables(layers) + relief_tables + TRAIL_COMMON_HLSL +
+            body.replace("NUMTR", str(len(layers))).replace("FRESH", "%.3f" % FRESH_SNOW_DEPTH))
+
+
+# Pixel shader side: what the vertices already did (x trails, y relief), so the painted relief gives way.
+NEAR_SHARE_HLSL = r"""
+float d = length(LocalCm - NearC.xyz) * 0.01;
+Relief = saturate((NearC.w - 0.3 - d) / 2.5);
+return saturate((NearC.w - 2.0 - d) / 2.0);
+"""
 
 
 # Grass and plants: bend about the plant's base. Mirrors nothing in C++ beyond the decode; the

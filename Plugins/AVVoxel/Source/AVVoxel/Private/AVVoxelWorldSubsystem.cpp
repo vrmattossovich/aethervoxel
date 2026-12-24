@@ -3,6 +3,7 @@
 #include "AVVoxelWorldSubsystem.h"
 #include "Misc/App.h"
 
+#include "AVNearGround.h"
 #include "AVTerrainLayer.h"
 #include "AVTerrainMeshComponent.h"
 #include "Pure/AVHeightShell.h"
@@ -494,6 +495,10 @@ void UAVVoxelWorldSubsystem::AddReferencedObjects(UObject* InThis, FReferenceCol
 	{
 		This->ShellLayer->AddReferencedObjects(Collector);
 	}
+	if (This->NearGround)
+	{
+		This->NearGround->AddReferencedObjects(Collector);
+	}
 	Super::AddReferencedObjects(InThis, Collector);
 }
 
@@ -508,6 +513,7 @@ void UAVVoxelWorldSubsystem::Initialize(FSubsystemCollectionBase& Collection)
 	VoxelLayer = MakeShared<FAVTerrainLayer>(TEXT("voxel"));
 	ShellLayer = MakeShared<FAVTerrainLayer>(TEXT("shell"));
 	ShellLayer->SetVisible(false);
+	NearGround = MakeShared<FAVNearGround>();
 }
 
 void UAVVoxelWorldSubsystem::OnWorldBeginPlay(UWorld& InWorld)
@@ -560,6 +566,7 @@ void UAVVoxelWorldSubsystem::Deinitialize()
 	}
 	RetiredContexts.Empty();
 	RetiredDensityObjects.Empty();
+	NearGround.Reset();
 	VoxelLayer.Reset();
 	ShellLayer.Reset();
 	Super::Deinitialize();
@@ -730,6 +737,7 @@ void UAVVoxelWorldSubsystem::Tick(float DeltaTime)
 	{
 		FSectionTimer T(SectionMs[SecLayers]);
 		TickLayers(Deadline);
+		TickNearGround();
 	}
 	{
 		AV_SCOPE_CYCLE(STAT_AV_VoxelEvict, VoxelEvict);
@@ -953,6 +961,10 @@ void UAVVoxelWorldSubsystem::ResetBody()
 		}
 	}
 	const bool bHadChunks = VoxelLayer && VoxelLayer->HasDisplayed();
+	if (NearGround)
+	{
+		NearGround->Reset();
+	}
 	if (VoxelLayer)
 	{
 		VoxelLayer->ReleaseAll();
@@ -1768,6 +1780,18 @@ void UAVVoxelWorldSubsystem::TickLayers(double Deadline)
 	}
 }
 
+void UAVVoxelWorldSubsystem::TickNearGround()
+{
+	const UAVFrameSubsystem* Frames = UAVFrameSubsystem::Get(this);
+	const APlayerController* PC = GetWorld()->GetFirstPlayerController();
+	const APlayerCameraManager* Camera = PC ? PC->PlayerCameraManager.Get() : nullptr;
+	const bool bWanted = Frames && Camera && Mode == ETerrainMode::Voxel && !CVarFreeze.GetValueOnGameThread();
+	const AV::DVec3 Eye = bWanted ? Frames->EngineToFrameLocal(Camera->GetCameraLocation()) : AV::DVec3{};
+	constexpr double EyeHeight = 1.6; // m: the fine ground is centred on the ground, not on the eye
+	NearGround->Tick(*VoxelLayer, BodyActor, Eye - Eye.Normalized() * EyeHeight, Foci.empty() ? AV::DVec3{} : Foci[0].Velocity, bWanted,
+		[Frames](const AV::DVec3& P) { return Frames ? Frames->FrameLocalToEngine(P) : AV::ToUU(P); });
+}
+
 void UAVVoxelWorldSubsystem::EvictCaches()
 {
 	auto Evict = [this](TMap<uint64, FCachedMesh>& Cache, int64& Bytes, int64 Cap, TFunctionRef<void()> TouchTarget) -> bool
@@ -2009,6 +2033,11 @@ void UAVVoxelWorldSubsystem::CollectOverlay(TArray<FString>& Lines) const
 	Lines.Add(FString::Printf(TEXT("terrain %s: %s at %.1f km (shell above %.1f km), %d switches, GT %.2f ms (peak %.2f), px err x%.2f"),
 		*ActiveBody.ToString(), Mode == ETerrainMode::Shell ? TEXT("SHELL") : TEXT("VOXEL"), FocusAltitude / 1000.0, ShellAltitude() / 1000.0, ModeSwitches,
 		SmoothedGameThreadMs, PeakGameThreadMs, PixelErrorScale));
+	if (NearGround && NearGround->NumPatches() > 0)
+	{
+		Lines.Add(FString::Printf(TEXT("near ground: %d patches, %.0fk triangles, last build %.1f ms on a worker"), NearGround->NumPatches(),
+			NearGround->NumTriangles() / 1000.0, NearGround->LastJobMs()));
+	}
 	const FString State = bSettled ? FString(TEXT("settled"))
 		: FString::Printf(TEXT("converging %.0f s (budget %d, last asked %d%s)"), SettleEpochStart >= 0.0 ? FPlatformTime::Seconds() - SettleEpochStart : 0.0,
 			CurrentNewChunkBudget(), LastSelectionNewNodes, bAdoptedLimited ? TEXT(", limited") : TEXT(""));

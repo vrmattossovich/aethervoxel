@@ -592,8 +592,37 @@ return Alb;
 
 def build_terrain(layers):
     ground, arrays = bake_ground(layers)
+    build_terrain_material("M_AVTerrain", layers, ground, arrays, False)
+    # The fine ground around the player (AVVoxel's FAVNearGround). A material of its own, because a
+    # vertex offset on all terrain would redraw its cached shadow pages every frame.
+    if av_trails.load_targets():
+        build_terrain_material("M_AVTerrainNear", layers, ground, arrays, True)
 
-    mat = fresh_material("M_AVTerrain")
+
+def build_near_offset(mat, mpc, layers, ground, arrays, near, targets, wp, centre, weather, local, org, nrm, vca, uv0, uv1, palette):
+    """World Position Offset of M_AVTerrainNear: prints, ruts, berms and the ground's own relief."""
+    relief = ""
+    if ground:
+        relief = (hlsl_array("float", "ReliefM", [g[0] for g in ground], lambda v: "%.4f" % v) +
+                  hlsl_array("float", "Tile", [float(L["tiling_m"]) for L in layers], lambda v: "%.1f" % v))
+    code = av_trails.near_wpo_hlsl(layers, relief, NOISE_HLSL + GROUND_STRUCT_HLSL if ground else "")
+    inputs = (["LocalCm", "Org", "N", "WP", "Centre", "Weather", "VC", "W45", "W67"] + ["P%d" % k for k in range(8)] + ["NearC"] +
+              [p for p, _ in av_trails.TRAIL_MPC_INPUTS] + ["T0"] + (["TexCH"] if ground else []))
+    c = custom(mat, -300, 2600, "AV near ground (vertices)", code, inputs, F3)
+    for pin, src in [("LocalCm", local), ("Org", org), ("N", nrm), ("WP", wp), ("Centre", centre), ("Weather", weather), ("VC", vca),
+                     ("W45", uv0), ("W67", uv1), ("NearC", near)] + [("P%d" % k, palette[k]) for k in range(8)]:
+        link(src, "", c, pin)
+    for i, (pin, param) in enumerate(av_trails.TRAIL_MPC_INPUTS):
+        link(av_mpc.collection_param(MEL, mat, mpc, param, -700, 2600 + 80 * i), "", c, pin)
+    link(node(mat, unreal.MaterialExpressionTextureObject, -700, 3200, texture=targets[0]), "", c, "T0")
+    if ground:
+        link(node(mat, unreal.MaterialExpressionTextureObject, -700, 3320, texture=arrays[0],
+                  sampler_type=unreal.MaterialSamplerType.SAMPLERTYPE_COLOR), "", c, "TexCH")
+    to_prop(c, "", unreal.MaterialProperty.MP_WORLD_POSITION_OFFSET)
+
+
+def build_terrain_material(name, layers, ground, arrays, is_near):
+    mat = fresh_material(name)
     mat.set_editor_property("tangent_space_normal", False)
 
     local, org = texture_space_inputs(mat, -1600, -200)
@@ -618,6 +647,15 @@ def build_terrain(layers):
 
     wp = node(mat, unreal.MaterialExpressionWorldPosition, -600, 900)
     centre = av_mpc.collection_param(MEL, mat, mpc, "PlanetCentre", -600, 1000)
+    near = share = None
+    if is_near:
+        # Patch centre (cm from the batch origin) and radius (m), set by FAVNearGround.
+        nx, ny, nz, nr = [cpd_scalar(mat, "Near" + a, 12 + i, 0.0, -1600, 2100 + 80 * i) for i, a in enumerate(("X", "Y", "Z", "Radius"))]
+        near = append(mat, append(mat, nx, "", ny, "", -1400, 2120), "", append(mat, nz, "", nr, "", -1400, 2260), "", -1200, 2180)
+        share = custom(mat, -1000, 2180, "AV near ground (share already in the vertices)", av_trails.NEAR_SHARE_HLSL, ["LocalCm", "NearC"], F1,
+                       [("Relief", F1)])
+        link(local, "", share, "LocalCm")
+        link(near, "", share, "NearC")
 
     inputs = ["LocalCm", "Org", "N", "VC", "W45", "W67"] + ["P%d" % k for k in range(8)] + ["Lod", "WP", "Centre", "Depth", "Pp"]
     if ground:
@@ -644,7 +682,16 @@ def build_terrain(layers):
             link(t, "", c, pin)
         link(node(mat, unreal.MaterialExpressionCameraVectorWS, -1300, 1860), "", c, "CamV")
         # 0 turns the parallax off (it costs up to 10 samples per pixel within 11 m).
-        link(node(mat, unreal.MaterialExpressionScalarParameter, -1300, 1960, parameter_name="Parallax", default_value=1.0), "", c, "Parallax")
+        parallax = node(mat, unreal.MaterialExpressionScalarParameter, -1300, 1960, parameter_name="Parallax", default_value=1.0)
+        if share:
+            # The vertices carry the large relief; a third of the painted kind keeps what is finer than a triangle.
+            third = node(mat, unreal.MaterialExpressionLinearInterpolate, -1100, 1960, const_a=1.0, const_b=0.33)
+            link(share, "Relief", third, "Alpha")
+            left = node(mat, unreal.MaterialExpressionMultiply, -950, 1960)
+            link(parallax, "", left, "A")
+            link(third, "", left, "B")
+            parallax = left
+        link(parallax, "", c, "Parallax")
 
     # Weather on the ground (UAVWeatherSubsystem via MPC_AVSky): wet darkening and glossy puddles
     # on flats, snow cover on up-facing surfaces. "Up" is away from the planet centre, never +Z.
@@ -662,7 +709,7 @@ def build_terrain(layers):
     # render targets from av_setup_trails.py; without them the terrain is built as before.
     targets = av_trails.load_targets()
     if targets:
-        t = build_terrain_trails(mat, mpc, layers, targets, w, c, wp, centre, weather, local, org, vc, vca, uv0, uv1, palette)
+        t = build_terrain_trails(mat, mpc, layers, targets, w, c, wp, centre, weather, local, org, vc, vca, uv0, uv1, palette, share)
         to_prop(t, "", unreal.MaterialProperty.MP_BASE_COLOR)
         to_prop(t, "RoughOut", unreal.MaterialProperty.MP_ROUGHNESS)
         to_prop(t, "NormalOut", unreal.MaterialProperty.MP_NORMAL)
@@ -674,14 +721,16 @@ def build_terrain(layers):
         to_prop(w, "RoughOut", unreal.MaterialProperty.MP_ROUGHNESS)
         to_prop(c, "NormalWS", unreal.MaterialProperty.MP_NORMAL)
         to_prop(c, "AO", unreal.MaterialProperty.MP_AMBIENT_OCCLUSION)
+    if is_near:
+        build_near_offset(mat, mpc, layers, ground, arrays, near, targets, wp_abs, centre, weather, local, org, nrm, vca, uv0, uv1, palette)
     finish(mat)
 
 
-def build_terrain_trails(mat, mpc, layers, targets, w, c, wp, centre, weather, local, org, vc, vca, uv0, uv1, palette):
+def build_terrain_trails(mat, mpc, layers, targets, w, c, wp, centre, weather, local, org, vc, vca, uv0, uv1, palette, share):
     """The trail node after the weather node: depressions, rims, parallax, ripples (av_trails.py)."""
     inputs = (["BaseColor", "Rough", "NormalWS", "AO", "WP", "Centre", "Weather", "VC", "W45", "W67"] +
               ["P%d" % k for k in range(8)] + ["LocalCm", "Org", "CamPos", "Drift"] +
-              [p for p, _ in av_trails.TERRAIN_MPC_INPUTS] + ["T0", "T1", "T2"])
+              [p for p, _ in av_trails.TERRAIN_MPC_INPUTS] + ["NearK", "T0", "T1", "T2"])
     t = custom(mat, 0, 300, "AV footprints and tracks", av_trails.terrain_trail_hlsl(layers), inputs, F3,
                [("RoughOut", F1), ("NormalOut", F3), ("AOOut", F1)])
     link(w, "", t, "BaseColor")
@@ -691,6 +740,7 @@ def build_terrain_trails(mat, mpc, layers, targets, w, c, wp, centre, weather, l
     link(wp, "", t, "WP")
     link(centre, "", t, "Centre")
     link(weather, "", t, "Weather")
+    link(share or node(mat, unreal.MaterialExpressionConstant, -300, 2020, r=0.0), "", t, "NearK")
     link(vca, "", t, "VC")
     link(uv0, "", t, "W45")
     link(uv1, "", t, "W67")

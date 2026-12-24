@@ -68,6 +68,53 @@ def wrap(code: str, textured: bool) -> str:
     return "\n".join(lines)
 
 
+def wrap_node(code: str, args: list, textures: list, outputs: list, returns: str, stage: str) -> str:
+    """Any Custom node: args [(type, name)], textures [(type, name, has a sampler)], outputs [(type, name)]."""
+    structs = re.findall(r"\nstruct .*?\n};\n", code, re.S)
+    for s in structs:
+        code = code.replace(s, "\n")
+    lines = ["cbuffer Params {"] + ["%s I_%s;" % a for a in args] + ["};"]
+    params = ["%s %s" % a for a in args]
+    values = ["I_" + n for _, n in args]
+    for i, (kind, t, sampled) in enumerate(textures):
+        lines += ["%s I_%s : register(t%d);" % (kind, t, i)]
+        params += ["%s %s" % (kind, t)]
+        values += ["I_" + t]
+        if sampled:
+            lines += ["SamplerState I_%sSampler : register(s%d);" % (t, i)]
+            params += ["SamplerState %sSampler" % t]
+            values += ["I_%sSampler" % t]
+    params += ["inout %s %s" % o for o in outputs]
+    lines += structs + ["%s Custom0(%s)\n{\n%s\n}" % (returns, ", ".join(params), code)]
+    decl = " ".join("%s O_%s = 0;" % o for o in outputs)
+    values += ["O_" + n for _, n in outputs]
+    total = " + ".join(["Custom0(%s).x" % ", ".join(values)] + ["O_%s%s" % (n, ".x" if t != "float" else "") for t, n in outputs])
+    lines += ["float4 main() : %s { %s float R = %s; return float4(R, R, R, 1); }" % ("SV_Position" if stage == "vert" else "SV_Target0", decl, total)]
+    return "\n".join(lines)
+
+
+def trail_nodes(setup: dict, layers: list, info: list) -> list:
+    """The footprint node (pixel) and the near ground's vertex offset, with and without baked relief."""
+    trails = setup["av_trails"]
+    base = [("float3", "WP"), ("float4", "Centre"), ("float4", "Weather"), ("float4", "VC"), ("float2", "W45"), ("float2", "W67")]
+    base += [("float", "P%d" % k) for k in range(8)] + [("float3", "LocalCm"), ("float3", "Org")]
+    maps = [("Texture2D", t, False) for t in ("T0", "T1", "T2")]
+    pixel = [("float3", "BaseColor"), ("float", "Rough"), ("float3", "NormalWS"), ("float", "AO")] + base
+    pixel += [("float3", "CamPos"), ("float4", "Drift"), ("float", "NearK")] + [("float4", p) for p, _ in trails.TERRAIN_MPC_INPUTS]
+    vertex = base + [("float3", "N"), ("float4", "NearC")] + [("float4", p) for p, _ in trails.TRAIL_MPC_INPUTS]
+    arrays = setup["hlsl_array"]
+    relief = (arrays("float", "ReliefM", [g[0] for g in info], lambda v: "%.4f" % v) +
+              arrays("float", "Tile", [float(L["tiling_m"]) for L in layers], lambda v: "%.1f" % v))
+    structs = setup["NOISE_HLSL"] + setup["GROUND_STRUCT_HLSL"]
+    near = [("float3", "LocalCm"), ("float4", "NearC")]
+    return [
+        ("footprints", "frag", wrap_node(trails.terrain_trail_hlsl(layers), pixel, maps, [("float", "RoughOut"), ("float3", "NormalOut"), ("float", "AOOut")], "float3", "frag")),
+        ("near ground share", "frag", wrap_node(trails.NEAR_SHARE_HLSL, near, [], [("float", "Relief")], "float", "frag")),
+        ("near ground, no baked relief", "vert", wrap_node(trails.near_wpo_hlsl(layers), vertex, maps[:1], [], "float3", "vert")),
+        ("near ground", "vert", wrap_node(trails.near_wpo_hlsl(layers, relief, structs), vertex, maps[:1] + [("Texture2DArray", "TexCH", True)], [], "float3", "vert")),
+    ]
+
+
 def main() -> int:
     errors: list[str] = []
     setup = load_setup()
@@ -91,6 +138,13 @@ def main() -> int:
                 r = subprocess.run([glslang, "-D", "-V", "-S", "frag", "-e", "main", "-o", str(Path(tmp) / "o.spv"), str(src)], capture_output=True, text=True)
                 if r.returncode != 0:
                     errors.append("%s terrain does not compile:\n%s" % (name, r.stdout[-3000:]))
+        for name, stage, code in trail_nodes(setup, layers, [(0.05, 0.1, 0.1, 0.1)] * count):
+            with tempfile.TemporaryDirectory() as tmp:
+                src = Path(tmp) / ("node." + stage)
+                src.write_text(code)
+                r = subprocess.run([glslang, "-D", "-V", "-S", stage, "-e", "main", "-o", str(Path(tmp) / "o.spv"), str(src)], capture_output=True, text=True)
+                if r.returncode != 0:
+                    errors.append("%s does not compile:\n%s" % (name, r.stdout[-3000:]))
     else:
         print("glslangValidator not found: compile check skipped")
     for e in errors:

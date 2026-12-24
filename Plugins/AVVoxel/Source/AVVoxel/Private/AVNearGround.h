@@ -1,0 +1,99 @@
+// Copyright AetherVoxel. All rights reserved.
+//
+// FAVNearGround — the ground within about 8 m of the player as real, centimetre-fine geometry.
+//
+// A worker refines the finest terrain batches around the camera (Pure/AVGroundTessellation.h). The
+// result is drawn with M_AVTerrainNear, whose vertex shader sinks the surface into footprints, ruts
+// and scour, raises their berms and lets stones stand out of the ground (Docs/NearGround.md). In the
+// frame a patch appears, the coarse batches stop drawing the triangles it replaces.
+//
+// Not Nanite, on purpose: Nanite meshes are built in the editor, and this one is made while playing.
+//
+// Collision and ray tracing keep the coarse terrain. Nothing here can stall: without the material, on
+// the ProceduralMesh or static draw path, or while a job runs, the terrain simply stays as it was.
+
+#pragma once
+
+#include "CoreMinimal.h"
+#include "Pure/AVMath.h"
+#include "Tasks/Task.h"
+
+class AActor;
+class FAVTerrainLayer;
+class UAVTerrainMeshComponent;
+class UMaterialInterface;
+class UPrimitiveComponent;
+struct FAVTerrainBatch;
+
+class FAVNearGround
+{
+public:
+	~FAVNearGround();
+
+	/**
+	 * Game thread, after the layer's own tick. Feet = the point on the ground to refine around and
+	 * Velocity its speed (frame-local metres). bWanted false takes the patches down.
+	 */
+	void Tick(const FAVTerrainLayer& Layer, AActor* Owner, const AV::DVec3& Feet, const AV::DVec3& Velocity, bool bWanted,
+		TFunctionRef<FVector(const AV::DVec3&)> ToEngine);
+
+	/** Take everything down (before the layer releases its components). */
+	void Reset();
+
+	void AddReferencedObjects(FReferenceCollector& Collector);
+
+	int32 NumTriangles() const { return Triangles; }
+	int32 NumPatches() const { return Shown.Num(); }
+	double LastJobMs() const { return JobMs; }
+
+private:
+	/** A displayed batch and the component that draws it. */
+	struct FSource
+	{
+		TWeakObjectPtr<UAVTerrainMeshComponent> Component;
+		TSharedPtr<const FAVTerrainBatch> Batch;
+
+		bool IsDisplayed() const;
+	};
+
+	struct FRefined
+	{
+		FSource Source;
+		TSharedPtr<const FAVTerrainBatch> Batch; // null: nothing of this source is near
+		TSharedPtr<const TArray<uint32>> Rest;   // what the source still draws
+	};
+
+	struct FJobResult
+	{
+		TArray<FRefined> Parts;
+		double Ms = 0.0;
+	};
+
+	struct FPatch
+	{
+		TObjectPtr<UAVTerrainMeshComponent> Component;
+		FRefined Part;
+	};
+
+	UMaterialInterface* GetMaterial();
+	UAVTerrainMeshComponent* Acquire(AActor* Owner);
+	void Release(TArray<FPatch>& Patches, bool bRestoreSources);
+	void Stage(FJobResult&& Result, AActor* Owner, TFunctionRef<FVector(const AV::DVec3&)> ToEngine);
+	void Show();
+
+	TArray<FPatch> Shown;
+	TArray<FPatch> Staged; // built and uploaded, shown on the next tick
+	AV::DVec3 StagedCentre;
+	TArray<TObjectPtr<UAVTerrainMeshComponent>> Pool;
+	TObjectPtr<UMaterialInterface> Material = nullptr;
+	double NextMaterialTry = 0.0;
+
+	UE::Tasks::TTask<TSharedPtr<FJobResult>> Job;
+	bool bJob = false;
+	AV::DVec3 JobCentre;
+	AV::DVec3 ShownCentre;
+	bool bStale = true; // the patches no longer match the terrain on screen
+
+	int32 Triangles = 0;
+	double JobMs = 0.0;
+};

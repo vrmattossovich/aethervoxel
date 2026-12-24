@@ -45,6 +45,7 @@ struct AVVOXEL_API FAVTerrainBatch
 	TArray<FVector2f> UV1;       // palette weights 6-7
 	TArray<uint32> Indices;      // Unreal front-face order
 	FVector3f HalfExtent = FVector3f::ZeroVector; // symmetric local bounds, cm
+	bool bRayTracing = true;     // false: no BLAS is built (the near ground, which is replaced every metre)
 
 	int64 GetAllocatedBytes() const
 	{
@@ -72,6 +73,13 @@ public:
 
 	const FAVTerrainBatch* GetBatch() const { return Batch.Get(); }
 
+	/**
+	 * Draw only these triangles (an index buffer over the batch's vertices); null draws all of them.
+	 * The near ground (AVNearGround.h) replaces the others. Collision and ray tracing keep the whole
+	 * batch. Forgotten when the batch changes. Not supported on the static draw path.
+	 */
+	void SetDrawnTriangles(TSharedPtr<const TArray<uint32>> Indices);
+
 	/** True while a requested collision mesh is still cooking. */
 	bool IsCollisionPending() const { return bWantsCollision && bCollisionPending; }
 
@@ -98,6 +106,7 @@ private:
 	UBodySetup* CreateBodySetupHelper();
 
 	TSharedPtr<const FAVTerrainBatch> Batch;
+	TSharedPtr<const TArray<uint32>> DrawnTriangles;
 	bool bWantsCollision = false;
 	bool bCollisionPending = false;
 	bool bStaticPath = false;

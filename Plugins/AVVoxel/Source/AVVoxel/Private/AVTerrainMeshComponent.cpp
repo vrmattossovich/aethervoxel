@@ -73,6 +73,7 @@ struct FAVTerrainGpu
 {
 	FStaticMeshVertexBuffers VertexBuffers;
 	FDynamicMeshIndexBuffer32 IndexBuffer;
+	FDynamicMeshIndexBuffer32 DrawnIndexBuffer; // SetDrawnTriangles; only while bDrawnOnly
 	FLocalVertexFactory VertexFactory;
 #if RHI_RAYTRACING && AV_VOXEL_PROXY_RAYTRACING
 	FRayTracingGeometry RayTracingGeometry;
@@ -87,10 +88,24 @@ struct FAVTerrainGpu
 		VertexBuffers.StaticMeshVertexBuffer.ReleaseResource();
 		VertexBuffers.ColorVertexBuffer.ReleaseResource();
 		IndexBuffer.ReleaseResource();
+		DrawnIndexBuffer.ReleaseResource();
 		VertexFactory.ReleaseResource();
 #if RHI_RAYTRACING && AV_VOXEL_PROXY_RAYTRACING
 		RayTracingGeometry.ReleaseResource();
 #endif
+	}
+
+	/** Render thread only, between frames: draw these triangles only (null: all). */
+	void SetDrawn(FRHICommandListBase& RHICmdList, const TArray<uint32>* Indices)
+	{
+		DrawnIndexBuffer.ReleaseResource(); // the RHI buffer itself lives until the GPU is done with it
+		DrawnIndexBuffer.Indices.Reset();
+		bDrawnOnly = Indices != nullptr;
+		if (Indices && !Indices->IsEmpty())
+		{
+			DrawnIndexBuffer.Indices = *Indices;
+			DrawnIndexBuffer.InitResource(RHICmdList);
+		}
 	}
 
 	/** Render thread only: fill and create the GPU buffers (and the BLAS) from the batch. */
@@ -139,7 +154,7 @@ struct FAVTerrainGpu
 		IndexBuffer.InitResource(RHICmdList);
 
 #if RHI_RAYTRACING && AV_VOXEL_PROXY_RAYTRACING
-		if (IsRayTracingEnabled())
+		if (IsRayTracingEnabled() && B.bRayTracing)
 		{
 			FRayTracingGeometryInitializer Initializer;
 			Initializer.DebugName = FName(TEXT("AVTerrainBatch"));
@@ -162,6 +177,7 @@ struct FAVTerrainGpu
 	}
 
 	bool bReady = false;           // render thread
+	bool bDrawnOnly = false;       // render thread
 	bool bRayTracingReady = false; // render thread
 };
 
@@ -246,6 +262,17 @@ public:
 		Gpu = nullptr;
 	}
 
+	/** Game thread: see UAVTerrainMeshComponent::SetDrawnTriangles. */
+	void SetDrawnTriangles_GameThread(TSharedPtr<const TArray<uint32>> Indices)
+	{
+		// The proxy (and Gpu) can only be deleted by a later command.
+		ENQUEUE_RENDER_COMMAND(AVTerrainDrawnTriangles)(
+			[G = Gpu, Indices = MoveTemp(Indices)](FRHICommandListImmediate& RHICmdList)
+			{
+				G->SetDrawn(RHICmdList, Indices.Get());
+			});
+	}
+
 	virtual SIZE_T GetTypeHash() const override
 	{
 		static size_t UniquePointer;
@@ -286,7 +313,7 @@ public:
 	virtual void GetDynamicMeshElements(const TArray<const FSceneView*>& Views, const FSceneViewFamily& ViewFamily, uint32 VisibilityMap,
 		FMeshElementCollector& Collector) const override
 	{
-		if (bStaticPath || !bReady)
+		if (bStaticPath || !bReady || (Gpu->bDrawnOnly && Gpu->DrawnIndexBuffer.Indices.Num() < 3))
 		{
 			return;
 		}
@@ -296,6 +323,12 @@ public:
 			{
 				FMeshBatch& Mesh = Collector.AllocateMesh();
 				SetupMeshBatch(Mesh);
+				if (Gpu->bDrawnOnly)
+				{
+					FMeshBatchElement& E = Mesh.Elements[0];
+					E.IndexBuffer = &Gpu->DrawnIndexBuffer;
+					E.NumPrimitives = uint32(Gpu->DrawnIndexBuffer.Indices.Num() / 3);
+				}
 				Collector.AddMesh(ViewIndex, Mesh);
 			}
 		}
@@ -476,6 +509,7 @@ UAVTerrainMeshComponent::UAVTerrainMeshComponent(const FObjectInitializer& Objec
 void UAVTerrainMeshComponent::SetBatch(TSharedPtr<const FAVTerrainBatch> InBatch, bool bCollision, bool bStaticDrawPath)
 {
 	Batch = MoveTemp(InBatch);
+	DrawnTriangles.Reset(); // the new proxy starts whole
 	bStaticPath = bStaticDrawPath;
 	bWantsCollision = bCollision && Batch.IsValid() && Batch->Indices.Num() > 0;
 	ReleasePrebuilt();
@@ -502,6 +536,22 @@ void UAVTerrainMeshComponent::SetBatch(TSharedPtr<const FAVTerrainBatch> InBatch
 void UAVTerrainMeshComponent::ClearBatch()
 {
 	SetBatch(nullptr, false, bStaticPath);
+}
+
+void UAVTerrainMeshComponent::SetDrawnTriangles(TSharedPtr<const TArray<uint32>> Indices)
+{
+#if AV_VOXEL_WITH_PROXY
+	if (bStaticPath || DrawnTriangles == Indices)
+	{
+		return;
+	}
+	DrawnTriangles = MoveTemp(Indices);
+	// Without a proxy, or with one that is about to be recreated, CreateSceneProxy passes it on.
+	if (SceneProxy && !IsRenderStateDirty())
+	{
+		static_cast<FAVTerrainSceneProxy*>(SceneProxy)->SetDrawnTriangles_GameThread(DrawnTriangles);
+	}
+#endif
 }
 
 void UAVTerrainMeshComponent::PrebuildGpu()
@@ -571,7 +621,12 @@ FPrimitiveSceneProxy* UAVTerrainMeshComponent::CreateSceneProxy()
 		PrebuiltGpu = nullptr;
 		PrebuiltFor = nullptr;
 	}
-	return new FAVTerrainSceneProxy(this, Batch, bStaticPath, Prebuilt);
+	FAVTerrainSceneProxy* Proxy = new FAVTerrainSceneProxy(this, Batch, bStaticPath, Prebuilt);
+	if (DrawnTriangles.IsValid())
+	{
+		Proxy->SetDrawnTriangles_GameThread(DrawnTriangles);
+	}
+	return Proxy;
 #else
 	return nullptr;
 #endif

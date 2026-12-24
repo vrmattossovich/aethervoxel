@@ -41,6 +41,10 @@ public:
 	/** Head dip on landing; ImpactSpeed is the speed into the ground (cm/s, >= 0). */
 	void AddLandingImpulse(float ImpactSpeed);
 
+	/** How far the boots stand in snow, sand or mud (cm); the eye follows softly. */
+	void SetGroundSink(float SinkCm) { GroundSink = FMath::Max(SinkCm, 0.0f); }
+	float GetGroundSink() const { return static_cast<float>(SinkSpring.Value); }
+
 	/** Drop all smoothing (teleport, frame handoff, leaving a seat). */
 	UFUNCTION(BlueprintCallable, Category = "AetherVoxel|Player")
 	void Snap();
@@ -68,6 +72,8 @@ private:
 	AV::Player::DampedSpring<double> HeadSpring;
 	AV::Player::CriticalSpring<double> LeanSpring;
 	AV::Player::CriticalSpring<double> FovSpring;
+	AV::Player::CriticalSpring<double> SinkSpring;
+	float GroundSink = 0.0f;
 	FVector PreviousVelocity = FVector::ZeroVector;
 	double BobPhase = 0.0;
 	double BobWeight = 0.0;

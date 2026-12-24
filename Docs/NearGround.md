@@ -1,0 +1,41 @@
+# Near ground
+
+The ground within about 8 m of the player is real geometry, not a texture with painted relief.
+
+## How it works
+
+1. `FAVNearGround` (AVVoxel) takes the LOD 0 terrain batches around the player and refines them on a
+   worker thread (`Pure/AVGroundTessellation.h`): edges are split until they are about 4 cm long at the
+   feet, growing by 2.2 cm per metre. An edge is split by its own length and position only, so
+   neighbouring triangles always agree and no cracks open. Phong smoothing rounds the coarse facets.
+2. The result is drawn with `M_AVTerrainNear`: the terrain material plus a vertex offset that sinks the
+   surface into the depth stored in the trail cascades (`Docs/Trails.md`), raises the berms around
+   prints and lifts baked stones. The offset fades to nothing at 8 m; the patch ends at 10 m.
+3. In the frame a patch appears, the coarse batches stop drawing the triangles it replaces
+   (`UAVTerrainMeshComponent::SetDrawnTriangles`). A patch is uploaded hidden one frame earlier.
+4. It is rebuilt after every metre walked, ahead of the player, and rests above 20 m/s.
+
+Walking: `AV::Player::WalkOn` lowers the eye and slows the stride by the depth of the loose layer. Deep
+snow leaves about 60 % of the speed, mud 65 %, sand 85 %; ground already trodden is easier.
+
+## What it does not touch
+
+- **Collision and ray tracing** keep the coarse terrain. `SkipBackFaceHitDistance=35` in
+  `DefaultEngine.ini` lets Lumen rays that start inside a print leave through the coarse surface above.
+- **Nanite**: these meshes and the terrain are made while playing, and Unreal builds Nanite data only in
+  the editor. They use their own level of detail instead.
+
+If the material is missing the terrain looks as before.
+
+## Setup and settings
+
+Run `av_setup_trails.py`, then `av_setup_environment.py`.
+
+| Setting | Default | |
+|---|---|---|
+| `AV.Ground.Near` | 1 | 0 = painted relief only, for comparison |
+| `AV.Ground.NearEdgeCm` | 4 | triangle size at the feet |
+| `AV.Ground.NearEdgePerMetre` | 2.2 | growth with distance (cm) |
+| `AV.Ground.NearSmooth` | 0.5 | rounding of the coarse facets |
+| `AV.Ground.NearStep` | 1 | metres walked between rebuilds |
+| `AV.Player.SoftGround` | 1 | sinking and slower walking |

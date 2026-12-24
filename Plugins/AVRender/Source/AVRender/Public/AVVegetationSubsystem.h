@@ -76,6 +76,10 @@ public:
 	int32 GetComponentCount() const;
 	/** AV.Vegetation.Report: per mesh slot, instances, components, Nanite, shadows and cull, largest first. */
 	void Report() const;
+	/** AV.Vegetation.Sizes: per species, its real-world range, each mesh's own size and the sizes planted now. */
+	void ReportSizes() const;
+	/** AV.Vegetation.LineUp: one full-grown plant of every species in a row before the camera, next to a 1.8 m post. */
+	void LineUp();
 
 protected:
 	virtual bool DoesSupportWorldType(const EWorldType::Type WorldType) const override;
@@ -89,6 +93,14 @@ private:
 		FVector3f PlaceholderSize = FVector3f::OneVector;          // metres; (1,1,1) for real meshes
 		float PivotLift = 0.0f;                                    // metres along Up (placeholders)
 		float ScaleMultiplier = 1.0f;
+		// Real-world size (Pure/AVPlantSizes.h), metres; SizeMax 0 = not listed, ScaleMultiplier applies.
+		float SizeMin = 0.0f;
+		float SizeMax = 0.0f;
+		bool bRock = false;                                        // measured by its longest side
+		TArray<float> MeshSizes;                                   // per mesh, metres
+		float LargestMesh = 0.0f;
+		int32 Planted = 0;                                         // since the body was resolved
+		float PlantedMin = 0.0f, PlantedMax = 0.0f;                // metres
 		float CullDistance = 0.0f;                                 // metres
 		float SinkDepth = 0.1f;
 		bool bCastShadow = true;
@@ -160,6 +172,8 @@ private:
 	static float CullDistanceUU(const FTypeVisual& Visual);
 	/** Hides a component that is wholly past its draw distance, or switched off. */
 	void ApplyVisibility(UInstancedStaticMeshComponent* C, const FTypeVisual& Visual) const;
+	/** Scale of one plant from the archetype's own scale value (which only orders it small to large). */
+	float PlantScale(const FTypeVisual& Visual, int32 Type, int32 Variant, float ArchetypeScale) const;
 	/** The slot for a mesh of this type: an existing one that would draw the same, or a new one. */
 	int32 FindOrAddSlot(UStaticMesh* Mesh, int32 Type);
 	/** Re-tests the sway ring and the draw distances as the camera moves (throttled). */
@@ -188,6 +202,7 @@ private:
 	bool bHaveRingCamera = false;
 	double NextRingSeconds = 0.0;
 
+	UPROPERTY() TObjectPtr<AActor> LineUpActor;
 	UPROPERTY() TArray<TObjectPtr<UMaterialInterface>> PlaceholderMaterials;
 	UPROPERTY() TObjectPtr<UMaterialParameterCollection> PackWind;
 	UPROPERTY() TObjectPtr<UMaterialParameterCollection> PackSnow;
