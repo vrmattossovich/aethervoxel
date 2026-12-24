@@ -5,9 +5,8 @@
 //
 // The renderer keeps an occlusion result per component id for GEngine->PrimitiveProbablyVisibleTime (8 s) after the
 // component was last in view, whether or not it was hidden since. A component shown again elsewhere within that time
-// starts with its old result: if trees or a hill had hidden it, it is left out of its first frame, and what lies
-// behind shows through (Kanpeki, PR 49: patches of forest floor turned into the sea below them for one frame, in 7 of
-// 11 terrain swaps). A component that has rested longer, like a new one, is drawn in its first frame.
+// starts with its old result: if trees or a hill had hidden it, it can be left out of its first frame. One that has
+// rested longer, like a new one, starts clean.
 
 #pragma once
 

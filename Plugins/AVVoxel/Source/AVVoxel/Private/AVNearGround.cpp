@@ -105,7 +105,7 @@ namespace AVNearGroundPrivate
 bool FAVNearGround::FSource::IsDisplayed() const
 {
 	const UAVTerrainMeshComponent* C = Component.Get();
-	return C && Batch.IsValid() && C->GetBatch() == Batch.Get() && C->IsVisible();
+	return C && Batch.IsValid() && C->GetBatch() == Batch.Get() && C->IsVisible() && !C->IsReplaced();
 }
 
 FAVNearGround::~FAVNearGround()
@@ -138,6 +138,13 @@ void FAVNearGround::Tick(FAVTerrainLayer& Layer, AActor* Owner, const AV::DVec3&
 	const FAVTerrainLayerSettings& Settings = Layer.GetSettings();
 	bWanted = bWanted && Owner && CVarNear.GetValueOnGameThread() && Settings.Renderer == EAVTerrainRenderer::Proxy && !Settings.bStaticDrawPath &&
 		Layer.IsVisible() && Velocity.Length() < MaxSpeed && GetMaterial() != nullptr;
+	if (!Leaving.IsEmpty() || !Cuts.IsEmpty())
+	{
+		if (!bWanted || GFrameCounter >= LeavingUntil)
+		{
+			FinishLeaving();
+		}
+	}
 	if (!bWanted)
 	{
 		Release(Staged, false);
@@ -162,7 +169,7 @@ void FAVNearGround::Tick(FAVTerrainLayer& Layer, AActor* Owner, const AV::DVec3&
 			TArray<FPatch> Gone;
 			Gone.Add(MoveTemp(Shown[I]));
 			Shown.RemoveAtSwap(I);
-			Release(Gone, false);
+			Leave(MoveTemp(Gone));
 			bStale = true;
 		}
 	}
@@ -322,27 +329,64 @@ void FAVNearGround::Stage(FJobResult&& Result, AActor* Owner, TFunctionRef<FVect
 	}
 }
 
-void FAVNearGround::Show()
+void FAVNearGround::Leave(TArray<FPatch>&& Patches)
 {
-	// Sources that no new patch replaces draw everything again; the others switch in this same frame.
-	for (FPatch& Old : Shown)
+	Leaving.Append(MoveTemp(Patches));
+	Patches.Reset();
+	LeavingUntil = GFrameCounter + UAVTerrainMeshComponent::GetOverlapFrames();
+}
+
+void FAVNearGround::FinishLeaving()
+{
+	for (const FCut& Cut : Cuts)
 	{
-		const bool bAgain = Staged.ContainsByPredicate([&Old](const FPatch& P) { return P.Part.Source.Component == Old.Part.Source.Component; });
-		if (UAVTerrainMeshComponent* C = Old.Part.Source.Component.Get(); C && !bAgain && Old.Part.Source.IsDisplayed())
+		if (Cut.Source.IsDisplayed()) // replaced ground keeps its old hole: the new ground and patch are on screen
 		{
-			C->SetDrawnTriangles(nullptr);
+			Cut.Source.Component->SetDrawnTriangles(Cut.Rest);
 		}
 	}
-	Release(Shown, false);
+	Cuts.Reset();
+	Release(Leaving, false);
+}
+
+void FAVNearGround::Show()
+{
+	if (LeavingUntil != GFrameCounter + UAVTerrainMeshComponent::GetOverlapFrames())
+	{
+		FinishLeaving(); // of the change before, if this one came that soon; not what the swap of this frame replaced
+	}
+	// A new patch may miss its first frame: until it surely draws, the old patch stays and nothing is taken out of the
+	// ground below. Only ground that appears in this same frame has its hole from the start, over the old ground.
+	for (const FPatch& Old : Shown)
+	{
+		const bool bAgain = Staged.ContainsByPredicate([&Old](const FPatch& P) { return P.Part.Source.Component == Old.Part.Source.Component; });
+		if (!bAgain)
+		{
+			Cuts.Add(FCut{Old.Part.Source, nullptr});
+		}
+	}
 	Triangles = 0;
 	for (FPatch& P : Staged)
 	{
-		if (UAVTerrainMeshComponent* C = P.Part.Source.Component.Get())
+		const bool bHadPatch = Shown.ContainsByPredicate([&P](const FPatch& Old) { return P.Part.Source.Component == Old.Part.Source.Component; });
+		if (bStagedNext && !bHadPatch)
 		{
-			C->SetDrawnTriangles(P.Part.Rest);
+			if (UAVTerrainMeshComponent* C = P.Part.Source.Component.Get())
+			{
+				C->SetDrawnTriangles(P.Part.Rest);
+			}
+		}
+		else
+		{
+			Cuts.Add(FCut{P.Part.Source, P.Part.Rest});
 		}
 		P.Component->SetVisibility(true);
 		Triangles += P.Part.Batch->Indices.Num() / 3;
+	}
+	Leave(MoveTemp(Shown));
+	if (UAVTerrainMeshComponent::GetOverlapFrames() == 0)
+	{
+		FinishLeaving();
 	}
 	Shown = MoveTemp(Staged);
 	Staged.Reset();
@@ -396,6 +440,7 @@ void FAVNearGround::Release(TArray<FPatch>& Patches, bool bRestoreSources)
 
 void FAVNearGround::Reset()
 {
+	FinishLeaving();
 	Release(Staged, false);
 	Release(Shown, true);
 	bStagedNext = false;
@@ -405,7 +450,7 @@ void FAVNearGround::Reset()
 
 void FAVNearGround::AddReferencedObjects(FReferenceCollector& Collector)
 {
-	for (TArray<FPatch>* Patches : {&Shown, &Staged})
+	for (TArray<FPatch>* Patches : {&Shown, &Staged, &Leaving})
 	{
 		for (FPatch& P : *Patches)
 		{

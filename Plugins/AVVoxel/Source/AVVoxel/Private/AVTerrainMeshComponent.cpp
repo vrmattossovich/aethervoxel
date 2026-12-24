@@ -36,6 +36,9 @@ static TAutoConsoleVariable<bool> CVarPrebuildGpu(TEXT("AV.Voxel.PrebuildGpu"), 
 	TEXT("Build a staged terrain batch's GPU buffers (and BLAS) while it is still hidden, spread over the staging frames, ")
 	TEXT("so the frame that shows a whole new target only adds primitives. 0 = build them when the proxy is created (old)."));
 
+static TAutoConsoleVariable<int32> CVarSwapOverlap(TEXT("AV.Voxel.SwapOverlapFrames"), 3,
+	TEXT("Frames replaced ground stays visible together with its replacement, in case that misses its first frame. 0 = both in one frame (old)."));
+
 /** Terrain that a frame asked for and could not draw or trace: what the eye sees as a flicker. */
 static std::atomic<uint32> GTerrainNotDrawn{0};
 static std::atomic<uint32> GTerrainNotTraced{0};
@@ -568,6 +571,11 @@ FAVTerrainGpu* FAVTerrainBatch::TakeGpu() const
 
 // --- Component -------------------------------------------------------------------------------------
 
+uint64 UAVTerrainMeshComponent::GetOverlapFrames()
+{
+	return uint64(FMath::Clamp(CVarSwapOverlap.GetValueOnGameThread(), 0, 120));
+}
+
 bool UAVTerrainMeshComponent::IsPrebuildEnabled()
 {
 	return CVarPrebuildGpu.GetValueOnAnyThread();
@@ -586,6 +594,7 @@ void UAVTerrainMeshComponent::SetBatch(TSharedPtr<const FAVTerrainBatch> InBatch
 {
 	Batch = MoveTemp(InBatch);
 	DrawnTriangles.Reset(); // the new proxy starts whole
+	bReplaced = false;
 	bStaticPath = bStaticDrawPath;
 	bWantsCollision = bCollision && Batch.IsValid() && Batch->Indices.Num() > 0;
 	ReleasePrebuilt();

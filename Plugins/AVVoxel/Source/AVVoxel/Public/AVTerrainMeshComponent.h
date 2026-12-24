@@ -107,6 +107,17 @@ public:
 	 */
 	void SetDrawnTriangles(TSharedPtr<const TArray<uint32>> Indices);
 
+	/**
+	 * AV.Voxel.SwapOverlapFrames: how many frames ground that is being replaced stays on screen together with what
+	 * replaces it. The renderer can leave a primitive out of the first frame it is shown in, and a hole in the ground
+	 * shows the sea below it for that frame (Kanpeki, PR 49).
+	 */
+	static uint64 GetOverlapFrames();
+
+	/** Its replacement is on screen; it only waits to be hidden. Forgotten when the batch changes. */
+	void SetReplaced() { bReplaced = true; }
+	bool IsReplaced() const { return bReplaced; }
+
 	/** True while a requested collision mesh is still cooking. */
 	bool IsCollisionPending() const { return bWantsCollision && bCollisionPending; }
 
@@ -136,6 +147,7 @@ private:
 	TSharedPtr<const FAVTerrainBatch> Batch;
 	TSharedPtr<const TArray<uint32>> DrawnTriangles;
 	bool bNudged = false; // GetRenderMatrix
+	bool bReplaced = false;
 	bool bWantsCollision = false;
 	bool bCollisionPending = false;
 	bool bStaticPath = false;

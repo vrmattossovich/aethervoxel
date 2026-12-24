@@ -293,6 +293,7 @@ private:
 	double PeakGameThreadMs = 0.0;
 	int32 CommitsDone = 0;
 	int32 ModeSwitches = 0;
+	uint64 VoxelDropAt = 0; // frame in which the voxel display goes, the shell having taken over; 0 = not waiting
 	FDelegateHandle OverlayHandle;
 	FAVEventHandle HandoffHandle;
 	FAVEventHandle ServiceHandle;

@@ -991,6 +991,7 @@ void UAVVoxelWorldSubsystem::ResetBody()
 		}
 	}
 	const bool bHadChunks = VoxelLayer && VoxelLayer->HasDisplayed();
+	VoxelDropAt = 0;
 	if (NearGround)
 	{
 		NearGround->Reset();
@@ -1228,6 +1229,7 @@ void UAVVoxelWorldSubsystem::UpdateMode()
 		{
 			Mode = ETerrainMode::Voxel; // voxels restream; the shell hides at their first swap
 		}
+		VoxelDropAt = 0;
 		bVoxelActive = true;
 		bShellActive = false;
 		if (ShellLayer->HasDisplayed() && VoxelLayer->HasDisplayed())
@@ -1240,10 +1242,15 @@ void UAVVoxelWorldSubsystem::UpdateMode()
 
 	if (Mode == ETerrainMode::Voxel && FocusAltitude > H * 1.15 && ShellLayer->HasDisplayed() && ShellLayer->IsIdle())
 	{
-		// Up: the shell is ready, show it and drop the voxel terrain in the same frame.
+		// Up: the shell is ready, show it and drop the voxel terrain.
 		Mode = ETerrainMode::Shell;
 		++ModeSwitches;
 		ShellLayer->SetVisible(true);
+		VoxelDropAt = GFrameCounter + UAVTerrainMeshComponent::GetOverlapFrames(); // like every swap, see there
+	}
+	if (VoxelDropAt != 0 && GFrameCounter >= VoxelDropAt)
+	{
+		VoxelDropAt = 0;
 		DropVoxelDisplay();
 	}
 
@@ -1832,7 +1839,7 @@ void UAVVoxelWorldSubsystem::TickLayers(double Deadline)
 
 	FAVTerrainChunkDiff Diff;
 	const double ShowStart = FPlatformTime::Seconds();
-	if (VoxelLayer->Tick(Deadline, ToEngine, Diff))
+	if (VoxelDropAt == 0 && VoxelLayer->Tick(Deadline, ToEngine, Diff))
 	{
 		SwapShowMs = (FPlatformTime::Seconds() - ShowStart) * 1000.0;
 		if (CommittingTree)

@@ -82,10 +82,23 @@ private:
 	void Release(TArray<FPatch>& Patches, bool bRestoreSources);
 	void Stage(FJobResult&& Result, AActor* Owner, TFunctionRef<FVector(const AV::DVec3&)> ToEngine);
 	void Show();
+	/** Patches that are replaced stay with their replacements for AV.Voxel.SwapOverlapFrames, like the terrain does. */
+	void Leave(TArray<FPatch>&& Patches);
+	/** The end of that: hide them, and take the triangles the new patches draw out of the ground under those. */
+	void FinishLeaving();
+
+	struct FCut
+	{
+		FSource Source;
+		TSharedPtr<const TArray<uint32>> Rest; // null: the source draws everything again
+	};
 
 	TArray<FPatch> Shown;
 	TArray<FPatch> Staged; // built and uploaded, shown on the next tick
 	AV::DVec3 StagedCentre;
+	TArray<FPatch> Leaving;
+	TArray<FCut> Cuts;
+	uint64 LeavingUntil = 0; // frame
 	TAVRestingPool<UAVTerrainMeshComponent> Pool;
 	TObjectPtr<UMaterialInterface> Material = nullptr;
 	double NextMaterialTry = 0.0;

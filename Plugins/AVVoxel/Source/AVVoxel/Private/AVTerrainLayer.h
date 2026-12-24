@@ -16,7 +16,8 @@
 //      through in one frame, and the render thread froze on them: UploadBytesPerFrame bounds it.
 //   3. Collision: batches at or below CollisionMaxLod wait (bounded) for their async cook, so
 //      the ground under the player never disappears for a frame.
-//   4. Swap: in one frame, show the staged batches and hide the replaced ones. Those are cleared
+//   4. Swap: in one frame, show the staged batches; the replaced ones give up their collision, stay
+//      visible for AV.Voxel.SwapOverlapFrames more frames and are then hidden. Those are cleared
 //      and pooled a few per frame afterwards, and their memory is freed on a worker.
 //
 // Meshes are captured as shared pointers at BeginCommit, so an edit during a commit can't tear
@@ -255,6 +256,8 @@ private:
 
 	UPrimitiveComponent* Acquire();
 	void Release(UPrimitiveComponent* C);
+	/** Hide what the last swap replaced (it stays a few frames, AV.Voxel.SwapOverlapFrames). */
+	void HideLeaving();
 	/** Clear and pool what the last swap hid: a few per frame, or all of it. */
 	void DrainRetired(double Deadline, bool bAll);
 	bool IsTraced(const FAVTerrainBatch& B) const;
@@ -288,7 +291,10 @@ private:
 	TMap<uint64, FCluster> Displayed;
 	TSharedPtr<const FChunkMap> DisplayedChunks = MakeShared<FChunkMap>();
 	TAVRestingPool<UPrimitiveComponent> Pool;
-	TArray<FCluster> Retired; // hidden by a swap, still to be cleared
+	TArray<FCluster> Leaving; // replaced, still visible until LeavingUntil
+	uint64 LeavingUntil = 0;  // frame
+	uint64 HideAllAt = 0;     // frame in which SetVisible(false) takes effect; 0 = not waiting
+	TArray<FCluster> Retired; // hidden after a swap, still to be cleared
 
 	int32 DisplayedBatchCount = 0;
 	int64 DisplayedTriangles = 0;

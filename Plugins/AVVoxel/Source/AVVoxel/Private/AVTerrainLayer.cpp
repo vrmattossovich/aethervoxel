@@ -3,6 +3,7 @@
 #include "AVTerrainLayer.h"
 
 #include "AVCoreConversions.h"
+#include "AVCoreModule.h"
 #include "AVTerrainMeshComponent.h"
 #include "Pure/AVTerrainClusters.h"
 
@@ -283,6 +284,10 @@ void FAVTerrainLayer::AddReferencedObjects(FReferenceCollector& Collector)
 	{
 		Collector.AddReferencedObjects(S.Cluster.Components);
 	}
+	for (FCluster& L : Leaving)
+	{
+		Collector.AddReferencedObjects(L.Components);
+	}
 	for (FCluster& R : Retired)
 	{
 		Collector.AddReferencedObjects(R.Components);
@@ -403,6 +408,21 @@ void FAVTerrainLayer::BeginCommit(TArray<FAVTerrainCommitItem>&& Target)
 
 bool FAVTerrainLayer::Tick(double Deadline, TFunctionRef<FVector(const AV::DVec3&)> ToEngine, FAVTerrainChunkDiff& OutDiff)
 {
+	if (!Leaving.IsEmpty() && GFrameCounter >= LeavingUntil)
+	{
+		HideLeaving();
+	}
+	if (HideAllAt != 0 && GFrameCounter >= HideAllAt)
+	{
+		HideAllAt = 0;
+		for (auto& It : Displayed)
+		{
+			for (UPrimitiveComponent* C : It.Value.Components)
+			{
+				C->SetVisibility(false);
+			}
+		}
+	}
 	DrainRetired(Deadline, false);
 	if (Phase == EPhase::Idle)
 	{
@@ -527,8 +547,10 @@ void FAVTerrainLayer::Swap(FAVTerrainChunkDiff& OutDiff)
 {
 	OutDiff = MoveTemp(PendingDiff);
 	PendingDiff = {};
+	HideLeaving(); // of the swap before, if it came this soon
 
-	// Hide clusters that left the set or are replaced. Clearing them (render state, collision,
+	// Clusters that left the set or are replaced go. The renderer may leave a new primitive out of its first frame,
+	// so they stay visible for a few more, or the sea shows through the ground. Clearing them (render state, collision,
 	// tens of MB of arrays) took most of a 10 ms swap frame: DrainRetired does it afterwards.
 	TSet<uint64> Replaced;
 	for (const FStaged& S : Staged)
@@ -541,12 +563,23 @@ void FAVTerrainLayer::Swap(FAVTerrainChunkDiff& OutDiff)
 		{
 			for (UPrimitiveComponent* C : It.Value().Components)
 			{
-				C->SetVisibility(false);
 				C->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+				if (UAVTerrainMeshComponent* T = Cast<UAVTerrainMeshComponent>(C))
+				{
+					T->SetReplaced();
+				}
 			}
-			Retired.Add(MoveTemp(It.Value()));
+			Leaving.Add(MoveTemp(It.Value()));
 			It.RemoveCurrent();
 		}
+	}
+	const uint64 Overlap = bVisible ? UAVTerrainMeshComponent::GetOverlapFrames() : 0;
+	LeavingUntil = GFrameCounter + Overlap;
+	UE_LOG(LogAetherVoxel, Verbose, TEXT("AVVoxel %s: frame %llu shows %d new clusters, frame %llu hides %d old ones."),
+		Name, (unsigned long long)GFrameCounter, Staged.Num(), (unsigned long long)LeavingUntil, Leaving.Num());
+	if (Overlap == 0)
+	{
+		HideLeaving();
 	}
 	// Show the staged ones.
 	for (FStaged& S : Staged)
@@ -588,6 +621,19 @@ void FAVTerrainLayer::Swap(FAVTerrainChunkDiff& OutDiff)
 			DisplayedGpuBytes += B->GetGpuBytes();
 		}
 	}
+}
+
+void FAVTerrainLayer::HideLeaving()
+{
+	for (FCluster& L : Leaving)
+	{
+		for (UPrimitiveComponent* C : L.Components)
+		{
+			C->SetVisibility(false);
+		}
+		Retired.Add(MoveTemp(L));
+	}
+	Leaving.Reset();
 }
 
 void FAVTerrainLayer::DrainRetired(double Deadline, bool bAll)
@@ -655,6 +701,16 @@ void FAVTerrainLayer::SetVisible(bool bInVisible)
 		return;
 	}
 	bVisible = bInVisible;
+	HideAllAt = 0;
+	if (!bVisible)
+	{
+		HideLeaving();
+		if (const uint64 Overlap = UAVTerrainMeshComponent::GetOverlapFrames(); Overlap > 0 && !Displayed.IsEmpty())
+		{
+			HideAllAt = GFrameCounter + Overlap; // what takes over from this layer appears in this very frame
+			return;
+		}
+	}
 	for (auto& It : Displayed)
 	{
 		for (UPrimitiveComponent* C : It.Value.Components)
@@ -701,6 +757,8 @@ void FAVTerrainLayer::ForEachNext(TFunctionRef<void(UPrimitiveComponent*, const 
 void FAVTerrainLayer::ReleaseAll(TArray<uint64>* OutRemoved)
 {
 	AbortCommit();
+	HideLeaving();
+	HideAllAt = 0;
 	DrainRetired(0.0, true);
 	if (OutRemoved)
 	{

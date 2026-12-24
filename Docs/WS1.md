@@ -299,11 +299,16 @@ then gets motion vectors metres long for a frame, which temporal upsampling and 
 
 ### No ground missing for a frame
 
-The renderer also keeps an occlusion result per component for 8 s (`PrimitiveProbablyVisibleTime`), hidden or not. A
-pooled component shown again within that time starts with its old result: if trees had covered it, it is left out of
-its first frame, and the sea below the forest floor shows through. So pooled terrain, near ground and non-Nanite
-plant components rest 9 s before they are used again (`Render/AVRestingPool.h`), and lakes always get a new one.
-`r.AllowOcclusionQueries 0` tells this fault from others: it must disappear with it.
+On Kanpeki whole pieces of ground were missing for exactly one frame after a swap, and the sea below them showed
+through the forest. Why the renderer leaves a new primitive out of its first frame is not known; it still happened
+with occlusion queries off. So nothing is hidden before its replacement has surely been drawn: replaced terrain, near
+ground patches and the terrain/shell change stay visible for `AV.Voxel.SwapOverlapFrames` (3) frames together with
+the new ones. `Log LogAetherVoxel Verbose` names both frames of every swap; with a large value a fault can be told to
+come from showing the new pieces or from hiding the old ones.
+
+The renderer also keeps an occlusion result per component for 8 s (`PrimitiveProbablyVisibleTime`), hidden or not, so
+pooled terrain, near ground and non-Nanite plant components rest 9 s before they are used again
+(`Render/AVRestingPool.h`), and lakes always get a new one.
 
 The near ground also changes in the same frame as the terrain under it: a commit that is ready waits, at most
 0.3 s, until the fine patch for its new batches is there.
