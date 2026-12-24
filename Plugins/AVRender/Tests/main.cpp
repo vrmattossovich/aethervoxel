@@ -5,6 +5,7 @@
 #include "Pure/AVGroundScan.h"
 #include "Pure/AVGroundTextures.h"
 #include "Pure/AVPlantMesh.h"
+#include "Pure/AVLooseStones.h"
 #include "Pure/AVPlantSizes.h"
 #include "Pure/AVWaterMesh.h"
 #include "Pure/AVWeatherModel.h"
@@ -131,6 +132,63 @@ namespace
 	}
 
 	/** A scan becomes a layer: relief recovered from its normal map, tiled, level, same byte layout. */
+	/** Loose stones: the same place has the same stones, a kick sends them off, and they come to rest. */
+	void LooseStones()
+	{
+		namespace St = AV::Render::Stones;
+		using AV::DVec3;
+		const double R = 60000.0;
+		bool bInside = true, bSizes = true;
+		double Total = 0.0;
+		for (int I = 0; I < 4000; ++I)
+		{
+			const double A = 0.0137 * I, H = -0.95 + 1.9 * I / 3999.0, W = std::sqrt(1.0 - H * H);
+			const DVec3 D{W * std::cos(A), W * std::sin(A), H};
+			const St::Cell C = St::CellAt(D * R, R);
+			const double Fu = 0.5, Fv = 0.5;
+			bInside = bInside && St::CellAt(St::Direction(C, Fu, Fv, R) * (R + 40.0), R) == C && ((St::Direction(C, Fu, Fv, R) - D) * R).Length() < 1.0;
+			const int N = St::Count(C, 7, AV::Mat::Gravel);
+			Total += N;
+			for (int K = 0; K < N; ++K)
+			{
+				const double S = St::Size(C, 7, K);
+				bSizes = bSizes && S >= 0.025 && S <= 0.14;
+			}
+		}
+		Check(bInside, "a cell contains the point it was looked up for, all over the planet");
+		Check(bSizes, "stones are pebbles to hand-sized");
+		Check(std::abs(Total / 4000.0 - St::Density(AV::Mat::Gravel)) < 0.05, "gravel has its density on average");
+		Check(St::Density(AV::Mat::Snow) == 0.0 && St::Density(AV::Mat::Water) == 0.0, "no stones on snow and water");
+
+		const DVec3 Up{0.0, 0.0, 1.0}, G{0.0, 0.0, -9.81};
+		auto Roll = [&](double Radius, double Speed, double Dt, bool& bRested)
+		{
+			St::Body B;
+			B.Radius = Radius;
+			B.P = {0.12, 0.0, 0.6 * Radius};
+			Check(!St::Kick(B, {}, {}, Up) && !St::Kick(B, {}, {-Speed, 0.0, 0.0}, Up), "standing beside a stone or walking away leaves it");
+			Check(St::Kick(B, {}, {Speed, 0.0, 0.0}, Up), "a boot moving into a stone kicks it");
+			for (double T = 0.0; T < 20.0 && B.bMoving; T += Dt)
+			{
+				St::Step(B, {}, Up, G, Dt);
+			}
+			bRested = !B.bMoving && std::abs(B.P.Z - 0.6 * Radius) < 0.004;
+			return B.P.X - 0.12;
+		};
+		bool bA = false, bB = false, bC = false, bD = false;
+		const double Pebble = Roll(0.015, 1.8, 1.0 / 60.0, bA), Stone = Roll(0.07, 1.8, 1.0 / 60.0, bB), Slow = Roll(0.015, 1.8, 1.0 / 20.0, bC), Fast = Roll(0.015, 6.0, 1.0 / 60.0, bD);
+		Check(bA && bB && bC && bD, "kicked stones come to rest on the ground");
+		Check(Pebble > 0.4 && Pebble < 4.0, "a walking boot sends a pebble a step or two");
+		Check(Stone > 0.02 && Stone < 0.7 * Pebble, "a heavy stone moves less");
+		Check(Fast > Pebble && Fast < 25.0, "running kicks farther, within reason");
+		Check(std::abs(Slow - Pebble) < 0.6 * Pebble, "the frame rate changes little");
+		St::Body Odd;
+		Odd.bMoving = true;
+		Odd.V = {50.0, 0.0, -400.0};
+		St::Step(Odd, {}, Up, G, 10.0);
+		Check(Odd.P.Z >= 0.0 && Odd.P.Length() < 10.0, "a hitch or a hard hit does not throw a stone through the ground");
+	}
+
 	void PlantHeights()
 	{
 		namespace Sz = AV::Render::PlantSizes;
@@ -1710,6 +1768,7 @@ int main()
 		{"GeneratedPlants", GeneratedPlants},
 		{"AtlasFillSmoke", AtlasFillSmoke},
 		{"PlantHeights", PlantHeights},
+		{"LooseStones", LooseStones},
 		{"GroundScan", GroundScan},
 		{"RainShaftSearch", RainShaftSearch},
 		{"HazardOverlay", HazardOverlay},

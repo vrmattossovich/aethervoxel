@@ -18,6 +18,12 @@ The ground within about 8 m of the player is real geometry, not a texture with p
 Walking: `AV::Player::WalkOn` lowers the eye and slows the stride by the depth of the loose layer. Deep
 snow leaves about 60 % of the speed, mud 65 %, sand 85 %; ground already trodden is easier.
 
+Loose stones (`UAVLooseStonesSubsystem`, `Pure/AVLooseStones.h`): pebbles and small stones lie within 9 m
+of a walking player, many on gravel, few on grass, none on snow. The place decides them, so they are
+there again on the way back. A boot sends them rolling; a light one flies, a heavy one barely moves.
+They are the bound rock scans as Nanite instances, scaled down, and have no physics bodies.
+`AV.Ground.LooseStones 0` turns them off.
+
 ## What it does not touch
 
 - **Collision and ray tracing** keep the coarse terrain. `SkipBackFaceHitDistance=35` in
