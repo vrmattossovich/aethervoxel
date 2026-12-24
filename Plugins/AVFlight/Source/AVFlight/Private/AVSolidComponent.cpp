@@ -38,7 +38,7 @@ void UAVSolidComponent::Reset()
 	{
 		Body = NewObject<UBodySetup>(this, NAME_None, RF_Transient);
 		Body->CollisionTraceFlag = CTF_UseSimpleAsComplex;
-		Body->bNeverNeedsCookedCollisionMesh = true;
+		Body->bNeverNeedsCookedCollisionData = true;
 	}
 	Body->AggGeom.BoxElems.Reset();
 	Extent = FBox(ForceInit);
