@@ -96,7 +96,7 @@ never includes AVPlanetGen or AVVoxel. It reads the surface contract and the chu
   sphere and cylinder in /Game/AVRender/Vegetation.
 * **Coarse-chunk speed**: the sample caches never evict, so scatter walks 16×16-cell tiles with
   fresh caches. A 1 km chunk went from 4.2 s to 97 ms.
-* **Generated plants and rocks** (`Pure/AVPlantMesh.h`, nothing third-party): 59 species under the
+* **Generated plants and rocks** (`Pure/AVPlantMesh.h`, nothing third-party): 60 species under the
   archetypes' own names, one to four shapes each: trees grown trunk to leaf, conifers, palms, ferns,
   shrubs, grasses, flowers, fungi, a cactus, boulders, crystals. Leaves and needles are geometry, not
   cards. `av_setup_plants.py` bakes them through `UAVPlantBaker` into Nanite meshes under

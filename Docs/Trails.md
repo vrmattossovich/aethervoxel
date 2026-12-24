@@ -125,7 +125,7 @@ green = deformable ground, red = a stamp in this texel, bright red = its height 
 = still deep, gold = a berm. `AV.Trails.Check` logs assets, the window, the nearest stamp, its CPU texel and the
 same texel read back from the GPU, the deepest print and highest berm around it, and the MPC values. `AV.Player.GotoGround Snow` (or Sand,
 RedSand, Grass, Regolith, ... and an optional body id) stands you on the nearest flat, dry ground
-of that material (names are case-insensitive; Sand also finds RedSand, Regolith also DarkRegolith).
+of that material (names are case-insensitive; Sand also finds RedSand, Regolith also DarkRegolith). `AV.Player.GotoGround Rock - slope` finds a 28-45 degree slope instead.
 Vehicles: `AV.Flight.Spawn` + `AV.Flight.Board`, `AV.Saucer.Spawn` + `AV.Saucer.Board`; scripted
 without a keyboard: `AV.Flight.Input <Throttle> <Rudder> <Brake> <Seconds>`, `AV.Flight.Exit`,
 `AV.Saucer.Input <Fwd> <Strafe> <Yaw> <Collective> <Seconds>`, `AV.Saucer.Hover <HeightM> <Seconds>`,

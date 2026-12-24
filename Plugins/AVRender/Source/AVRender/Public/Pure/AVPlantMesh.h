@@ -1228,6 +1228,7 @@ namespace AV::Render::Plants
 			{"Saguaro", 3, [](Mesh& M, uint32_t S, int F) { Saguaro(M, 4.5f + 0.6f * float(F), F + 1, Srgb(92, 112, 70), S); }},
 			// Stone. Surfaces are terrain material ids, so a boulder matches the ground it broke from.
 			{"Mossy Boulder", 4, [](Mesh& M, uint32_t S, int) { RockShape R; R.Surface = 2; R.Sharp = 0.6f; R.Moss = 0.75f; Boulder(M, R, S); }},
+			{"Sea Boulder", 3, [](Mesh& M, uint32_t S, int) { RockShape R; R.Surface = 2; R.Sharp = 0.45f; R.Rough = 0.08f; R.Moss = 0.45f; R.Tint = Rgb{0.8f, 0.86f, 0.8f}; Boulder(M, R, S); }},
 			{"Lichen Boulder", 4, [](Mesh& M, uint32_t S, int) { RockShape R; R.Surface = 22; R.Sharp = 0.65f; Boulder(M, R, S); }},
 			{"Limestone Boulder", 4, [](Mesh& M, uint32_t S, int) { RockShape R; R.Surface = 13; R.Sharp = 0.7f; R.Beds = 0.10f; Boulder(M, R, S); }},
 			{"Desert Boulder", 4, [](Mesh& M, uint32_t S, int) { RockShape R; R.Surface = 12; R.Sharp = 0.55f; R.Beds = 0.09f; Boulder(M, R, S); }},

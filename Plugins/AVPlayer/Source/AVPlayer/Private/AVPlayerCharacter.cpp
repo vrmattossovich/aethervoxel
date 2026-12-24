@@ -1302,7 +1302,7 @@ static FAutoConsoleCommandWithWorldAndArgs GAVPlayerGotoPoiCmd(
 		}
 	}));
 
-bool AAVPlayerCharacter::GotoGround(const FString& MaterialName, FName BodyId)
+bool AAVPlayerCharacter::GotoGround(const FString& MaterialName, FName BodyId, bool bSteep)
 {
 	UAVFrameSubsystem* Frames = UAVFrameSubsystem::Get(this);
 	const UAVServiceRegistry* Registry = UAVServiceRegistry::Get(this);
@@ -1351,7 +1351,7 @@ bool AAVPlayerCharacter::GotoGround(const FString& MaterialName, FName BodyId)
 	auto Probe = [&](const AV::DVec3& Dir) -> bool
 	{
 		const FAVSurfacePoint P = Surface->QuerySurface(FVector3d(Dir.X, Dir.Y, Dir.Z), 0);
-		if (P.bUnderwater || P.SlopeDegrees > 18.0)
+		if (P.bUnderwater || (bSteep ? (P.SlopeDegrees < 28.0 || P.SlopeDegrees > 45.0) : P.SlopeDegrees > 18.0))
 		{
 			return false;
 		}
@@ -1396,7 +1396,7 @@ bool AAVPlayerCharacter::GotoGround(const FString& MaterialName, FName BodyId)
 	}
 	if (!bFound)
 	{
-		UE_LOG(LogAVPlayer, Warning, TEXT("AV.Player.GotoGround: no flat, dry %s on %s (%d probes)."), *MaterialName, *BodyId.ToString(), Probes);
+		UE_LOG(LogAVPlayer, Warning, TEXT("AV.Player.GotoGround: no %s, dry %s on %s (%d probes)."), bSteep ? TEXT("sloping") : TEXT("flat"), *MaterialName, *BodyId.ToString(), Probes);
 		return false;
 	}
 	double Air = 0.0;
@@ -1447,7 +1447,7 @@ bool AAVPlayerCharacter::GotoDirection(const AV::DVec3& Dir)
 
 static FAutoConsoleCommandWithWorldAndArgs GAVPlayerGotoGroundCmd(
 	TEXT("AV.Player.GotoGround"),
-	TEXT("AV.Player.GotoGround <Material> [BodyId] — debug travel: nearest flat, dry ground of that terrain material (Snow, Sand, RedSand, Grass, Regolith, Ash, Mud, ...)."),
+	TEXT("AV.Player.GotoGround <Material> [BodyId|-] [slope] — debug travel: nearest flat, dry ground of that terrain material (Snow, Sand, RedSand, Grass, Regolith, Ash, Mud, ...); with slope, the nearest 28-45 degree slope of it (Rock, Gravel, ...)."),
 	FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& Args, UWorld* World)
 	{
 		if (!World || Args.Num() == 0)
@@ -1457,7 +1457,7 @@ static FAutoConsoleCommandWithWorldAndArgs GAVPlayerGotoGroundCmd(
 		APlayerController* PC = World->GetFirstPlayerController();
 		if (AAVPlayerCharacter* Player = PC ? Cast<AAVPlayerCharacter>(PC->GetPawn()) : nullptr)
 		{
-			Player->GotoGround(Args[0], Args.Num() > 1 ? FName(*Args[1]) : NAME_None);
+			Player->GotoGround(Args[0], Args.Num() > 1 && Args[1] != TEXT("-") ? FName(*Args[1]) : NAME_None, Args.Num() > 2 && Args[2] == TEXT("slope"));
 		}
 	}));
 

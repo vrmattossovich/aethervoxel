@@ -94,8 +94,9 @@ public:
 	 * Debug travel: stand on the nearest flat, dry ground whose surface terrain material is
 	 * MaterialName ("Snow", "Sand", "Grass", ...; AV::DefaultMaterialTable names), on BodyId (None =
 	 * the current body). Searches outward in rings up to the whole body. For testing footprints.
+	 * bSteep looks for a slope of 28-45 degrees instead: bare rock and gravel hardly ever lie flat.
 	 */
-	bool GotoGround(const FString& MaterialName, FName BodyId = NAME_None);
+	bool GotoGround(const FString& MaterialName, FName BodyId = NAME_None, bool bSteep = false);
 
 	/** Debug travel on the current body: stand on the ground above frame-local direction Dir, at rest. */
 	bool GotoDirection(const AV::DVec3& Dir);
