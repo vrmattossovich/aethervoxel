@@ -299,9 +299,22 @@ uint8 UAVSurfaceTrailSubsystem::MaterialAt(const AV::DVec3& P, const AV::DVec3& 
 	uint8 Id = 0;
 	if (Density)
 	{
-		// Just under the surface: the material the top voxel layer carries.
-		const AV::DVec3 Q = P - Up * 0.2;
-		Id = Density->Sample(Q.X, Q.Y, Q.Z, 0).Material;
+		// Just under the surface: the material the top voxel layer carries. Callers also ask from the body's
+		// middle or the camera, up to ~2.5 m above the ground: look further down until something is solid.
+		// (Air answered "no snow here", which left snow scenes a dull grey, and was remembered for the cell.)
+		for (const double Below : {0.2, 0.8, 1.4, 2.0, 2.6})
+		{
+			const AV::DVec3 Q = P - Up * Below;
+			Id = Density->Sample(Q.X, Q.Y, Q.Z, 0).Material;
+			if (Id != AV::Mat::None)
+			{
+				break;
+			}
+		}
+	}
+	if (Id == AV::Mat::None)
+	{
+		return Id;
 	}
 	if (MaterialCache.Num() > 4096)
 	{

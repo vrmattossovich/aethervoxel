@@ -904,16 +904,21 @@ namespace
 		double MinR = 0.0, MaxR = 0.0;
 		Density.GetRadiusBounds(MinR, MaxR);
 		constexpr double Step = 4.0;
-		auto IsSolid = [&](double R) { return Density.Sample(Dir.X * R, Dir.Y * R, Dir.Z * R, 0).Distance < 0.0f; };
+		auto DistanceAt = [&](double R) { return double(Density.Sample(Dir.X * R, Dir.Y * R, Dir.Z * R, 0).Distance); };
+		auto IsSolid = [&](double R) { return DistanceAt(R) < 0.0; };
 		double Air = MaxR + Step, Solid = Air;
-		for (double R = MaxR; R >= MinR - Step; R -= Step)
+		// Steps shrink with the distance to the ground: fixed 4 m steps passed through cave roofs thinner
+		// than that and put the player in the dark below (2 of 4,000 random places on DuneWorld).
+		for (double R = MaxR; R >= MinR - Step;)
 		{
-			if (IsSolid(R))
+			const double Distance = DistanceAt(R);
+			if (Distance < 0.0)
 			{
 				Solid = R;
 				break;
 			}
 			Air = R;
+			R -= FMath::Clamp(0.6 * Distance, 0.2, Step);
 		}
 		if (Solid >= Air)
 		{
@@ -1390,14 +1395,15 @@ bool AAVPlayerCharacter::GotoGround(const FString& MaterialName, FName BodyId, b
 			return false;
 		}
 		// The analytic height and the SDF surface can differ by dune and rock detail: try just
-		// under the analytic surface and a metre deeper.
+		// under the analytic surface, then deeper. The first solid one is what lies on top: sandstone under
+		// a metre of clay is not sandstone ground.
 		for (const double Below : {0.05, 0.25, 1.0, 2.0})
 		{
 			const AV::DVec3 Q = Dir * (MeanR + P.Height - Below);
 			const uint8 M = Density->Sample(Q.X, Q.Y, Q.Z, 0).Material;
-			if (M == Wanted || M == Alias)
+			if (M != AV::Mat::None)
 			{
-				return true;
+				return M == Wanted || M == Alias;
 			}
 		}
 		return false;
