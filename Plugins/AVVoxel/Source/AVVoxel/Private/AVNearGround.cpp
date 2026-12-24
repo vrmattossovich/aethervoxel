@@ -20,6 +20,8 @@ static TAutoConsoleVariable<float> CVarNearSmooth(TEXT("AV.Ground.NearSmooth"), 
 	TEXT("Rounds the coarse terrain's facets near the player (0 = flat facets, 0.75 = roundest)."));
 static TAutoConsoleVariable<float> CVarNearStep(TEXT("AV.Ground.NearStep"), 1.0f,
 	TEXT("The near ground is rebuilt after the player has moved this far (m)."));
+static TAutoConsoleVariable<bool> CVarNearLog(TEXT("AV.Ground.NearLog"), false,
+	TEXT("Log every time the near ground's patches are replaced (tests)."));
 static TAutoConsoleVariable<FString> CVarNearMaterial(TEXT("AV.Ground.NearMaterial"), TEXT("/Game/AVRender/Materials/M_AVTerrainNear.M_AVTerrainNear"),
 	TEXT("Material of the near ground (built by av_setup_environment.py). Missing = no near ground."));
 
@@ -89,6 +91,10 @@ namespace AVNearGroundPrivate
 			Out->UV1[I] = FVector2f(V.W[6], V.W[7]);
 		}
 		Out->Indices.Append(R.Indices.data(), int32(R.Indices.size()));
+		if (UAVTerrainMeshComponent::IsPrebuildEnabled())
+		{
+			Out->FillGpu();
+		}
 		OutBatch = Out;
 		TSharedPtr<TArray<uint32>> Rest = MakeShared<TArray<uint32>>();
 		Rest->Append(R.Kept.data(), int32(R.Kept.size()));
@@ -99,7 +105,7 @@ namespace AVNearGroundPrivate
 bool FAVNearGround::FSource::IsDisplayed() const
 {
 	const UAVTerrainMeshComponent* C = Component.Get();
-	return C && Batch.IsValid() && C->GetBatch() == Batch.Get() && C->IsVisible();
+	return C && Batch.IsValid() && C->GetBatch() == Batch.Get() && C->IsVisible() && !C->IsReplaced();
 }
 
 FAVNearGround::~FAVNearGround()
@@ -125,23 +131,37 @@ UMaterialInterface* FAVNearGround::GetMaterial()
 	return Material;
 }
 
-void FAVNearGround::Tick(const FAVTerrainLayer& Layer, AActor* Owner, const AV::DVec3& Feet, const AV::DVec3& Velocity, bool bWanted,
+void FAVNearGround::Tick(FAVTerrainLayer& Layer, AActor* Owner, const AV::DVec3& Feet, const AV::DVec3& Velocity, bool bWanted,
 	TFunctionRef<FVector(const AV::DVec3&)> ToEngine)
 {
 	using namespace AVNearGroundPrivate;
 	const FAVTerrainLayerSettings& Settings = Layer.GetSettings();
 	bWanted = bWanted && Owner && CVarNear.GetValueOnGameThread() && Settings.Renderer == EAVTerrainRenderer::Proxy && !Settings.bStaticDrawPath &&
 		Layer.IsVisible() && Velocity.Length() < MaxSpeed && GetMaterial() != nullptr;
+	if (!Leaving.IsEmpty() || !Cuts.IsEmpty())
+	{
+		if (!bWanted || GFrameCounter >= LeavingUntil)
+		{
+			FinishLeaving();
+		}
+	}
 	if (!bWanted)
 	{
 		Release(Staged, false);
 		Release(Shown, true);
+		Layer.SetNearWaits(false);
+		bStagedNext = false;
 		Triangles = 0;
 		bStale = true;
 		return; // a running job is picked up, and dropped as stale, when the ground is wanted again
 	}
 
-	// The layer swapped a batch out from under a patch: the new batch is drawn whole, so the patch goes.
+	// A commit is ready to swap. If it took the ground here away under its patch, that ground would be coarse for the
+	// frames a new patch takes, every few seconds: so the patch for the next set is made first, and both show at once.
+	const bool bNext = Layer.IsNextStaged();
+	Layer.SetNearWaits(!Shown.IsEmpty());
+
+	// Swapped before a patch was ready (it took too long): the new batch is drawn whole, so the old patch goes.
 	for (int32 I = Shown.Num() - 1; I >= 0; --I)
 	{
 		if (!Shown[I].Part.Source.IsDisplayed())
@@ -149,9 +169,14 @@ void FAVNearGround::Tick(const FAVTerrainLayer& Layer, AActor* Owner, const AV::
 			TArray<FPatch> Gone;
 			Gone.Add(MoveTemp(Shown[I]));
 			Shown.RemoveAtSwap(I);
-			Release(Gone, false);
+			Leave(MoveTemp(Gone));
 			bStale = true;
 		}
+	}
+	if (bNext && bStagedNext)
+	{
+		Layer.SetNearReady(); // uploaded last tick, and hidden until the swap
+		return;
 	}
 	for (const FPatch& P : Staged)
 	{
@@ -164,8 +189,10 @@ void FAVNearGround::Tick(const FAVTerrainLayer& Layer, AActor* Owner, const AV::
 	}
 	if (!Staged.IsEmpty())
 	{
-		Show(); // uploaded last tick
+		Show(); // uploaded last tick, or waiting for the swap that came in this one
+		bStale = bStale && !bStagedNext;
 	}
+	bStagedNext = false;
 
 	if (bJob)
 	{
@@ -177,6 +204,15 @@ void FAVNearGround::Tick(const FAVTerrainLayer& Layer, AActor* Owner, const AV::
 		TSharedPtr<FJobResult> Result = Job.GetResult();
 		Job = {};
 		bool bCurrent = Result.IsValid() && (JobCentre - Feet).Length() < DisplaceRadius * 0.5;
+		if (bJobNext && bNext && Result.IsValid())
+		{
+			bStagedNext = true; // also when nothing of the next set is near
+			if (!Result->Parts.IsEmpty())
+			{
+				Stage(MoveTemp(*Result), Owner, ToEngine);
+			}
+			return;
+		}
 		for (int32 I = 0; bCurrent && I < Result->Parts.Num(); ++I)
 		{
 			bCurrent = Result->Parts[I].Source.IsDisplayed();
@@ -198,19 +234,29 @@ void FAVNearGround::Tick(const FAVTerrainLayer& Layer, AActor* Owner, const AV::
 		Lead = Lead.Normalized() * 1.5;
 	}
 	const AV::DVec3 Centre = Feet + Lead;
-	if (!bStale && (Centre - Current).Length() < Step)
+	const bool bPrepare = bNext && !Shown.IsEmpty() && !Layer.IsNearReady();
+	if (!bPrepare && !bStale && (Centre - Current).Length() < Step)
 	{
 		return;
 	}
 
 	TArray<FSource> Sources;
-	Layer.ForEachDisplayed([&](UPrimitiveComponent* C, const TSharedPtr<const FAVTerrainBatch>& Batch)
+	const auto Collect = [&](UPrimitiveComponent* C, const TSharedPtr<const FAVTerrainBatch>& Batch)
 	{
 		if (UAVTerrainMeshComponent* T = Cast<UAVTerrainMeshComponent>(C); T && Batch.IsValid() && Batch->Lod == 0 && Overlaps(*Batch, Centre))
 		{
 			Sources.Add({T, Batch});
 		}
-	});
+	};
+	if (bPrepare)
+	{
+		Layer.ForEachNext(Collect);
+	}
+	else
+	{
+		Layer.ForEachDisplayed(Collect);
+	}
+	bJobNext = bPrepare;
 	JobCentre = Centre;
 	bStale = false;
 	if (Sources.IsEmpty() && Shown.IsEmpty())
@@ -283,39 +329,80 @@ void FAVNearGround::Stage(FJobResult&& Result, AActor* Owner, TFunctionRef<FVect
 	}
 }
 
-void FAVNearGround::Show()
+void FAVNearGround::Leave(TArray<FPatch>&& Patches)
 {
-	// Sources that no new patch replaces draw everything again; the others switch in this same frame.
-	for (FPatch& Old : Shown)
+	Leaving.Append(MoveTemp(Patches));
+	Patches.Reset();
+	LeavingUntil = GFrameCounter + UAVTerrainMeshComponent::GetOverlapFrames();
+}
+
+void FAVNearGround::FinishLeaving()
+{
+	for (const FCut& Cut : Cuts)
 	{
-		const bool bAgain = Staged.ContainsByPredicate([&Old](const FPatch& P) { return P.Part.Source.Component == Old.Part.Source.Component; });
-		if (UAVTerrainMeshComponent* C = Old.Part.Source.Component.Get(); C && !bAgain && Old.Part.Source.IsDisplayed())
+		if (Cut.Source.IsDisplayed()) // replaced ground keeps its old hole: the new ground and patch are on screen
 		{
-			C->SetDrawnTriangles(nullptr);
+			Cut.Source.Component->SetDrawnTriangles(Cut.Rest);
 		}
 	}
-	Release(Shown, false);
+	Cuts.Reset();
+	Release(Leaving, false);
+}
+
+void FAVNearGround::Show()
+{
+	if (LeavingUntil != GFrameCounter + UAVTerrainMeshComponent::GetOverlapFrames())
+	{
+		FinishLeaving(); // of the change before, if this one came that soon; not what the swap of this frame replaced
+	}
+	// A new patch may miss its first frame: until it surely draws, the old patch stays and nothing is taken out of the
+	// ground below. Only ground that appears in this same frame has its hole from the start, over the old ground.
+	for (const FPatch& Old : Shown)
+	{
+		const bool bAgain = Staged.ContainsByPredicate([&Old](const FPatch& P) { return P.Part.Source.Component == Old.Part.Source.Component; });
+		if (!bAgain)
+		{
+			Cuts.Add(FCut{Old.Part.Source, nullptr});
+		}
+	}
 	Triangles = 0;
 	for (FPatch& P : Staged)
 	{
-		if (UAVTerrainMeshComponent* C = P.Part.Source.Component.Get())
+		const bool bHadPatch = Shown.ContainsByPredicate([&P](const FPatch& Old) { return P.Part.Source.Component == Old.Part.Source.Component; });
+		if (bStagedNext && !bHadPatch)
 		{
-			C->SetDrawnTriangles(P.Part.Rest);
+			if (UAVTerrainMeshComponent* C = P.Part.Source.Component.Get())
+			{
+				C->SetDrawnTriangles(P.Part.Rest);
+			}
+		}
+		else
+		{
+			Cuts.Add(FCut{P.Part.Source, P.Part.Rest});
 		}
 		P.Component->SetVisibility(true);
 		Triangles += P.Part.Batch->Indices.Num() / 3;
 	}
+	Leave(MoveTemp(Shown));
+	if (UAVTerrainMeshComponent::GetOverlapFrames() == 0)
+	{
+		FinishLeaving();
+	}
 	Shown = MoveTemp(Staged);
 	Staged.Reset();
 	ShownCentre = StagedCentre;
+	if (CVarNearLog.GetValueOnGameThread())
+	{
+		UE_LOG(LogAetherVoxel, Log, TEXT("AVVoxel near ground: frame %llu shows %d patches, %.0fk triangles, built in %.1f ms."),
+			(unsigned long long)GFrameCounter, Shown.Num(), Triangles / 1000.0, JobMs);
+	}
 }
 
 UAVTerrainMeshComponent* FAVNearGround::Acquire(AActor* Owner)
 {
-	while (!Pool.IsEmpty())
+	while (UAVTerrainMeshComponent* C = Pool.Take())
 	{
-		UAVTerrainMeshComponent* C = Pool.Pop(EAllowShrinking::No);
-		if (IsValid(C) && C->IsRegistered() && C->GetOwner() == Owner)
+		if (C->IsRegistered() && C->GetOwner() == Owner)
 		{
 			return C;
 		}
@@ -353,21 +440,23 @@ void FAVNearGround::Release(TArray<FPatch>& Patches, bool bRestoreSources)
 
 void FAVNearGround::Reset()
 {
+	FinishLeaving();
 	Release(Staged, false);
 	Release(Shown, true);
+	bStagedNext = false;
 	Triangles = 0;
 	bStale = true;
 }
 
 void FAVNearGround::AddReferencedObjects(FReferenceCollector& Collector)
 {
-	for (TArray<FPatch>* Patches : {&Shown, &Staged})
+	for (TArray<FPatch>* Patches : {&Shown, &Staged, &Leaving})
 	{
 		for (FPatch& P : *Patches)
 		{
 			Collector.AddReferencedObject(P.Component);
 		}
 	}
-	Collector.AddReferencedObjects(Pool);
+	Pool.AddReferencedObjects(Collector);
 	Collector.AddReferencedObject(Material);
 }

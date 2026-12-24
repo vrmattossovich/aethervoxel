@@ -15,10 +15,13 @@
 #include "Misc/ScopeLock.h"
 #include "SceneInterface.h"
 
+#include <atomic>
+
 #if AV_VOXEL_WITH_PROXY
 #include "DynamicMeshBuilder.h"
 #include "LocalVertexFactory.h"
 #include "MeshBatch.h"
+#include "RHI.h"
 #include "RenderResource.h"
 #include "RenderingThread.h"
 #include "SceneManagement.h"
@@ -32,6 +35,19 @@
 static TAutoConsoleVariable<bool> CVarPrebuildGpu(TEXT("AV.Voxel.PrebuildGpu"), true,
 	TEXT("Build a staged terrain batch's GPU buffers (and BLAS) while it is still hidden, spread over the staging frames, ")
 	TEXT("so the frame that shows a whole new target only adds primitives. 0 = build them when the proxy is created (old)."));
+
+static TAutoConsoleVariable<int32> CVarSwapOverlap(TEXT("AV.Voxel.SwapOverlapFrames"), 3,
+	TEXT("Frames replaced ground stays visible together with its replacement, in case that misses its first frame. 0 = both in one frame (old)."));
+
+/** Terrain that a frame asked for and could not draw or trace: what the eye sees as a flicker. */
+static std::atomic<uint32> GTerrainNotDrawn{0};
+static std::atomic<uint32> GTerrainNotTraced{0};
+
+void UAVTerrainMeshComponent::TakeFlicker(uint32& OutNotDrawn, uint32& OutNotTraced)
+{
+	OutNotDrawn = GTerrainNotDrawn.exchange(0, std::memory_order_relaxed);
+	OutNotTraced = GTerrainNotTraced.exchange(0, std::memory_order_relaxed);
+}
 
 #if AV_VOXEL_WITH_PROXY
 
@@ -108,19 +124,18 @@ struct FAVTerrainGpu
 		}
 	}
 
-	/** Render thread only: fill and create the GPU buffers (and the BLAS) from the batch. */
-	void Init(FRHICommandListBase& RHICmdList, const FAVTerrainBatch& B)
+	/** Any thread, before Init: pack the vertex and index data. Touches no RHI object. */
+	void Fill(const FAVTerrainBatch& B)
 	{
 		const int32 NumVertices = B.Positions.Num();
-		const int32 NumIndices = B.Indices.Num();
-		if (NumVertices == 0 || NumIndices == 0)
+		if (NumVertices == 0 || B.Indices.IsEmpty())
 		{
 			return;
 		}
 		FPositionVertexBuffer& Positions = VertexBuffers.PositionVertexBuffer;
 		FStaticMeshVertexBuffer& Tangents = VertexBuffers.StaticMeshVertexBuffer;
 		FColorVertexBuffer& Colors = VertexBuffers.ColorVertexBuffer;
-		// No CPU copies: the batch (shared with the mesh cache) is the CPU copy.
+		// Not kept after the upload: the batch (shared with the mesh cache) is the CPU copy.
 		Positions.Init(uint32(NumVertices), false);
 		Tangents.Init(uint32(NumVertices), 2, false);
 		Colors.Init(uint32(NumVertices), false);
@@ -137,6 +152,26 @@ struct FAVTerrainGpu
 			Tangents.SetVertexUV(I, 1, B.UV1[I]);
 			Colors.VertexColor(I) = B.Colors[I];
 		}
+		IndexBuffer.Indices = B.Indices;
+		bFilled = true;
+	}
+
+	/** Render thread only: create the GPU buffers (and the BLAS) from the batch. */
+	void Init(FRHICommandListBase& RHICmdList, const FAVTerrainBatch& B, bool bTraced)
+	{
+		const int32 NumVertices = B.Positions.Num();
+		const int32 NumIndices = B.Indices.Num();
+		if (NumVertices == 0 || NumIndices == 0)
+		{
+			return;
+		}
+		if (!bFilled)
+		{
+			Fill(B);
+		}
+		FPositionVertexBuffer& Positions = VertexBuffers.PositionVertexBuffer;
+		FStaticMeshVertexBuffer& Tangents = VertexBuffers.StaticMeshVertexBuffer;
+		FColorVertexBuffer& Colors = VertexBuffers.ColorVertexBuffer;
 		Positions.InitResource(RHICmdList);
 		Tangents.InitResource(RHICmdList);
 		Colors.InitResource(RHICmdList);
@@ -150,11 +185,11 @@ struct FAVTerrainGpu
 		VertexFactory.SetData(RHICmdList, Data);
 		VertexFactory.InitResource(RHICmdList);
 
-		IndexBuffer.Indices = B.Indices;
 		IndexBuffer.InitResource(RHICmdList);
+		IndexBuffer.Indices.Empty(); // uploaded; the batch still has them
 
 #if RHI_RAYTRACING && AV_VOXEL_PROXY_RAYTRACING
-		if (IsRayTracingEnabled() && B.bRayTracing)
+		if (IsRayTracingEnabled() && bTraced && B.bRayTracing)
 		{
 			FRayTracingGeometryInitializer Initializer;
 			Initializer.DebugName = FName(TEXT("AVTerrainBatch"));
@@ -176,6 +211,7 @@ struct FAVTerrainGpu
 		bReady = true;
 	}
 
+	bool bFilled = false;          // before Init: whoever fills it; then render thread
 	bool bReady = false;           // render thread
 	bool bDrawnOnly = false;       // render thread
 	bool bRayTracingReady = false; // render thread
@@ -231,9 +267,9 @@ public:
 			// The copy into GPU buffers happens on the render thread; this command runs before the
 			// command that adds the primitive to the scene, so the buffers are ready when it draws.
 			ENQUEUE_RENDER_COMMAND(AVTerrainProxyInit)(
-				[this, Data = MoveTemp(InBatch)](FRHICommandListImmediate& RHICmdList)
+				[this, Data = MoveTemp(InBatch), bTraced = IsVisibleInRayTracing()](FRHICommandListImmediate& RHICmdList)
 				{
-					Gpu->Init(RHICmdList, *Data);
+					Gpu->Init(RHICmdList, *Data, bTraced);
 					AdoptGpuState();
 				});
 		}
@@ -287,6 +323,10 @@ public:
 	{
 		FPrimitiveViewRelevance Result;
 		Result.bDrawRelevance = IsShown(View) && bReady;
+		if (!bReady && IsShown(View))
+		{
+			GTerrainNotDrawn.fetch_add(1, std::memory_order_relaxed);
+		}
 		Result.bShadowRelevance = IsShadowCast(View);
 		Result.bStaticRelevance = bStaticPath;
 		Result.bDynamicRelevance = !bStaticPath;
@@ -295,6 +335,9 @@ public:
 		Result.bRenderCustomDepth = ShouldRenderCustomDepth();
 		Result.bTranslucentSelfShadow = bCastVolumetricTranslucentShadow;
 		MaterialRelevance.SetPrimitiveViewRelevance(Result);
+		// Never false to save motion vectors: the depth pass leaves out whatever it expects the velocity pass to
+		// draw (a material that moves vertices, a component that seems to have moved), so without that pass the ground
+		// has no depth and does not show at all. False motion is prevented by letting pooled components rest.
 		Result.bVelocityRelevance = DrawsVelocity() && Result.bOpaque && Result.bRenderInMainPass;
 		return Result;
 	}
@@ -356,6 +399,10 @@ public:
 		if (bRayTracingReady && RayTracingGeometry.IsEvicted())
 		{
 			Collector.AddReferencedGeometry(RayTracingGeometry.GetGeometryHandle());
+			if (IsDrawnInGame())
+			{
+				GTerrainNotTraced.fetch_add(1, std::memory_order_relaxed);
+			}
 			return;
 		}
 		FRayTracingInstance Instance;
@@ -495,7 +542,44 @@ void AVTerrainResidency::Request(FAVTerrainSceneProxy* Proxy)
 
 #endif // AV_VOXEL_WITH_PROXY
 
+// --- Batch -----------------------------------------------------------------------------------------
+
+FAVTerrainBatch::~FAVTerrainBatch()
+{
+#if AV_VOXEL_WITH_PROXY
+	delete FilledGpu; // never taken, so never initialised: nothing for the render thread to release
+#endif
+}
+
+void FAVTerrainBatch::FillGpu()
+{
+#if AV_VOXEL_WITH_PROXY
+	if (!FilledGpu && !Positions.IsEmpty() && !Indices.IsEmpty())
+	{
+		FilledGpu = new FAVTerrainGpu(GMaxRHIFeatureLevel);
+		FilledGpu->Fill(*this);
+	}
+#endif
+}
+
+FAVTerrainGpu* FAVTerrainBatch::TakeGpu() const
+{
+	FAVTerrainGpu* G = FilledGpu;
+	FilledGpu = nullptr;
+	return G;
+}
+
 // --- Component -------------------------------------------------------------------------------------
+
+uint64 UAVTerrainMeshComponent::GetOverlapFrames()
+{
+	return uint64(FMath::Clamp(CVarSwapOverlap.GetValueOnGameThread(), 0, 120));
+}
+
+bool UAVTerrainMeshComponent::IsPrebuildEnabled()
+{
+	return CVarPrebuildGpu.GetValueOnAnyThread();
+}
 
 UAVTerrainMeshComponent::UAVTerrainMeshComponent(const FObjectInitializer& ObjectInitializer)
 	: Super(ObjectInitializer)
@@ -510,6 +594,7 @@ void UAVTerrainMeshComponent::SetBatch(TSharedPtr<const FAVTerrainBatch> InBatch
 {
 	Batch = MoveTemp(InBatch);
 	DrawnTriangles.Reset(); // the new proxy starts whole
+	bReplaced = false;
 	bStaticPath = bStaticDrawPath;
 	bWantsCollision = bCollision && Batch.IsValid() && Batch->Indices.Num() > 0;
 	ReleasePrebuilt();
@@ -527,9 +612,12 @@ void UAVTerrainMeshComponent::SetBatch(TSharedPtr<const FAVTerrainBatch> InBatch
 			Old->AbortPhysicsMeshAsyncCreation();
 		}
 		AsyncBodySetupQueue.Empty();
+		UBodySetup* Old = BodySetup;
 		BodySetup = nullptr;
 		bCollisionPending = false;
 		RecreatePhysicsState();
+		// The object waits for the garbage collector, minutes maybe; its triangles (megabytes) must not.
+		Old->ClearPhysicsMeshes();
 	}
 }
 
@@ -571,13 +659,17 @@ void UAVTerrainMeshComponent::PrebuildGpu()
 	{
 		return;
 	}
-	FAVTerrainGpu* G = new FAVTerrainGpu(World->Scene->GetFeatureLevel());
+	FAVTerrainGpu* G = Batch->TakeGpu(); // packed on a worker
+	if (!G)
+	{
+		G = new FAVTerrainGpu(World->Scene->GetFeatureLevel());
+	}
 	PrebuiltGpu = G;
 	PrebuiltFor = Batch.Get();
 	ENQUEUE_RENDER_COMMAND(AVTerrainPrebuild)(
-		[G, Data = Batch](FRHICommandListImmediate& RHICmdList)
+		[G, Data = Batch, bTraced = bVisibleInRayTracing != 0](FRHICommandListImmediate& RHICmdList)
 		{
-			G->Init(RHICmdList, *Data);
+			G->Init(RHICmdList, *Data, bTraced);
 		});
 #endif
 }
@@ -729,8 +821,13 @@ void UAVTerrainMeshComponent::FinishPhysicsAsyncCook(bool bSuccess, UBodySetup* 
 	}
 	if (bSuccess)
 	{
+		UBodySetup* Old = BodySetup;
 		BodySetup = FinishedBodySetup;
 		RecreatePhysicsState();
+		if (Old && Old != BodySetup)
+		{
+			Old->ClearPhysicsMeshes(); // see SetBatch
+		}
 	}
 	// Drop this setup and every older one; newer ones are still cooking.
 	AsyncBodySetupQueue.RemoveAt(0, FoundIndex + 1);

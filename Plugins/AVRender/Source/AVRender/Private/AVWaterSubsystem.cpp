@@ -340,10 +340,7 @@ void UAVWaterSubsystem::ResetBody()
 	{
 		if (It.Value.Component)
 		{
-			It.Value.Component->ClearAllMeshSections();
-			It.Value.Component->SetVisibility(false);
-			It.Value.Component->SetCollisionEnabled(ECollisionEnabled::NoCollision);
-			LakePool.Add(It.Value.Component);
+			It.Value.Component->DestroyComponent();
 		}
 	}
 	Lakes.Reset();
@@ -429,10 +426,10 @@ void UAVWaterSubsystem::SetTexOrigin(UPrimitiveComponent* C, const AV::DVec3& Fr
 	C->SetCustomPrimitiveDataFloat(10, WrapMetres(FrameLocalM.Z));
 }
 
-void UAVWaterSubsystem::UploadCap(UProceduralMeshComponent* C, const FAVCapUpload& Mesh, UMaterialInterface* Material, bool bCollision)
+void UAVWaterSubsystem::UploadCap(UProceduralMeshComponent* C, const FAVCapUpload& Mesh, UMaterialInterface* Material, bool bCollision, const AV::DVec3& Place)
 {
 	const UAVFrameSubsystem* Frames = UAVFrameSubsystem::Get(this);
-	C->SetWorldLocation(Frames ? Frames->FrameLocalToEngine(Mesh.Origin) : AV::ToUU(Mesh.Origin));
+	C->SetWorldLocation(Frames ? Frames->FrameLocalToEngine(Place) : AV::ToUU(Place));
 	static const TArray<FColor> NoColors;
 	static const TArray<FProcMeshTangent> NoTangents;
 	C->CreateMeshSection(0, Mesh.Vertices, Mesh.Triangles, Mesh.Normals, Mesh.UV0, NoColors, NoTangents, bCollision);
@@ -462,6 +459,7 @@ void UAVWaterSubsystem::UploadCap(UProceduralMeshComponent* C, const FAVCapUploa
 		// With the old origin the material drew h(X + OldTexShift) at the point X.
 		OceanOldTexShift = Mesh.Origin - BoundsCentre;
 		OceanBoundsCentre = BoundsCentre;
+		OceanPole = Mesh.Origin;
 		bOceanTexFromBounds = bFromBounds;
 	}
 	C->SetVisibility(true);
@@ -726,10 +724,11 @@ void UAVWaterSubsystem::UpdateOcean(const AV::DVec3& Cam)
 	const AV::Render::SphereCapParams P = AV::Render::OceanParams(Cam, SeaRadius);
 	if (bOceanBuilt)
 	{
-		// Rebuild when the camera slid a few inner spacings or the altitude changed by 30%.
+		// Rebuild when the camera slid some inner spacings or the altitude changed by 30%. Ten spacings out the
+		// rings are still about one spacing apart, so the waves around the camera lose nothing.
 		const double Moved = (P.Centre * SeaRadius - OceanBuiltAt).Length();
 		const double Ratio = P.InnerSpacing / FMath::Max(OceanBuiltSpacing, 1e-6);
-		if (Moved < 4.0 * OceanBuiltSpacing && Ratio > 0.77 && Ratio < 1.3)
+		if (Moved < 10.0 * OceanBuiltSpacing && Ratio > 0.77 && Ratio < 1.3)
 		{
 			return;
 		}
@@ -739,17 +738,35 @@ void UAVWaterSubsystem::UpdateOcean(const AV::DVec3& Cam)
 	AV::Render::BuildSphereCap(P, Mesh);
 	FAVCapUpload Up;
 	ToUpload(Mesh, Up);
+	// The grid follows the camera, the component must not: the renderer takes a component that moved for water that
+	// moved, and the whole sea got motion vectors of several metres in every frame with a rebuild (every 4 m of
+	// travel, many times a second in low flight). So it stays put and only its vertices change, and once they are so
+	// far out that floats get coarse (0.3 mm at 4 km) a new component, with no past, takes over.
+	if (Ocean && (Mesh.Origin - OceanOrigin).Length() > FMath::Max(4000.0, 40.0 * P.InnerSpacing))
+	{
+		Ocean->DestroyComponent();
+		Ocean = nullptr;
+	}
 	if (!Ocean)
 	{
 		Ocean = NewWaterComponent(TEXT("Ocean"));
+		OceanOrigin = Mesh.Origin;
 	}
 	if (Ocean)
 	{
-		UploadCap(Ocean, Up, OceanMID ? static_cast<UMaterialInterface*>(OceanMID) : WaterMaterial.Get(), false);
+		const FVector Shift = AV::ToUU(Mesh.Origin - OceanOrigin);
+		for (FVector& V : Up.Vertices)
+		{
+			V += Shift;
+		}
+		UploadCap(Ocean, Up, OceanMID ? static_cast<UMaterialInterface*>(OceanMID) : WaterMaterial.Get(), false, OceanOrigin);
+		if (bWaterHidden)
+		{
+			Ocean->SetVisibility(false);
+		}
 	}
 	OceanBuiltAt = P.Centre * SeaRadius;
 	OceanBuiltSpacing = P.InnerSpacing;
-	OceanOrigin = Mesh.Origin;
 	bOceanBuilt = true;
 	++OceanBuilds;
 	LastOceanBuildMs = (FPlatformTime::Seconds() - T0) * 1000.0;
@@ -802,7 +819,7 @@ void UAVWaterSubsystem::UpdateLakeTrims()
 			FAVCapUpload Up;
 			ToUpload(T.Mesh, Up);
 			UMaterialInterface* Open = LakeMID ? static_cast<UMaterialInterface*>(LakeMID) : WaterMaterial.Get();
-			UploadCap(Entry->Component, Up, Open, false);
+			UploadCap(Entry->Component, Up, Open, false, Up.Origin);
 			Entry->Component->SetVisibility(!bWaterHidden && !bLakesHidden);
 			UE_LOG(LogAetherVoxel, Log, TEXT("AVWater: lake %llu clipped: %d of %d vertices spill over lower ground, %d triangles removed."),
 				(unsigned long long)T.Id, T.Rejected, int32(NV), int32(Removed));
@@ -856,11 +873,11 @@ void UAVWaterSubsystem::UpdateLakes(const AV::DVec3& Cam)
 			AV::Render::BuildSphereCap(P, Mesh);
 			FAVCapUpload Up;
 			ToUpload(Mesh, Up);
-			UProceduralMeshComponent* C = LakePool.IsEmpty() ? NewWaterComponent(TEXT("Lake")) : LakePool.Pop(EAllowShrinking::No).Get();
+			UProceduralMeshComponent* C = NewWaterComponent(TEXT("Lake")); // always a new one: see Render/AVRestingPool.h
 			if (C)
 			{
 				UMaterialInterface* Open = LakeMID ? static_cast<UMaterialInterface*>(LakeMID) : WaterMaterial.Get();
-				UploadCap(C, Up, W.bFrozen ? IceMaterial.Get() : Open, W.bFrozen);
+				UploadCap(C, Up, W.bFrozen ? IceMaterial.Get() : Open, W.bFrozen, Up.Origin);
 				Lakes.Add(W.Id, FLakeEntry{W, C});
 				if (CVarLakeTrim.GetValueOnGameThread() > 0)
 				{
@@ -877,10 +894,7 @@ void UAVWaterSubsystem::UpdateLakes(const AV::DVec3& Cam)
 			{
 				if (It.Value().Component)
 				{
-					It.Value().Component->ClearAllMeshSections();
-					It.Value().Component->SetVisibility(false);
-					It.Value().Component->SetCollisionEnabled(ECollisionEnabled::NoCollision);
-					LakePool.Add(It.Value().Component);
+					It.Value().Component->DestroyComponent();
 				}
 				It.RemoveCurrent();
 			}
@@ -928,7 +942,7 @@ void UAVWaterSubsystem::UpdateLakes(const AV::DVec3& Cam)
 			const bool bFromBounds = CVarTexOriginFromBounds.GetValueOnGameThread() != 0;
 			if (bFromBounds != bOceanTexFromBounds)
 			{
-				SetTexOrigin(Ocean, bFromBounds ? OceanBoundsCentre : OceanOrigin);
+				SetTexOrigin(Ocean, bFromBounds ? OceanBoundsCentre : OceanPole);
 				bOceanTexFromBounds = bFromBounds;
 			}
 		}

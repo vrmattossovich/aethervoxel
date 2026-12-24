@@ -1,6 +1,7 @@
 // Copyright AetherVoxel. All rights reserved.
 
 #include "AVRocketSubsystem.h"
+#include "Pure/AVParking.h"
 #include "AVAircraft.h"
 #include "AVFlightModule.h"
 #include "AVRocket.h"
@@ -366,6 +367,10 @@ int32 UAVRocketSubsystem::StepPadSearch(FPadSearch& Search, double BudgetSeconds
 			const double A = (Search.Heading + 0.5 * FMath::Fmod(R / RocketSearchStep, 2.0)) * (2.0 * PI / Headings);
 			const FVector Dir = Search.E1 * FMath::Cos(A) + Search.E2 * FMath::Sin(A);
 			const FVector C = Search.P + Dir * (R * AV::MetresToUU);
+			if (AV::Parking::InWalkingLane(R, A))
+			{
+				continue; // in view, but not in the way
+			}
 			++Search.Candidates;
 			bool bNear = false;
 			for (const FVector& O : Search.Others)

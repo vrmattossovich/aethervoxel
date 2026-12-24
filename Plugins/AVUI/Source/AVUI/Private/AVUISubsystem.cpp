@@ -20,6 +20,7 @@
 #include "Events/AVCoreEvents.h"
 #include "Frames/AVFrameSubsystem.h"
 #include "Pure/AVEnvironmentModel.h"
+#include "Render/AVCockpitPartLibrary.h"
 #include "Services/AVServiceRegistry.h"
 
 #include "AudioDevice.h"
@@ -163,7 +164,6 @@ void UAVUISubsystem::Initialize(FSubsystemCollectionBase& Collection)
 	Model = MakeShared<FAVUIModel>();
 	StartSeconds = FPlatformTime::Seconds();
 	LoadSettings();
-	ShapeMaterial = LoadObject<UMaterialInterface>(nullptr, TEXT("/Engine/BasicShapes/BasicShapeMaterial.BasicShapeMaterial"));
 	CubeMesh = LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Cube.Cube"));
 	CylinderMesh = LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Cylinder.Cylinder"));
 }
@@ -565,13 +565,7 @@ UStaticMeshComponent* UAVUISubsystem::MakeBezelPart(AActor* Owner, USceneCompone
 	C->SetRelativeTransform(FTransform(Relative.GetRotation(), Relative.GetLocation(), SizeCm / 100.0));
 	C->RegisterComponent();
 	Owner->AddInstanceComponent(C);
-	if (ShapeMaterial)
-	{
-		if (UMaterialInstanceDynamic* MID = C->CreateDynamicMaterialInstance(0, ShapeMaterial))
-		{
-			MID->SetVectorParameterValue(TEXT("Color"), Colour);
-		}
-	}
+	UAVCockpitPartLibrary::Dress(*C, SizeCm, false, Colour);
 	return C;
 }
 
@@ -673,13 +667,7 @@ void UAVUISubsystem::InstallCockpit(UObject* HostObject)
 			K->RegisterComponent();
 			Owner->AddInstanceComponent(K);
 			K->CaptureRest();
-			if (ShapeMaterial)
-			{
-				if (UMaterialInstanceDynamic* MID = K->CreateDynamicMaterialInstance(0, ShapeMaterial))
-				{
-					MID->SetVectorParameterValue(TEXT("Color"), bKnob ? KnobColour : KeyColour);
-				}
-			}
+			UAVCockpitPartLibrary::Dress(*K, Size, bKnob, bKnob ? KnobColour : KeyColour);
 			Host->AddCockpitInteractable(K);
 			Install.Keys.Add(K);
 		};

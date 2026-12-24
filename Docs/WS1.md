@@ -264,3 +264,78 @@ timeouts, bakes, shell); `stat AetherVoxel` (includes "Terrain batches (draws pe
 - Distant bodies as impostors (the moon seen from the home planet), with WS3.
 - Per-batch distance fields if Lumen ever runs without hardware ray tracing.
 - Geomorphing between shell LODs (skirts hide cracks, but LOD pops are visible up close).
+
+## Smoothness while moving
+
+A commit in flight replaces about 1,000 of 30,000 chunks every 2 to 3 seconds. Each part of it once ran in
+a single frame (test PC, climb): packing vertex streams on the render thread 40-85 ms, the swap 8-28 ms, the
+commit check 18 ms, the walk over the target 8-23 ms, plants 7-17 ms. Now:
+
+| Part | Where it runs |
+|---|---|
+| Vertex and index packing | the worker that merges the batch (`FAVTerrainBatch::FillGpu`) |
+| Merging clusters | `AV.Voxel.MergeTasks` (4) at a time, on threads of their own |
+| Collision of new and replaced terrain | `AV.Voxel.CollisionSwapMs` (2) ms per frame after the swap, nearest first |
+| GPU buffers and ray tracing structures | render thread, at most `AV.Voxel.UploadMBPerFrame` (8) MB per frame |
+| Clearing replaced batches | within about 40 frames after the collision has changed hands, never more than 2,048 clusters waiting, memory freed on a worker |
+| Target walk, commit check | 2,048 and 4,096 leaves per frame; no check when nothing changed during a commit |
+| Plants of new terrain | `AV.Vegetation.FrameMs` (2) ms per frame; unchanged components are left alone |
+| Solid trees and rocks | bodies in separate hidden components within `AV.Vegetation.CollisionDistance` (120) m of the player and of where they will be in 1.5 s; anything within 40 m may take 3 ms of a frame |
+
+The two rows about merging and collision come from a 10-minute walk (Kanpeki, 80 frames over 50 ms). Hundreds of merge
+tasks at once kept the workers from the render thread's own tasks for one frame of 45 to 65 ms. Showing a commit took
+up to 60 ms, and only where it has solid terrain: under 1 ms high in the air with as many clusters. New ground becomes
+solid before old ground stops being so; for up to about a second both are.
+
+Merges run on their own threads. The first version ran them as four tasks on the shared workers and took 2.5 to 3 GB
+more memory within two minutes: the allocator most likely keeps freed memory with the thread that asked for it, so every
+worker that ever merged held on to a quarter of a commit.
+
+### Fine terrain behind the player goes again
+
+A selection spends its budget of new chunks on the largest errors first, so splits always came before merges. A player
+who kept walking used up the budget with splits, and all the fine terrain behind them stayed: 128,000 chunks after ten
+minutes and 200 more with every commit. Merges that found no budget now get up to an eighth of the next one
+(`SelectionSettings::MergeReserve`, test "a 1.6 km walk on a tight budget keeps its size"). Every swap line in the log
+says how many merges wait, how many replaced clusters the swap found still uncleared, and how many components rest.
+
+A tree whose mesh has no collision shape gets an upright cylinder at its trunk, measured from the mesh
+(`Pure/AVTrunk.h`); a rock without one is solid by its triangles. The log names each mesh and which it got.
+
+Terrain of LOD 4 and coarser beyond `AV.Voxel.RayTracingRange` (1,500) m gets no ray tracing geometry: rays end
+long before it. The geometry pool levels off near 1,250 MB with old and new terrain side by side during a commit,
+and once reached 1,396 of 1,536 MB.
+
+### No false motion vectors
+
+The renderer takes a component that is somewhere else than when it was last drawn for one that moved, and
+remembers the old place for a while after it was hidden. Anything that follows the camera or comes out of a pool
+then gets motion vectors metres long for a frame, which temporal upsampling and motion blur show as a smear:
+
+- a pooled terrain or near ground component rests 9 s before it is used again;
+- the ocean component stays put while its grid follows the camera inside it, and is replaced every 4 km;
+- a pooled plant component rests 120 frames before it is used again.
+
+### No ground missing for a frame
+
+A primitive must not opt out of the velocity pass (`bVelocityRelevance = false`) to avoid motion vectors. The depth
+pass leaves out what it expects that pass to draw: materials that move vertices, and components that stand somewhere
+else than when last drawn. Terrain did opt out for a while (d4eb61a): the near ground never showed, re-used terrain
+pieces were missing for their first frame, and the sea below was seen instead.
+
+As a second safeguard nothing is hidden before its replacement has surely been drawn: replaced terrain, near ground
+patches and the terrain/shell change stay visible for `AV.Voxel.SwapOverlapFrames` (3) frames together with the new
+ones. `Log LogAetherVoxel Verbose` names both frames of every swap.
+
+The renderer also keeps an occlusion result per component for 8 s (`PrimitiveProbablyVisibleTime`), hidden or not, so
+pooled terrain, near ground and non-Nanite plant components rest 9 s before they are used again
+(`Render/AVRestingPool.h`), and lakes always get a new one.
+
+The near ground also changes in the same frame as the terrain under it: a commit that is ready waits, at most
+0.3 s, until the fine patch for its new batches is there.
+
+The log warns "flicker risk" when, within 60 frames, terrain was on screen before its buffers existed or was
+left out of the ray tracing scene because its geometry had been evicted. Both last too short for a screenshot.
+
+The commit log line gives the worst frame while staging as well as after the swap. Measure while moving
+(`csvprofile start` / `stop`) and count frames over 33 and 50 ms; standing at spawn shows none of this.

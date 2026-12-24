@@ -48,6 +48,7 @@
 #include "Contracts/AVOrbitalTravel.h"
 #include "Contracts/AVStreamingFocus.h"
 #include "AVCockpitControlComponent.h"
+#include "AVExitHint.h"
 #include "Pure/AVRocketModel.h"
 #include "AVRocket.generated.h"
 
@@ -65,6 +66,7 @@ class UInputMappingContext;
 struct FInputActionValue;
 class UAVFrameAnchorComponent;
 class UAVRocketMovementComponent;
+class UAVSolidComponent;
 
 /**
  * A dropped stage: its hull, fins, feet and engines as one procedural mesh with collision, placed
@@ -248,6 +250,10 @@ protected:
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AetherVoxel|Rocket") TObjectPtr<UAVFrameAnchorComponent> FrameAnchor;
 	/** Visibility-only box around the base of the bottom stage: E boards from there. */
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AetherVoxel|Rocket") TObjectPtr<UBoxComponent> BoardingZone;
+	/** Solid to pawns only: the gap between the ground and the engine bay, where a walker would end up inside the bells. */
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AetherVoxel|Rocket") TObjectPtr<UAVSolidComponent> Skirt;
+	/** The hull for collisions: boxes along its outline. */
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AetherVoxel|Rocket") TObjectPtr<UAVSolidComponent> HullSolid;
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AetherVoxel|Rocket") TObjectPtr<UAVRocketMovementComponent> RocketMovement;
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AetherVoxel|Rocket") TObjectPtr<USceneComponent> Seat;
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AetherVoxel|Rocket") TObjectPtr<USceneComponent> Head;
@@ -361,6 +367,7 @@ private:
 	TWeakObjectPtr<AActor> Occupant;
 	bool bExitHeld = false;
 	float ExitHeldSeconds = 0.0f;
+	FAVExitHint ExitHint;
 	bool bPilotAboard = false; // a body sat down and has not left: notices when it vanishes
 	FString FlashText;
 	float FlashSeconds = 0.0f;

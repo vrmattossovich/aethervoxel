@@ -5,6 +5,7 @@
 #include "AVFlightModule.h"
 #include "AVFlightStats.h"
 #include "AVRocketMovementComponent.h"
+#include "AVSolidComponent.h"
 #include "AVCoreConversions.h"
 #include "AVHardSurfaceUpload.h"
 #include "Async/Async.h"
@@ -24,6 +25,7 @@
 #include "Camera/CameraComponent.h"
 #include "Camera/PlayerCameraManager.h"
 #include "Components/BoxComponent.h"
+#include "Pure/AVParking.h"
 #include "Components/PointLightComponent.h"
 #include "Components/SpotLightComponent.h"
 #include "Components/TextRenderComponent.h"
@@ -368,6 +370,14 @@ AAVRocket::AAVRocket(const FObjectInitializer& ObjectInitializer)
 	BoardingZone->SetCanEverAffectNavigation(false);
 	BoardingZone->SetHiddenInGame(true);
 
+	HullSolid = CreateDefaultSubobject<UAVSolidComponent>(TEXT("HullSolid"));
+	HullSolid->SetupAttachment(ShipMesh);
+	HullSolid->MakeHull();
+	Skirt = CreateDefaultSubobject<UAVSolidComponent>(TEXT("Skirt"));
+	Skirt->SetupAttachment(ShipMesh);
+	Skirt->MakeWalkerBlock();
+	Skirt->SetCollisionEnabled(ECollisionEnabled::NoCollision); // until it stands (Raise)
+
 	// Crew seat facing the dorsal windows, nose overhead (the crew lies on its back in the belly flop).
 	const FQuat SeatQ = FRotationMatrix::MakeFromXZ(FVector(0.0, 0.0, 1.0), FVector(1.0, 0.0, 0.0)).ToQuat();
 	HeadBase = SeatQ;
@@ -643,11 +653,30 @@ void AAVRocket::UpdateStackVisibility()
 		RocketAddConvex(ShipMesh, {FVector2D(B.BaseX, B.Radius), FVector2D(B.TopX, B.Radius)});
 	}
 
+	// The same from boxes, which is what really stops a walker or another craft.
+	auto Tube = [this](double Radius, double Lo, double Hi) { HullSolid->AddPrism(0, Radius * RocketUUPerMetre, Lo * RocketUUPerMetre, Hi * RocketUUPerMetre, 4); };
+	HullSolid->Reset();
+	Tube(0.96 * Ship.Radius, Ship.BaseX, NoseBase);
+	for (int32 K = 0; K < 4; ++K)
+	{
+		const double X0 = NoseBase + Ship.NoseLength * K / 4.0, X1 = NoseBase + Ship.NoseLength * (K + 1) / 4.0;
+		Tube(0.96 * AV::Rocket::Mesh::ShipRadiusAt(Ship, 0.5 * (X0 + X1)), X0, X1);
+	}
+	if (bBooster)
+	{
+		Tube(0.96 * Spec.Stages[0].Radius, Spec.Stages[0].BaseX, Spec.Stages[0].TopX);
+	}
+	HullSolid->Finish();
+
 	// Boarding zone around the base of what is now the bottom stage.
 	const double Foot = AV::Rocket::FootX(Spec, St.FirstStage);
-	const double R = Spec.Stages[St.FirstStage].Radius;
-	BoardingZone->SetBoxExtent(FVector(1.8, R + 2.5, R + 2.5) * RocketUUPerMetre);
+	const double Reach = AV::Rocket::FootOutline(Spec, St.FirstStage) + AV::Parking::KeepOut;
+	BoardingZone->SetBoxExtent(FVector(1.8, Reach + 2.0, Reach + 2.0) * RocketUUPerMetre);
 	BoardingZone->SetRelativeLocation(FVector(Foot + 1.8, 0.0, 0.0) * RocketUUPerMetre);
+	// Around the outermost foot or fin, from below the ground to above a walker's head.
+	Skirt->Reset();
+	Skirt->AddPrism(0, Reach * RocketUUPerMetre, (Foot - 1.0) * RocketUUPerMetre, (Foot + 2.4) * RocketUUPerMetre, 8);
+	Skirt->Finish();
 }
 
 void AAVRocket::RebuildMeshes()
@@ -709,10 +738,7 @@ void AAVRocket::ApplyMaterials()
 	}
 	for (UAVCockpitControlComponent* C : CockpitControls)
 	{
-		if (UMaterialInstanceDynamic* MID = Basic ? (C->Knob ? C->Knob.Get() : C)->CreateDynamicMaterialInstance(0, Basic) : nullptr)
-		{
-			MID->SetVectorParameterValue(TEXT("Color"), FLinearColor(0.6f, 0.08f, 0.05f));
-		}
+		C->DressKnob();
 	}
 }
 
@@ -1049,6 +1075,10 @@ void AAVRocket::OnExitStarted(const FInputActionValue& V)
 
 void AAVRocket::OnExitCompleted(const FInputActionValue& V)
 {
+	if (bExitHeld && Occupant.IsValid())
+	{
+		ExitHint.Show(this);
+	}
 	bExitHeld = false;
 	ExitHeldSeconds = 0.0f;
 }
@@ -1424,7 +1454,7 @@ bool AAVRocket::BoardPawn(APawn* Pawn)
 
 FTransform AAVRocket::MakeExitTransform() const
 {
-	// Beside the bottom stage's feet on the dorsal side, a metre above them, facing the hull.
+	// Outside the walker block around the bottom stage's feet on the dorsal side, a metre above them, facing the hull.
 	const AV::Rocket::RocketSpec& S = RocketMovement->GetPureSpec();
 	const AV::Rocket::RocketState& St = RocketMovement->GetState();
 	const FTransform Body = GetActorTransform();
@@ -1433,8 +1463,8 @@ FTransform AAVRocket::MakeExitTransform() const
 	{
 		Up = Body.GetUnitAxis(EAxis::X);
 	}
-	const double R = S.Stages[St.FirstStage].Radius;
-	const FVector Local = FVector(AV::Rocket::FootX(S, St.FirstStage) + 1.0, 0.0, R + 3.0) * RocketUUPerMetre;
+	const double Out = AV::Rocket::FootOutline(S, St.FirstStage) + AV::Parking::KeepOut + 0.9;
+	const FVector Local = FVector(AV::Rocket::FootX(S, St.FirstStage) + 1.0, 0.0, Out) * RocketUUPerMetre;
 	const FVector Where = Body.TransformPosition(Local);
 	FVector Fwd = FVector::VectorPlaneProject(Body.GetLocation() - Where, Up).GetSafeNormal();
 	if (Fwd.IsNearlyZero())
@@ -1483,6 +1513,7 @@ void AAVRocket::UpdateBoarding()
 	{
 		BoardingZone->SetCollisionEnabled(Want);
 	}
+	Skirt->Raise(bStanding, Occupant.Get());
 
 	// Floating prompt at the base, on the player's side, turned to their camera about the local vertical.
 	bool bShow = false;
@@ -1526,6 +1557,10 @@ void AAVRocket::UpdateBoarding()
 
 void AAVRocket::UpdateExitHold(float DeltaSeconds)
 {
+	if (ExitHint.Tick(this, DeltaSeconds, bExitHeld || !Occupant.IsValid()))
+	{
+		LastPublishedPrompt = FText::GetEmpty(); // it lay over the cockpit's own prompt: publish that again
+	}
 	if (!bExitHeld)
 	{
 		return;

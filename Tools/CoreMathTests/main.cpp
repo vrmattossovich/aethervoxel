@@ -6,6 +6,7 @@
 //   cmake -S Tools/CoreMathTests -B Build/CoreMathTests && cmake --build Build/CoreMathTests
 //   ./Build/CoreMathTests/av_core_math_tests
 
+#include "Pure/Tests/AVCockpitPartsTestCases.h"
 #include "Pure/Tests/AVCoreTestCases.h"
 #include "Pure/Tests/AVWaterTestCases.h"
 
@@ -40,6 +41,7 @@ int main()
 	ConsoleReporter R;
 	AV::Tests::RunAll(R);
 	AV::Tests::Water::RunAll(R);
+	AV::Tests::CockpitParts::RunAll(R);
 	std::printf("\n%d passed, %d failed\n", R.Passed, R.Failed);
 	return R.Failed == 0 ? 0 : 1;
 }

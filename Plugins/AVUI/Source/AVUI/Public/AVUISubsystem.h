@@ -139,7 +139,6 @@ private:
 	FName PromptSource;
 	FDelegateHandle OverlayHandle;
 
-	UPROPERTY(Transient) TObjectPtr<UMaterialInterface> ShapeMaterial;
 	UPROPERTY(Transient) TObjectPtr<UStaticMesh> CubeMesh;
 	UPROPERTY(Transient) TObjectPtr<UStaticMesh> CylinderMesh;
 

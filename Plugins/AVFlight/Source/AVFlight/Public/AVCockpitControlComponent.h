@@ -56,6 +56,8 @@ public:
 
 	/** Create Knob (constructor only): Owner's default subobject "<this>Knob", Scale times a 1 m mesh. */
 	void AddKnob(AActor& Owner, UStaticMesh* Mesh, const FVector& Scale);
+	/** Runtime: gives what is seen (Knob, or this) its tint, and Knob its baked mesh (av_setup_cockpit.py). */
+	void DressKnob();
 
 	virtual bool CanInteract_Implementation(AActor* Interactor) const override;
 	virtual FText GetInteractionPrompt_Implementation(AActor* Interactor) const override;

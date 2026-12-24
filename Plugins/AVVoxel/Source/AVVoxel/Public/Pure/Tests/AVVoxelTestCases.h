@@ -334,6 +334,45 @@ namespace AV::Voxel::Tests
 		R.True("Octree: budget-limited updates converge to the full selection", Prev.LeafSet() == A.LeafSet() || Cur.LeafSet() == A.LeafSet());
 	}
 
+	/** A focus that keeps moving on a tight budget must not leave its fine terrain behind for good. */
+	inline void WalkMerges(Reporter& R)
+	{
+		const CubeSphereLattice L(500000.0);
+		SelectionSettings S;
+		S.ShellMin = 500000.0 - 300.0;
+		S.ShellMax = 500000.0 + 300.0;
+		const DVec3 Up = DVec3{0.3, 0.2, 1.0}.Normalized();
+		const DVec3 Along = DVec3{1.0, 0.0, -0.3}.Normalized();
+		auto Never = [](const ChunkKey&) { return false; };
+		auto Walk = [&](bool bReserve, bool& bWithinBudget, size_t& Start)
+		{
+			VoxelOctree Prev(&L), Cur(&L);
+			StreamingFocus F;
+			int32_t Waiting = 0;
+			bWithinBudget = true;
+			for (int32_t I = 0; I < 60; ++I)
+			{
+				F.Position = Up * 500002.0 + Along * (27.0 * I);
+				S.MaxNewNodes = I == 0 ? 1 << 30 : 160;
+				S.MergeReserve = bReserve ? (std::min)(Waiting, S.MaxNewNodes / 8) : 0;
+				const SelectionStats Stats = Cur.Select(Prev, {F}, S, Never);
+				Waiting = Stats.WaitingMerges;
+				bWithinBudget = bWithinBudget && Stats.NewNodes <= S.MaxNewNodes;
+				std::swap(Prev, Cur);
+				Start = I == 0 ? Prev.NumLeaves() : Start;
+			}
+			return Prev.NumLeaves();
+		};
+		bool bOldBudget = false, bBudget = false;
+		size_t Start = 0;
+		const size_t Without = Walk(false, bOldBudget, Start);
+		const size_t With = Walk(true, bBudget, Start);
+		char Buf[200];
+		std::snprintf(Buf, sizeof(Buf), "Octree: a 1.6 km walk on a tight budget keeps its size (%zu leaves -> %zu; %zu without a merge reserve)", Start, With, Without);
+		R.True(Buf, With < Start + Start / 4 && With < Without);
+		R.True("Octree: the merge reserve stays within the budget", bBudget && bOldBudget);
+	}
+
 	// --- Watertightness ---------------------------------------------------------------------------
 
 	inline SphereDensityFunction SmallSphere(double Radius, double Bumps)
@@ -1238,6 +1277,7 @@ namespace AV::Voxel::Tests
 		FaceGluing(R);
 		Codec(R);
 		Selection(R);
+		WalkMerges(R);
 		UniformLodClosed(R);
 		MixedLodClosed(R, 0.0, "Mixed LOD smooth sphere");
 		MixedLodClosed(R, 1.5, "Mixed LOD stepped terrain");

@@ -114,3 +114,8 @@ section into a static mesh named after a checksum of its geometry; `UAVNaniteTwi
 game and leaves the procedural components in charge of pose, visibility and materials. A part without
 a matching bake is drawn as before, and so are glass, the propeller disc, plumes and dropped rocket
 stages. `AV.Flight.Nanite 0` (set before the vehicle appears) turns it off for comparison.
+
+The small cockpit parts (lever tips, display frames, soft keys, radio knobs) used to be Unreal's plain
+cube and cylinder. `Tools/Editor/av_setup_cockpit.py` bakes rounded, fluted Nanite versions from
+`Pure/AVCockpitParts.h` into `/Game/AVCore/Cockpit`; `UAVCockpitPartLibrary::Dress` puts them on. Each
+mesh is modelled at its true size and stretched to a 1 m block, so the components keep their scale.

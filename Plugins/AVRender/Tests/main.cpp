@@ -7,6 +7,7 @@
 #include "Pure/AVPlantMesh.h"
 #include "Pure/AVLooseStones.h"
 #include "Pure/AVPlantSizes.h"
+#include "Pure/AVTrunk.h"
 #include "Pure/AVWaterMesh.h"
 #include "Pure/AVWeatherModel.h"
 #include "Pure/AVSurfaceTrails.h"
@@ -223,6 +224,31 @@ namespace
 		Check(std::abs(Sz::ScaleFor(10.0f, 20.0f, 1.0f, 0.5f, 12.0f) * 0.5f - 5.0f) < 1e-3f, "a tiny variant is grown to half the low end");
 		Check(Sz::ScaleFor(1.0f, 2.0f, 0.5f, 0.0f, 0.0f) == 1.0f, "an empty mesh does not divide by zero");
 		Check(Sz::Find("Giant Kelp") == nullptr && Sz::Find(nullptr) == nullptr, "sea life is left alone");
+	}
+
+	void TrunkRadius()
+	{
+		namespace Tr = AV::Render::Trunk;
+		std::vector<Tr::Point> Bark, Leafy;
+		const float H = 2000.0f; // cm
+		for (int I = 0; I < 200; ++I)
+		{
+			const float A = 0.31f * float(I), R = 35.0f + 1.5f * std::sin(7.0f * A);
+			Bark.push_back({12.0f + R * std::cos(A), -5.0f + R * std::sin(A), 100.0f});
+		}
+		const Tr::Shape S = Tr::Measure(Bark, H);
+		Check(S.bMeasured && std::abs(S.Radius - 35.0f) < 3.0f && std::abs(S.X - 12.0f) < 5.0f && std::abs(S.Y + 5.0f) < 5.0f, "a bare trunk is measured where it stands");
+		Leafy = Bark;
+		for (int I = 0; I < 300; ++I)
+		{
+			const float A = 1.7f * float(I), R = 60.0f + 0.8f * float(I);
+			Leafy.push_back({12.0f + R * std::cos(A), -5.0f + R * std::sin(A), 120.0f});
+		}
+		Check(std::abs(Tr::Measure(Leafy, H).Radius - 35.0f) < 4.0f, "low branches do not widen the trunk");
+		Check(!Tr::Measure({}, H).bMeasured && Tr::Measure({}, H).Radius == Tr::RadiusFromHeight(H), "no vertices: a trunk from the height");
+		std::vector<Tr::Point> Wide;
+		for (int I = 0; I < 400; ++I) { Wide.push_back({130.0f * std::cos(0.7f * float(I)), 130.0f * std::sin(0.7f * float(I)), 90.0f}); }
+		Check(Tr::Measure(Wide, H).Radius <= 3.0f * Tr::RadiusFromHeight(H), "a ring of leaves alone never makes a wall");
 	}
 
 	void GroundScan()
@@ -1104,6 +1130,29 @@ namespace
 				bStable = bStable && A == B;
 			}
 		}
+		Check(VG::AirReach(1.0, 2.0, 3.0) == 1.0 && VG::AirReach(3.0, 0.0, 3.0) == 1.0, "on foot trees keep their own distance");
+		Check(VG::AirReach(1.0, 250.0, 3.0) == 2.0 && VG::AirReach(1.0, 5000.0, 3.0) == 3.0, "from the air trees reach farther, up to the limit");
+		Check(VG::AirReach(2.5, 900.0, 1.0) == 1.0, "a limit of 1 turns it off");
+		int Changes = 0, Flips = 0;
+		double Reach = 1.0;
+		for (int Step = 0; Step <= 1200; ++Step)
+		{
+			const double H = Step <= 600 ? Step : 1200 - Step;
+			const double Next = VG::AirReach(Reach, H, 3.0);
+			Changes += Next != Reach ? 1 : 0;
+			double Bumpy = Next;
+			for (int K = 0; K < 20; ++K)
+			{
+				const double Again = VG::AirReach(Bumpy, H + (K % 2 ? 10.0 : -10.0), 3.0);
+				Flips += K >= 4 && Again != Bumpy ? 1 : 0;
+				Bumpy = Again;
+			}
+			Reach = Next;
+		}
+		Check(Reach == 1.0 && Changes >= 8 && Changes <= 18, "climbing and landing change the reach in a few steps");
+		Check(Flips == 0, "a bumpy level flight never flips the reach");
+		Check(VG::TreeCull(1500.0, 3.0) == 4500.0 && VG::TreeCull(5000.0, 3.0) == 5000.0 && VG::TreeCull(6000.0, 2.0) == 6000.0 && VG::TreeCull(0.0, 2.0) == 0.0,
+			"the reach never shortens a draw distance nor passes the limit");
 		Check(bSafe, "a component with an instance in range is always drawn");
 		Check(bStable, "leaving and returning flips once each way, hovering never flips");
 	}
@@ -1814,6 +1863,7 @@ int main()
 		{"GeneratedPlants", GeneratedPlants},
 		{"AtlasFillSmoke", AtlasFillSmoke},
 		{"PlantHeights", PlantHeights},
+		{"TrunkRadius", TrunkRadius},
 		{"LooseStones", LooseStones},
 		{"GroundScan", GroundScan},
 		{"RainShaftSearch", RainShaftSearch},

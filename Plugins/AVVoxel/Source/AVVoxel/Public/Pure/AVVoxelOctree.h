@@ -16,7 +16,10 @@
 //   split until error < PixelError * (1 - Hysteresis). Nodes are refined in descending error
 //   order; splits and merges that need a chunk which is not meshed yet draw from
 //   MaxNewNodes, so every target leaf set is reachable in bounded time and the committed
-//   terrain converges over successive updates without ever showing a hole.
+//   terrain converges over successive updates without ever showing a hole. A focus that keeps
+//   moving can want more splits than the budget pays for in every update. Merges have the smaller
+//   errors, so their turn never came and the fine terrain behind the focus stayed for good:
+//   MergeReserve keeps a part of the budget for them.
 //
 // Balance
 //   After selection the leaf set is made 2:1 balanced across faces, edges and corners
@@ -147,6 +150,7 @@ namespace AV::Voxel
 		double Hysteresis = 0.25;
 		double ViewScale = 540.0; // 1080 px, 90 degree vertical fov
 		int32_t MaxNewNodes = 384;
+		int32_t MergeReserve = 0; // part of MaxNewNodes that only merges may use (SelectionStats::WaitingMerges)
 		double ShellMin = 0.0; // metres from body centre
 		double ShellMax = 0.0;
 
@@ -163,6 +167,7 @@ namespace AV::Voxel
 		int32_t Leaves = 0;
 		int32_t NewNodes = 0;
 		int32_t ForcedSplits = 0;
+		int32_t WaitingMerges = 0; // nodes that should merge but found the budget spent
 		bool bBudgetLimited = false;
 	};
 
@@ -405,7 +410,8 @@ namespace AV::Voxel
 			SetShell(Settings.ShellMin, Settings.ShellMax);
 			Reset();
 			SelectionStats Stats;
-			int32_t Budget = Settings.MaxNewNodes;
+			int32_t ForMerges = std::clamp(Settings.MergeReserve, 0, Settings.MaxNewNodes);
+			int32_t Budget = Settings.MaxNewNodes - ForMerges;
 
 			struct Item
 			{
@@ -484,14 +490,15 @@ namespace AV::Voxel
 				else if (bWasSplit && !(IsAvailable(K) || Previous.IsLeaf(K)))
 				{
 					// Merging needs this node meshed: keep it split while the budget is spent.
-					if (Budget > 0)
+					if (ForMerges > 0 || Budget > 0)
 					{
-						--Budget;
+						--(ForMerges > 0 ? ForMerges : Budget);
 						++Stats.NewNodes;
 					}
 					else
 					{
 						bSplit = true;
+						++Stats.WaitingMerges;
 						Stats.bBudgetLimited = true;
 					}
 				}

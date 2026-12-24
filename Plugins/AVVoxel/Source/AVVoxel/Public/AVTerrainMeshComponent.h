@@ -7,8 +7,9 @@
 //   * Lean vertices, built on a worker: position (float3, cm, relative to the batch origin),
 //     packed tangent frame, palette weights 0-3 in vertex colour, 4-7 in two half-float UVs.
 //     32 bytes per vertex on the GPU and no fat CPU-side vertex struct.
-//   * No game-thread copy: the proxy keeps a shared pointer to the immutable batch and fills
-//     the GPU buffers in a render command.
+//   * No game-thread copy and no render-thread copy loop: the worker that merges a batch also
+//     packs its vertex streams (FAVTerrainBatch::FillGpu); the render command only creates the
+//     buffers from them.
 //   * One draw per batch per pass instead of one per chunk (see Pure/AVTerrainClusters.h).
 //   * Hardware ray tracing: one BLAS per batch, built once, dynamic TLAS instance (the same
 //     route ProceduralMeshComponent uses), gated by the component's bVisibleInRayTracing.
@@ -47,6 +48,20 @@ struct AVVOXEL_API FAVTerrainBatch
 	FVector3f HalfExtent = FVector3f::ZeroVector; // symmetric local bounds, cm
 	bool bRayTracing = true;     // false: no BLAS is built (the near ground, which is replaced every metre)
 
+	FAVTerrainBatch() = default;
+	~FAVTerrainBatch();
+	FAVTerrainBatch(const FAVTerrainBatch&) = delete;
+	FAVTerrainBatch& operator=(const FAVTerrainBatch&) = delete;
+
+	/**
+	 * Any thread, once, after the arrays above are final: pack the vertex streams the GPU buffers
+	 * are created from. Tangent frames for a million vertices take tens of milliseconds, which on
+	 * the render thread was a freeze every time terrain loaded (Kanpeki: 40-85 ms per commit).
+	 */
+	void FillGpu();
+	/** Game thread: take over what FillGpu made (null if it never ran or was taken). */
+	FAVTerrainGpu* TakeGpu() const;
+
 	int64 GetAllocatedBytes() const
 	{
 		return Positions.GetAllocatedSize() + Normals.GetAllocatedSize() + Colors.GetAllocatedSize() + UV0.GetAllocatedSize() + UV1.GetAllocatedSize()
@@ -55,6 +70,9 @@ struct AVVOXEL_API FAVTerrainBatch
 
 	/** GPU bytes: position 12 + tangents 8 + 2 half2 UVs 8 + colour 4; 4-byte indices. */
 	int64 GetGpuBytes() const { return int64(Positions.Num()) * 32 + int64(Indices.Num()) * 4; }
+
+private:
+	mutable FAVTerrainGpu* FilledGpu = nullptr; // owned until TakeGpu; not initialised, so any thread may delete it
 };
 
 UCLASS(ClassGroup = AetherVoxel, NotBlueprintable, HideCategories = (Object, Activation, Cooking))
@@ -63,6 +81,12 @@ class AVVOXEL_API UAVTerrainMeshComponent final : public UMeshComponent, public 
 	GENERATED_BODY()
 
 public:
+	/**
+	 * Terrain batches that were on screen without their buffers, or in range without their ray tracing geometry,
+	 * summed over the frames since the last call. Either shows as a flicker too short for a screenshot.
+	 */
+	static void TakeFlicker(uint32& OutNotDrawn, uint32& OutNotTraced);
+
 	UAVTerrainMeshComponent(const FObjectInitializer& ObjectInitializer);
 
 	/** Show a new batch (game thread). bCollision cooks a collision mesh asynchronously. */
@@ -73,12 +97,25 @@ public:
 
 	const FAVTerrainBatch* GetBatch() const { return Batch.Get(); }
 
+	/** AV.Voxel.PrebuildGpu: staged batches build their GPU buffers while hidden (so workers should fill them). */
+	static bool IsPrebuildEnabled();
+
 	/**
 	 * Draw only these triangles (an index buffer over the batch's vertices); null draws all of them.
 	 * The near ground (AVNearGround.h) replaces the others. Collision and ray tracing keep the whole
 	 * batch. Forgotten when the batch changes. Not supported on the static draw path.
 	 */
 	void SetDrawnTriangles(TSharedPtr<const TArray<uint32>> Indices);
+
+	/**
+	 * AV.Voxel.SwapOverlapFrames: how many frames ground that is being replaced stays on screen together with what
+	 * replaces it, so that a piece that misses its first frame leaves no hole with the sea in it.
+	 */
+	static uint64 GetOverlapFrames();
+
+	/** Its replacement is on screen; it only waits to be hidden. Forgotten when the batch changes. */
+	void SetReplaced() { bReplaced = true; }
+	bool IsReplaced() const { return bReplaced; }
 
 	/** True while a requested collision mesh is still cooking. */
 	bool IsCollisionPending() const { return bWantsCollision && bCollisionPending; }
@@ -109,6 +146,7 @@ private:
 	TSharedPtr<const FAVTerrainBatch> Batch;
 	TSharedPtr<const TArray<uint32>> DrawnTriangles;
 	bool bNudged = false; // GetRenderMatrix
+	bool bReplaced = false;
 	bool bWantsCollision = false;
 	bool bCollisionPending = false;
 	bool bStaticPath = false;

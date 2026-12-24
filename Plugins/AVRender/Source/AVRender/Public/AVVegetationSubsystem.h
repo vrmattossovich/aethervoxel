@@ -32,6 +32,7 @@
 #include "Events/AVCoreEvents.h"
 #include "Contracts/AVPlanetSurface.h"
 #include "AVVegetationLibrary.h"
+#include "UObject/ObjectKey.h"
 #include <atomic>
 #include "AVVegetationSubsystem.generated.h"
 
@@ -39,6 +40,7 @@ class UInstancedStaticMeshComponent;
 class UHierarchicalInstancedStaticMeshComponent;
 class UStaticMesh;
 class UMaterialInterface;
+struct FStreamableHandle;
 
 /** Scatter output of one chunk, produced on a worker. */
 struct FAVVegetationJobResult
@@ -80,6 +82,8 @@ public:
 	void ReportSizes() const;
 	/** AV.Vegetation.LineUp: one full-grown plant of every species in a row before the camera, next to a 1.8 m post. */
 	void LineUp();
+	/** AV.Vegetation.Solid: walks the player's capsule at the nearest trees and rocks of every mesh and says what stopped it, and where. */
+	void CheckSolid();
 
 protected:
 	virtual bool DoesSupportWorldType(const EWorldType::Type WorldType) const override;
@@ -106,6 +110,7 @@ private:
 		bool bCastShadow = true;
 		bool bCollision = false;
 		bool bGenerated = false;                                   // baked by av_setup_plants.py
+		bool bTree = false;                                        // drawn farther from the air (AV.Vegetation.AirReach)
 		bool bSea = false;                                         // grows under water (AV.Vegetation.SeaPlants)
 		TArray<int32> Slots;                                       // per mesh, its index in the slot table
 	};
@@ -119,7 +124,9 @@ private:
 		FVector3d Dir = FVector3d::ZeroVector;    // unit direction of the chunk centre (cluster cell)
 		double ChunkAngle = 0.0;                  // chunk width on the unit cube face
 		FVector3d AnchorM = FVector3d::ZeroVector; // frame-local metres
-		/** By component key (slot * 2 + collides); translations in frame-local centimetres. */
+		uint64 Serial = 0;                         // differs between any two builds
+		bool bCollides = false;                    // holds something solid
+		/** By component key (mesh slot); translations in frame-local centimetres. */
 		TMap<int32, TArray<FTransform>> Transforms;
 	};
 
@@ -134,8 +141,18 @@ private:
 	{
 		TSet<uint64> Chunks;
 		TMap<int32, TObjectPtr<UInstancedStaticMeshComponent>> Components;
+		TMap<int32, uint64> Contents;              // what each component holds (see RebuildCluster)
 		FVector3d AnchorM = FVector3d::ZeroVector; // frame-local metres
 		int32 Instances = 0;
+	};
+
+	/** The solid plants and rocks of one chunk near the player: hidden components, bodies only. */
+	struct FChunkColliders
+	{
+		uint64 Serial = 0; // of the chunk
+		bool bComplete = false;
+		TSet<int32> Slots; // done
+		TArray<TObjectPtr<UInstancedStaticMeshComponent>> Components;
 	};
 
 	/** Chunks removed by one event, kept until that event's added chunks have vegetation. */
@@ -148,6 +165,12 @@ private:
 
 	void OnChunksChanged(const FAVTerrainChunksChangedEvent& E);
 	void ResetBody();
+	/** Loads the active body's plants in the background; ResolveVisuals runs once they are in memory. */
+	void BeginMeshLoad();
+	/** False while they load. */
+	bool FinishMeshLoad();
+	void CancelMeshLoad();
+	const UAVVegetationLibrary* LoadLocalLibrary() const;
 	void ResolveVisuals();
 	/** Writes the bound pack's wind/snow collections from the local weather (no-op without one). */
 	void UpdatePackParameters();
@@ -156,14 +179,30 @@ private:
 	void ProcessDeferredRemovals(bool bForceAll);
 	void ReleaseChunk(uint64 Key);
 	void BuildChunk(const FAVVegetationJobResult& R);
-	void RebuildDirtyClusters(int32 InstanceBudget);
-	void RebuildCluster(uint64 ClusterKey, FCluster& Cluster);
+	void RebuildDirtyClusters(int32 InstanceBudget, double Deadline);
+	/** False when Deadline came first: call again (what is done stays done). */
+	bool RebuildCluster(uint64 ClusterKey, FCluster& Cluster, double Deadline);
+	static void AppendRelative(const TArray<FTransform>& In, const FVector3d& AnchorCm, TArray<FTransform>& Out);
+	/** What stands in for one mesh slot in the physics scene. */
+	struct FSolidShape
+	{
+		TObjectPtr<UStaticMesh> Mesh; // the plant itself, or a cylinder for a trunk that has no shape of its own
+		bool bStandIn = false;
+		FVector Centre = FVector::ZeroVector; // of the stand-in, in the plant's own centimetres
+		FVector Scale = FVector::OneVector;
+	};
+	/** Finds (once per slot) what makes this plant solid. Many pack trees have no collision shape at all. */
+	const FSolidShape& SolidShapeFor(int32 Slot);
+	/** Physics bodies for the trees and rocks near the player, apart from what draws them. */
+	void UpdateColliders();
+	UInstancedStaticMeshComponent* AcquireCollider(UStaticMesh* Mesh);
+	void ReleaseColliders(uint64 Key);
 	uint64 ClusterKeyFor(int32 Lod, const FVector3d& Dir, double ChunkAngle) const;
 	int32 ClusterSide(int32 Lod) const;
 	/** Re-groups every displayed chunk after a cluster/instancer setting changed (no re-scatter). */
 	void Recluster();
 	bool WantsIsm(const UStaticMesh* Mesh) const;
-	UInstancedStaticMeshComponent* AcquireComponent(const FTypeVisual& Visual, UStaticMesh* Mesh, bool bCollide, int32 ClusterLod);
+	UInstancedStaticMeshComponent* AcquireComponent(const FTypeVisual& Visual, UStaticMesh* Mesh, int32 ClusterLod);
 	/** Shadow, cull, sway, shadow-cache and ray-tracing settings from the live cvars. */
 	void ApplyRenderSettings(UInstancedStaticMeshComponent* C, const FTypeVisual& Visual, int32 ClusterLod) const;
 	uint32 RenderSettingsHash() const;
@@ -172,7 +211,9 @@ private:
 	/** Generated shadow casters: see AV.Vegetation.GeneratedStillShadows. */
 	static bool HasStillShadows(const FTypeVisual& V);
 	/** Draw distance of a type in engine units, with AV.Vegetation.CullScale applied. */
-	static float CullDistanceUU(const FTypeVisual& Visual);
+	float CullDistanceUU(const FTypeVisual& Visual) const;
+	/** Returns true when the distance changed. */
+	bool ApplyCullDistance(UInstancedStaticMeshComponent* C, const FTypeVisual& V) const;
 	/** Hides a component that is wholly past its draw distance, or switched off. */
 	void ApplyVisibility(UInstancedStaticMeshComponent* C, const FTypeVisual& Visual) const;
 	/** Scale of one plant from the archetype's own scale value (which only orders it small to large). */
@@ -193,6 +234,13 @@ private:
 	UPROPERTY() TObjectPtr<AActor> VegetationActor;
 	UPROPERTY() TArray<TObjectPtr<UInstancedStaticMeshComponent>> PoolIsm;   // plain ISM (GPU instance culling)
 	UPROPERTY() TArray<TObjectPtr<UInstancedStaticMeshComponent>> PoolHism;  // HISM (CPU cluster tree)
+	UPROPERTY() TArray<TObjectPtr<UInstancedStaticMeshComponent>> PoolColliders;
+	struct FReleased
+	{
+		uint64 Frame = 0;
+		double Seconds = 0.0; // AV::ComponentRestClock
+	};
+	TMap<TObjectKey<UInstancedStaticMeshComponent>, FReleased> ReleasedAt; // when a pooled component left the screen
 	// Cluster/instancer settings the current clusters were built with (a change re-clusters).
 	int32 AppliedClusterChunks = 4;
 	int32 AppliedClusterGrowLod = -1;
@@ -203,6 +251,8 @@ private:
 	int32 AppliedShadowCacheMode = -1;
 	FVector RingCamera = FVector::ZeroVector;
 	bool bHaveRingCamera = false;
+	double AirReach = 1.0;      // AV.Vegetation.AirReach at the camera's height
+	bool bReachPending = false; // some components still have the old distance
 	double NextRingSeconds = 0.0;
 
 	UPROPERTY() TObjectPtr<AActor> LineUpActor;
@@ -211,16 +261,32 @@ private:
 	UPROPERTY() TObjectPtr<UMaterialParameterCollection> PackSnow;
 	FAVPackParameters PackParams;
 	UPROPERTY() TArray<TObjectPtr<UStaticMesh>> LoadedMeshes; // keeps every bound mesh alive while the body is active
+	UPROPERTY() TArray<TObjectPtr<UStaticMesh>> LastBodyMeshes; // and those of the body before it
+	TSharedPtr<FStreamableHandle> MeshLoad;
+	double MeshLoadStart = 0.0;
+	int32 MeshLoadCount = 0;
 
 	TArray<FTypeVisual> Visuals;      // by FAVScatterInstance::Type
 	int32 MaxScatterLod = -1;         // coarsest LOD any type scatters at
 
 	TMap<uint64, FChunkVegetation> Chunks;
 	TMap<uint64, FCluster> Clusters;
+	uint64 NextChunkSerial = 0;
+	TMap<uint64, FChunkColliders> Colliders;
+	TArray<uint64> ColliderQueue; // nearest last
+	FVector3d ColliderEye = FVector3d::ZeroVector;
+	FVector3d LastEye = FVector3d::ZeroVector; // frame-local metres, for the speed the player moves at
+	FVector3d EyeVelocity = FVector3d::ZeroVector;
+	double LastEyeTime = 0.0;
+	TMap<int32, FSolidShape> SolidShapes; // by mesh slot; the meshes are kept alive by LoadedMeshes and TrunkShape
+	UPROPERTY() TObjectPtr<UStaticMesh> TrunkShape;
+	bool bCollidersDirty = true;
+	bool bColliderDrops = false;
 	TSet<uint64> DirtyClusters;
 	TArray<TPair<UStaticMesh*, int32>> SlotMeshes; // slot -> (mesh, first type that uses it)
 	TMap<uint64, FAVTerrainChunkInfo> Wanted;   // displayed chunks that should have vegetation
-	TArray<uint64> PendingLaunch;               // wanted, not yet launched (finest LOD first)
+	TArray<uint64> PendingLaunch;               // wanted, not yet launched (finest LOD last, once sorted)
+	bool bPendingLaunchSorted = false;
 	TSet<uint64> Launched;                      // job in flight
 	TArray<FDeferredRemoval> Deferred;
 	TArray<TSharedPtr<FAVVegetationJobResult>> ReadyToBuild;

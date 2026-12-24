@@ -5,6 +5,7 @@
 #include "AVSaucer.h"
 #include "AVRocket.h"
 #include "Materials/MaterialInstanceDynamic.h"
+#include "Render/AVCockpitPartLibrary.h"
 
 #define LOCTEXT_NAMESPACE "AVFlight"
 
@@ -28,6 +29,12 @@ void UAVCockpitControlComponent::AddKnob(AActor& Owner, UStaticMesh* Mesh, const
 	Knob->SetCollisionEnabled(ECollisionEnabled::NoCollision);
 	Knob->SetCanEverAffectNavigation(false);
 	Knob->SetCastShadow(false);
+}
+
+void UAVCockpitControlComponent::DressKnob()
+{
+	UStaticMeshComponent& Seen = Knob ? *Knob : *this;
+	UAVCockpitPartLibrary::Dress(Seen, Seen.GetRelativeScale3D() * 100.0, false, FLinearColor(0.6f, 0.08f, 0.05f));
 }
 
 AAVAircraft* UAVCockpitControlComponent::GetAircraft() const

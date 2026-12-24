@@ -271,7 +271,7 @@ jump to the nav target.
 * In the editor:
   1. `py "D:/AetherVoxel/Tools/Editor/av_setup_saucer.py"` once.
   2. Play; a saucer lands itself on a clear pad near you after a few seconds (or `AV.Saucer.Spawn`).
-     Walk up to it (anywhere under it or within ~3.5 m of the rim; a floating "[E] Board saucer" shows) and press E (or `AV.Saucer.Board`).
+     Walk up to it (within ~3.5 m of the rim; you are stopped 1.3 m outside it, nobody gets under the disc; a floating "[E] Board saucer" shows) and press E (or `AV.Saucer.Board`).
   3. `AV.Saucer.Dive 10` puts you 10 km into CloudGiant riding the jet; `AV.Saucer.Dive 85 CloudGiant 1`
      with the shield; `AV.Saucer.Soak` runs the layer tour and logs PASS/FAIL.
   4. Speed and jumps: `AV.Saucer.Vector 30000` (km/h along the nose), `AV.Saucer.Hold`,

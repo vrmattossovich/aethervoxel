@@ -61,8 +61,11 @@ def ripples_hlsl_array():
 
 
 def water_wpo_hlsl():
-    # Vertex displacement along the normal: h = sum a sin(K.P - w t), faded with distance like
-    # the shading so far-away triangles do not shimmer. Physics samples the same h (fade 1).
+    # Vertex displacement along the normal: h = sum a sin(K.P - w t). Physics samples the same h
+    # (fade 1). The grid's cells are about a tenth of the distance wide, so each wave fades out
+    # before there are fewer than about three cells to it (D k = 20): beyond that its height at the
+    # vertices was random, and jumped every time the grid followed the camera. The shading, which
+    # works per pixel, keeps the wave much farther.
     return waves_hlsl_arrays() + r"""
 float3 Pm = LocalCm * 0.01 + Org;
 float D = Dist * 0.01;
@@ -72,7 +75,7 @@ float H = 0;
     float3 K = Kc[i] * (6.2831853 / 1024.0);
     float k = length(K);
     float w = sqrt(9.81 * k);
-    H += Am[i] * Chop * exp(-D * k / 250.0) * sin(dot(K, Pm) - w * T);
+    H += Am[i] * Chop * exp(-D * k / 250.0 - (D * k) * (D * k) / 400.0) * sin(dot(K, Pm) - w * T);
 }
 return normalize(N) * (H * 100.0);
 """

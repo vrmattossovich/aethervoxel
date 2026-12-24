@@ -1,6 +1,7 @@
 // Copyright AetherVoxel. All rights reserved.
 
 #include "AVInteractionComponent.h"
+#include "AVPlayerModule.h"
 #include "AVPlayerStats.h"
 #include "Contracts/AVInteractable.h"
 #include "Events/AVCoreEvents.h"
@@ -126,8 +127,15 @@ void UAVInteractionComponent::Send(UObject* Target, EAVInteractionPhase Phase)
 
 void UAVInteractionComponent::PressInteract()
 {
+	if (Active.IsValid())
+	{
+		UE_LOG(LogAVPlayer, Log, TEXT("AVPlayer: use pressed while %s is still being used."), *GetNameSafe(Active.Get()));
+		return;
+	}
+	SetFocus(FindInteractable()); // where the view points now, not where it did last frame
 	UObject* Target = Focused.Get();
-	if (!Target || Active.IsValid())
+	UE_LOG(LogAVPlayer, Log, TEXT("AVPlayer: use pressed on %s."), Target ? *GetNameSafe(Target) : TEXT("nothing in reach"));
+	if (!Target)
 	{
 		return;
 	}

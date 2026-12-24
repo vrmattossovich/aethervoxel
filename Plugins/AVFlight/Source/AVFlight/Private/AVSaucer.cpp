@@ -5,6 +5,7 @@
 #include "AVFlightModule.h"
 #include "AVFlightStats.h"
 #include "AVSaucerMovementComponent.h"
+#include "AVSolidComponent.h"
 #include "AVCoreConversions.h"
 #include "AVHardSurfaceUpload.h"
 #include "Contracts/AVPlanetSurface.h"
@@ -24,6 +25,7 @@
 #include "Camera/CameraComponent.h"
 #include "Camera/PlayerCameraManager.h"
 #include "Components/BoxComponent.h"
+#include "Pure/AVParking.h"
 #include "Components/PointLightComponent.h"
 #include "Components/SpotLightComponent.h"
 #include "Components/StaticMeshComponent.h"
@@ -189,6 +191,13 @@ AAVSaucer::AAVSaucer(const FObjectInitializer& ObjectInitializer)
 	BoardingZone->SetGenerateOverlapEvents(false);
 	BoardingZone->SetCanEverAffectNavigation(false);
 	BoardingZone->SetHiddenInGame(true);
+	HullSolid = CreateDefaultSubobject<UAVSolidComponent>(TEXT("HullSolid"));
+	HullSolid->SetupAttachment(HullMesh);
+	HullSolid->MakeHull();
+	Skirt = CreateDefaultSubobject<UAVSolidComponent>(TEXT("Skirt"));
+	Skirt->SetupAttachment(HullMesh);
+	Skirt->MakeWalkerBlock();
+	Skirt->SetCollisionEnabled(ECollisionEnabled::NoCollision); // until it stands (Raise)
 	SaucerMovement = CreateDefaultSubobject<UAVSaucerMovementComponent>(TEXT("SaucerMovement"));
 	SaucerMovement->SetUpdatedComponent(HullMesh);
 
@@ -406,6 +415,23 @@ void AAVSaucer::BuildGeometry()
 	}
 	HullMesh->AddCollisionConvexMesh(Convex);
 
+	// What really stops a walker or another craft: rim, shoulder and belly, dome.
+	const HM::Dimensions Dims{};
+	auto Disc = [](UAVSolidComponent* Solid, double Radius, double Lo, double Hi, int32 Boxes)
+	{
+		Solid->AddPrism(2, Radius * SaucerUUPerMetre, Lo * SaucerUUPerMetre, Hi * SaucerUUPerMetre, Boxes);
+	};
+	HullSolid->Reset();
+	Disc(HullSolid, Dims.RimRadius - 0.15, -0.3, 0.18, 8);
+	Disc(HullSolid, 4.5, -1.0, 0.85, 4);
+	Disc(HullSolid, 2.3, Dims.LowerZ, 2.1, 4);
+	HullSolid->Finish();
+	// The skirt lies outside the rim, whose underside is above eye height, and reaches 1 m below the resting ground,
+	// for pads that slope away.
+	Skirt->Reset();
+	Disc(Skirt, Dims.RimRadius + AV::Parking::KeepOut, -AV::Saucer::RestingHeight(AV::Saucer::MakeGasGiantSaucerSpec(), 9.81) - 1.0, 0.0, 8);
+	Skirt->Finish();
+
 	BuildDetail(bRightHanded);
 
 	// Wormhole: full size; UpdateWormhole scales it open and shut.
@@ -609,16 +635,9 @@ void AAVSaucer::ApplyMaterials()
 			Cam->PostProcessSettings.AddBlendable(PostMID.Get(), 0.0f); // weight follows the effect; 0 = off
 		}
 	}
-	if (Basic)
+	for (UAVCockpitControlComponent* C : CockpitControls)
 	{
-		for (UAVCockpitControlComponent* C : CockpitControls)
-		{
-			UStaticMeshComponent* Seen = C->Knob ? C->Knob.Get() : C;
-			if (UMaterialInstanceDynamic* MID = Seen->CreateDynamicMaterialInstance(0, Basic))
-			{
-				MID->SetVectorParameterValue(TEXT("Color"), FLinearColor(0.6f, 0.08f, 0.05f));
-			}
-		}
+		C->DressKnob();
 	}
 }
 
@@ -869,6 +888,10 @@ void AAVSaucer::OnExitStarted(const FInputActionValue& V)
 
 void AAVSaucer::OnExitCompleted(const FInputActionValue& V)
 {
+	if (bExitHeld && Occupant.IsValid())
+	{
+		ExitHint.Show(this);
+	}
 	bExitHeld = false;
 	ExitHeldSeconds = 0.0f;
 }
@@ -1251,6 +1274,7 @@ void AAVSaucer::UpdateBoarding(bool bLanded)
 
 void AAVSaucer::UpdateExitHold(float DeltaSeconds)
 {
+	ExitHint.Tick(this, DeltaSeconds, bExitHeld || !Occupant.IsValid());
 	if (!bExitHeld || !Occupant.IsValid())
 	{
 		return;
@@ -1947,6 +1971,7 @@ void AAVSaucer::Tick(float DeltaSeconds)
 		const bool bLanded = Sst.Phase == AV::Saucer::SaucerPhase::Parked || Sst.Phase == AV::Saucer::SaucerPhase::Grounded
 			|| (Sst.Phase == AV::Saucer::SaucerPhase::Destroyed && (Sst.LegsOnGround > 0 || Sst.bHullContact));
 		UpdateBoarding(bLanded);
+		Skirt->Raise(bLanded, Occupant.Get());
 	}
 
 	UpdateExitHold(DeltaSeconds);

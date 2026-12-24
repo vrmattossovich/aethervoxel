@@ -21,7 +21,7 @@
 //   Cockpit     pilot seat under the dome, a console with text instruments (flight, hull, outside
 //               air, gas-giant layer and weather), annunciator, clickable controls.
 //   Boarding    IAVInteractable + IAVSeatOccupant handshake, as AAVAircraft; E works anywhere
-//               under or within ~3.5 m of the landed disc (BoardingZone), with a floating prompt; leaving inherits the hull point's
+//               within ~3.5 m of the landed disc's rim (BoardingZone; the Skirt stops a walker 1.3 m outside it), with a floating prompt; leaving inherits the hull point's
 //               velocity. On a gas giant there is nowhere to step out to: F asks twice.
 //   Travel      IAVOrbitalVehicle (rails, warp, cruise, autopilot) through AVOrbital.
 //   Vector      point and go on the inertial field drive (AV::Saucer::VectorFlyByWire): 0.1 m/s to
@@ -57,6 +57,7 @@
 #include "Contracts/AVOrbitalTravel.h"
 #include "Contracts/AVStreamingFocus.h"
 #include "AVCockpitControlComponent.h"
+#include "AVExitHint.h"
 #include "Pure/AVSaucerModel.h"
 #include "Pure/AVWormholeFx.h"
 #include "AVSaucer.generated.h"
@@ -76,6 +77,7 @@ class UInputMappingContext;
 struct FInputActionValue;
 class UAVFrameAnchorComponent;
 class UAVSaucerMovementComponent;
+class UAVSolidComponent;
 struct FAVSaucerLayerReadout;
 
 /** Wormhole jump sequence (not reflected). */
@@ -240,7 +242,7 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "AetherVoxel|Saucer") float ForceExitHoldSeconds = 2.5f;
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "AetherVoxel|Saucer") float MaxStepOutSpeed = 2.0f;
 	/** Where a pilot stands after stepping out (body metres: beside the rim, by the boarding leg). */
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "AetherVoxel|Saucer") FVector ExitOffset = FVector(-8.2, 0.0, -1.2);
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "AetherVoxel|Saucer") FVector ExitOffset = FVector(-9.3, 0.0, -1.2);
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "AetherVoxel|Saucer") FName StreamingFocusKey = TEXT("Vehicle");
 
 	/** Wormhole: seconds of charge before the jump, and its cost from the shield store (J). */
@@ -273,6 +275,14 @@ protected:
 	 * would only work pressed against the hull (Kanpeki). Enabled while landed and empty.
 	 */
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AetherVoxel|Saucer") TObjectPtr<UBoxComponent> BoardingZone;
+	/**
+	 * What keeps a walker out from under the landed disc: solid to pawns only, from the ground to the rim.
+	 * The rim is 2.25 m up and the hull falls to 0.8 m further in, so without it a runner is wedged under
+	 * the hull with the camera against it.
+	 */
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AetherVoxel|Saucer") TObjectPtr<UAVSolidComponent> Skirt;
+	/** The hull for collisions: boxes along its outline. */
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AetherVoxel|Saucer") TObjectPtr<UAVSolidComponent> HullSolid;
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AetherVoxel|Saucer") TObjectPtr<UAVSaucerMovementComponent> SaucerMovement;
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AetherVoxel|Saucer") TObjectPtr<USceneComponent> Seat;
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AetherVoxel|Saucer") TObjectPtr<USceneComponent> Head;
@@ -326,6 +336,7 @@ private:
 	void UpdateCockpitFocus();
 	void UpdateExitHold(float DeltaSeconds);
 	void UpdateBoarding(bool bLanded);
+	/** The skirt is solid while landed; a player who is under the hull by then is set down beside the rim. */
 	void CollectOverlay(TArray<FString>& Lines) const;
 	FTransform MakeExitTransform(const FVector& OffsetM) const;
 	IAVOrbitalNavigation* GetNavigation() const;
@@ -389,6 +400,7 @@ private:
 	TWeakObjectPtr<AActor> Occupant;
 	bool bExitHeld = false;
 	float ExitHeldSeconds = 0.0f;
+	FAVExitHint ExitHint;
 
 	// Wormhole jump.
 	EAVSaucerJumpPhase JumpPhase = EAVSaucerJumpPhase::Idle;

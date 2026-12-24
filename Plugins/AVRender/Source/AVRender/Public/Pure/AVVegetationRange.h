@@ -17,4 +17,34 @@ namespace AV::Vegetation
 	{
 		return CullM <= 0.0 || NearestM < CullM + (bDrawnNow ? HideMarginM : ShowMarginM);
 	}
+
+	/** Trees are never drawn farther than this for height's sake: the generated ones' own distance. */
+	constexpr double MaxTreeReachM = 5000.0;
+
+	/**
+	 * How much farther trees are drawn from the air than from the ground, where the nearest ones hide
+	 * the rest: 1 up to 40 m above the ground, then in proportion to height, twice as far at 250 m, up
+	 * to MaxReach. Moves in quarter steps, and a step holds until the height asks for 0.2 more or less
+	 * than it, so level flight does not flip it (each change touches every tree component).
+	 */
+	constexpr double AirReach(double Now, double HeightM, double MaxReach)
+	{
+		const double Top = MaxReach > 1.0 ? MaxReach : 1.0;
+		const double Raw = 1.0 + (HeightM > 40.0 ? (HeightM - 40.0) / 210.0 : 0.0);
+		const double Want = Raw < Top ? Raw : Top;
+		const double Off = Want > Now ? Want - Now : Now - Want;
+		if (Off < 0.2 && Now <= Top && !(Want == 1.0 || Want == Top))
+		{
+			return Now;
+		}
+		const double Step = double(int((Want - 1.0) * 4.0 + 0.5)) * 0.25 + 1.0;
+		return Step < Top ? Step : Top;
+	}
+
+	/** Draw distance of a tree, given its own and the reach. */
+	constexpr double TreeCull(double CullM, double Reach)
+	{
+		const double Far = CullM * Reach < MaxTreeReachM ? CullM * Reach : MaxTreeReachM;
+		return CullM <= 0.0 || Far < CullM ? CullM : Far;
+	}
 } // namespace AV::Vegetation

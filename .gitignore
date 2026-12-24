@@ -36,3 +36,5 @@ Content/AVRender/Textures/
 Content/AVRender/Vegetation/Generated/
 # Vehicle parts baked by av_setup_nanite_vehicles.py (made on each machine).
 Content/AVFlight/Vehicles/Nanite/
+# Cockpit parts baked by av_setup_cockpit.py.
+Content/AVCore/Cockpit/
