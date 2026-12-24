@@ -129,6 +129,7 @@ private:
 		uint64 RingHash = 0;
 		uint64 Version = 0;
 		uint64 LastUsedFrame = 0;
+		uint64 TargetEpoch = 0; // the target that uses it (voxel meshes)
 		int64 Bytes = 0;
 		TSharedPtr<const FAVTerrainMesh> Mesh;
 	};
@@ -261,6 +262,7 @@ private:
 	int32 CommitNext = 0;
 	bool bCommitDiffers = false;
 	uint64 LeavesRevision = 1;       // changes with the target and with any leaf's mesh
+	uint64 TargetEpoch = 1;          // changes with the target only
 	uint64 CommitRevision = 0;       // LeavesRevision the items (then the running commit) were made from
 	bool bShellScheduleDirty = true;
 	bool bShellJobLimitHit = false;

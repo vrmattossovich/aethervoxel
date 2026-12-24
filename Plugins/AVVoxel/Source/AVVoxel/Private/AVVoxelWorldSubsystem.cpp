@@ -1255,6 +1255,7 @@ void UAVVoxelWorldSubsystem::ClearTarget()
 	CommitItems.Reset();
 	CommitNext = 0;
 	++LeavesRevision;
+	++TargetEpoch;
 }
 
 void UAVVoxelWorldSubsystem::DropVoxelDisplay()
@@ -1465,8 +1466,10 @@ void UAVVoxelWorldSubsystem::ScheduleJobs()
 	// Returns true while the leaf still needs a mesh; launches its job if a slot is free.
 	auto Visit = [&](FTargetLeaf& Leaf) -> bool
 	{
-		if (const FCachedMesh* Cached = MeshCache.Find(Leaf.Key); Cached && Cached->RingHash == Leaf.RingHash)
+		if (FCachedMesh* Cached = MeshCache.Find(Leaf.Key); Cached && Cached->RingHash == Leaf.RingHash)
 		{
+			Cached->TargetEpoch = TargetEpoch;
+			Cached->LastUsedFrame = FrameCounter;
 			if (Leaf.Version != Cached->Version)
 			{
 				Leaf.Version = Cached->Version;
@@ -1878,7 +1881,7 @@ void UAVVoxelWorldSubsystem::TickNearGround()
 
 void UAVVoxelWorldSubsystem::EvictCaches()
 {
-	auto Evict = [this](TMap<uint64, FCachedMesh>& Cache, int64& Bytes, int64 Cap, TFunctionRef<void()> TouchTarget) -> bool
+	auto Evict = [this](TMap<uint64, FCachedMesh>& Cache, int64& Bytes, int64 Cap, uint64 KeepEpoch, TFunctionRef<void()> TouchTarget) -> bool
 	{
 		if (Bytes <= Cap)
 		{
@@ -1887,39 +1890,41 @@ void UAVVoxelWorldSubsystem::EvictCaches()
 		// Scheduling no longer walks the target every frame, so mark it as used here.
 		TouchTarget();
 		TArray<TPair<uint64, uint64>> ByAge;
+		ByAge.Reserve(Cache.Num());
 		for (const auto& It : Cache)
 		{
-			if (It.Value.LastUsedFrame != FrameCounter)
+			if (It.Value.LastUsedFrame != FrameCounter && (KeepEpoch == 0 || It.Value.TargetEpoch != KeepEpoch))
 			{
 				ByAge.Emplace(It.Value.LastUsedFrame, It.Key);
 			}
 		}
 		ByAge.Sort([](const TPair<uint64, uint64>& A, const TPair<uint64, uint64>& B) { return A.Key < B.Key; });
+		TArray<TSharedPtr<const FAVTerrainMesh>> Garbage; // freed on a worker: thousands of meshes took 28 ms here
 		for (const TPair<uint64, uint64>& E : ByAge)
 		{
 			if (Bytes <= Cap * 8 / 10) // well under the cap, so this sort is rare
 			{
 				break;
 			}
-			Bytes -= Cache[E.Value].Bytes;
-			Cache.Remove(E.Value);
+			FCachedMesh Old;
+			if (Cache.RemoveAndCopyValue(E.Value, Old))
+			{
+				Bytes -= Old.Bytes;
+				Garbage.Add(MoveTemp(Old.Mesh));
+			}
 		}
+		UE::Tasks::Launch(UE_SOURCE_LOCATION, [Garbage = MoveTemp(Garbage)]() mutable { Garbage.Empty(); }, UE::Tasks::ETaskPriority::BackgroundNormal);
 		return true;
 	};
 	// Displayed meshes stay alive through the batches that share them; evicting the cache entry
 	// only means a re-mesh if the chunk is needed again after it leaves the target.
-	// (The target's own meshes were just marked as used and stay, so nothing has to be rescheduled.)
-	Evict(MeshCache, MeshCacheBytes, int64(CVarMeshCacheMB.GetValueOnGameThread()) << 20, [this]()
-		{
-			for (const FTargetLeaf& Leaf : Target)
-			{
-				if (FCachedMesh* C = MeshCache.Find(Leaf.Key))
-				{
-					C->LastUsedFrame = FrameCounter;
-				}
-			}
-		});
-	if (Evict(ShellCache, ShellCacheBytes, int64(CVarShellCacheMB.GetValueOnGameThread()) << 20, [this]()
+	// The schedule walk marks what the target uses, so wait until it has seen every leaf. Those
+	// meshes stay, and nothing has to be rescheduled.
+	if (!bVoxelFullScan && ScanNext == INDEX_NONE)
+	{
+		Evict(MeshCache, MeshCacheBytes, int64(CVarMeshCacheMB.GetValueOnGameThread()) << 20, TargetEpoch, []() {});
+	}
+	if (Evict(ShellCache, ShellCacheBytes, int64(CVarShellCacheMB.GetValueOnGameThread()) << 20, 0, [this]()
 		{
 			for (const uint64 Key : ShellTarget)
 			{
