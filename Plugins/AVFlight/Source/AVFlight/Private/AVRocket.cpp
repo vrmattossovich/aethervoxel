@@ -1239,13 +1239,13 @@ void AAVRocket::PublishCockpitPrompt()
 		// Standing with nothing under the crosshair: say how to leave.
 		if (!St.bEngineRunning)
 		{
-			Prompt = NSLOCTEXT("AVFlight", "RocketIgniteHint", "Light the engines (6: automatic flight to orbit)");
+			Prompt = NSLOCTEXT("AVFlight", "RocketIgniteHint", "Light engines (6: auto to orbit)");
 			Key = NSLOCTEXT("AVFlight", "RocketIgniteKey", "Space");
 		}
 		else if (St.Phase == AV::Rocket::RocketPhase::Clamped && RocketMovement->GetControls().Throttle < 0.95
 			&& RocketMovement->GetControls().Guidance != AV::Rocket::RocketGuidance::Ascent)
 		{
-			Prompt = NSLOCTEXT("AVFlight", "RocketClampHint", "More power: the launch clamps are holding");
+			Prompt = NSLOCTEXT("AVFlight", "RocketClampHint", "Full power frees the clamps");
 			Key = NSLOCTEXT("AVFlight", "RocketClampKey", "Shift");
 		}
 	}
