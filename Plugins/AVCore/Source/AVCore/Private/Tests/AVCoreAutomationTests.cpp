@@ -5,6 +5,7 @@
 //   UnrealEditor-Cmd AetherVoxel.uproject -ExecCmds="Automation RunTests AetherVoxel.Core;Quit" -unattended -nullrhi
 
 #include "Misc/AutomationTest.h"
+#include "Pure/Tests/AVCockpitPartsTestCases.h"
 #include "Pure/Tests/AVCoreTestCases.h"
 #include "Pure/Tests/AVWaterTestCases.h"
 #include "AVCoreConversions.h"
@@ -48,6 +49,16 @@ bool FAVCoreWaterTest::RunTest(const FString& Parameters)
 {
 	FAutomationReporter Reporter(*this);
 	AV::Tests::Water::RunAll(Reporter);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAVCoreCockpitPartsTest, "AetherVoxel.Core.CockpitParts",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::ProductFilter)
+
+bool FAVCoreCockpitPartsTest::RunTest(const FString& Parameters)
+{
+	FAutomationReporter Reporter(*this);
+	AV::Tests::CockpitParts::RunAll(Reporter);
 	return true;
 }
 

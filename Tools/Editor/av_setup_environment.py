@@ -589,7 +589,7 @@ float Big = F1 * 0.3 + F2 * 0.35 + F3 * 0.35;
 // Trees are drawn out to 1.5 km (local packs) or 5 km (generated). Before the first of them stop, the
 // ground under them turns the colour of their crowns, in crown-sized light and dark, so that a forest
 // seen from the air goes on instead of ending in a line of bare floor.
-float CanK = smoothstep(600.0, 1450.0, Depth * 0.01) * saturate(Can / Wsum);
+float CanK = smoothstep(450.0, 1200.0, Depth * 0.01) * saturate(Can / Wsum);
 [branch] if (CanK > 0.0)
 {
     float Crowns = Nz.Value(Pk / 9.0, 4096.0) * 0.55 + Nz.Value(Pk / 31.0 + 5.0, 4096.0) * 0.45;

@@ -609,16 +609,9 @@ void AAVSaucer::ApplyMaterials()
 			Cam->PostProcessSettings.AddBlendable(PostMID.Get(), 0.0f); // weight follows the effect; 0 = off
 		}
 	}
-	if (Basic)
+	for (UAVCockpitControlComponent* C : CockpitControls)
 	{
-		for (UAVCockpitControlComponent* C : CockpitControls)
-		{
-			UStaticMeshComponent* Seen = C->Knob ? C->Knob.Get() : C;
-			if (UMaterialInstanceDynamic* MID = Seen->CreateDynamicMaterialInstance(0, Basic))
-			{
-				MID->SetVectorParameterValue(TEXT("Color"), FLinearColor(0.6f, 0.08f, 0.05f));
-			}
-		}
+		C->DressKnob();
 	}
 }
 

@@ -709,10 +709,7 @@ void AAVRocket::ApplyMaterials()
 	}
 	for (UAVCockpitControlComponent* C : CockpitControls)
 	{
-		if (UMaterialInstanceDynamic* MID = Basic ? (C->Knob ? C->Knob.Get() : C)->CreateDynamicMaterialInstance(0, Basic) : nullptr)
-		{
-			MID->SetVectorParameterValue(TEXT("Color"), FLinearColor(0.6f, 0.08f, 0.05f));
-		}
+		C->DressKnob();
 	}
 }
 

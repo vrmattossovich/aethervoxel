@@ -474,10 +474,14 @@ void AAVAircraft::ApplyColours()
 	GetComponents<UStaticMeshComponent>(Meshes);
 	for (UStaticMeshComponent* C : Meshes)
 	{
-		if (Cast<UAVCockpitControlComponent>(C))
+		if (UAVCockpitControlComponent* Control = Cast<UAVCockpitControlComponent>(C))
 		{
-			Paint(C, FLinearColor(0.6f, 0.08f, 0.05f));
+			Control->DressKnob();
 			continue;
+		}
+		if (Cast<UAVCockpitControlComponent>(C->GetAttachParent()))
+		{
+			continue; // a control's knob, dressed with it
 		}
 		const FString N = C->GetName();
 		FLinearColor Colour = Grey;

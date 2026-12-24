@@ -51,7 +51,7 @@ never includes AVPlanetGen or AVVoxel. It reads the surface contract and the chu
   edges blend wider and meander with that noise.
 * **Forests past their trees**: trees stop at 1.5 km (local packs) or 5 km (generated). Layers with
   `canopy` in `av_terrain_layers.json` (forest floor, moss, half of mud) take their far colour already
-  between 0.6 and 1.45 km, mottled at crown size, so a forest seen from the air has no edge there.
+  between 0.45 and 1.2 km, mottled at crown size, so a forest seen from the air has no edge there.
 * **Ponds from far away**: a lake narrower than two voxels at the LOD being generated is not carved
   (node-sized pits drew black holes from orbit, some deep enough for the ocean cap to show through).
   AVPlanetGen keeps that ground flat 1 m under the lake level and blends material 29 Water (Ice when
