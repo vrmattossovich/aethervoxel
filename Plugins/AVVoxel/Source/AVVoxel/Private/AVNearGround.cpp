@@ -326,9 +326,9 @@ UAVTerrainMeshComponent* FAVNearGround::Acquire(AActor* Owner)
 	C->SetVisibleInRayTracing(false);
 	C->SetVisibility(false);
 	C->SetCollisionEnabled(ECollisionEnabled::NoCollision);
-	// The patch is replaced every metre, which refreshes its shadow; the vertex offset between
-	// rebuilds must not redraw cached shadow pages every frame.
-	C->ShadowCacheInvalidationBehavior = EShadowCacheInvalidationBehavior::Rigid;
+	// The material sinks new prints into the patch between rebuilds: a cached shadow would still show
+	// the untouched ground above them. Only the few shadow pages around the player are redrawn.
+	C->ShadowCacheInvalidationBehavior = EShadowCacheInvalidationBehavior::Always;
 	C->RegisterComponent();
 	return C;
 }

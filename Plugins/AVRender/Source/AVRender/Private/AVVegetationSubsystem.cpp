@@ -1210,6 +1210,11 @@ void UAVVegetationSubsystem::LineUp()
 	{
 		LineUpActor->Destroy();
 		LineUpActor = nullptr;
+		if (VegetationActor)
+		{
+			VegetationActor->SetActorHiddenInGame(false);
+		}
+		UE_LOG(LogAetherVoxel, Log, TEXT("AVPlantSizes: line-up removed"));
 		return;
 	}
 	UWorld* World = GetWorld();
@@ -1251,6 +1256,11 @@ void UAVVegetationSubsystem::LineUp()
 		P.Width = float(FMath::Max(Side.X, Side.Y));
 		Row.Add(P);
 	}
+	if (Row.IsEmpty())
+	{
+		UE_LOG(LogAetherVoxel, Warning, TEXT("AVPlantSizes: line-up: no plants are resolved yet; run it again once the terrain is in."));
+		return;
+	}
 	Row.Sort([](const FPlant& A, const FPlant& B) { return A.Size < B.Size; });
 
 	const FVector Eye = Camera->GetCameraLocation();
@@ -1271,6 +1281,10 @@ void UAVVegetationSubsystem::LineUp()
 	}
 	USceneComponent* Root = NewObject<USceneComponent>(LineUpActor, TEXT("Root"));
 	LineUpActor->SetRootComponent(Root);
+	if (VegetationActor)
+	{
+		VegetationActor->SetActorHiddenInGame(true); // reeds and trunks would stand in front of the row
+	}
 	Root->SetWorldLocation(Eye);
 	Root->RegisterComponent();
 	auto Place = [&](UStaticMesh* Mesh, UMaterialInterface* Material, double Along, double Ahead, const FVector& Scale, double LiftM)
@@ -1278,6 +1292,7 @@ void UAVVegetationSubsystem::LineUp()
 		FVector At = Eye + Right * (Along * 100.0) + Forward * (Ahead * 100.0);
 		FHitResult Hit;
 		FCollisionQueryParams Query(SCENE_QUERY_STAT(AVPlantLineUp), true, PC->GetPawn());
+		Query.AddIgnoredActor(VegetationActor);
 		if (World->LineTraceSingleByChannel(Hit, At + Up * 5000.0, At - Up * 5000.0, ECC_WorldStatic, Query))
 		{
 			At = Hit.ImpactPoint;
@@ -1298,23 +1313,40 @@ void UAVVegetationSubsystem::LineUp()
 		C->RegisterComponent();
 		C->SetWorldTransform(FTransform(Stand, At + Up * (LiftM * 100.0), Scale));
 	};
-	// Left to right by size. The larger ones stand further back, so the whole row fits a wide view.
-	double Along = -14.0;
+	// Three rows, each centred on the view: ankle to knee high, up to head height, and the trees.
+	struct FRow { float UpTo; double Ahead; };
+	const FRow Rows[] = {{0.8f, 5.0}, {4.0f, 14.0}, {1000.0f, 45.0}};
+	const auto HalfWidth = [](const FPlant& P) { return FMath::Clamp(double(P.Width) * 0.5, 0.15, 6.0); };
+	constexpr double Gap = 0.6; // m, with the post in it
 	UStaticMesh* Post = LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Cylinder.Cylinder"));
-	for (const FPlant& P : Row)
+	int32 First = 0;
+	for (const FRow& R : Rows)
 	{
-		const FTypeVisual& V = Visuals[P.Type];
-		const double Half = FMath::Clamp(double(P.Width) * 0.5, 0.25, 6.0);
-		Along += Half;
-		const double Ahead = 12.0 + P.Size * 1.2;
-		Place(V.Meshes[P.Variant], V.OverrideMaterial, Along, Ahead, FVector(V.PlaceholderSize) * P.Scale, double(V.PivotLift) * P.Scale);
-		if (Post)
+		int32 End = First;
+		double Total = 0.0;
+		for (; End < Row.Num() && Row[End].Size <= R.UpTo; ++End)
 		{
-			Place(Post, nullptr, Along + Half + 0.2, Ahead, FVector(0.12, 0.12, 1.8), 0.9);
+			Total += 2.0 * HalfWidth(Row[End]) + Gap;
 		}
-		Along += Half + 0.5;
-		UE_LOG(LogAetherVoxel, Log, TEXT("AVPlantSizes: line-up %-20s %.2f m, %.0f m right, %.0f m ahead"), *Types[P.Type].Name.ToString(), P.Size, Along, Ahead);
+		double Along = -0.5 * Total;
+		for (int32 I = First; I < End; ++I)
+		{
+			const FPlant& P = Row[I];
+			const FTypeVisual& V = Visuals[P.Type];
+			const double Half = HalfWidth(P);
+			Along += Half;
+			Place(V.Meshes[P.Variant], V.OverrideMaterial, Along, R.Ahead, FVector(V.PlaceholderSize) * P.Scale, double(V.PivotLift) * P.Scale);
+			UE_LOG(LogAetherVoxel, Log, TEXT("AVPlantSizes: line-up %-20s %.2f m, %.1f m right, %.0f m ahead"), *Types[P.Type].Name.ToString(), P.Size, Along, R.Ahead);
+			Along += Half + 0.5 * Gap;
+			if (Post)
+			{
+				Place(Post, nullptr, Along, R.Ahead, FVector(0.08, 0.08, 1.8), 0.9);
+			}
+			Along += 0.5 * Gap;
+		}
+		First = End;
 	}
+	UE_LOG(LogAetherVoxel, Log, TEXT("AVPlantSizes: line-up of %d species, posts are 1.8 m; the other plants are hidden until the command is run again"), Row.Num());
 }
 
 void UAVVegetationSubsystem::Report() const

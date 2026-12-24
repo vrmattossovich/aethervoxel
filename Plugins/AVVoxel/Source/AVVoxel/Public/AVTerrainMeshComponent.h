@@ -87,6 +87,7 @@ public:
 	virtual FPrimitiveSceneProxy* CreateSceneProxy() override;
 	virtual UBodySetup* GetBodySetup() override;
 	virtual int32 GetNumMaterials() const override { return 1; }
+	virtual FMatrix GetRenderMatrix() const override;
 	virtual FBoxSphereBounds CalcBounds(const FTransform& LocalToWorld) const override;
 	virtual void OnUnregister() override;
 	virtual void BeginDestroy() override;
@@ -107,6 +108,7 @@ private:
 
 	TSharedPtr<const FAVTerrainBatch> Batch;
 	TSharedPtr<const TArray<uint32>> DrawnTriangles;
+	bool bNudged = false; // GetRenderMatrix
 	bool bWantsCollision = false;
 	bool bCollisionPending = false;
 	bool bStaticPath = false;

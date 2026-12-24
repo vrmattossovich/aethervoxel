@@ -31,6 +31,10 @@ They are the bound rock scans as Nanite instances, scaled down, and have no phys
 - **Nanite**: these meshes and the terrain are made while playing, and Unreal builds Nanite data only in
   the editor. They use their own level of detail instead.
 
+- **Shadows**: the patch is redrawn into the shadow map every frame, and a coarse batch leaves the
+  shadow cache whenever its drawn triangles change. A stale coarse surface would shade the finer ground
+  just below it.
+
 If the material is missing the terrain looks as before.
 
 ## Setup and settings

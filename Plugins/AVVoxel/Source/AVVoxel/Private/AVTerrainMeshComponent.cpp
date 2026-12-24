@@ -550,6 +550,11 @@ void UAVTerrainMeshComponent::SetDrawnTriangles(TSharedPtr<const TArray<uint32>>
 	if (SceneProxy && !IsRenderStateDirty())
 	{
 		static_cast<FAVTerrainSceneProxy*>(SceneProxy)->SetDrawnTriangles_GameThread(DrawnTriangles);
+		// Virtual shadow maps keep the terrain in their static cache, and only a moved primitive leaves
+		// it. Without this the triangles taken out go on casting their shadow, and the finer ground
+		// drawn a little below them stands in it: dark prints, a dark disc around the player (Kanpeki).
+		bNudged = !bNudged;
+		MarkRenderTransformDirty();
 	}
 #endif
 }
@@ -630,6 +635,13 @@ FPrimitiveSceneProxy* UAVTerrainMeshComponent::CreateSceneProxy()
 #else
 	return nullptr;
 #endif
+}
+
+FMatrix UAVTerrainMeshComponent::GetRenderMatrix() const
+{
+	// A tenth of a millimetre to and fro, for the renderer only (SetDrawnTriangles).
+	const FMatrix M = Super::GetRenderMatrix();
+	return bNudged ? M.ConcatTranslation(FVector(0.0, 0.0, 0.01)) : M;
 }
 
 FBoxSphereBounds UAVTerrainMeshComponent::CalcBounds(const FTransform& LocalToWorld) const
