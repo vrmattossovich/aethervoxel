@@ -6,8 +6,8 @@
 //
 // Mesh data (M_AVPlantWood, M_AVPlantLeaf, M_AVPlantStone):
 //   colour  sqrt(tint / 2), occlusion in alpha (8 bits of linear colour would band in dark leaves)
-//   UV0     Vertex::U, V       UV1  flex, surface (wood and stone) or glow (leaves)
-//   UV2     local X, Y (m)     UV3  local Z (m), wrap     UV4  plant height (m), 0
+//   UV0     Vertex::U, V       UV1  flex and plant height (Plants::PackSway), surface (wood and stone) or glow (leaves)
+//   UV2     local X, Y (m)     UV3  local Z (m), wrap     (Nanite keeps four UV sets, so no more)
 
 #pragma once
 

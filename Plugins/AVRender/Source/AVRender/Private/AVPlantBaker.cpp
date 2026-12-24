@@ -79,10 +79,9 @@ namespace
 			const FColor Stored(Byte(Encode(V.C.R)), Byte(Encode(V.C.G)), Byte(Encode(V.C.B)), Byte(FMath::Clamp(V.Ao, 0.0f, 1.0f)));
 			Colours[C] = FVector4f(FLinearColor(Stored));
 			UVs.Set(C, 0, FVector2f(V.U, V.V));
-			UVs.Set(C, 1, FVector2f(V.Flex, V.Surface));
+			UVs.Set(C, 1, FVector2f(Plants::PackSway(V.Flex, HeightM), V.Surface));
 			UVs.Set(C, 2, FVector2f(V.P.X, V.P.Y));
 			UVs.Set(C, 3, FVector2f(V.P.Z, V.Wrap));
-			UVs.Set(C, 4, FVector2f(HeightM, 0.0f));
 		}
 		for (int32 T = 0; T < NumT; ++T)
 		{
@@ -292,7 +291,7 @@ UStaticMesh* UAVPlantBaker::BakePlant(const FString& Folder, const FString& Spec
 	}
 	FStaticMeshAttributes Attributes(*Description);
 	Attributes.Register();
-	Attributes.GetVertexInstanceUVs().SetNumChannels(5);
+	Attributes.GetVertexInstanceUVs().SetNumChannels(4);
 	TArray<FStaticMaterial> Materials;
 	if (AddPart(Grown.Solid, SolidSlot, HeightM, *Description))
 	{

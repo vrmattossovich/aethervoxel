@@ -131,7 +131,7 @@ class Graph:
     def __init__(self, mat):
         self.mat = mat
         self.mpc = av_mpc.ensure_sky_mpc()
-        self.uv = [node(mat, unreal.MaterialExpressionTextureCoordinate, -2200, 100 * i, coordinate_index=i) for i in range(5)]
+        self.uv = [node(mat, unreal.MaterialExpressionTextureCoordinate, -2200, 100 * i, coordinate_index=i) for i in range(4)]
         vc = node(mat, unreal.MaterialExpressionVertexColor, -2200, 560)
         self.colour = node(mat, unreal.MaterialExpressionAppendVector, -2000, 560)
         link(vc, "", self.colour, "A")
@@ -166,7 +166,7 @@ class Graph:
             warn("plants: MF_AVGrassInteraction missing (run av_setup_trails.py first): grass will not bend underfoot")
         zero = node(mat, unreal.MaterialExpressionConstant3Vector, -900, 1600, constant=unreal.LinearColor(0.0, 0.0, 0.0, 0.0))
         w = custom(mat, -300, 1100, "AV plant wind", av_plant_hlsl.WIND, {
-            "UV1": (self.uv[1], ""), "UV2": (self.uv[2], ""), "UV3": (self.uv[3], ""), "UV4": (self.uv[4], ""),
+            "UV1": (self.uv[1], ""), "UV2": (self.uv[2], ""), "UV3": (self.uv[3], ""),
             "Obj": (node(mat, unreal.MaterialExpressionObjectPositionWS, -900, 1100), ""),
             "T": (node(mat, unreal.MaterialExpressionTime, -900, 1180), ""),
             "Wind": (av_mpc.collection_param(MEL, mat, self.mpc, "Wind", -900, 1260), ""),

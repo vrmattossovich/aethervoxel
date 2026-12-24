@@ -170,7 +170,8 @@ log and on screen. Run it at the spawn, at 2 km and from orbit.
 | `AV.Clouds.Extinction` | 0.035 | extinction per metre at full density |
 | `AV.Clouds.CoverOffset` | 0 | added to atlas cover in the material (tuning) |
 | `AV.Clouds.RainShafts` | 1 | rain shafts below raining clouds (layer reaches sea level) |
-| `AV.Vegetation.WindDistance` | 60 | metres past which foliage WPO (wind sway) is skipped |
+| `AV.Vegetation.WindDistance` | 60 | metres past which foliage WPO (wind sway) is skipped; 0 = nowhere, below 0 = everywhere |
+| `AV.Vegetation.GeneratedStillShadows` | 1 | generated trees and shrubs keep cached shadows that do not sway, and sway at any distance (plants bound from local packs are unaffected) |
 | `AV.Vegetation.MaskDistance` | 0 | metres past which Nanite plants skip their leaf masks (0 = never); `AV.Perf.Bench` prices it |
 | `AV.Weather.Enable` | 1 | weather model, atlas, effects |
 | `AV.Weather.AtlasSeconds` | 2 | real seconds between atlas rebuilds (at most 120 game s apart) |

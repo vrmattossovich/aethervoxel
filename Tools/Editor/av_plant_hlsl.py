@@ -217,11 +217,14 @@ return C;
 
 # Wind (cm): the whole plant leans and rocks, boughs follow with a delay, leaves flutter.
 # Works in the plant's own size: archetypes scale plants by a third or so, which wind does not show.
-# Rooted: nothing moves at the ground. UV4.x = plant height (m).
-WIND_INPUTS = ["UV1", "UV2", "UV3", "UV4", "Obj", "T", "Wind", "Sway", "Press"]
+# Rooted: nothing moves at the ground.
+WIND_INPUTS = ["UV1", "UV2", "UV3", "Obj", "T", "Wind", "Sway", "Press"]
 WIND = r"""
 float3 P = float3(UV2, UV3.x);
-float Height = max(UV4.x, 0.05);
+// Flex and the plant's height share UV1.x (Plants::PackSway): Nanite has no fifth UV set.
+float Step8 = floor(UV1.x * 0.5);
+float Flex = saturate(UV1.x - 2.0 * Step8 - 0.5);
+float Height = max(0.04 * exp2(Step8 / 8.0), 0.05);
 float Q = saturate(P.z / Height);
 float Zcm = max(P.z, 0.0) * 100.0;
 float Speed = min(length(Wind.xyz), 30.0);
@@ -234,9 +237,9 @@ float Rock = 0.62 + 0.38 * sin(T * (1.2 + 2.4 * Slow) + Phase) * (1.0 + Wind.w);
 float3 Off = Dir * (Tilt * Zcm * Q * Rock);
 // Boughs: a slower wave that depends on where in the crown it is.
 float Where = dot(P, float3(1.9, 1.3, 0.8));
-float Bough = UV1.x * min(Speed, 18.0) * 0.45 * saturate(Height * 0.4) * sin(T * 2.1 + Phase * 3.0 + Where * 0.7);
+float Bough = Flex * min(Speed, 18.0) * 0.45 * saturate(Height * 0.4) * sin(T * 2.1 + Phase * 3.0 + Where * 0.7);
 // Leaves: quick, small, each on its own beat.
-float Beat = UV1.x * min(Speed, 14.0) * 0.10 * saturate(Height * 3.0) * (0.4 + Wind.w);
+float Beat = Flex * min(Speed, 14.0) * 0.10 * saturate(Height * 3.0) * (0.4 + Wind.w);
 float3 Jitter = float3(sin(T * 9.0 + Where * 17.0), sin(T * 11.0 + Where * 23.0 + 2.0), sin(T * 10.0 + Where * 19.0 + 4.0));
 Off += (Dir * 0.6 + float3(0.25, 0.25, 0.4)) * Bough + Jitter * Beat;
 Off *= Sway * saturate(Q * 8.0);

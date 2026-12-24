@@ -92,6 +92,16 @@ namespace
 			for (const Plants::Ring& R : Line) { bThin = bThin && R.R > 0.03f && R.R < 1.6f; }
 			Check(bThin, std::string(Name) + ": a trunk to walk into (" + std::to_string(Line.size()) + " rings, " + std::to_string(Line.empty() ? 0.0f : Line[0].R) + " m)");
 		}
+		for (const float H : {0.05f, 0.5f, 2.88f, 14.0f, 45.0f})
+		{
+			for (const float F : {0.0f, 0.4f, 1.0f})
+			{
+				const float P = Plants::PackSway(F, H), Off = Plants::SwayHeight(P) / H;
+				Check(std::fabs(Plants::SwayFlex(P) - F) < 0.01f && Off > 0.95f && Off < 1.05f && P < 256.0f, "sway: flex and height survive packing");
+				// What Nanite's 14-bit mantissa and simplification may do to it.
+				Check(Plants::SwayHeight(P + 0.05f) == Plants::SwayHeight(P) && Plants::SwayHeight(P - 0.05f) == Plants::SwayHeight(P), "sway: small errors keep the height");
+			}
+		}
 		for (const char* Name : {"Mossy Boulder", "Wind-carved Boulder", "Crystal Cluster"})
 		{
 			Check(Plants::HullPoints(Plants::Grow(Plants::FindSpecies(Name), 0).Solid).size() >= 8, std::string(Name) + ": hull points");

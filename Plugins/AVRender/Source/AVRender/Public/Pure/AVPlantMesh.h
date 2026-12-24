@@ -65,6 +65,19 @@ namespace AV::Render::Plants
 	                    // leaves: 1 = skin (cap, bladder, cactus) rather than a leaf blade
 	};
 
+	/**
+	 * Flex and the plant's height in one number, for the wind shader. Nanite keeps four UV sets: with the
+	 * height in a fifth, the shader read the vertex's own height there and every part of a stalk swayed to
+	 * its own beat, which crumpled seed heads. Height in steps of an eighth of an octave from 4 cm.
+	 */
+	inline float PackSway(float Flex, float HeightM)
+	{
+		const float Step = std::floor(8.0f * std::log2(std::max(HeightM, 0.04f) / 0.04f) + 0.5f);
+		return 2.0f * Step + 0.5f + Saturate(Flex);
+	}
+	inline float SwayHeight(float Packed) { return 0.04f * std::exp2(std::floor(Packed * 0.5f) / 8.0f); }
+	inline float SwayFlex(float Packed) { return Saturate(Packed - 2.0f * std::floor(Packed * 0.5f) - 0.5f); }
+
 	struct Part
 	{
 		std::vector<Vertex> V;
@@ -1121,7 +1134,7 @@ namespace AV::Render::Plants
 	// ------------------------------------------------------------------------------------------
 
 	/** Raise when any species changes: the setup script bakes the meshes again when it differs. */
-	constexpr int Version = 2;
+	constexpr int Version = 3;
 
 	struct Species
 	{

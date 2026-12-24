@@ -55,7 +55,11 @@ static TAutoConsoleVariable<int32> CVarVegMaxJobs(TEXT("AV.Vegetation.MaxJobs"),
 static TAutoConsoleVariable<int32> CVarVegFrameBudget(TEXT("AV.Vegetation.InstancesPerFrame"), 40000,
 	TEXT("Instances added to components per frame (at least one chunk is always adopted)."));
 static TAutoConsoleVariable<float> CVarWindDistance(TEXT("AV.Vegetation.WindDistance"), 60.0f,
-	TEXT("Vegetation sways in the weather wind within this distance (m); 0 = never (WPO off)."));
+	TEXT("Vegetation sways in the weather wind within this distance (m); 0 = nowhere, below 0 = everywhere."));
+static TAutoConsoleVariable<bool> CVarVegGeneratedStillShadows(TEXT("AV.Vegetation.GeneratedStillShadows"), true,
+	TEXT("Generated trees and shrubs keep cached shadows that do not sway, and sway themselves at any distance. An instance that\n")
+	TEXT("starts or stops swaying redraws the shadow pages it touches: at spawn without local packs the shadows took 67 ms,\n")
+	TEXT("26 ms with still shadows alone, and 3 ms with both."));
 static TAutoConsoleVariable<float> CVarVegMaskDistance(TEXT("AV.Vegetation.MaskDistance"), 0.0f,
 	TEXT("Past this distance (m) Nanite plants skip their leaf masks and draw the whole leaf card: far cheaper, slightly fuller\n")
 	TEXT("crowns. 0 = masks everywhere. Needs the engine's NanitePixelProgrammableDistance on mesh components."));
@@ -636,6 +640,7 @@ void UAVVegetationSubsystem::ResolveVisuals()
 				// A binding that did not load was tuned for its own mesh: these are true size and rooted at 0.
 				V.ScaleMultiplier = 1.0f;
 				V.SinkDepth = 0.0f;
+				V.bGenerated = true;
 				++GeneratedPlants;
 			}
 		}
@@ -1473,7 +1478,10 @@ void UAVVegetationSubsystem::ApplyRenderSettings(UInstancedStaticMeshComponent* 
 	}
 	C->SetCastShadow(V.bCastShadow && bShadowLod);
 	// Foliage sway (weather wind) only near the camera.
-	C->SetWorldPositionOffsetDisableDistance(int32(CVarWindDistance.GetValueOnGameThread() * float(AV::MetresToUU)));
+	// (The engine reads 0 as "never stop swaying", so nowhere is a distance of one centimetre.)
+	const float WindM = CVarWindDistance.GetValueOnGameThread();
+	const bool bEverywhere = WindM < 0.0f || (WindM > 0.0f && HasStillShadows(V));
+	C->SetWorldPositionOffsetDisableDistance(bEverywhere ? 0 : FMath::Max(1, int32(WindM * float(AV::MetresToUU))));
 	// By name: the engine gives C++ no setter on every component type, and the property may be renamed.
 	static const FFloatProperty* MaskProperty = CastField<FFloatProperty>(UStaticMeshComponent::StaticClass()->FindPropertyByName(TEXT("NanitePixelProgrammableDistance")));
 	const float MaskUU = FMath::Max(0.0f, CVarVegMaskDistance.GetValueOnGameThread()) * float(AV::MetresToUU);
@@ -1488,7 +1496,7 @@ void UAVVegetationSubsystem::ApplyRenderSettings(UInstancedStaticMeshComponent* 
 		UE_CLOG(!bSaid, LogAetherVoxel, Warning, TEXT("AV.Vegetation.MaskDistance: this engine has no NanitePixelProgrammableDistance; nothing changes."));
 		bSaid = true;
 	}
-	ApplyShadowCache(C);
+	ApplyShadowCache(C, V);
 	// Trees and rocks feed Lumen; ground cover stays out of the BVH, and so do distant chunks unless asked.
 	const int32 RayTracing = CVarVegRayTracing.GetValueOnGameThread();
 	C->SetVisibleInRayTracing(V.bCastShadow && (RayTracing >= 2 || (RayTracing == 1 && bShadowLod)));
@@ -1511,11 +1519,16 @@ void UAVVegetationSubsystem::ApplyVisibility(UInstancedStaticMeshComponent* C, c
 	C->SetHiddenInGame(!bDraw); // does nothing when it already is
 }
 
-void UAVVegetationSubsystem::ApplyShadowCache(UInstancedStaticMeshComponent* C) const
+bool UAVVegetationSubsystem::HasStillShadows(const FTypeVisual& V)
+{
+	return V.bGenerated && V.bCastShadow && CVarVegGeneratedStillShadows.GetValueOnGameThread();
+}
+
+void UAVVegetationSubsystem::ApplyShadowCache(UInstancedStaticMeshComponent* C, const FTypeVisual& V) const
 {
 	const int32 Mode = CVarVegShadowCache.GetValueOnGameThread();
-	bool bRigid = Mode == 1;
-	if (Mode == 2 && bHaveRingCamera)
+	bool bRigid = Mode == 1 || (Mode == 2 && HasStillShadows(V));
+	if (Mode == 2 && !bRigid && bHaveRingCamera)
 	{
 		// Ring with 10 m of hysteresis, so a component on the edge does not flip back and forth.
 		const double R = double(FMath::Max(0.0f, CVarVegShadowSwayDistance.GetValueOnGameThread())) * AV::MetresToUU;
@@ -1556,10 +1569,10 @@ void UAVVegetationSubsystem::UpdateCameraRings()
 		{
 			if (P.Value)
 			{
-				ApplyShadowCache(P.Value);
 				const int32 Slot = P.Key / 2;
 				if (SlotMeshes.IsValidIndex(Slot) && Visuals.IsValidIndex(SlotMeshes[Slot].Value))
 				{
+					ApplyShadowCache(P.Value, Visuals[SlotMeshes[Slot].Value]);
 					ApplyVisibility(P.Value, Visuals[SlotMeshes[Slot].Value]);
 				}
 			}
@@ -1572,6 +1585,7 @@ uint32 UAVVegetationSubsystem::RenderSettingsHash() const
 	uint32 H = GetTypeHash(CVarVegShadowLod.GetValueOnGameThread());
 	H = HashCombine(H, GetTypeHash(CVarVegDensity.GetValueOnGameThread()));
 	H = HashCombine(H, GetTypeHash(CVarWindDistance.GetValueOnGameThread()));
+	H = HashCombine(H, GetTypeHash(CVarVegGeneratedStillShadows.GetValueOnGameThread()));
 	H = HashCombine(H, GetTypeHash(CVarVegMaskDistance.GetValueOnGameThread()));
 	H = HashCombine(H, GetTypeHash(CVarVegRayTracing.GetValueOnGameThread()));
 	H = HashCombine(H, GetTypeHash(CVarVegSeaPlants.GetValueOnGameThread()));

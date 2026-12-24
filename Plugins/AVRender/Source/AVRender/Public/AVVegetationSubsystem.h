@@ -105,6 +105,7 @@ private:
 		float SinkDepth = 0.1f;
 		bool bCastShadow = true;
 		bool bCollision = false;
+		bool bGenerated = false;                                   // baked by av_setup_plants.py
 		bool bSea = false;                                         // grows under water (AV.Vegetation.SeaPlants)
 		TArray<int32> Slots;                                       // per mesh, its index in the slot table
 	};
@@ -167,7 +168,9 @@ private:
 	void ApplyRenderSettings(UInstancedStaticMeshComponent* C, const FTypeVisual& Visual, int32 ClusterLod) const;
 	uint32 RenderSettingsHash() const;
 	/** Engine default or rigid shadow-cache invalidation for one component (AV.Vegetation.ShadowCache). */
-	void ApplyShadowCache(UInstancedStaticMeshComponent* C) const;
+	void ApplyShadowCache(UInstancedStaticMeshComponent* C, const FTypeVisual& V) const;
+	/** Generated shadow casters: see AV.Vegetation.GeneratedStillShadows. */
+	static bool HasStillShadows(const FTypeVisual& V);
 	/** Draw distance of a type in engine units, with AV.Vegetation.CullScale applied. */
 	static float CullDistanceUU(const FTypeVisual& Visual);
 	/** Hides a component that is wholly past its draw distance, or switched off. */
