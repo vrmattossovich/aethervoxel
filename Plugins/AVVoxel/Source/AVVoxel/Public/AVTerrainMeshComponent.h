@@ -109,8 +109,7 @@ public:
 
 	/**
 	 * AV.Voxel.SwapOverlapFrames: how many frames ground that is being replaced stays on screen together with what
-	 * replaces it. The renderer can leave a primitive out of the first frame it is shown in, and a hole in the ground
-	 * shows the sea below it for that frame (Kanpeki, PR 49).
+	 * replaces it, so that a piece that misses its first frame leaves no hole with the sea in it.
 	 */
 	static uint64 GetOverlapFrames();
 

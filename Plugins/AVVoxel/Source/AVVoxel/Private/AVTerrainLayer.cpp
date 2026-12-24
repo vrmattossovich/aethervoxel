@@ -549,8 +549,8 @@ void FAVTerrainLayer::Swap(FAVTerrainChunkDiff& OutDiff)
 	PendingDiff = {};
 	HideLeaving(); // of the swap before, if it came this soon
 
-	// Clusters that left the set or are replaced go. The renderer may leave a new primitive out of its first frame,
-	// so they stay visible for a few more, or the sea shows through the ground. Clearing them (render state, collision,
+	// Clusters that left the set or are replaced go. They stay visible for a few more frames, so that a new one that
+	// misses its first frame, for whatever reason, leaves no hole with the sea in it. Clearing them (render state, collision,
 	// tens of MB of arrays) took most of a 10 ms swap frame: DrainRetired does it afterwards.
 	TSet<uint64> Replaced;
 	for (const FStaged& S : Staged)

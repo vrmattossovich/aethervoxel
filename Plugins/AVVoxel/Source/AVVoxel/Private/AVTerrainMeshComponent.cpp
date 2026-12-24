@@ -335,10 +335,10 @@ public:
 		Result.bRenderCustomDepth = ShouldRenderCustomDepth();
 		Result.bTranslucentSelfShadow = bCastVolumetricTranslucentShadow;
 		MaterialRelevance.SetPrimitiveViewRelevance(Result);
-		// Terrain never moves against the world, so what the camera's own motion gives every pixel is exact. The
-		// renderer, though, remembers a component's last place for a while after it was hidden: a pooled one shown
-		// again elsewhere got motion vectors tens of metres long, and that patch smeared for a frame.
-		Result.bVelocityRelevance = false;
+		// Never false to save motion vectors: the depth pass leaves out whatever it expects the velocity pass to
+		// draw (a material that moves vertices, a component that seems to have moved), so without that pass the ground
+		// has no depth and does not show at all. False motion is prevented by letting pooled components rest.
+		Result.bVelocityRelevance = DrawsVelocity() && Result.bOpaque && Result.bRenderInMainPass;
 		return Result;
 	}
 

@@ -293,18 +293,20 @@ The renderer takes a component that is somewhere else than when it was last draw
 remembers the old place for a while after it was hidden. Anything that follows the camera or comes out of a pool
 then gets motion vectors metres long for a frame, which temporal upsampling and motion blur show as a smear:
 
-- terrain and the near ground write no motion vectors at all: they never move against the world;
+- a pooled terrain or near ground component rests 9 s before it is used again;
 - the ocean component stays put while its grid follows the camera inside it, and is replaced every 4 km;
 - a pooled plant component rests 120 frames before it is used again.
 
 ### No ground missing for a frame
 
-On Kanpeki whole pieces of ground were missing for exactly one frame after a swap, and the sea below them showed
-through the forest. Why the renderer leaves a new primitive out of its first frame is not known; it still happened
-with occlusion queries off. So nothing is hidden before its replacement has surely been drawn: replaced terrain, near
-ground patches and the terrain/shell change stay visible for `AV.Voxel.SwapOverlapFrames` (3) frames together with
-the new ones. `Log LogAetherVoxel Verbose` names both frames of every swap; with a large value a fault can be told to
-come from showing the new pieces or from hiding the old ones.
+A primitive must not opt out of the velocity pass (`bVelocityRelevance = false`) to avoid motion vectors. The depth
+pass leaves out what it expects that pass to draw: materials that move vertices, and components that stand somewhere
+else than when last drawn. Terrain did opt out for a while (d4eb61a): the near ground never showed, re-used terrain
+pieces were missing for their first frame, and the sea below was seen instead.
+
+As a second safeguard nothing is hidden before its replacement has surely been drawn: replaced terrain, near ground
+patches and the terrain/shell change stay visible for `AV.Voxel.SwapOverlapFrames` (3) frames together with the new
+ones. `Log LogAetherVoxel Verbose` names both frames of every swap.
 
 The renderer also keeps an occlusion result per component for 8 s (`PrimitiveProbablyVisibleTime`), hidden or not, so
 pooled terrain, near ground and non-Nanite plant components rest 9 s before they are used again
