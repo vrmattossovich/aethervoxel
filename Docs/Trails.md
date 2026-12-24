@@ -100,7 +100,9 @@ through the depth field, further out the expected shaded share of the floor, dep
 (the shape carries the print) and stronger with distance (the eye then reads prints by tone), a
 lighter loose berm, wall and floor AO. The floor occlusion grows as direct sun fades (a deep print
 sees under half the sky, and under overcast that is all the shading it gets), with a cooler tint. Untouched loose ground gets ripples (sand, 12 cm) or sastrugi (snow, 0.5 m) across the
-prevailing wind (5-minute low-pass, `TrailDrift`). Trails off or nothing deformable: one branch.
+prevailing wind (5-minute low-pass, `TrailDrift`). Dry sand, ash and gravel do not hold a wall: their
+prints deepen inward at the angle of repose (~34°, `ReposeSlope`), so they are shallow dishes that the
+midday sun still reaches, while mud, snow and airless regolith keep sharp walls. Trails off or nothing deformable: one branch.
 
 ## Hooks (for the Frostscape / Fab assets on Kanpeki)
 

@@ -1301,8 +1301,9 @@ namespace
 			}
 		}
 		const double Area = N * K.GetTexel() * K.GetTexel();
-		Check(Area > 0.75 && Area < 0.95, "4 m x 20 cm track (" + std::to_string(Area) + " m2)");
-		Check(std::fabs(MaxD - 0.07) < 1e-3, "tyre ruts the full 7 cm of loose sand");
+		// Half its depth or more over the middle ~11 cm: the sides of a rut in dry sand lie at the angle of repose.
+		Check(Area > 0.35 && Area < 0.6, "4 m x 20 cm track, sloping sides (" + std::to_string(Area) + " m2)");
+		Check(MaxD > 0.06 && MaxD <= 0.07 + 1e-6, "tyre ruts nearly the full 7 cm of loose sand (" + std::to_string(MaxD) + ")");
 		const TR::Decoded Mid = F.Query(GGround, C);
 		Check(Mid.bValid && std::fabs(std::cos(Mid.Heading)) > 0.99, "track heading follows the wheel");
 		Check(Mid.Flatten == 0.0, "no grass on sand");
@@ -1676,6 +1677,41 @@ namespace
 		for (const TR::Texel& T : F.GetCascade(0).Storage()) { bEmpty = bEmpty && T.A == 0.0f; }
 		Check(bEmpty, "the cleared cascade is empty");
 	}
+	void TrailSandWallsSlump()
+	{
+		// Steepest slope between neighbouring texels of a boot print, and its deepest point.
+		const auto Measure = [](uint8_t Material, double& OutSlope, double& OutDepth)
+		{
+			const TR::Clocks C;
+			TR::Field F = MakeField(512);
+			F.Follow(GGround, GUp);
+			TR::ContactParams P;
+			P.A = P.B = GGround;
+			P.Forward = F.GetPlane().AxisX;
+			TR::Stamp S;
+			Check(TR::MakeStamp(P, TR::GroundResponse(Material, 0.0), C, S), "leaves a print");
+			F.Add(S);
+			const TR::Cascade& K = F.GetCascade(0);
+			OutSlope = OutDepth = 0.0;
+			for (int J = -16; J < 16; ++J)
+			{
+				for (int I = -16; I < 16; ++I)
+				{
+					const double D = TR::Decode(K.At(I, J), C, 0.0).SandDepth;
+					const double Dx = TR::Decode(K.At(I + 1, J), C, 0.0).SandDepth - D, Dy = TR::Decode(K.At(I, J + 1), C, 0.0).SandDepth - D;
+					OutSlope = std::max(OutSlope, std::sqrt(Dx * Dx + Dy * Dy) / K.GetTexel());
+					OutDepth = std::max(OutDepth, D);
+				}
+			}
+		};
+		double Slope = 0.0, Depth = 0.0;
+		Measure(AV::Mat::RedSand, Slope, Depth);
+		Check(Slope < 1.25 * TR::ReposeSlope, "sand print walls lie near the angle of repose (slope " + std::to_string(Slope) + ")");
+		Check(Depth > 0.02, "and the print is still cm deep (" + std::to_string(Depth) + ")");
+		Measure(AV::Mat::Mud, Slope, Depth);
+		Check(Slope > 1.2, "mud keeps a wall (slope " + std::to_string(Slope) + ")");
+		Check(!TR::GroundResponse(AV::Mat::Snow, 0.0).bSlumps && !TR::GroundResponse(AV::Mat::Regolith, 0.0).bSlumps, "snow and regolith hold their shape");
+	}
 	void TrailRimsAroundPrints()
 	{
 		const TR::Clocks C;
@@ -1796,6 +1832,7 @@ int main()
 		{"TrailAmortisedRebuild", TrailAmortisedRebuild},
 		{"TrailResetClearsOnlyOccupiedTiles", TrailResetClearsOnlyOccupiedTiles},
 		{"TrailRimsAroundPrints", TrailRimsAroundPrints},
+		{"TrailSandWallsSlump", TrailSandWallsSlump},
 		{"TrailJumpIsAmortised", TrailJumpIsAmortised},
 	};
 	for (const auto& T : Tests)
