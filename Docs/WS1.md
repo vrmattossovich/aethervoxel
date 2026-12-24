@@ -287,6 +287,19 @@ Terrain of LOD 4 and coarser beyond `AV.Voxel.RayTracingRange` (1,500) m gets no
 long before it. The geometry pool levels off near 1,250 MB with old and new terrain side by side during a commit,
 and once reached 1,396 of 1,536 MB.
 
+### No false motion vectors
+
+The renderer takes a component that is somewhere else than when it was last drawn for one that moved, and
+remembers the old place for a while after it was hidden. Anything that follows the camera or comes out of a pool
+then gets motion vectors metres long for a frame, which temporal upsampling and motion blur show as a smear:
+
+- terrain and the near ground write no motion vectors at all: they never move against the world;
+- the ocean component stays put while its grid follows the camera inside it, and is replaced every 4 km;
+- a pooled plant component rests 120 frames before it is used again.
+
+The near ground also changes in the same frame as the terrain under it: a commit that is ready waits, at most
+0.3 s, until the fine patch for its new batches is there.
+
 The log warns "flicker risk" when, within 60 frames, terrain was on screen before its buffers existed or was
 left out of the ray tracing scene because its geometry had been evicted. Both last too short for a screenshot.
 

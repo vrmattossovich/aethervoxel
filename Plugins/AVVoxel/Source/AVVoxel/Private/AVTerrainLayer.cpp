@@ -492,6 +492,8 @@ bool FAVTerrainLayer::Tick(double Deadline, TFunctionRef<FVector(const AV::DVec3
 		}
 		Phase = EPhase::WaitingCollision;
 		CollisionDeadline = FPlatformTime::Seconds() + Settings.CollisionWaitSeconds;
+		NearDeadline = 0.0;
+		bNearReady = false;
 	}
 	if (Phase == EPhase::WaitingCollision)
 	{
@@ -510,6 +512,18 @@ bool FAVTerrainLayer::Tick(double Deadline, TFunctionRef<FVector(const AV::DVec3
 				return false;
 			}
 			++StatCollisionTimeouts;
+		}
+		if (bNearWaits && !bNearReady)
+		{
+			const double Now = FPlatformTime::Seconds();
+			if (NearDeadline == 0.0)
+			{
+				NearDeadline = Now + NearWaitSeconds;
+			}
+			if (Now < NearDeadline)
+			{
+				return false;
+			}
 		}
 	}
 	Swap(OutDiff);
@@ -664,6 +678,29 @@ void FAVTerrainLayer::ForEachDisplayed(TFunctionRef<void(UPrimitiveComponent*, c
 		for (int32 I = 0; I < It.Value.Components.Num(); ++I)
 		{
 			Visit(It.Value.Components[I], It.Value.Batches[I]);
+		}
+	}
+}
+
+void FAVTerrainLayer::ForEachNext(TFunctionRef<void(UPrimitiveComponent*, const TSharedPtr<const FAVTerrainBatch>&)> Visit) const
+{
+	TSet<uint64> Replaced;
+	for (const FStaged& S : Staged)
+	{
+		Replaced.Add(S.Id);
+		for (int32 I = 0; I < S.Cluster.Components.Num(); ++I)
+		{
+			Visit(S.Cluster.Components[I], S.Cluster.Batches[I]);
+		}
+	}
+	for (const auto& It : Displayed)
+	{
+		if (TargetClusters.Contains(It.Key) && !Replaced.Contains(It.Key))
+		{
+			for (int32 I = 0; I < It.Value.Components.Num(); ++I)
+			{
+				Visit(It.Value.Components[I], It.Value.Batches[I]);
+			}
 		}
 	}
 }

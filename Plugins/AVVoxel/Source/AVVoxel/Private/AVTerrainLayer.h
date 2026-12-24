@@ -173,6 +173,19 @@ public:
 	/** Every batch on screen with the component that draws it. */
 	void ForEachDisplayed(TFunctionRef<void(UPrimitiveComponent*, const TSharedPtr<const FAVTerrainBatch>&)> Visit) const;
 
+	/**
+	 * The near ground (AVNearGround.h) replaces triangles of the batches on screen, so it needs its fine version of
+	 * the next set in the very frame that set appears. While bWaits, a commit that is ready to swap waits for
+	 * SetNearReady, at most NearWaitSeconds.
+	 */
+	void SetNearWaits(bool bWaits) { bNearWaits = bWaits; }
+	void SetNearReady() { bNearReady = true; }
+	/** Everything of the next set is uploaded and hidden: ForEachNext is complete. */
+	bool IsNextStaged() const { return Phase == EPhase::WaitingCollision; }
+	bool IsNearReady() const { return bNearReady; }
+	/** Every batch that will be on screen after the swap. Only while IsNextStaged. */
+	void ForEachNext(TFunctionRef<void(UPrimitiveComponent*, const TSharedPtr<const FAVTerrainBatch>&)> Visit) const;
+
 	/** Drop every component and the commit in progress. OutRemoved lists the non-empty chunks. */
 	void ReleaseAll(TArray<uint64>* OutRemoved = nullptr);
 
@@ -266,6 +279,10 @@ private:
 	TSharedPtr<const FChunkMap> TargetChunks;
 	FAVTerrainChunkDiff PendingDiff;
 	double CollisionDeadline = 0.0;
+	static constexpr double NearWaitSeconds = 0.3;
+	bool bNearWaits = false;
+	bool bNearReady = false;
+	double NearDeadline = 0.0;
 
 	TMap<uint64, FCluster> Displayed;
 	TSharedPtr<const FChunkMap> DisplayedChunks = MakeShared<FChunkMap>();

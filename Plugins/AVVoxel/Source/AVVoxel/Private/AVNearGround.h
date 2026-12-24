@@ -5,7 +5,8 @@
 // A worker refines the finest terrain batches around the camera (Pure/AVGroundTessellation.h). The
 // result is drawn with M_AVTerrainNear, whose vertex shader sinks the surface into footprints, ruts
 // and scour, raises their berms and lets stones stand out of the ground (Docs/NearGround.md). In the
-// frame a patch appears, the coarse batches stop drawing the triangles it replaces.
+// frame a patch appears, the coarse batches stop drawing the triangles it replaces. A terrain commit
+// waits a few frames for the patch of its new batches, so the two always change together.
 //
 // Not Nanite, on purpose: Nanite meshes are built in the editor, and this one is made while playing.
 //
@@ -34,7 +35,7 @@ public:
 	 * Game thread, after the layer's own tick. Feet = the point on the ground to refine around and
 	 * Velocity its speed (frame-local metres). bWanted false takes the patches down.
 	 */
-	void Tick(const FAVTerrainLayer& Layer, AActor* Owner, const AV::DVec3& Feet, const AV::DVec3& Velocity, bool bWanted,
+	void Tick(FAVTerrainLayer& Layer, AActor* Owner, const AV::DVec3& Feet, const AV::DVec3& Velocity, bool bWanted,
 		TFunctionRef<FVector(const AV::DVec3&)> ToEngine);
 
 	/** Take everything down (before the layer releases its components). */
@@ -90,6 +91,8 @@ private:
 
 	UE::Tasks::TTask<TSharedPtr<FJobResult>> Job;
 	bool bJob = false;
+	bool bJobNext = false;    // refines the set the layer is about to show
+	bool bStagedNext = false; // Staged belongs to that set: shown in the frame it swaps in
 	AV::DVec3 JobCentre;
 	AV::DVec3 ShownCentre;
 	bool bStale = true; // the patches no longer match the terrain on screen

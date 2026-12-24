@@ -129,7 +129,7 @@ UMaterialInterface* FAVNearGround::GetMaterial()
 	return Material;
 }
 
-void FAVNearGround::Tick(const FAVTerrainLayer& Layer, AActor* Owner, const AV::DVec3& Feet, const AV::DVec3& Velocity, bool bWanted,
+void FAVNearGround::Tick(FAVTerrainLayer& Layer, AActor* Owner, const AV::DVec3& Feet, const AV::DVec3& Velocity, bool bWanted,
 	TFunctionRef<FVector(const AV::DVec3&)> ToEngine)
 {
 	using namespace AVNearGroundPrivate;
@@ -140,12 +140,19 @@ void FAVNearGround::Tick(const FAVTerrainLayer& Layer, AActor* Owner, const AV::
 	{
 		Release(Staged, false);
 		Release(Shown, true);
+		Layer.SetNearWaits(false);
+		bStagedNext = false;
 		Triangles = 0;
 		bStale = true;
 		return; // a running job is picked up, and dropped as stale, when the ground is wanted again
 	}
 
-	// The layer swapped a batch out from under a patch: the new batch is drawn whole, so the patch goes.
+	// A commit is ready to swap. If it took the ground here away under its patch, that ground would be coarse for the
+	// frames a new patch takes, every few seconds: so the patch for the next set is made first, and both show at once.
+	const bool bNext = Layer.IsNextStaged();
+	Layer.SetNearWaits(!Shown.IsEmpty());
+
+	// Swapped before a patch was ready (it took too long): the new batch is drawn whole, so the old patch goes.
 	for (int32 I = Shown.Num() - 1; I >= 0; --I)
 	{
 		if (!Shown[I].Part.Source.IsDisplayed())
@@ -156,6 +163,11 @@ void FAVNearGround::Tick(const FAVTerrainLayer& Layer, AActor* Owner, const AV::
 			Release(Gone, false);
 			bStale = true;
 		}
+	}
+	if (bNext && bStagedNext)
+	{
+		Layer.SetNearReady(); // uploaded last tick, and hidden until the swap
+		return;
 	}
 	for (const FPatch& P : Staged)
 	{
@@ -168,8 +180,10 @@ void FAVNearGround::Tick(const FAVTerrainLayer& Layer, AActor* Owner, const AV::
 	}
 	if (!Staged.IsEmpty())
 	{
-		Show(); // uploaded last tick
+		Show(); // uploaded last tick, or waiting for the swap that came in this one
+		bStale = bStale && !bStagedNext;
 	}
+	bStagedNext = false;
 
 	if (bJob)
 	{
@@ -181,6 +195,15 @@ void FAVNearGround::Tick(const FAVTerrainLayer& Layer, AActor* Owner, const AV::
 		TSharedPtr<FJobResult> Result = Job.GetResult();
 		Job = {};
 		bool bCurrent = Result.IsValid() && (JobCentre - Feet).Length() < DisplaceRadius * 0.5;
+		if (bJobNext && bNext && Result.IsValid())
+		{
+			bStagedNext = true; // also when nothing of the next set is near
+			if (!Result->Parts.IsEmpty())
+			{
+				Stage(MoveTemp(*Result), Owner, ToEngine);
+			}
+			return;
+		}
 		for (int32 I = 0; bCurrent && I < Result->Parts.Num(); ++I)
 		{
 			bCurrent = Result->Parts[I].Source.IsDisplayed();
@@ -202,19 +225,29 @@ void FAVNearGround::Tick(const FAVTerrainLayer& Layer, AActor* Owner, const AV::
 		Lead = Lead.Normalized() * 1.5;
 	}
 	const AV::DVec3 Centre = Feet + Lead;
-	if (!bStale && (Centre - Current).Length() < Step)
+	const bool bPrepare = bNext && !Shown.IsEmpty() && !Layer.IsNearReady();
+	if (!bPrepare && !bStale && (Centre - Current).Length() < Step)
 	{
 		return;
 	}
 
 	TArray<FSource> Sources;
-	Layer.ForEachDisplayed([&](UPrimitiveComponent* C, const TSharedPtr<const FAVTerrainBatch>& Batch)
+	const auto Collect = [&](UPrimitiveComponent* C, const TSharedPtr<const FAVTerrainBatch>& Batch)
 	{
 		if (UAVTerrainMeshComponent* T = Cast<UAVTerrainMeshComponent>(C); T && Batch.IsValid() && Batch->Lod == 0 && Overlaps(*Batch, Centre))
 		{
 			Sources.Add({T, Batch});
 		}
-	});
+	};
+	if (bPrepare)
+	{
+		Layer.ForEachNext(Collect);
+	}
+	else
+	{
+		Layer.ForEachDisplayed(Collect);
+	}
+	bJobNext = bPrepare;
 	JobCentre = Centre;
 	bStale = false;
 	if (Sources.IsEmpty() && Shown.IsEmpty())
@@ -359,6 +392,7 @@ void FAVNearGround::Reset()
 {
 	Release(Staged, false);
 	Release(Shown, true);
+	bStagedNext = false;
 	Triangles = 0;
 	bStale = true;
 }

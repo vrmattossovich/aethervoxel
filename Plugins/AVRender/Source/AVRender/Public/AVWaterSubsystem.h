@@ -4,7 +4,7 @@
 // everyone else feels (IAVWaterQuery).
 //
 //   Ocean      one camera-centred sphere cap at sea level (AV::Render::OceanParams), rebuilt when
-//              the camera has moved a few inner-ring spacings or changed altitude by 30%. Terrain
+//              the camera has moved ten inner-ring spacings or changed altitude by 30%. Terrain
 //              above sea level hides it by depth, so coastlines come from the voxel mesh for free.
 //   Lakes      queried on a worker (IAVPlanetSurface::GetLakes) around the camera with a radius
 //              that grows with altitude, one small cap per lake at its own level, kept by lake id.
@@ -120,7 +120,8 @@ private:
 	void RestoreReflectionLighting();
 	void UpdateMaterialParameters();
 	UProceduralMeshComponent* NewWaterComponent(const TCHAR* Name);
-	void UploadCap(UProceduralMeshComponent* Component, const struct FAVCapUpload& Mesh, UMaterialInterface* Material, bool bCollision);
+	/** Place: where the component stands; the vertices are relative to it. */
+	void UploadCap(UProceduralMeshComponent* Component, const struct FAVCapUpload& Mesh, UMaterialInterface* Material, bool bCollision, const AV::DVec3& Place);
 	UMaterialInterface* LoadMaterial(const TSoftObjectPtr<UMaterialInterface>& Path, const TCHAR* What);
 	void CollectOverlay(TArray<FString>& Lines) const;
 
@@ -166,7 +167,8 @@ private:
 	bool bHasOcean = false;
 	AV::DVec3 OceanBuiltAt;
 	double OceanBuiltSpacing = 0.0;
-	AV::DVec3 OceanOrigin;
+	AV::DVec3 OceanOrigin; // where the component stands; the grid moves within it
+	AV::DVec3 OceanPole;   // the grid's centre
 	bool bOceanBuilt = false;
 
 	// Lake queries run on a worker; the surface object stays referenced until they finish.

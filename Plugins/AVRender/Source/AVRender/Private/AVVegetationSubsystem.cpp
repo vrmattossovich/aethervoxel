@@ -2218,9 +2218,16 @@ UInstancedStaticMeshComponent* UAVVegetationSubsystem::AcquireComponent(const FT
 	const bool bIsm = WantsIsm(Mesh);
 	TArray<TObjectPtr<UInstancedStaticMeshComponent>>& Pool = bIsm ? PoolIsm : PoolHism;
 	UInstancedStaticMeshComponent* C = nullptr;
-	if (!Pool.IsEmpty())
+	// The renderer remembers where a component last stood for a while after it was hidden, and draws it with motion
+	// vectors from there when it is shown again: a patch of trees smeared across the view for a frame. Oldest first,
+	// and none that was on screen a moment ago.
+	constexpr uint64 RestFrames = 120;
+	const uint64* Released = Pool.IsEmpty() ? nullptr : ReleasedAt.Find(Pool[0].Get());
+	if (!Pool.IsEmpty() && (!Released || GFrameCounter > *Released + RestFrames))
 	{
-		C = Pool.Pop(EAllowShrinking::No);
+		C = Pool[0];
+		Pool.RemoveAt(0, 1, EAllowShrinking::No);
+		ReleasedAt.Remove(C);
 	}
 	else if (VegetationActor)
 	{
@@ -2260,6 +2267,7 @@ void UAVVegetationSubsystem::ReleaseComponent(UInstancedStaticMeshComponent* C)
 	C->SetVisibility(false);
 	C->SetCollisionEnabled(ECollisionEnabled::NoCollision);
 	(C->IsA<UHierarchicalInstancedStaticMeshComponent>() ? PoolHism : PoolIsm).Add(C);
+	ReleasedAt.Add(C, GFrameCounter);
 }
 
 void UAVVegetationSubsystem::ReleaseChunk(uint64 Key)

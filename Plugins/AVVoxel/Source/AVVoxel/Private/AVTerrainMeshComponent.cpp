@@ -332,7 +332,10 @@ public:
 		Result.bRenderCustomDepth = ShouldRenderCustomDepth();
 		Result.bTranslucentSelfShadow = bCastVolumetricTranslucentShadow;
 		MaterialRelevance.SetPrimitiveViewRelevance(Result);
-		Result.bVelocityRelevance = DrawsVelocity() && Result.bOpaque && Result.bRenderInMainPass;
+		// Terrain never moves against the world, so what the camera's own motion gives every pixel is exact. The
+		// renderer, though, remembers a component's last place for a while after it was hidden: a pooled one shown
+		// again elsewhere got motion vectors tens of metres long, and that patch smeared for a frame.
+		Result.bVelocityRelevance = false;
 		return Result;
 	}
 
