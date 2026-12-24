@@ -7,10 +7,12 @@
 #include "AVTerrainMeshComponent.h"
 #include "Pure/AVTerrainClusters.h"
 
+#include "Async/Async.h"
 #include "Components/PrimitiveComponent.h"
 #include "GameFramework/Actor.h"
 #include "HAL/PlatformTime.h"
 #include "Materials/MaterialInterface.h"
+#include "Misc/QueuedThreadPool.h"
 #include "ProceduralMeshComponent.h"
 #include "UObject/GCObject.h"
 
@@ -304,7 +306,7 @@ bool FAVTerrainLayer::NeedsCommit(const TArray<FAVTerrainCommitItem>& Target) co
 }
 
 TSharedPtr<FAVTerrainLayer::FPlan> FAVTerrainLayer::MakePlan(TArray<FAVTerrainCommitItem>&& Target, const TMap<uint64, uint64>& DisplayedSignatures,
-	const TSharedPtr<const FChunkMap>& Shown, int32 ClusterLevels, int32 RootLod, bool bFillGpu, int32 MergeTasks)
+	const TSharedPtr<const FChunkMap>& Shown, int32 ClusterLevels, int32 RootLod, bool bFillGpu, int32 MergeTasks, FMergeThreads* Threads)
 {
 	TSharedPtr<FPlan> Plan = MakeShared<FPlan>();
 	TSharedPtr<FChunkMap> TargetChunks = MakeShared<FChunkMap>();
@@ -377,11 +379,40 @@ TSharedPtr<FAVTerrainLayer::FPlan> FAVTerrainLayer::MakePlan(TArray<FAVTerrainCo
 	for (int32 I = 0; I < NumTasks; ++I)
 	{
 		// Waited for before the last reference goes (IsDone, Cancel), so a plain pointer: a shared one would keep itself alive.
-		Merges->Tasks.Add(UE::Tasks::Launch(UE_SOURCE_LOCATION, [M = Merges.Get()]() { M->Run(); }, UE::Tasks::ETaskPriority::BackgroundHigh));
+		TUniqueFunction<void()> Run = [M = Merges.Get()]() { M->Run(); };
+		Merges->Tasks.Add(Threads ? AsyncPool(*Threads->Pool, MoveTemp(Run)) : Async(EAsyncExecution::ThreadPool, MoveTemp(Run)));
 	}
 	Plan->Merges = MoveTemp(Merges);
 	Plan->TargetChunks = MoveTemp(TargetChunks);
 	return Plan;
+}
+
+/** Shared by the layers that merge; gone with the last of them. */
+struct FAVTerrainLayer::FMergeThreads
+{
+	FQueuedThreadPool* Pool = nullptr;
+
+	explicit FMergeThreads(int32 Threads) : Pool(FQueuedThreadPool::Allocate())
+	{
+		verify(Pool->Create(uint32(Threads), 256 * 1024, TPri_BelowNormal, TEXT("AVTerrainMerge")));
+	}
+	~FMergeThreads()
+	{
+		Pool->Destroy();
+		delete Pool;
+	}
+};
+
+TSharedPtr<FAVTerrainLayer::FMergeThreads> FAVTerrainLayer::GetMergeThreads(int32 Threads)
+{
+	static TWeakPtr<FMergeThreads> Shared; // game thread only
+	TSharedPtr<FMergeThreads> T = Shared.Pin();
+	if (!T && Threads > 0)
+	{
+		T = MakeShared<FMergeThreads>(FMath::Min(Threads, 16));
+		Shared = T;
+	}
+	return T;
 }
 
 void FAVTerrainLayer::FMerges::Run()
@@ -395,9 +426,9 @@ void FAVTerrainLayer::FMerges::Run()
 
 bool FAVTerrainLayer::FMerges::IsDone() const
 {
-	for (const UE::Tasks::FTask& T : Tasks)
+	for (const TFuture<void>& T : Tasks)
 	{
-		if (!T.IsCompleted())
+		if (!T.IsReady())
 		{
 			return false;
 		}
@@ -408,7 +439,7 @@ bool FAVTerrainLayer::FMerges::IsDone() const
 void FAVTerrainLayer::FMerges::Cancel()
 {
 	bCancel = true;
-	for (UE::Tasks::FTask& T : Tasks)
+	for (const TFuture<void>& T : Tasks)
 	{
 		T.Wait();
 	}
@@ -426,10 +457,15 @@ void FAVTerrainLayer::BeginCommit(TArray<FAVTerrainCommitItem>&& Target)
 		Signatures.Add(It.Key, It.Value.Signature);
 	}
 	const bool bFillGpu = Settings.Renderer == EAVTerrainRenderer::Proxy && UAVTerrainMeshComponent::IsPrebuildEnabled();
+	if (!MergeThreads)
+	{
+		MergeThreads = GetMergeThreads(Settings.MergeTasks);
+	}
+	FMergeThreads* Threads = Settings.MergeTasks > 0 ? MergeThreads.Get() : nullptr;
 	PlanTask = UE::Tasks::Launch(UE_SOURCE_LOCATION,
-		[Target = MoveTemp(Target), Signatures = MoveTemp(Signatures), Shown = DisplayedChunks, Levels = Settings.ClusterLevels, Root = Settings.RootLod, bFillGpu, MergeTasks = Settings.MergeTasks]() mutable
+		[Target = MoveTemp(Target), Signatures = MoveTemp(Signatures), Shown = DisplayedChunks, Levels = Settings.ClusterLevels, Root = Settings.RootLod, bFillGpu, MergeTasks = Settings.MergeTasks, Threads]() mutable
 		{
-			return MakePlan(MoveTemp(Target), Signatures, Shown, Levels, Root, bFillGpu, MergeTasks);
+			return MakePlan(MoveTemp(Target), Signatures, Shown, Levels, Root, bFillGpu, MergeTasks, Threads);
 		},
 		UE::Tasks::ETaskPriority::BackgroundHigh);
 	bHasPlanTask = true;
@@ -454,7 +490,7 @@ bool FAVTerrainLayer::Tick(double Deadline, TFunctionRef<FVector(const AV::DVec3
 		}
 	}
 	HandOverCollision(false);
-	DrainRetired(Deadline, false);
+	DrainRetired(Deadline, FMath::Max(8, DrainPerFrame));
 	if (Phase == EPhase::Idle)
 	{
 		return false;
@@ -574,6 +610,8 @@ void FAVTerrainLayer::Swap(FAVTerrainChunkDiff& OutDiff)
 	PendingDiff = {};
 	HandOverCollision(true); // of the swap before, if it came this soon
 	HideLeaving();
+	StatLeftRetired = Retired.Num();
+	DrainRetired(0.0, Retired.Num() - MaxRetired); // swaps in quick succession must not pile up their memory
 
 	// Clusters that left the set or are replaced go. They stay visible for a few more frames, so that a new one that
 	// misses its first frame, for whatever reason, leaves no hole with the sea in it. Clearing them (render state, collision,
@@ -719,17 +757,17 @@ void FAVTerrainLayer::HideLeaving()
 		Retired.Add(MoveTemp(L));
 	}
 	Leaving.Reset();
+	DrainPerFrame = FMath::DivideAndRoundUp(Retired.Num(), 40);
 }
 
-void FAVTerrainLayer::DrainRetired(double Deadline, bool bAll)
+void FAVTerrainLayer::DrainRetired(double Deadline, int32 AtLeast)
 {
-	if (Retired.IsEmpty() || (!bAll && !(CollisionOn.IsEmpty() && CollisionOff.IsEmpty())))
+	if (Retired.IsEmpty() || AtLeast <= 0 || !CollisionOn.IsEmpty() || !CollisionOff.IsEmpty())
 	{
 		return; // replaced ground may still be what the player stands on
 	}
-	constexpr int32 MinPerFrame = 8; // the next swap must not find a growing backlog
 	TArray<TSharedPtr<const FAVTerrainBatch>> Garbage;
-	for (int32 Done = 0; !Retired.IsEmpty() && (bAll || Done < MinPerFrame || (Done < 64 && FPlatformTime::Seconds() < Deadline)); ++Done)
+	for (int32 Done = 0; !Retired.IsEmpty() && (Done < AtLeast || (Done < 64 && FPlatformTime::Seconds() < Deadline)); ++Done)
 	{
 		FCluster R = Retired.Pop(EAllowShrinking::No);
 		for (UPrimitiveComponent* C : R.Components)
@@ -841,7 +879,7 @@ void FAVTerrainLayer::ReleaseAll(TArray<uint64>* OutRemoved)
 	CollisionOff.Reset();
 	HideLeaving();
 	HideAllAt = 0;
-	DrainRetired(0.0, true);
+	DrainRetired(0.0, Retired.Num());
 	if (OutRemoved)
 	{
 		for (const auto& It : *DisplayedChunks)

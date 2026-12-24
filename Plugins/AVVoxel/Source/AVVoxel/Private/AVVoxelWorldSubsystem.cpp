@@ -97,7 +97,7 @@ static TAutoConsoleVariable<float> CVarUploadMBPerFrame(TEXT("AV.Voxel.UploadMBP
 	TEXT("GPU data of new terrain handed to the render thread per frame (MB), at least one batch; a commit never takes more than 30 frames. ")
 	TEXT("Without a limit one commit arrived in one or two frames and froze the render thread for 40-85 ms."));
 static TAutoConsoleVariable<int32> CVarMergeTasks(TEXT("AV.Voxel.MergeTasks"), 4,
-	TEXT("Terrain clusters a commit merges at the same time. More starves the render thread's own tasks. 0 = all at once (old)."));
+	TEXT("Terrain clusters a commit merges at the same time, on as many threads of their own (made at the first commit). 0 = all at once on the shared workers (old)."));
 static TAutoConsoleVariable<float> CVarCollisionSwapMs(TEXT("AV.Voxel.CollisionSwapMs"), 2.0f,
 	TEXT("Milliseconds per frame for making new terrain solid after it appears, nearest first; the replaced terrain stays solid until all of it is. 0 = all in one frame (old)."));
 static TAutoConsoleVariable<int32> CVarCollisionMaxLod(TEXT("AV.Voxel.CollisionMaxLod"), 1, TEXT("Chunks at this LOD or finer get collision (async cooked; the swap waits up to AV.Voxel.CollisionWaitMs for it)."));
@@ -664,9 +664,9 @@ void UAVVoxelWorldSubsystem::Tick(float DeltaTime)
 		if (--SwapHitchFrames == 0 && CVarLogCommits.GetValueOnGameThread())
 		{
 			const IConsoleVariable* Prebuild = IConsoleManager::Get().FindConsoleVariable(TEXT("AV.Voxel.PrebuildGpu"));
-			UE_LOG(LogAetherVoxel, Log, TEXT("AVVoxel: commit %d swap: worst frame %.1f ms over the next 4 (game %.1f, render %.1f, GPU %.1f; showing it took %.1f, telling the others %.1f; +%d -%d chunks, prebuilt GPU %s); worst while staging %.1f ms (%.0f MB in %d frames)."),
+			UE_LOG(LogAetherVoxel, Log, TEXT("AVVoxel: commit %d swap: worst frame %.1f ms over the next 4 (game %.1f, render %.1f, GPU %.1f; showing it took %.1f, telling the others %.1f; +%d -%d chunks, prebuilt GPU %s); worst while staging %.1f ms (%.0f MB in %d frames); %d merges wait, %d old clusters were left, %d components rest."),
 				SwapHitchCommit, SwapHitchMaxMs, SwapHitchGameMs, SwapHitchRenderMs, SwapHitchGpuMs, SwapShowMs, SwapPublishMs, SwapHitchAdded, SwapHitchRemoved, Prebuild && Prebuild->GetBool() ? TEXT("on") : TEXT("off"),
-				SwapStageMs, double(VoxelLayer->LastStagedBytes()) / 1048576.0, VoxelLayer->LastStagedFrames());
+				SwapStageMs, double(VoxelLayer->LastStagedBytes()) / 1048576.0, VoxelLayer->LastStagedFrames(), WaitingMerges, VoxelLayer->LeftRetired(), VoxelLayer->RestingComponents());
 		}
 	}
 
@@ -920,6 +920,7 @@ void UAVVoxelWorldSubsystem::RestreamInPlace()
 	bVoxelJobLimitHit = bShellJobLimitHit = false;
 	StartSettleEpoch(FPlatformTime::Seconds(), TEXT("restream"));
 	bAdoptedLimited = false;
+	WaitingMerges = 0;
 	bTargetShown = false;
 	UE_LOG(LogAetherVoxel, Log, TEXT("AVVoxel: restreaming %s in place (%d chunks stay visible until the re-meshed set is ready)"),
 		*ActiveBody.ToString(), VoxelLayer->NumChunks());
@@ -1347,6 +1348,9 @@ void UAVVoxelWorldSubsystem::MaybeStartSelection(double Now)
 	Settings.Hysteresis = CVarHysteresis.GetValueOnGameThread();
 	Settings.ViewScale = ViewScale;
 	Settings.MaxNewNodes = CurrentNewChunkBudget();
+	// Merges that found the budget spent last time get up to an eighth of it. Without that a player who kept walking kept
+	// all the fine terrain behind them: 128,000 chunks and still 200 more per commit after 10 minutes (Kanpeki).
+	Settings.MergeReserve = FMath::Min(WaitingMerges, Settings.MaxNewNodes / 8);
 	Settings.SeaRadius = Context->SeaRadius;
 	Settings.ShorePriority = FMath::Max(1.0f, CVarShorePriority.GetValueOnGameThread());
 
@@ -1435,6 +1439,7 @@ void UAVVoxelWorldSubsystem::AdoptSelection()
 	StepMeshedTime = -1.0;
 	bAdoptedLimited = R->Stats.bBudgetLimited;
 	LastSelectionNewNodes = R->Stats.NewNodes;
+	WaitingMerges = R->Stats.WaitingMerges;
 	// Settling burst: a selection that ran out of budget on top of a complete display means
 	// the far field is still converging. Selections are adopted once per commit, so this
 	// doubles the budget per commit, up to the burst cap.

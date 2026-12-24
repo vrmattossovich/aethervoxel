@@ -8,7 +8,7 @@
 //   1. BeginCommit(target): a worker task groups the target's meshes into clusters
 //      (Pure/AVTerrainClusters.h) and diffs them against what is displayed. A cluster whose
 //      (chunk, mesh version) signature matches the displayed one is kept as is; every other
-//      cluster is merged into one batch per palette group by a few worker tasks (MergeTasks).
+//      cluster is merged into one batch per palette group by a few threads (MergeTasks).
 //      The game thread only hands the target over.
 //   2. Uploading: batches go into hidden pooled components, time-sliced on the game thread.
 //      With the custom proxy that is a pointer hand-off; the render thread creates the buffers
@@ -31,6 +31,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "Async/Future.h"
 #include "AVTerrainCommitItem.h"
 #include "Pure/AVMath.h"
 #include "Render/AVRestingPool.h"
@@ -213,6 +214,9 @@ public:
 	int32 LastKeptClusters() const { return StatKeptClusters; }
 	int32 Commits() const { return StatCommits; }
 	int32 CollisionTimeouts() const { return StatCollisionTimeouts; }
+	/** Replaced clusters the last swap found still waiting to be cleared; components at rest. */
+	int32 LeftRetired() const { return StatLeftRetired; }
+	int32 RestingComponents() const { return Pool.Num(); }
 	int64 LastStagedBytes() const { return StatStagedBytes; }
 	int32 LastStagedFrames() const { return StatStagedFrames; }
 	const TCHAR* PhaseName() const;
@@ -238,12 +242,16 @@ private:
 	 * The merges of one commit, taken one after the other by a few tasks. One task per cluster put hundreds of them,
 	 * and up to 380 MB of new arrays, on every worker at once, and the render thread, which needs the same workers,
 	 * stood still for 45 to 65 ms at the start of a commit (Kanpeki, walking).
+	 *
+	 * They run on their own few threads (FMergeThreads), always the same ones: memory freed by another thread stays
+	 * with the thread that allocated it, for its next allocations. Four tasks on any of thirty workers left a quarter
+	 * of a commit with each of them, sooner or later.
 	 */
 	struct FMerges
 	{
 		TArray<TArray<TSharedPtr<const FAVTerrainMesh>>> Members; // per staged cluster; emptied once merged
 		TArray<TArray<TSharedPtr<const FAVTerrainBatch>>> Results;
-		TArray<UE::Tasks::FTask> Tasks;
+		TArray<TFuture<void>> Tasks;
 		std::atomic<int32> Next{0};
 		std::atomic<bool> bCancel{false};
 		bool bFillGpu = false;
@@ -252,6 +260,9 @@ private:
 		bool IsDone() const;
 		void Cancel();
 	};
+
+	struct FMergeThreads;
+	static TSharedPtr<FMergeThreads> GetMergeThreads(int32 Threads);
 
 	struct FStaged
 	{
@@ -281,14 +292,14 @@ private:
 	};
 
 	static TSharedPtr<FPlan> MakePlan(TArray<FAVTerrainCommitItem>&& Target, const TMap<uint64, uint64>& DisplayedSignatures,
-		const TSharedPtr<const FChunkMap>& Shown, int32 ClusterLevels, int32 RootLod, bool bFillGpu, int32 MergeTasks);
+		const TSharedPtr<const FChunkMap>& Shown, int32 ClusterLevels, int32 RootLod, bool bFillGpu, int32 MergeTasks, FMergeThreads* Threads);
 
 	UPrimitiveComponent* Acquire();
 	void Release(UPrimitiveComponent* C);
 	/** Hide what the last swap replaced (it stays a few frames, AV.Voxel.SwapOverlapFrames). */
 	void HideLeaving();
-	/** Clear and pool what the last swap hid: a few per frame, or all of it. */
-	void DrainRetired(double Deadline, bool bAll);
+	/** Clear and pool what the last swap hid: at least so many, more while there is time. */
+	void DrainRetired(double Deadline, int32 AtLeast);
 	bool IsTraced(const FAVTerrainBatch& B) const;
 	TArray<AV::DVec3> TraceAround;
 	double TraceRange = 0.0; // 0: everything
@@ -313,6 +324,7 @@ private:
 	bool bHasPlanTask = false;
 	TArray<FStaged> Staged;
 	TSharedPtr<FMerges> Merges;
+	TSharedPtr<FMergeThreads> MergeThreads;
 	TSet<uint64> TargetClusters;
 	TSharedPtr<const FChunkMap> TargetChunks;
 	FAVTerrainChunkDiff PendingDiff;
@@ -329,6 +341,8 @@ private:
 	uint64 LeavingUntil = 0;  // frame
 	uint64 HideAllAt = 0;     // frame in which SetVisible(false) takes effect; 0 = not waiting
 	TArray<FCluster> Retired; // hidden after a swap, still to be cleared
+	int32 DrainPerFrame = 0;  // clears them within about 40 frames
+	static constexpr int32 MaxRetired = 2048; // clusters; a swap that finds more waiting clears the rest itself
 
 	/** Components whose collision changes hands; Displayed, Leaving or Retired keeps them alive. */
 	struct FHandOver
@@ -346,6 +360,7 @@ private:
 	int32 StatKeptClusters = 0;
 	int32 StatCommits = 0;
 	int32 StatCollisionTimeouts = 0;
+	int32 StatLeftRetired = 0;
 	int64 StatStagedBytes = 0;
 	int32 StatStagedFrames = 0;
 	int64 UploadBudget = 0; // bytes per frame for this commit

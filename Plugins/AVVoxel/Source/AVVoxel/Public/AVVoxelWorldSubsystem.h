@@ -219,6 +219,7 @@ private:
 	int32 NewChunkBudget = 0;        // current budget (AV.Voxel.MaxNewChunks .. MaxNewChunksBurst)
 	int32 PeakNewChunkBudget = 0;
 	int32 LastSelectionNewNodes = 0;
+	int32 WaitingMerges = 0;         // of the adopted selection, see SelectionSettings::MergeReserve
 	bool bAdoptedLimited = false;    // the adopted selection ran out of budget
 	bool bTargetShown = false;       // the adopted target is what is displayed
 	bool bSettled = false;
