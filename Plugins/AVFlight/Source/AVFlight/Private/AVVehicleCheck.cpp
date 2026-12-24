@@ -6,6 +6,9 @@
 //       A camera on the vehicle takes one screenshot from each of its fixed places: always the same
 //       framing, whatever the vehicle's attitude, so two builds can be compared.
 //       Saved/Screenshots/<platform>/AVVehicle_<vehicle>_<view>[_tag].png
+//   AV.Vehicle.Solid
+//       Sweeps the player's own capsule at every craft here from 16 sides at walking height, and says
+//       whether each one stops it: PASS/FAIL per craft, with the distance at which it was stopped.
 //   AV.Flight.FlightTest [tag]
 //       AV::Flight::CheckPilot flies the boarded aircraft: take-off, gear up, banks, rudder, gear and
 //       flaps down, landing on the same strip. Screenshots of each, then one PASS/FAIL line.
@@ -22,12 +25,15 @@
 #include "AVSaucerSubsystem.h"
 #include "Camera/CameraActor.h"
 #include "Camera/CameraComponent.h"
+#include "Components/CapsuleComponent.h"
 #include "Components/SpotLightComponent.h"
 #include "Containers/Ticker.h"
 #include "Contracts/AVPlanetSurface.h"
 #include "Engine/World.h"
 #include "EngineUtils.h"
+#include "Frames/AVFrameAnchorComponent.h"
 #include "Frames/AVFrameSubsystem.h"
+#include "GameFramework/Character.h"
 #include "GameFramework/PlayerController.h"
 #include "HAL/IConsoleManager.h"
 #include "Pure/AVCheckPilot.h"
@@ -727,6 +733,96 @@ namespace AVVehicleCheck
 				return;
 			}
 			GShots.Start(Vehicle, Kind, Tag, Views);
+		}));
+
+	/** True if the player's capsule, sent at this craft from all sides, never gets to its middle. */
+	bool CheckSolid(UWorld* World, const ACharacter* Player, AActor* Craft, const TCHAR* Kind, double FromM)
+	{
+		const UAVFrameSubsystem* Frames = UAVFrameSubsystem::Get(World);
+		const UCapsuleComponent* Capsule = Player->GetCapsuleComponent();
+		const FVector Middle = Craft->GetActorLocation();
+		const FVector Up = Frames ? AV::ToFVector(Frames->EngineToFrameLocal(Middle).Normalized()) : FVector::UpVector;
+		const FVector E1 = FVector::VectorPlaneProject(FMath::Abs(Up.Z) < 0.9 ? FVector::UpVector : FVector::ForwardVector, Up).GetSafeNormal();
+		const FVector E2 = FVector::CrossProduct(Up, E1);
+		const FCollisionShape Shape = Capsule->GetCollisionShape();
+		const FQuat Upright = FQuat::FindBetweenNormals(FVector::UpVector, Up);
+		const double Out = FromM * AV::MetresToUU;
+
+		// Where a walker's feet are.
+		FCollisionObjectQueryParams Ground;
+		Ground.AddObjectTypesToQuery(ECC_WorldStatic);
+		Ground.AddObjectTypesToQuery(ECC_WorldDynamic);
+		FCollisionQueryParams Down(SCENE_QUERY_STAT(AVVehicleSolidGround), false, Player);
+		Down.AddIgnoredActor(Craft);
+		FHitResult Floor;
+		if (!World->LineTraceSingleByObjectType(Floor, Middle, Middle - Up * (80.0 * AV::MetresToUU), Ground, Down))
+		{
+			UE_LOG(LogAVFlight, Warning, TEXT("AV.Vehicle.Solid: %s %s stands on nothing, not checked."), Kind, *Craft->GetName());
+			return false;
+		}
+		const FVector Centre = Floor.ImpactPoint + Up * (Capsule->GetScaledCapsuleHalfHeight() + 10.0);
+
+		int32 Stopped = 0;
+		double Nearest = 1.0e9, Farthest = 0.0;
+		TSet<FString> By;
+		for (int32 K = 0; K < 16; ++K)
+		{
+			const double A = UE_DOUBLE_TWO_PI * K / 16.0;
+			const FVector From = Centre + (E1 * FMath::Cos(A) + E2 * FMath::Sin(A)) * Out;
+			FCollisionQueryParams Params(SCENE_QUERY_STAT(AVVehicleSolid), false, Player);
+			for (int32 Try = 0; Try < 32; ++Try) // whatever stands in between is looked past
+			{
+				FHitResult Hit;
+				if (!World->SweepSingleByChannel(Hit, From, Centre, Upright, Capsule->GetCollisionObjectType(), Shape, Params, FCollisionResponseParams(Capsule->GetCollisionResponseToChannels())))
+				{
+					break;
+				}
+				if (Hit.GetActor() == Craft)
+				{
+					const double D = FVector::Dist(Hit.Location, Centre) * AV::UUToMetres;
+					Nearest = FMath::Min(Nearest, D);
+					Farthest = FMath::Max(Farthest, D);
+					By.Add(GetNameSafe(Hit.GetComponent()));
+					++Stopped;
+					break;
+				}
+				if (Hit.GetComponent())
+				{
+					Params.AddIgnoredComponent(Hit.GetComponent());
+				}
+			}
+		}
+		const UPrimitiveComponent* Root = Cast<UPrimitiveComponent>(Craft->GetRootComponent());
+		const FBodyInstance* Body = Root ? Root->GetBodyInstance() : nullptr;
+		UE_LOG(LogAVFlight, Log, TEXT("AV.Vehicle.Solid: %s %s %s: stopped from %d of 16 sides, %.1f to %.1f m from its middle, by %s; root body %s, collision %s."),
+			Stopped == 16 ? TEXT("PASS") : TEXT("FAIL"), Kind, *Craft->GetName(), Stopped, Stopped ? Nearest : 0.0, Farthest, *FString::Join(By, TEXT(", ")),
+			Body && Body->IsValidBodyInstance() ? TEXT("exists") : TEXT("MISSING"), Craft->GetActorEnableCollision() ? TEXT("on") : TEXT("OFF"));
+		return Stopped == 16;
+	}
+
+	FAutoConsoleCommandWithWorld GSolidCmd(TEXT("AV.Vehicle.Solid"),
+		TEXT("Sweep the player's capsule at every parked aircraft, saucer and rocket from 16 sides at walking height: PASS/FAIL for each."),
+		FConsoleCommandWithWorldDelegate::CreateLambda([](UWorld* World)
+		{
+			const APlayerController* PC = World ? World->GetFirstPlayerController() : nullptr;
+			const ACharacter* Player = PC ? Cast<ACharacter>(PC->GetPawn()) : nullptr;
+			if (!Player)
+			{
+				UE_LOG(LogAVFlight, Warning, TEXT("AV.Vehicle.Solid: needs the player on foot."));
+				return;
+			}
+			for (TActorIterator<AAVSaucer> It(World); It; ++It)
+			{
+				if (!(It->GetFrameAnchor() && It->GetFrameAnchor()->IsAway())) { CheckSolid(World, Player, *It, TEXT("saucer"), 12.0); }
+			}
+			for (TActorIterator<AAVRocket> It(World); It; ++It)
+			{
+				if (!It->GetRocketMovement()->IsAway()) { CheckSolid(World, Player, *It, TEXT("rocket"), 15.0); }
+			}
+			for (TActorIterator<AAVAircraft> It(World); It; ++It)
+			{
+				if (!(It->GetFrameAnchor() && It->GetFrameAnchor()->IsAway())) { CheckSolid(World, Player, *It, TEXT("aircraft"), 8.0); }
+			}
 		}));
 
 	FAutoConsoleCommandWithWorldAndArgs GFlightTestCmd(TEXT("AV.Flight.FlightTest"),

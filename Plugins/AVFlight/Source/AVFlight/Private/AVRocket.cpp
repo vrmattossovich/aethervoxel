@@ -5,6 +5,7 @@
 #include "AVFlightModule.h"
 #include "AVFlightStats.h"
 #include "AVRocketMovementComponent.h"
+#include "AVSolidComponent.h"
 #include "AVCoreConversions.h"
 #include "AVHardSurfaceUpload.h"
 #include "Async/Async.h"
@@ -368,6 +369,9 @@ AAVRocket::AAVRocket(const FObjectInitializer& ObjectInitializer)
 	BoardingZone->SetCanEverAffectNavigation(false);
 	BoardingZone->SetHiddenInGame(true);
 
+	HullSolid = CreateDefaultSubobject<UAVSolidComponent>(TEXT("HullSolid"));
+	HullSolid->SetupAttachment(ShipMesh);
+	HullSolid->MakeHull();
 	Skirt = CreateDefaultSubobject<UBoxComponent>(TEXT("Skirt"));
 	Skirt->SetupAttachment(ShipMesh);
 	// Its own object type: ground traces and landing legs look for WorldStatic and WorldDynamic and must not find it.
@@ -653,6 +657,21 @@ void AAVRocket::UpdateStackVisibility()
 		const AV::Rocket::StageSpec& B = Spec.Stages[0];
 		RocketAddConvex(ShipMesh, {FVector2D(B.BaseX, B.Radius), FVector2D(B.TopX, B.Radius)});
 	}
+
+	// The same from boxes, which is what really stops a walker or another craft.
+	auto Tube = [this](double Radius, double Lo, double Hi) { HullSolid->AddPrism(0, Radius * RocketUUPerMetre, Lo * RocketUUPerMetre, Hi * RocketUUPerMetre, 4); };
+	HullSolid->Reset();
+	Tube(0.96 * Ship.Radius, Ship.BaseX, NoseBase);
+	for (int32 K = 0; K < 4; ++K)
+	{
+		const double X0 = NoseBase + Ship.NoseLength * K / 4.0, X1 = NoseBase + Ship.NoseLength * (K + 1) / 4.0;
+		Tube(0.96 * AV::Rocket::Mesh::ShipRadiusAt(Ship, 0.5 * (X0 + X1)), X0, X1);
+	}
+	if (bBooster)
+	{
+		Tube(0.96 * Spec.Stages[0].Radius, Spec.Stages[0].BaseX, Spec.Stages[0].TopX);
+	}
+	HullSolid->Finish();
 
 	// Boarding zone around the base of what is now the bottom stage.
 	const double Foot = AV::Rocket::FootX(Spec, St.FirstStage);

@@ -65,6 +65,7 @@ class UInputMappingContext;
 struct FInputActionValue;
 class UAVFrameAnchorComponent;
 class UAVRocketMovementComponent;
+class UAVSolidComponent;
 
 /**
  * A dropped stage: its hull, fins, feet and engines as one procedural mesh with collision, placed
@@ -250,6 +251,8 @@ protected:
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AetherVoxel|Rocket") TObjectPtr<UBoxComponent> BoardingZone;
 	/** Solid to pawns only: the gap between the ground and the engine bay, where a walker would end up inside the bells. */
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AetherVoxel|Rocket") TObjectPtr<UBoxComponent> Skirt;
+	/** The hull for collisions: boxes along its outline. */
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AetherVoxel|Rocket") TObjectPtr<UAVSolidComponent> HullSolid;
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AetherVoxel|Rocket") TObjectPtr<UAVRocketMovementComponent> RocketMovement;
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AetherVoxel|Rocket") TObjectPtr<USceneComponent> Seat;
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AetherVoxel|Rocket") TObjectPtr<USceneComponent> Head;

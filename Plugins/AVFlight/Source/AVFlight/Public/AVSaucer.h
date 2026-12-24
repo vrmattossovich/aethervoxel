@@ -76,6 +76,7 @@ class UInputMappingContext;
 struct FInputActionValue;
 class UAVFrameAnchorComponent;
 class UAVSaucerMovementComponent;
+class UAVSolidComponent;
 struct FAVSaucerLayerReadout;
 
 /** Wormhole jump sequence (not reflected). */
@@ -278,7 +279,9 @@ protected:
 	 * The rim is 2.25 m up and the hull falls to 0.8 m further in, so without it a runner is wedged under
 	 * the hull with the camera against it.
 	 */
-	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AetherVoxel|Saucer") TObjectPtr<UProceduralMeshComponent> Skirt;
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AetherVoxel|Saucer") TObjectPtr<UAVSolidComponent> Skirt;
+	/** The hull for collisions: boxes along its outline. */
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AetherVoxel|Saucer") TObjectPtr<UAVSolidComponent> HullSolid;
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AetherVoxel|Saucer") TObjectPtr<UAVSaucerMovementComponent> SaucerMovement;
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AetherVoxel|Saucer") TObjectPtr<USceneComponent> Seat;
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AetherVoxel|Saucer") TObjectPtr<USceneComponent> Head;

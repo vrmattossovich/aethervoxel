@@ -5,6 +5,7 @@
 #include "AVFlightModule.h"
 #include "AVFlightStats.h"
 #include "AVSaucerMovementComponent.h"
+#include "AVSolidComponent.h"
 #include "AVCoreConversions.h"
 #include "AVHardSurfaceUpload.h"
 #include "Contracts/AVPlanetSurface.h"
@@ -189,17 +190,13 @@ AAVSaucer::AAVSaucer(const FObjectInitializer& ObjectInitializer)
 	BoardingZone->SetGenerateOverlapEvents(false);
 	BoardingZone->SetCanEverAffectNavigation(false);
 	BoardingZone->SetHiddenInGame(true);
-	Skirt = CreateDefaultSubobject<UProceduralMeshComponent>(TEXT("Skirt"));
+	HullSolid = CreateDefaultSubobject<UAVSolidComponent>(TEXT("HullSolid"));
+	HullSolid->SetupAttachment(HullMesh);
+	HullSolid->MakeHull();
+	Skirt = CreateDefaultSubobject<UAVSolidComponent>(TEXT("Skirt"));
 	Skirt->SetupAttachment(HullMesh);
-	Skirt->bUseComplexAsSimpleCollision = false;
-	// Its own object type: ground traces and landing legs look for WorldStatic and WorldDynamic and must not find it.
-	Skirt->SetCollisionObjectType(ECC_Vehicle);
-	Skirt->SetCollisionResponseToAllChannels(ECR_Ignore);
-	Skirt->SetCollisionResponseToChannel(ECC_Pawn, ECR_Block);
-	Skirt->SetCollisionEnabled(ECollisionEnabled::NoCollision);
-	Skirt->SetGenerateOverlapEvents(false);
-	Skirt->SetCanEverAffectNavigation(false);
-	Skirt->SetHiddenInGame(true);
+	Skirt->MakeWalkerBlock();
+	Skirt->SetCollisionEnabled(ECollisionEnabled::NoCollision); // until it stands (UpdateSkirt)
 	SaucerMovement = CreateDefaultSubobject<UAVSaucerMovementComponent>(TEXT("SaucerMovement"));
 	SaucerMovement->SetUpdatedComponent(HullMesh);
 
@@ -417,19 +414,21 @@ void AAVSaucer::BuildGeometry()
 	}
 	HullMesh->AddCollisionConvexMesh(Convex);
 
-	// The skirt reaches 1 m below the resting ground, for pads that slope away.
+	// What really stops a walker or another craft: rim, shoulder and belly, dome.
 	const HM::Dimensions Dims{};
-	const double SkirtBottom = -AV::Saucer::RestingHeight(AV::Saucer::MakeGasGiantSaucerSpec(), 9.81) - 1.0;
-	TArray<FVector> SkirtPoints;
-	for (int32 K = 0; K < 32; ++K)
+	auto Disc = [](UAVSolidComponent* Solid, double Radius, double Lo, double Hi, int32 Boxes)
 	{
-		const double A = UE_TWO_PI * K / 32.0;
-		const FVector2D At = FVector2D(FMath::Cos(A), FMath::Sin(A)) * (Dims.RimRadius - 0.1);
-		SkirtPoints.Add(FVector(At.X, At.Y, 0.0) * SaucerUUPerMetre);
-		SkirtPoints.Add(FVector(At.X, At.Y, SkirtBottom) * SaucerUUPerMetre);
-	}
-	Skirt->ClearCollisionConvexMeshes();
-	Skirt->AddCollisionConvexMesh(SkirtPoints);
+		Solid->AddPrism(2, Radius * SaucerUUPerMetre, Lo * SaucerUUPerMetre, Hi * SaucerUUPerMetre, Boxes);
+	};
+	HullSolid->Reset();
+	Disc(HullSolid, Dims.RimRadius - 0.15, -0.3, 0.18, 8);
+	Disc(HullSolid, 4.5, -1.0, 0.85, 4);
+	Disc(HullSolid, 2.3, Dims.LowerZ, 2.1, 4);
+	HullSolid->Finish();
+	// The skirt reaches 1 m below the resting ground, for pads that slope away.
+	Skirt->Reset();
+	Disc(Skirt, Dims.RimRadius - 0.15, -AV::Saucer::RestingHeight(AV::Saucer::MakeGasGiantSaucerSpec(), 9.81) - 1.0, 0.0, 8);
+	Skirt->Finish();
 
 	BuildDetail(bRightHanded);
 
