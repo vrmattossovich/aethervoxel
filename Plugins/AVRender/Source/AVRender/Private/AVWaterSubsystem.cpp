@@ -340,10 +340,7 @@ void UAVWaterSubsystem::ResetBody()
 	{
 		if (It.Value.Component)
 		{
-			It.Value.Component->ClearAllMeshSections();
-			It.Value.Component->SetVisibility(false);
-			It.Value.Component->SetCollisionEnabled(ECollisionEnabled::NoCollision);
-			LakePool.Add(It.Value.Component);
+			It.Value.Component->DestroyComponent();
 		}
 	}
 	Lakes.Reset();
@@ -876,7 +873,7 @@ void UAVWaterSubsystem::UpdateLakes(const AV::DVec3& Cam)
 			AV::Render::BuildSphereCap(P, Mesh);
 			FAVCapUpload Up;
 			ToUpload(Mesh, Up);
-			UProceduralMeshComponent* C = LakePool.IsEmpty() ? NewWaterComponent(TEXT("Lake")) : LakePool.Pop(EAllowShrinking::No).Get();
+			UProceduralMeshComponent* C = NewWaterComponent(TEXT("Lake")); // always a new one: see Render/AVRestingPool.h
 			if (C)
 			{
 				UMaterialInterface* Open = LakeMID ? static_cast<UMaterialInterface*>(LakeMID) : WaterMaterial.Get();
@@ -897,10 +894,7 @@ void UAVWaterSubsystem::UpdateLakes(const AV::DVec3& Cam)
 			{
 				if (It.Value().Component)
 				{
-					It.Value().Component->ClearAllMeshSections();
-					It.Value().Component->SetVisibility(false);
-					It.Value().Component->SetCollisionEnabled(ECollisionEnabled::NoCollision);
-					LakePool.Add(It.Value().Component);
+					It.Value().Component->DestroyComponent();
 				}
 				It.RemoveCurrent();
 			}

@@ -31,6 +31,7 @@
 #include "CoreMinimal.h"
 #include "AVTerrainCommitItem.h"
 #include "Pure/AVMath.h"
+#include "Render/AVRestingPool.h"
 #include "Tasks/Task.h"
 #include "UObject/ObjectPtr.h"
 #include "UObject/UObjectGlobals.h"
@@ -286,7 +287,7 @@ private:
 
 	TMap<uint64, FCluster> Displayed;
 	TSharedPtr<const FChunkMap> DisplayedChunks = MakeShared<FChunkMap>();
-	TArray<TObjectPtr<UPrimitiveComponent>> Pool;
+	TAVRestingPool<UPrimitiveComponent> Pool;
 	TArray<FCluster> Retired; // hidden by a swap, still to be cleared
 
 	int32 DisplayedBatchCount = 0;

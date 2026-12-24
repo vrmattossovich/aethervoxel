@@ -17,6 +17,7 @@
 
 #include "CoreMinimal.h"
 #include "Pure/AVMath.h"
+#include "Render/AVRestingPool.h"
 #include "Tasks/Task.h"
 
 class AActor;
@@ -85,7 +86,7 @@ private:
 	TArray<FPatch> Shown;
 	TArray<FPatch> Staged; // built and uploaded, shown on the next tick
 	AV::DVec3 StagedCentre;
-	TArray<TObjectPtr<UAVTerrainMeshComponent>> Pool;
+	TAVRestingPool<UAVTerrainMeshComponent> Pool;
 	TObjectPtr<UMaterialInterface> Material = nullptr;
 	double NextMaterialTry = 0.0;
 

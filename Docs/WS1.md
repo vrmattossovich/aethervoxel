@@ -297,6 +297,14 @@ then gets motion vectors metres long for a frame, which temporal upsampling and 
 - the ocean component stays put while its grid follows the camera inside it, and is replaced every 4 km;
 - a pooled plant component rests 120 frames before it is used again.
 
+### No ground missing for a frame
+
+The renderer also keeps an occlusion result per component for 8 s (`PrimitiveProbablyVisibleTime`), hidden or not. A
+pooled component shown again within that time starts with its old result: if trees had covered it, it is left out of
+its first frame, and the sea below the forest floor shows through. So pooled terrain, near ground and non-Nanite
+plant components rest 9 s before they are used again (`Render/AVRestingPool.h`), and lakes always get a new one.
+`r.AllowOcclusionQueries 0` tells this fault from others: it must disappear with it.
+
 The near ground also changes in the same frame as the terrain under it: a commit that is ready waits, at most
 0.3 s, until the fine patch for its new batches is there.
 

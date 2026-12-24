@@ -144,7 +144,6 @@ private:
 	/** Ocean and lake instances of M_AVWater (each with its own sea state, shared ripples). */
 	UPROPERTY() TObjectPtr<UMaterialInstanceDynamic> OceanMID;
 	UPROPERTY() TObjectPtr<UMaterialInstanceDynamic> LakeMID;
-	UPROPERTY() TArray<TObjectPtr<UProceduralMeshComponent>> LakePool;
 
 	/** A lake disc being checked, a few vertices a frame, for spill over lower ground outside its
 	 *  basin (Kanpeki round 7: water drawn black over a sea beach). Rebuilt clipped when done. */

@@ -20,6 +20,8 @@ static TAutoConsoleVariable<float> CVarNearSmooth(TEXT("AV.Ground.NearSmooth"), 
 	TEXT("Rounds the coarse terrain's facets near the player (0 = flat facets, 0.75 = roundest)."));
 static TAutoConsoleVariable<float> CVarNearStep(TEXT("AV.Ground.NearStep"), 1.0f,
 	TEXT("The near ground is rebuilt after the player has moved this far (m)."));
+static TAutoConsoleVariable<bool> CVarNearLog(TEXT("AV.Ground.NearLog"), false,
+	TEXT("Log every time the near ground's patches are replaced (tests)."));
 static TAutoConsoleVariable<FString> CVarNearMaterial(TEXT("AV.Ground.NearMaterial"), TEXT("/Game/AVRender/Materials/M_AVTerrainNear.M_AVTerrainNear"),
 	TEXT("Material of the near ground (built by av_setup_environment.py). Missing = no near ground."));
 
@@ -345,14 +347,18 @@ void FAVNearGround::Show()
 	Shown = MoveTemp(Staged);
 	Staged.Reset();
 	ShownCentre = StagedCentre;
+	if (CVarNearLog.GetValueOnGameThread())
+	{
+		UE_LOG(LogAetherVoxel, Log, TEXT("AVVoxel near ground: frame %llu shows %d patches, %.0fk triangles, built in %.1f ms."),
+			(unsigned long long)GFrameCounter, Shown.Num(), Triangles / 1000.0, JobMs);
+	}
 }
 
 UAVTerrainMeshComponent* FAVNearGround::Acquire(AActor* Owner)
 {
-	while (!Pool.IsEmpty())
+	while (UAVTerrainMeshComponent* C = Pool.Take())
 	{
-		UAVTerrainMeshComponent* C = Pool.Pop(EAllowShrinking::No);
-		if (IsValid(C) && C->IsRegistered() && C->GetOwner() == Owner)
+		if (C->IsRegistered() && C->GetOwner() == Owner)
 		{
 			return C;
 		}
@@ -406,6 +412,6 @@ void FAVNearGround::AddReferencedObjects(FReferenceCollector& Collector)
 			Collector.AddReferencedObject(P.Component);
 		}
 	}
-	Collector.AddReferencedObjects(Pool);
+	Pool.AddReferencedObjects(Collector);
 	Collector.AddReferencedObject(Material);
 }

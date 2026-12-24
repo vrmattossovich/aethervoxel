@@ -235,7 +235,12 @@ private:
 	UPROPERTY() TArray<TObjectPtr<UInstancedStaticMeshComponent>> PoolIsm;   // plain ISM (GPU instance culling)
 	UPROPERTY() TArray<TObjectPtr<UInstancedStaticMeshComponent>> PoolHism;  // HISM (CPU cluster tree)
 	UPROPERTY() TArray<TObjectPtr<UInstancedStaticMeshComponent>> PoolColliders;
-	TMap<TObjectKey<UInstancedStaticMeshComponent>, uint64> ReleasedAt; // frame a pooled component left the screen
+	struct FReleased
+	{
+		uint64 Frame = 0;
+		double Seconds = 0.0; // AV::ComponentRestClock
+	};
+	TMap<TObjectKey<UInstancedStaticMeshComponent>, FReleased> ReleasedAt; // when a pooled component left the screen
 	// Cluster/instancer settings the current clusters were built with (a change re-clusters).
 	int32 AppliedClusterChunks = 4;
 	int32 AppliedClusterGrowLod = -1;

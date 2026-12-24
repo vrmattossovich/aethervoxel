@@ -16,6 +16,7 @@
 #include "Pure/AVPlantSizes.h"
 #include "Pure/AVTrunk.h"
 #include "Pure/AVVegetationRange.h"
+#include "Render/AVRestingPool.h"
 #include "Services/AVServiceRegistry.h"
 
 #include "Components/HierarchicalInstancedStaticMeshComponent.h"
@@ -2221,9 +2222,13 @@ UInstancedStaticMeshComponent* UAVVegetationSubsystem::AcquireComponent(const FT
 	// The renderer remembers where a component last stood for a while after it was hidden, and draws it with motion
 	// vectors from there when it is shown again: a patch of trees smeared across the view for a frame. Oldest first,
 	// and none that was on screen a moment ago.
+	// It also remembers for 8 s whether the component was hidden behind something, and then leaves it out of its first
+	// frame (Render/AVRestingPool.h). Nanite meshes are culled on the GPU and don't have that memory.
 	constexpr uint64 RestFrames = 120;
-	const uint64* Released = Pool.IsEmpty() ? nullptr : ReleasedAt.Find(Pool[0].Get());
-	if (!Pool.IsEmpty() && (!Released || GFrameCounter > *Released + RestFrames))
+	const FReleased* Released = Pool.IsEmpty() ? nullptr : ReleasedAt.Find(Pool[0].Get());
+	const bool bNanite = Mesh && Mesh->HasValidNaniteData();
+	if (!Pool.IsEmpty() && (!Released || (GFrameCounter > Released->Frame + RestFrames &&
+		(bNanite || AV::ComponentRestClock(this) - Released->Seconds >= AV::ComponentRestSeconds()))))
 	{
 		C = Pool[0];
 		Pool.RemoveAt(0, 1, EAllowShrinking::No);
@@ -2267,7 +2272,7 @@ void UAVVegetationSubsystem::ReleaseComponent(UInstancedStaticMeshComponent* C)
 	C->SetVisibility(false);
 	C->SetCollisionEnabled(ECollisionEnabled::NoCollision);
 	(C->IsA<UHierarchicalInstancedStaticMeshComponent>() ? PoolHism : PoolIsm).Add(C);
-	ReleasedAt.Add(C, GFrameCounter);
+	ReleasedAt.Add(C, FReleased{GFrameCounter, AV::ComponentRestClock(this)});
 }
 
 void UAVVegetationSubsystem::ReleaseChunk(uint64 Key)

@@ -264,14 +264,7 @@ void FAVTerrainLayer::Configure(AActor* InOwner, UMaterialInterface* InMaterial,
 	{
 		// Pooled components of the other type are of no use any more. Displayed ones stay until
 		// the next swap releases them (Release destroys a component of the wrong type).
-		for (UPrimitiveComponent* C : Pool)
-		{
-			if (C)
-			{
-				C->DestroyComponent();
-			}
-		}
-		Pool.Empty();
+		Pool.DestroyAll();
 	}
 	Owner = InOwner;
 	Material = InMaterial;
@@ -280,7 +273,7 @@ void FAVTerrainLayer::Configure(AActor* InOwner, UMaterialInterface* InMaterial,
 
 void FAVTerrainLayer::AddReferencedObjects(FReferenceCollector& Collector)
 {
-	Collector.AddReferencedObjects(Pool);
+	Pool.AddReferencedObjects(Collector);
 	Collector.AddReferencedObject(Material);
 	for (auto& It : Displayed)
 	{
@@ -737,11 +730,7 @@ void FAVTerrainLayer::ReleaseAll(TArray<uint64>* OutRemoved)
 
 UPrimitiveComponent* FAVTerrainLayer::Acquire()
 {
-	UPrimitiveComponent* C = nullptr;
-	while (!C && !Pool.IsEmpty())
-	{
-		C = Pool.Pop(EAllowShrinking::No);
-	}
+	UPrimitiveComponent* C = Pool.Take();
 	if (!C)
 	{
 		AActor* A = Owner.Get();

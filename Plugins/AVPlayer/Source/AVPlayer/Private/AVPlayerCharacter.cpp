@@ -1403,7 +1403,26 @@ bool AAVPlayerCharacter::GotoGround(const FString& MaterialName, FName BodyId, b
 			const uint8 M = Density->Sample(Q.X, Q.Y, Q.Z, 0).Material;
 			if (M != AV::Mat::None)
 			{
-				return M == Wanted || M == Alias;
+				if (M != Wanted && M != Alias)
+				{
+					return false;
+				}
+				// Dry all around as well: a sand bank or a reed bed ends in the water a few steps on.
+				const AV::DVec3 T1 = AV::Cross(std::fabs(Dir.Z) < 0.9 ? AV::DVec3{0, 0, 1} : AV::DVec3{1, 0, 0}, Dir).Normalized();
+				const AV::DVec3 T2 = AV::Cross(Dir, T1);
+				for (const double Away : {15.0, 40.0, 80.0})
+				{
+					for (int32 K = 0; K < 8; ++K)
+					{
+						const double B = 0.25 * PI * K;
+						const AV::DVec3 D = (Dir * MeanR + (T1 * FMath::Cos(B) + T2 * FMath::Sin(B)) * Away).Normalized();
+						if (Surface->QuerySurface(FVector3d(D.X, D.Y, D.Z), 0).bUnderwater)
+						{
+							return false;
+						}
+					}
+				}
+				return true;
 			}
 		}
 		return false;
