@@ -138,7 +138,7 @@ nothing to save, time warp just works, and every client agrees:
 
 Kanpeki ran PR 4 at 88–102 fps (9.6 ms GPU at the spawn). The sky costs are designed to scale:
 
-* Clouds: `AV.Clouds.Quality` 1/2/3 sets view/shadow/reflection sample scales (view 0.75/2/3, shadow 0.5/0.75/1, reflection 0.25/0.5/1) and the march
+* Clouds: `AV.Clouds.Quality` 1/2/3 sets view/shadow/reflection sample scales (view 0.75/2/6 below the clouds and 1.1/3/4.5 above them, shadow 0.5/0.75/1, reflection 0.25/0.5/1) and the march
   distance (40/50/80 km). The material exits after the shape test in empty air, before any detail
   sample.
 * Night: the sun's shadow maps turn off; the night light casts only while the sun is down.

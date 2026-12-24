@@ -55,7 +55,7 @@ static TAutoConsoleVariable<bool> CVarSkyEnable(TEXT("AV.Sky.Enable"), true,
 	TEXT("Drive the sun, night light, stars, clouds and exposure from the frames (day/night on the universal clock)."));
 static TAutoConsoleVariable<bool> CVarCloudsEnable(TEXT("AV.Clouds.Enable"), true, TEXT("Volumetric clouds on the active body."));
 static TAutoConsoleVariable<int32> CVarCloudQuality(TEXT("AV.Clouds.Quality"), 3,
-	TEXT("0 off, 1 low (0.75x samples, 40 km), 2 medium (2x, 50 km; sunlit clouds look grainy), 3 default (3x, 80 km)."));
+	TEXT("0 off, 1 low (0.75x samples, 40 km), 2 medium (2x, 50 km; sunlit clouds look grainy), 3 default (6x, 80 km)."));
 static TAutoConsoleVariable<float> CVarCloudSampleScale(TEXT("AV.Clouds.SampleScale"), 1.0f,
 	TEXT("Multiplies the view samples AV.Clouds.Quality picks (0.5 at quality 2 = the engine's default count)."));
 static TAutoConsoleVariable<float> CVarCloudExtinction(TEXT("AV.Clouds.Extinction"), 0.035f,
@@ -695,7 +695,7 @@ void UAVSkySubsystem::UpdateClouds(const FVector& CamEngine, double AltitudeM, d
 		C->SetStopTracingTransmittanceThreshold(0.005f);
 	}
 	// Quality: sample counts and how far rays march inside the layer.
-	static const float ViewScale[4] = {0.0f, 0.75f, 2.0f, 3.0f};
+	static const float ViewScale[4] = {0.0f, 0.75f, 2.0f, 6.0f}; // 6 = the engine's cap of 768; 3 left grain in cloud undersides at sea
 	static const float ShadowScale[4] = {0.0f, 0.5f, 0.75f, 1.0f};
 	static const float ReflectScale[4] = {0.0f, 0.25f, 0.5f, 1.0f};
 	static const float MarchKm[4] = {0.0f, 40.0f, 50.0f, 80.0f};
@@ -710,8 +710,8 @@ void UAVSkySubsystem::UpdateClouds(const FVector& CamEngine, double AltitudeM, d
 	{
 		AppliedQuality = Key;
 		AppliedSampleScale = SampleScale;
-		const float Boost = (bAbove ? 1.5f : 1.0f) * SampleScale;
-		C->SetViewSampleCountScale(ViewScale[Q] * Boost);
+		static const float AboveScale[4] = {0.0f, 1.125f, 3.0f, 4.5f};
+		C->SetViewSampleCountScale((bAbove ? AboveScale[Q] : ViewScale[Q]) * SampleScale);
 		C->SetShadowViewSampleCountScale(ShadowScale[Q]);
 		C->SetReflectionViewSampleCountScale(ReflectScale[Q]);
 		C->SetShadowReflectionViewSampleCountScale(ReflectScale[Q] * 0.5f);
