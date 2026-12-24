@@ -36,6 +36,7 @@ kept until the generator's version changes. Without it a layer is drawn from the
 description in av_terrain_layers.json.
 """
 
+import hashlib
 import json
 import os
 import re
@@ -1088,10 +1089,55 @@ def build_placeholder_meshes():
 
 
 # --------------------------------------------------------------------------------------------
-# Ground textures (generated: Pure/AVGroundTextures.h, nothing third-party)
+# Ground textures (generated: Pure/AVGroundTextures.h, or this machine's own scans)
 # --------------------------------------------------------------------------------------------
 
 GROUND_TAG = "AVGround"
+# Which scanned surfaces of this machine's packs take the place of generated ones (Docs/WS3.md,
+# "Licensed packs stay machine-local"). Gitignored with the packs; without it everything is generated.
+GROUND_SCANS = os.path.join(HERE, "..", "..", "Content", "ThirdParty", "AVLocal", "ground.json")
+
+
+def load_ground_scans(layers):
+    """([unreal.AVGroundScan], fingerprint) from GROUND_SCANS; ([], "") without one or with --no-scans."""
+    if "--no-scans" in sys.argv[1:] or not os.path.exists(GROUND_SCANS):
+        return [], ""
+    with open(GROUND_SCANS, "r") as f:
+        spec = json.load(f)["layers"]
+    ids = dict((l["name"], l["id"]) for l in layers)
+    scans = []
+    for name in sorted(spec):
+        entry = spec[name]
+        if name not in ids:
+            warn("terrain: ground.json names no terrain material '%s'" % name)
+            continue
+        scan = unreal.AVGroundScan()
+        scan.set_editor_property("surface", ids[name])
+        scan.set_editor_property("size_m", float(entry.get("size_m", 2.0)))
+        scan.set_editor_property("open_gl_normal", bool(entry.get("opengl_normal", False)))
+        scan.set_editor_property("tint", unreal.LinearColor(*(list(entry.get("tint", [1.0, 1.0, 1.0])) + [1.0])))
+        ok = True
+        for key, prop, needed in (("colour", "colour", True), ("normal", "normal", True), ("roughness", "roughness", True),
+                                  ("ao", "occlusion", False), ("height", "height", False)):
+            if key not in entry:
+                ok = ok and not needed
+                continue
+            path, _, channel = entry[key].partition(":")  # "/Game/Pack/T_Ground_ORM:G"
+            tex = EAL.load_asset(path) if EAL.does_asset_exist(path) else None
+            if not isinstance(tex, unreal.Texture2D):
+                warn("terrain: %s %s: no texture %s" % (name, key, path))
+                ok = ok and not needed
+                continue
+            scan.set_editor_property(prop, tex)
+            if prop not in ("colour", "normal"):
+                scan.set_editor_property(prop + "_channel", "RGBA".index(channel.upper() or "R"))
+        if ok:
+            scans.append(scan)
+        else:
+            warn("terrain: %s stays generated (needs colour, normal and roughness)" % name)
+    log("terrain: %d ground surfaces from local scans" % len(scans))
+    used = json.dumps(spec, sort_keys=True) + "|%d" % len(scans)
+    return scans, "+" + hashlib.sha1(used.encode("utf-8")).hexdigest()[:10]
 
 
 def bake_ground(layers):
@@ -1104,7 +1150,8 @@ def bake_ground(layers):
     for a in sys.argv[1:]:
         if a.startswith("--ground-size="):
             size = int(a.split("=", 1)[1])
-    stamp = "v%d@%d" % (baker.get_ground_texture_version(), size)
+    scans, fingerprint = load_ground_scans(layers)
+    stamp = "v%d@%d%s" % (baker.get_ground_texture_version(), size, fingerprint)
     paths = [TEX_DIR + "/" + n for n in GROUND_ARRAYS]
     if all(EAL.does_asset_exist(p) for p in paths):
         arrays = [EAL.load_asset(p) for p in paths]
@@ -1115,7 +1162,7 @@ def bake_ground(layers):
     if not EAL.does_directory_exist(TEX_DIR):
         EAL.make_directory(TEX_DIR)
     log("terrain: baking ground textures %s (a minute or two)" % stamp)
-    info = list(baker.bake_ground_textures(TEX_DIR, size))
+    info = list(baker.bake_ground_textures(TEX_DIR, size, scans))
     arrays = [EAL.load_asset(p) for p in paths] if info else []
     if not info or not all(arrays):
         warn("terrain: baking failed; procedural layers")

@@ -2,6 +2,7 @@
 //
 // Tests for AVRender's pure layer (water surfaces, weather model). Built by CI without Unreal.
 
+#include "Pure/AVGroundScan.h"
 #include "Pure/AVGroundTextures.h"
 #include "Pure/AVPlantMesh.h"
 #include "Pure/AVWaterMesh.h"
@@ -126,6 +127,59 @@ namespace
 		}
 		const Ground::Layer A = Ground::Bake(9, N), B = Ground::Bake(9, N);
 		Check(A.ColourHeight == B.ColourHeight && A.NormalRoughAo == B.NormalRoughAo, "ground: repeatable");
+	}
+
+	/** A scan becomes a layer: relief recovered from its normal map, tiled, level, same byte layout. */
+	void GroundScan()
+	{
+		namespace Ground = AV::Render::Ground;
+		constexpr int M = 128;
+		const float Size = 2.0f, K = 2.0f * 3.14159265f / Size;
+		Ground::Scan S;
+		S.M = M;
+		S.SizeM = Size;
+		std::vector<float> Want(size_t(M * M));
+		for (int Y = 0; Y < M; ++Y)
+		{
+			for (int X = 0; X < M; ++X)
+			{
+				const float U = (float(X) + 0.5f) / M * Size, V = (float(Y) + 0.5f) / M * Size;
+				Want[size_t(Y * M + X)] = 0.03f * std::sin(3.0f * K * U + 0.4f) + 0.02f * std::cos(2.0f * K * V + K * U);
+				const float Du = 0.09f * K * std::cos(3.0f * K * U + 0.4f) - 0.02f * K * std::sin(2.0f * K * V + K * U) + 0.05f; // 0.05: a leaning scan
+				const float Dv = -0.04f * K * std::sin(2.0f * K * V + K * U);
+				const float L = 1.0f / std::sqrt(1.0f + Du * Du + Dv * Dv);
+				S.Nx.push_back(-Du * L);
+				S.Ny.push_back(-Dv * L);
+				S.Colour.push_back({0.2f, 0.1f, X < M / 2 ? 0.0f : 0.1f});
+				S.Rough.push_back(0.7f);
+			}
+		}
+		const Ground::Layer L = Ground::FromScan(S, 2 * M);
+		Check(L.N == 2 * M && L.ColourHeight.size() == size_t(16 * M * M), "scan: layer size");
+		if (L.N != 2 * M) { return; }
+		const auto Range = std::minmax_element(Want.begin(), Want.end());
+		const float Depth = *Range.second - *Range.first;
+		Check(std::fabs(L.DepthM - Depth) < 0.05f * Depth, "scan: relief depth from the normals (" + std::to_string(L.DepthM) + " of " + std::to_string(Depth) + " m)");
+		float Worst = 0.0f;
+		bool bTiles = true;
+		for (int Y = 0; Y < M; ++Y)
+		{
+			for (int X = 0; X < M; ++X)
+			{
+				const size_t I = size_t(Y * 2 * M + X) * 4, J = size_t((Y + M) * 2 * M + X + M) * 4;
+				const float H = float(L.ColourHeight[I + 3]) / 255.0f * Depth + *Range.first;
+				Worst = std::fmax(Worst, std::fabs(H - Want[size_t(Y * M + X)]));
+				bTiles = bTiles && L.ColourHeight[I + 3] == L.ColourHeight[J + 3] && L.NormalRoughAo[I] == L.NormalRoughAo[J];
+			}
+		}
+		Check(Worst < 0.05f * Depth, "scan: heights match the surface the normals came from");
+		Check(bTiles, "scan: repeats inside the layer");
+		Check(std::fabs(L.Mean.B - 0.05f) < 1e-4f && L.NormalRoughAo[2] == 179 && L.NormalRoughAo[3] == 255, "scan: mean colour, roughness, open occlusion");
+		S.Height.assign(size_t(M * M), 0.0f);
+		for (size_t I = 0; I < S.Height.size(); ++I) { S.Height[I] = 0.5f + 4.0f * Want[I]; }
+		Check(std::fabs(Ground::FromScan(S, M).DepthM - Depth) < 0.05f * Depth, "scan: a height map takes its depth from the normals");
+		S.Rough.pop_back();
+		Check(Ground::FromScan(S, M).N == 0, "scan: incomplete input is refused");
 	}
 
 	void CapIsOnSphereAndWoundOutward(const SphereCapParams& P, const char* Name)
@@ -1628,6 +1682,7 @@ int main()
 		{"GroundTextures", GroundTextures},
 		{"GeneratedPlants", GeneratedPlants},
 		{"AtlasFillSmoke", AtlasFillSmoke},
+		{"GroundScan", GroundScan},
 		{"RainShaftSearch", RainShaftSearch},
 		{"HazardOverlay", HazardOverlay},
 		{"PrecipitationStopsAboveTheClouds", PrecipitationStopsAboveTheClouds},

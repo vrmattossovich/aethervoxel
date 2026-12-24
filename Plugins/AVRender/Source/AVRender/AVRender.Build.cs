@@ -16,6 +16,7 @@ public class AVRender : ModuleRules
 		if (Target.bBuildEditor)
 		{
 			PrivateDependencyModuleNames.Add("AssetRegistry"); // AVGroundTextureBaker and AVPlantBaker create assets
+			PrivateDependencyModuleNames.Add("ImageCore"); // AVGroundTextureBaker reads scanned textures
 		}
 	}
 }

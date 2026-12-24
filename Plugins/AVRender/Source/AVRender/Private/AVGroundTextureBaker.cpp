@@ -2,14 +2,17 @@
 
 #include "AVGroundTextureBaker.h"
 #include "AVCoreModule.h"
+#include "Pure/AVGroundScan.h"
 #include "Pure/AVGroundTextures.h"
 
 #include "Async/ParallelFor.h"
+#include "Engine/Texture2D.h"
 #include "Engine/Texture2DArray.h"
 #include "UObject/Package.h"
 
 #if WITH_EDITOR
 #include "AssetRegistry/AssetRegistryModule.h"
+#include "ImageCore.h"
 #endif
 
 namespace
@@ -49,6 +52,71 @@ namespace
 		}
 		return Array;
 	}
+
+	/** A texture's imported picture, resized to M x M linear floats. False when it has no source data. */
+	bool ReadPicture(UTexture2D* Texture, int32 M, FImage& Out)
+	{
+		FImage Picture;
+		if (!Texture || !Texture->Source.IsValid() || !Texture->Source.GetMipImage(Picture, 0) || Picture.SizeX <= 0 || Picture.SizeY <= 0)
+		{
+			UE_LOG(LogAetherVoxel, Warning, TEXT("AVRender: ground scan texture %s cannot be read."), Texture ? *Texture->GetPathName() : TEXT("(none)"));
+			return false;
+		}
+		Picture.ResizeTo(Out, M, M, ERawImageFormat::RGBA32F, EGammaSpace::Linear);
+		return Out.SizeX == M && Out.SizeY == M;
+	}
+
+	bool ReadChannel(UTexture2D* Texture, int32 Channel, int32 M, std::vector<float>& Out)
+	{
+		FImage Picture;
+		if (!ReadPicture(Texture, M, Picture))
+		{
+			return false;
+		}
+		const TArrayView64<FLinearColor> Texels = Picture.AsRGBA32F();
+		Out.resize(size_t(M) * size_t(M));
+		for (size_t I = 0; I < Out.size(); ++I)
+		{
+			Out[I] = Texels[int64(I)].Component(FMath::Clamp(Channel, 0, 3));
+		}
+		return true;
+	}
+
+	/** Reads a scan's textures (game thread) at the size at which it repeats inside a Size-texel layer. */
+	bool ReadScan(const FAVGroundScan& In, int32 Size, AV::Render::Ground::Scan& Out)
+	{
+		const float Tile = AV::Render::Ground::TileMetres(In.Surface);
+		const int32 Repeats = 1 << FMath::Clamp(FMath::RoundToInt32(FMath::Log2(Tile / FMath::Max(In.SizeM, 0.01f))), 0, 3);
+		Out.M = Size / Repeats;
+		Out.SizeM = Tile / float(Repeats);
+		FImage Colour, Normal;
+		if (!ReadPicture(In.Colour, Out.M, Colour) || !ReadPicture(In.Normal, Out.M, Normal) || !ReadChannel(In.Roughness, In.RoughnessChannel, Out.M, Out.Rough))
+		{
+			return false;
+		}
+		if (In.Occlusion && !ReadChannel(In.Occlusion, In.OcclusionChannel, Out.M, Out.Ao))
+		{
+			Out.Ao.clear();
+		}
+		if (In.Height && !ReadChannel(In.Height, In.HeightChannel, Out.M, Out.Height))
+		{
+			Out.Height.clear();
+		}
+		const TArrayView64<FLinearColor> C = Colour.AsRGBA32F(), N = Normal.AsRGBA32F();
+		const size_t Count = size_t(Out.M) * size_t(Out.M);
+		Out.Colour.resize(Count);
+		Out.Nx.resize(Count);
+		Out.Ny.resize(Count);
+		for (size_t I = 0; I < Count; ++I)
+		{
+			const FLinearColor& Albedo = C[int64(I)];
+			const FLinearColor& Dir = N[int64(I)];
+			Out.Colour[I] = {Albedo.R * In.Tint.R, Albedo.G * In.Tint.G, Albedo.B * In.Tint.B};
+			Out.Nx[I] = Dir.R * 2.0f - 1.0f;
+			Out.Ny[I] = (Dir.G * 2.0f - 1.0f) * (In.OpenGlNormal ? -1.0f : 1.0f);
+		}
+		return true;
+	}
 #endif
 }
 
@@ -57,7 +125,7 @@ int32 UAVGroundTextureBaker::GetGroundTextureVersion()
 	return AV::Render::Ground::Version;
 }
 
-TArray<float> UAVGroundTextureBaker::BakeGroundTextures(const FString& Folder, int32 Size)
+TArray<float> UAVGroundTextureBaker::BakeGroundTextures(const FString& Folder, int32 Size, const TArray<FAVGroundScan>& Scans)
 {
 	TArray<float> Info;
 #if WITH_EDITOR
@@ -69,11 +137,38 @@ TArray<float> UAVGroundTextureBaker::BakeGroundTextures(const FString& Folder, i
 	Normal.SetNumUninitialized(SliceBytes * NumSlices);
 	Info.SetNumZeroed(Ground::NumSurfaces * 4);
 	const double Start = FPlatformTime::Seconds();
+	// Texture sources are read here, one after the other; the workers only see plain arrays.
+	TArray<Ground::Scan> Scanned;
+	Scanned.SetNum(Ground::NumSurfaces);
+	int32 NumScanned = 0;
+	for (const FAVGroundScan& Scan : Scans)
+	{
+		if (Scan.Surface < FirstId || Scan.Surface >= Ground::NumSurfaces)
+		{
+			UE_LOG(LogAetherVoxel, Warning, TEXT("AVRender: ground scan for unknown surface %d ignored."), Scan.Surface);
+			continue;
+		}
+		Ground::Scan Read;
+		if (ReadScan(Scan, Size, Read))
+		{
+			NumScanned += Scanned[Scan.Surface].M == 0 ? 1 : 0;
+			Scanned[Scan.Surface] = MoveTemp(Read);
+		}
+	}
 	// One layer per worker: a layer is built serially, so the result never depends on thread timing.
 	ParallelFor(NumSlices, [&](int32 Slice)
 	{
 		const int32 Id = FirstId + Slice;
-		const Ground::Layer L = Ground::Bake(Id, Size);
+		Ground::Layer L;
+		if (Scanned[Id].M > 0)
+		{
+			L = Ground::FromScan(Scanned[Id], Size);
+			Scanned[Id] = Ground::Scan(); // hundreds of MB at full size: free each one once used
+		}
+		if (L.N != Size)
+		{
+			L = Ground::Bake(Id, Size);
+		}
 		const auto CopySwizzled = [SliceBytes](uint8* Dst, const std::vector<uint8_t>& Src)
 		{
 			for (int64 I = 0; I < SliceBytes; I += 4)
@@ -97,7 +192,7 @@ TArray<float> UAVGroundTextureBaker::BakeGroundTextures(const FString& Folder, i
 		UE_LOG(LogAetherVoxel, Error, TEXT("AVRender: could not create the ground texture arrays in %s."), *Folder);
 		return {};
 	}
-	UE_LOG(LogAetherVoxel, Log, TEXT("AVRender: ground textures built, %d layers at %d px, in %.1f s (compression runs after)."), NumSlices, Size, Built - Start);
+	UE_LOG(LogAetherVoxel, Log, TEXT("AVRender: ground textures built, %d layers (%d from scans) at %d px, in %.1f s (compression runs after)."), NumSlices, NumScanned, Size, Built - Start);
 #else
 	UE_LOG(LogAetherVoxel, Warning, TEXT("AVRender: ground textures can only be baked in the editor."));
 #endif

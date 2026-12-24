@@ -182,6 +182,18 @@ Paid or licensed packs (Fab, Marketplace) must never be committed: the repositor
   keyword file's `"pack"` block fills `FAVPackParameters` (wind direction, strength and speed
   parameter names and scales, plus a snow amount driven by the local ground snow cover). The
   shared library never refers to a licensed collection.
+* **Ground**: `Content/ThirdParty/AVLocal/ground.json` names the pack textures that replace generated
+  ground surfaces. `av_setup_environment.py` reads it and bakes them into the terrain's texture arrays,
+  which are gitignored too. Surfaces it does not name, and textures that cannot be read, stay
+  generated; `--no-scans` ignores the file. A changed file bakes again. `:R/G/B/A` picks a channel:
+
+      {"layers": {"Sand": {"colour": "/Game/ThirdParty/Pack/T_Sand_BaseColor",
+                           "normal": "/Game/ThirdParty/Pack/T_Sand_Normal",
+                           "roughness": "/Game/ThirdParty/Pack/T_Sand_ORM:G",
+                           "ao": "/Game/ThirdParty/Pack/T_Sand_ORM:R",
+                           "size_m": 2.0, "tint": [1, 1, 1], "opengl_normal": false}}}
+
+  `height` is optional: without it the relief is integrated from the normal map (`Pure/AVGroundScan.h`).
 * The shared run (no `--local`) skips `/Game/ThirdParty`, so the committed library can never
   point at licensed content.
 * Ray tracing: ground cover never enters the ray-tracing scene (hardware Lumen); shadow casters
