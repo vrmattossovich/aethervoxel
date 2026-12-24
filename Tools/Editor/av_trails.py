@@ -244,9 +244,11 @@ if (Clock.w > 0.5)
 }
 if (SnowF + GranF < 0.01 || K > 2) return BaseColor;
 
+// (Arguments in brackets: "uv + step / texel" read a far-off texel, so for a week prints had no slope,
+// no parallax and no wall shadow, only a colour. Tools/check_trail_table.py looks for this now.)
 // Bilinear depth (m) on cascade k at plane point p: the material factors weight snow and sand.
 #define AV_DEPTH(TT, kk, p, outD) { \
-    float tx_ = Tr.TexelOf(kk); float2 g_ = p / tx_ - 0.5; int2 i_ = int2(floor(g_)); float2 f_ = g_ - floor(g_); \
+    float tx_ = Tr.TexelOf(kk); float2 g_ = (p) / tx_ - 0.5; int2 i_ = int2(floor(g_)); float2 f_ = g_ - floor(g_); \
     float4 a_ = Tr.Decode(AV_FETCH(TT, i_), h), b_ = Tr.Decode(AV_FETCH(TT, i_ + int2(1, 0)), h); \
     float4 c_ = Tr.Decode(AV_FETCH(TT, i_ + int2(0, 1)), h), d_ = Tr.Decode(AV_FETCH(TT, i_ + int2(1, 1)), h); \
     float4 m_ = lerp(lerp(a_, b_, f_.x), lerp(c_, d_, f_.x), f_.y); \
@@ -376,7 +378,7 @@ float Rim = saturate(max(Hc, 0.0) / 0.008);
 float SnowW = SnowF / max(SnowF + GranF, 1e-3);
 float3 Packed = BaseColor * lerp(float3(0.93, 0.95, 1.0), float3(0.8, 0.85, 0.97), FarW);
 // Dry sand keeps its colour when pressed: up close only the light tells the print from the ground.
-float3 Damp = BaseColor * lerp(0.98, 0.85, FarW);
+float3 Damp = BaseColor * lerp(0.95, 0.85, FarW);
 float3 C = lerp(BaseColor, lerp(Damp, Packed, SnowW), InPrint * 0.85);
 // Berms: broken crust and loose spill catch the light (snow sparkles, dry sand is paler).
 C *= 1.0 + Rim * lerp(0.07, 0.05, SnowW);
