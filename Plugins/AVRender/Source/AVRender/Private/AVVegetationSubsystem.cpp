@@ -70,6 +70,9 @@ static TAutoConsoleVariable<float> CVarVegMaskDistance(TEXT("AV.Vegetation.MaskD
 	TEXT("crowns. 0 = masks everywhere. Needs the engine's NanitePixelProgrammableDistance on mesh components."));
 static TAutoConsoleVariable<float> CVarVegDensity(TEXT("AV.Vegetation.CullScale"), 1.0f,
 	TEXT("Multiplies every cull distance (lower on weak GPUs)."));
+static TAutoConsoleVariable<float> CVarVegAirReach(TEXT("AV.Vegetation.AirReach"), 3.0f,
+	TEXT("Trees are drawn up to this many times farther when the camera is high above the ground (twice at 250 m, three times\n")
+	TEXT("from 460 m; never past 5 km), so a forest seen from the air has no edge. 1 = the same distance everywhere."));
 static TAutoConsoleVariable<int32> CVarVegCollisionLod(TEXT("AV.Vegetation.CollisionMaxLod"), 1,
 	TEXT("Coarsest chunk LOD whose trees and rocks get collision."));
 static TAutoConsoleVariable<float> CVarVegThinning(TEXT("AV.Vegetation.Thinning"), 0.35f,
@@ -667,6 +670,7 @@ void UAVVegetationSubsystem::ResolveVisuals()
 		const FKindDefaults& Def = KindDefaults(Type.Kind);
 		FTypeVisual& V = Visuals[T];
 		V.CullDistance = Def.Cull;
+		V.bTree = Type.Kind == EAVVegetationKind::Tree;
 		V.bCollision = Def.bCollision;
 		V.bSea = Type.bAquatic || Type.Kind == EAVVegetationKind::Coral || Type.Kind == EAVVegetationKind::Kelp;
 		// Ground cover casts no shadow by default: thousands of tiny casters cost VSM pages for
@@ -818,7 +822,7 @@ int32 UAVVegetationSubsystem::FindOrAddSlot(UStaticMesh* Mesh, int32 Type)
 	for (int32 S = 0; S < SlotMeshes.Num(); ++S)
 	{
 		const FTypeVisual& O = Visuals[SlotMeshes[S].Value];
-		if (SlotMeshes[S].Key == Mesh && O.OverrideMaterial == V.OverrideMaterial && O.CullDistance == V.CullDistance
+		if (SlotMeshes[S].Key == Mesh && O.OverrideMaterial == V.OverrideMaterial && O.CullDistance == V.CullDistance && O.bTree == V.bTree
 			&& O.bCastShadow == V.bCastShadow && O.bCollision == V.bCollision && O.bSea == V.bSea)
 		{
 			return S;
@@ -1557,14 +1561,21 @@ int32 UAVVegetationSubsystem::GetComponentCount() const
 	return N;
 }
 
+bool UAVVegetationSubsystem::ApplyCullDistance(UInstancedStaticMeshComponent* C, const FTypeVisual& V) const
+{
+	const float Cull = CullDistanceUU(V);
+	if (C->InstanceStartCullDistance == int32(Cull * 0.8f) && C->InstanceEndCullDistance == int32(Cull))
+	{
+		return false;
+	}
+	C->SetCullDistances(int32(Cull * 0.8f), int32(Cull));
+	return true;
+}
+
 void UAVVegetationSubsystem::ApplyRenderSettings(UInstancedStaticMeshComponent* C, const FTypeVisual& V, int32 ClusterLod) const
 {
 	const bool bShadowLod = ClusterLod <= CVarVegShadowLod.GetValueOnGameThread();
-	const float Cull = CullDistanceUU(V);
-	if (C->InstanceStartCullDistance != int32(Cull * 0.8f) || C->InstanceEndCullDistance != int32(Cull))
-	{
-		C->SetCullDistances(int32(Cull * 0.8f), int32(Cull));
-	}
+	ApplyCullDistance(C, V);
 	C->SetCastShadow(V.bCastShadow && bShadowLod);
 	// Foliage sway (weather wind) only near the camera.
 	// (The engine reads 0 as "never stop swaying", so nowhere is a distance of one centimetre.)
@@ -1593,9 +1604,9 @@ void UAVVegetationSubsystem::ApplyRenderSettings(UInstancedStaticMeshComponent* 
 	C->SetVisibleInRayTracing(V.bCastShadow && (RayTracing >= 2 || (RayTracing == 1 && bShadowLod)));
 }
 
-float UAVVegetationSubsystem::CullDistanceUU(const FTypeVisual& V)
+float UAVVegetationSubsystem::CullDistanceUU(const FTypeVisual& V) const
 {
-	return V.CullDistance * CVarVegDensity.GetValueOnGameThread() * float(AV::MetresToUU);
+	return (V.bTree ? float(AV::Vegetation::TreeCull(V.CullDistance, AirReach)) : V.CullDistance) * CVarVegDensity.GetValueOnGameThread() * float(AV::MetresToUU);
 }
 
 void UAVVegetationSubsystem::ApplyVisibility(UInstancedStaticMeshComponent* C, const FTypeVisual& V) const
@@ -1646,7 +1657,7 @@ void UAVVegetationSubsystem::UpdateCameraRings()
 	const FVector Cam = PC->PlayerCameraManager->GetCameraLocation();
 	const double Now = FPlatformTime::Seconds();
 	// Re-test after 2 m of movement, a mode change, or every half second (components rebuild under us).
-	if (Mode == AppliedShadowCacheMode && bHaveRingCamera && FVector::DistSquared(Cam, RingCamera) < FMath::Square(200.0) && Now < NextRingSeconds)
+	if (!bReachPending && Mode == AppliedShadowCacheMode && bHaveRingCamera && FVector::DistSquared(Cam, RingCamera) < FMath::Square(200.0) && Now < NextRingSeconds)
 	{
 		return;
 	}
@@ -1654,6 +1665,20 @@ void UAVVegetationSubsystem::UpdateCameraRings()
 	RingCamera = Cam;
 	bHaveRingCamera = true;
 	NextRingSeconds = Now + 0.5;
+	if (const UAVFrameSubsystem* Frames = UAVFrameSubsystem::Get(this); Frames && Surface)
+	{
+		const AV::DVec3 P = Frames->EngineToFrameLocal(Cam);
+		const double R = P.Length();
+		// The coarse surface will do: the reach moves in steps of 50 m.
+		const double Height = R > 1.0 ? R - Surface->GetMeanRadius() - Surface->QuerySurface(FVector3d(P.X / R, P.Y / R, P.Z / R), 6).Height : 0.0;
+		const double Reach = AV::Vegetation::AirReach(AirReach, Height, CVarVegAirReach.GetValueOnGameThread());
+		if (Reach != AirReach)
+		{
+			AirReach = Reach;
+			bReachPending = true;
+		}
+	}
+	int32 ReachBudget = 200; // components that take a new distance per frame
 	for (TPair<uint64, FCluster>& It : Clusters)
 	{
 		for (TPair<int32, TObjectPtr<UInstancedStaticMeshComponent>>& P : It.Value.Components)
@@ -1663,12 +1688,18 @@ void UAVVegetationSubsystem::UpdateCameraRings()
 				const int32 Slot = P.Key / 2;
 				if (SlotMeshes.IsValidIndex(Slot) && Visuals.IsValidIndex(SlotMeshes[Slot].Value))
 				{
-					ApplyShadowCache(P.Value, Visuals[SlotMeshes[Slot].Value]);
-					ApplyVisibility(P.Value, Visuals[SlotMeshes[Slot].Value]);
+					const FTypeVisual& V = Visuals[SlotMeshes[Slot].Value];
+					if (bReachPending && V.bTree && ReachBudget > 0 && ApplyCullDistance(P.Value, V))
+					{
+						--ReachBudget;
+					}
+					ApplyShadowCache(P.Value, V);
+					ApplyVisibility(P.Value, V);
 				}
 			}
 		}
 	}
+	bReachPending = ReachBudget <= 0;
 }
 
 uint32 UAVVegetationSubsystem::RenderSettingsHash() const

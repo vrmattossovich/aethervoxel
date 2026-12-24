@@ -592,9 +592,14 @@ float Big = F1 * 0.3 + F2 * 0.35 + F3 * 0.35;
 float CanK = smoothstep(450.0, 1200.0, Depth * 0.01) * saturate(Can / Wsum);
 [branch] if (CanK > 0.0)
 {
-    float Crowns = Nz.Value(Pk / 9.0, 4096.0) * 0.55 + Nz.Value(Pk / 31.0 + 5.0, 4096.0) * 0.45;
-    float Seen = saturate(1.0 - (Depth * 0.01 - 3000.0) / 6000.0); // smaller than a pixel past that
-    FarAlb *= lerp(1.0, 0.55 + 0.9 * Crowns, CanK * Seen);
+    // Crowns shade each other, so a canopy is darker than its leaves: bright tops, dark gaps. Each size of
+    // light and dark leaves before it is smaller than a pixel; from orbit only the far colour is left.
+    float Dm = Depth * 0.01;
+    float Crowns = smoothstep(0.25, 0.75, Nz.Value(Pk / 9.0, 4096.0) * 0.6 + Nz.Value(Pk / 31.0 + 5.0, 4096.0) * 0.4);
+    float Shade = lerp(0.72, 0.30 + 0.85 * Crowns, saturate(1.0 - (Dm - 1500.0) / 4500.0));
+    Shade *= (0.70 + 0.60 * Nz.Value(Pk / 140.0 + 9.0, 4096.0)) * (0.80 + 0.40 * Nz.Value(Pk / 450.0 + 3.0, 4096.0));
+    FarAlb *= lerp(1.0, Shade, CanK * saturate(1.0 - (Dm - 5000.0) / 15000.0));
+    Rgh = lerp(Rgh, 0.95, CanK); // leaves face every way: no sheen toward the sun
 }
 Alb = lerp(Alb, FarAlb, max(FarK * 0.85, CanK * 0.92));
 Occ = lerp(Occ, 1.0, FarK);

@@ -1104,6 +1104,29 @@ namespace
 				bStable = bStable && A == B;
 			}
 		}
+		Check(VG::AirReach(1.0, 2.0, 3.0) == 1.0 && VG::AirReach(3.0, 0.0, 3.0) == 1.0, "on foot trees keep their own distance");
+		Check(VG::AirReach(1.0, 250.0, 3.0) == 2.0 && VG::AirReach(1.0, 5000.0, 3.0) == 3.0, "from the air trees reach farther, up to the limit");
+		Check(VG::AirReach(2.5, 900.0, 1.0) == 1.0, "a limit of 1 turns it off");
+		int Changes = 0, Flips = 0;
+		double Reach = 1.0;
+		for (int Step = 0; Step <= 1200; ++Step)
+		{
+			const double H = Step <= 600 ? Step : 1200 - Step;
+			const double Next = VG::AirReach(Reach, H, 3.0);
+			Changes += Next != Reach ? 1 : 0;
+			double Bumpy = Next;
+			for (int K = 0; K < 20; ++K)
+			{
+				const double Again = VG::AirReach(Bumpy, H + (K % 2 ? 10.0 : -10.0), 3.0);
+				Flips += K >= 4 && Again != Bumpy ? 1 : 0;
+				Bumpy = Again;
+			}
+			Reach = Next;
+		}
+		Check(Reach == 1.0 && Changes >= 8 && Changes <= 18, "climbing and landing change the reach in a few steps");
+		Check(Flips == 0, "a bumpy level flight never flips the reach");
+		Check(VG::TreeCull(1500.0, 3.0) == 4500.0 && VG::TreeCull(5000.0, 3.0) == 5000.0 && VG::TreeCull(6000.0, 2.0) == 6000.0 && VG::TreeCull(0.0, 2.0) == 0.0,
+			"the reach never shortens a draw distance nor passes the limit");
 		Check(bSafe, "a component with an instance in range is always drawn");
 		Check(bStable, "leaving and returning flips once each way, hovering never flips");
 	}

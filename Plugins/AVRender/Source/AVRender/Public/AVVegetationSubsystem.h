@@ -107,6 +107,7 @@ private:
 		bool bCastShadow = true;
 		bool bCollision = false;
 		bool bGenerated = false;                                   // baked by av_setup_plants.py
+		bool bTree = false;                                        // drawn farther from the air (AV.Vegetation.AirReach)
 		bool bSea = false;                                         // grows under water (AV.Vegetation.SeaPlants)
 		TArray<int32> Slots;                                       // per mesh, its index in the slot table
 	};
@@ -179,7 +180,9 @@ private:
 	/** Generated shadow casters: see AV.Vegetation.GeneratedStillShadows. */
 	static bool HasStillShadows(const FTypeVisual& V);
 	/** Draw distance of a type in engine units, with AV.Vegetation.CullScale applied. */
-	static float CullDistanceUU(const FTypeVisual& Visual);
+	float CullDistanceUU(const FTypeVisual& Visual) const;
+	/** Returns true when the distance changed. */
+	bool ApplyCullDistance(UInstancedStaticMeshComponent* C, const FTypeVisual& V) const;
 	/** Hides a component that is wholly past its draw distance, or switched off. */
 	void ApplyVisibility(UInstancedStaticMeshComponent* C, const FTypeVisual& Visual) const;
 	/** Scale of one plant from the archetype's own scale value (which only orders it small to large). */
@@ -210,6 +213,8 @@ private:
 	int32 AppliedShadowCacheMode = -1;
 	FVector RingCamera = FVector::ZeroVector;
 	bool bHaveRingCamera = false;
+	double AirReach = 1.0;      // AV.Vegetation.AirReach at the camera's height
+	bool bReachPending = false; // some components still have the old distance
 	double NextRingSeconds = 0.0;
 
 	UPROPERTY() TObjectPtr<AActor> LineUpActor;
