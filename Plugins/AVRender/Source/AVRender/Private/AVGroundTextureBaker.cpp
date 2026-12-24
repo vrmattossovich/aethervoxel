@@ -54,13 +54,18 @@ namespace
 	}
 
 	/** A texture's imported picture, resized to M x M linear floats. False when it has no source data. */
-	bool ReadPicture(UTexture2D* Texture, int32 M, FImage& Out)
+	/** bData: numbers, not colour. Packs import packed masks as sRGB by mistake, so the texture's flag is ignored. */
+	bool ReadPicture(UTexture2D* Texture, int32 M, FImage& Out, bool bData)
 	{
 		FImage Picture;
 		if (!Texture || !Texture->Source.IsValid() || !Texture->Source.GetMipImage(Picture, 0) || Picture.SizeX <= 0 || Picture.SizeY <= 0)
 		{
 			UE_LOG(LogAetherVoxel, Warning, TEXT("AVRender: ground scan texture %s cannot be read."), Texture ? *Texture->GetPathName() : TEXT("(none)"));
 			return false;
+		}
+		if (bData)
+		{
+			Picture.GammaSpace = EGammaSpace::Linear;
 		}
 		Picture.ResizeTo(Out, M, M, ERawImageFormat::RGBA32F, EGammaSpace::Linear);
 		return Out.SizeX == M && Out.SizeY == M;
@@ -69,7 +74,7 @@ namespace
 	bool ReadChannel(UTexture2D* Texture, int32 Channel, int32 M, std::vector<float>& Out)
 	{
 		FImage Picture;
-		if (!ReadPicture(Texture, M, Picture))
+		if (!ReadPicture(Texture, M, Picture, true))
 		{
 			return false;
 		}
@@ -90,7 +95,7 @@ namespace
 		Out.M = Size / Repeats;
 		Out.SizeM = Tile / float(Repeats);
 		FImage Colour, Normal;
-		if (!ReadPicture(In.Colour, Out.M, Colour) || !ReadPicture(In.Normal, Out.M, Normal) || !ReadChannel(In.Roughness, In.RoughnessChannel, Out.M, Out.Rough))
+		if (!ReadPicture(In.Colour, Out.M, Colour, false) || !ReadPicture(In.Normal, Out.M, Normal, true) || !ReadChannel(In.Roughness, In.RoughnessChannel, Out.M, Out.Rough))
 		{
 			return false;
 		}

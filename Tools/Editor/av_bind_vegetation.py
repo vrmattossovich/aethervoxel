@@ -22,6 +22,7 @@ committed asset. Bind them with --local: it scans /Game/ThirdParty and writes
 /Game/ThirdParty/AVLocal/DA_AVVegetationLibrary_Local, which AVRender prefers when it exists
 (UAVRenderSettings::LocalVegetationLibrary) and ignores when it is missing.
     py "D:/AetherVoxel/Tools/Editor/av_bind_vegetation.py" --local [--keywords file.json]
+Add --add to replace only the types the file lists and keep every other binding, scripted ones too.
 --keywords names a keyword file (same layout as av_vegetation_keywords.json). With --local it is
 the ONLY spec used, so a pack only replaces the types it lists (no kind fallbacks unless it lists
 "kinds"): a conifer pack must not turn every placeholder tree on the planet into its dead tree.
@@ -164,12 +165,16 @@ def main():
     if lib:
         auto_names = set((EAL.get_metadata_tag(lib, AUTO_TAG) or "").split("|"))
     existing = list(lib.get_editor_property("bindings")) if lib else []
+    add = "--add" in sys.argv[1:]
     keep = []
+    carried = {}  # --add: scripted bindings the file doesn't mention, or finds no mesh for
     for b in existing:
         tn = str(b.get_editor_property("type_name"))
         key = tn if tn != "None" else "kind:" + str(b.get_editor_property("kind"))
         if b.get_editor_property("meshes") and key not in auto_names:
             keep.append(b)  # edited by hand: leave it
+        elif add and b.get_editor_property("meshes"):
+            carried[key] = b
     kept_keys = set(str(b.get_editor_property("type_name")) for b in keep)
 
     new = []
@@ -198,6 +203,9 @@ def main():
     if dry:
         log("dry run: library not changed")
         return
+    carried = {k: b for k, b in carried.items() if k not in written}
+    new += list(carried.values())
+    written += list(carried)
     lib.set_editor_property("bindings", keep + new)
     pack = spec.get("pack")
     if pack:

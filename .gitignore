@@ -26,6 +26,9 @@ __pycache__/
 Content/ThirdParty/
 # Packs whose assets must keep their original folder (e.g. Megaplants' Nanite Assembly parts).
 Content/Megaplant_Library/
+# Where the editor's Fab window puts what it imports.
+Content/Fab/
+Content/Megascans/
 
 # Generated on each machine by Tools/Editor/av_setup_environment.py (hundreds of MB).
 Content/AVRender/Textures/
