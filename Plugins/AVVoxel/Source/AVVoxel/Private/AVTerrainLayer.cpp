@@ -305,6 +305,22 @@ bool FAVTerrainLayer::NeedsCommit(const TArray<FAVTerrainCommitItem>& Target) co
 	return false;
 }
 
+/** Shared by the layers that merge; gone with the last of them. */
+struct FAVTerrainLayer::FMergeThreads
+{
+	FQueuedThreadPool* Pool = nullptr;
+
+	explicit FMergeThreads(int32 Threads) : Pool(FQueuedThreadPool::Allocate())
+	{
+		verify(Pool->Create(uint32(Threads), 256 * 1024, TPri_BelowNormal, TEXT("AVTerrainMerge")));
+	}
+	~FMergeThreads()
+	{
+		Pool->Destroy();
+		delete Pool;
+	}
+};
+
 TSharedPtr<FAVTerrainLayer::FPlan> FAVTerrainLayer::MakePlan(TArray<FAVTerrainCommitItem>&& Target, const TMap<uint64, uint64>& DisplayedSignatures,
 	const TSharedPtr<const FChunkMap>& Shown, int32 ClusterLevels, int32 RootLod, bool bFillGpu, int32 MergeTasks, FMergeThreads* Threads)
 {
@@ -386,22 +402,6 @@ TSharedPtr<FAVTerrainLayer::FPlan> FAVTerrainLayer::MakePlan(TArray<FAVTerrainCo
 	Plan->TargetChunks = MoveTemp(TargetChunks);
 	return Plan;
 }
-
-/** Shared by the layers that merge; gone with the last of them. */
-struct FAVTerrainLayer::FMergeThreads
-{
-	FQueuedThreadPool* Pool = nullptr;
-
-	explicit FMergeThreads(int32 Threads) : Pool(FQueuedThreadPool::Allocate())
-	{
-		verify(Pool->Create(uint32(Threads), 256 * 1024, TPri_BelowNormal, TEXT("AVTerrainMerge")));
-	}
-	~FMergeThreads()
-	{
-		Pool->Destroy();
-		delete Pool;
-	}
-};
 
 TSharedPtr<FAVTerrainLayer::FMergeThreads> FAVTerrainLayer::GetMergeThreads(int32 Threads)
 {
