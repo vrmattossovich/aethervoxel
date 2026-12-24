@@ -54,6 +54,10 @@ about the spin axis +Z), the solar day `2π / (ω_spin − n_orbit)` and the pha
 * **Sky light**: moved to the camera. Its real-time capture is taken at the actor, and at the
   origin of a planet-centred sky it missed the clouds in reflections (Epic forum report on
   planet-centred SkyAtmosphere and clouds; the suggested fix is moving the sky light).
+* **Shade by day**: Lumen has no surface cache for the voxel terrain, so its rays see sunlit ground
+  as black and shade got no bounced light (forest and foliage were nearly black). `AV.Sky.ShadeFill`
+  stands in for the bounce with Lumen's skylight leaking, off at night and in caves, and local
+  exposure eases the contrast between shade and sunlit ground.
 * **Exposure**: an unbound post-process volume (priority −10) widens auto exposure to EV100 −10..18,
   biases nights by `AV.Sky.NightExposureBias`, desaturates a little under heavy overcast, and turns
   motion blur off for half a second after camera jumps and while the clock warp is above 20.
@@ -192,6 +196,8 @@ log and on screen. Run it at the spawn, at 2 km and from orbit.
 | `AV.Sky.NightShadows` | 1 | night light casts while the sun is down |
 | `AV.Sky.PerPixelTransmittance` | 1 | per-pixel atmosphere transmittance on the sun |
 | `AV.Sky.Exposure` / `AV.Sky.NightExposureBias` | 1 / −0.75 | post-process volume |
+| `AV.Sky.ShadeFill` | 0.12 | daytime sky light added where Lumen rays hit something (stand-in for bounce off the terrain); 0 = off |
+| `AV.Sky.LocalExposureShadows` / `AV.Sky.LocalExposureHighlights` | 0.7 / 0.85 | local exposure contrast by day; 1 = none |
 | `AV.Clouds.Enable` / `AV.Clouds.Quality` | 1 / 2 | volumetric clouds |
 | `AV.Clouds.SampleScale` | 1 | multiplies the view samples (0.5 at quality 2 = the engine's default count, for cost checks) |
 | `AV.Clouds.Extinction` | 0.035 | extinction per metre at full density |

@@ -87,6 +87,13 @@ static TAutoConsoleVariable<bool> CVarExposure(TEXT("AV.Sky.Exposure"), true,
 	TEXT("Unbound post-process: wide auto-exposure range, darker nights, overcast grading."));
 static TAutoConsoleVariable<float> CVarNightExposureBias(TEXT("AV.Sky.NightExposureBias"), -0.75f,
 	TEXT("Exposure compensation at full night (stops): keeps nights dark after auto exposure adapts."));
+static TAutoConsoleVariable<float> CVarShadeFill(TEXT("AV.Sky.ShadeFill"), 0.12f,
+	TEXT("Sky light added where Lumen rays hit something, as a fraction of the sky. Stands in for sunlight bounced off the ground:\n")
+	TEXT("the voxel terrain has no surface cache, so Lumen sees it black and daytime shade had no bounce at all. Off in caves, 0 = off."));
+static TAutoConsoleVariable<float> CVarShadowContrast(TEXT("AV.Sky.LocalExposureShadows"), 0.7f,
+	TEXT("Local exposure by day: contrast kept between shade and its surroundings (1 = none, lower = lighter shade)."));
+static TAutoConsoleVariable<float> CVarHighlightContrast(TEXT("AV.Sky.LocalExposureHighlights"), 0.85f,
+	TEXT("Local exposure by day: contrast kept between bright areas and their surroundings (1 = none, lower = calmer clouds and sand)."));
 
 namespace
 {
@@ -851,6 +858,16 @@ void UAVSkySubsystem::UpdatePostProcess(double Daylight)
 	S.AutoExposureSpeedDown = 1.0f;
 	S.bOverride_AutoExposureBias = true;
 	S.AutoExposureBias = FMath::Lerp(CVarNightExposureBias.GetValueOnGameThread(), 0.0f, float(Daylight));
+	// Daytime shade: eased back to the plain image at night (which must stay dark) and in caves.
+	// The camera going under cover is a switch, so follow it over about a second.
+	const float Open = Weather && Weather->GetLocal().bUnderCover ? 0.0f : 1.0f;
+	ShadeOpenness += (Open - ShadeOpenness) * FMath::Clamp(GetWorld()->GetDeltaSeconds() * 2.0f, 0.0f, 1.0f);
+	S.bOverride_LumenSkylightLeaking = true;
+	S.LumenSkylightLeaking = FMath::Clamp(CVarShadeFill.GetValueOnGameThread(), 0.0f, 1.0f) * float(Daylight) * ShadeOpenness;
+	S.bOverride_LocalExposureShadowContrastScale = true;
+	S.LocalExposureShadowContrastScale = FMath::Lerp(1.0f, FMath::Clamp(CVarShadowContrast.GetValueOnGameThread(), 0.0f, 1.0f), float(Daylight));
+	S.bOverride_LocalExposureHighlightContrastScale = true;
+	S.LocalExposureHighlightContrastScale = FMath::Lerp(1.0f, FMath::Clamp(CVarHighlightContrast.GetValueOnGameThread(), 0.0f, 1.0f), float(Daylight));
 	{
 		const float Flare = CVarLensFlare.GetValueOnGameThread();
 		S.bOverride_LensFlareIntensity = Flare >= 0.0f;

@@ -116,6 +116,8 @@ private:
 	double NextShaftCheckSeconds = 0.0;
 	double ShaftsWantedUntil = 0.0;
 	float AppliedSampleScale = -1.0f;
+	/** 1 in the open, 0 in caves and under water (smoothed): scales the daytime shade fill. */
+	float ShadeOpenness = 1.0f;
 	float AppliedStartMaxKm = -1.0f;
 	// Cloud shadows seen from high above the layer (UpdateCloudShadowReach).
 	bool bAtmosphereCloudShadows = true;

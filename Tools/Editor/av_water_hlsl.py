@@ -6,6 +6,7 @@ Plain Python (no unreal import), so Tools/check_water_hlsl.py can run in CI: the
 from the C++ physics header and must match what AVPlayer and AVRender's physics sample.
 """
 
+import math
 import os
 import re
 
@@ -38,6 +39,27 @@ def waves_hlsl_arrays():
             + "static const float Am[%d] = {%s};\n" % (n, ", ".join("%.5f" % a for a in amps)))
 
 
+def ripples():
+    """The shading-only ripples: (cycles x, y, z per 1024 m, phase), longest first. Directions are
+    spread over the sphere, so every part of the planet sees most of them along its surface."""
+    out = []
+    n = 22
+    for i in range(n):
+        wavelength = 1.9 * (0.09 / 1.9) ** (i / (n - 1.0))
+        z = 1.0 - 2.0 * ((i * 0.7548776662 + 0.21) % 1.0)  # R2 sequence: even, never repeating
+        a = 2.0 * math.pi * ((i * 0.5698402910 + 0.63) % 1.0)
+        r = math.sqrt(1.0 - z * z)
+        k = 1024.0 / wavelength
+        out.append((int(round(r * math.cos(a) * k)), int(round(r * math.sin(a) * k)), int(round(z * k)), (i * 2.399963) % (2.0 * math.pi)))
+    return out
+
+
+def ripples_hlsl_array():
+    rip = ripples()
+    return ("static const int AVNumRipples = %d;\n" % len(rip)
+            + "static const float4 Rc[%d] = {%s};\n" % (len(rip), ", ".join("float4(%d, %d, %d, %.4f)" % r for r in rip)))
+
+
 def water_wpo_hlsl():
     # Vertex displacement along the normal: h = sum a sin(K.P - w t), faded with distance like
     # the shading so far-away triangles do not shimmer. Physics samples the same h (fade 1).
@@ -59,7 +81,7 @@ return normalize(N) * (H * 100.0);
 def water_shade_hlsl():
     # Normal from the analytic wave gradient plus the interactive ripple texture (height, slope,
     # foam from AVRender's ripple field), and foam: churned water plus whitecaps in high seas.
-    return waves_hlsl_arrays() + r"""
+    return waves_hlsl_arrays() + ripples_hlsl_array() + r"""
 struct AVFoamFns
 {
     float2 Hash2(float2 p)
@@ -91,31 +113,58 @@ float3 Pm = LocalCm * 0.01 + Org;
 float3 Nv = normalize(N);
 float Dist = Depth * 0.01;
 float3 G = 0;
-float H = 0, Hmax = 0;
+float H = 0, Hmax = 0, LostWaves = 0;
+// Six waves seen from the air are a regular grid. Away from the eye (where nobody can compare the
+// shading with the surface they swim in) their crests bend over ~100-300 m and each wave comes and
+// goes in groups, as real swell does. Under the eye the sum stays exactly the physics' waves.
+float Away = saturate((Dist - 40.0) / 160.0);
+float3 Slow = Pm * (6.2831853 / 1024.0);
+float3 Bend = float3(sin(dot(Slow, float3(5, -3, 4)) + 0.4) + 0.6 * sin(dot(Slow, float3(-7, 9, 6)) + 2.1),
+                     sin(dot(Slow, float3(-4, 6, 5)) + 1.7) + 0.6 * sin(dot(Slow, float3(10, 5, -8)) + 0.3),
+                     sin(dot(Slow, float3(6, 4, -5)) + 2.9) + 0.6 * sin(dot(Slow, float3(-6, -8, 9)) + 1.2)) * (9.0 * Away);
 [unroll] for (int i = 0; i < AVNumWaves; ++i)
 {
     float3 K = Kc[i] * (6.2831853 / 1024.0);
     float k = length(K);
     float w = sqrt(9.81 * k);
     float a = Am[i] * Chop * exp(-Dist * k / 250.0);
-    float ph = dot(K, Pm) - w * T;
+    float Group = sin(dot(Slow, float3(8 + 3 * i, 5 - 4 * i, 3 * i - 7)) - 0.03 * T + 1.9 * i) * sin(dot(Slow, float3(4 * i - 9, 7 + 2 * i, 6 - 5 * i)) + 2.7 * i);
+    a *= 1.0 + 0.9 * Away * Group;
+    float ph = dot(K, Pm + Bend) - w * T;
     G += a * cos(ph) * K;
     H += a * sin(ph);
     Hmax += a;
+    LostWaves += 0.5 * k * k * max(Am[i] * Am[i] * Chop * Chop - a * a, 0.0);
 }
-// Capillary and short gravity ripples below the wave table (0.4-1.7 m): wind-driven slope
-// only, shading-side. They break the mirror up so calm water never reflects the sky like
-// glass, and fade with distance, where roughness takes over (unresolved micro-facets).
-float Cap = (0.25 + 0.75 * saturate(Chop)) * exp(-Dist / 45.0);
-static const float3 CapD[4] = {float3(0.83, 0.55, 0.0), float3(-0.42, 0.91, 0.0), float3(0.97, -0.24, 0.0), float3(-0.71, -0.70, 0.0)};
-static const float CapL[4] = {1.7, 1.1, 0.71, 0.43};
-[unroll] for (int j = 0; j < 4; ++j)
+// Short gravity and capillary ripples below the wave table (1.9 m down to 9 cm): shading-side
+// slope only. 22 plane waves with whole cycles per 1024 m per axis, so the pattern runs on across
+// chunk seams and the texture-space wrap. Each one is a pointed crest (the slope of exp(sin - 1))
+// and shifts the place the next, shorter one is read, which breaks the lattice a plain sum of
+// sines draws. Gusts tens of metres wide roughen and smooth the water in patches (cat's paws).
+// A ripple fades out as it nears the size of a pixel (footprint along the view, from the
+// distance: ddx is not available when a ray hits the water), and the slope it no longer draws is
+// kept as roughness below, so the far sea blurs and stretches reflections instead of mirroring.
+float Gust = 0.75 + 0.25 * sin(dot(float3(19, -7, 13) * (6.2831853 / 1024.0), Pm) + 0.11 * T)
+                  * sin(dot(float3(-11, 23, 17) * (6.2831853 / 1024.0), Pm) - 0.07 * T + 1.3)
+           + 0.2 * sin(dot(float3(47, 31, -39) * (6.2831853 / 1024.0), Pm) - 0.23 * T);
+float Cap = (0.3 + 0.7 * saturate(Chop)) * max(Gust, 0.25);
+float CosView = saturate(dot(normalize(Vcam), Nv));
+float Footprint = Dist * 0.0011 / max(sqrt(CosView), 0.12); // metres per pixel, between across and along the view
+float Lost = 0; // slope variance too small to draw
+float3 Pr = Pm;
+[unroll] for (int j = 0; j < AVNumRipples; ++j)
 {
-    float3 Dj = normalize(CapD[j] - dot(CapD[j], Nv) * Nv + float3(0, 0, 1e-4));
-    float kj = 6.2831853 / CapL[j];
+    float3 Kj = Rc[j].xyz * (6.2831853 / 1024.0);
+    float kj = length(Kj);
     float wj = sqrt(9.81 * kj + 0.074 / 1025.0 * kj * kj * kj); // gravity-capillary dispersion
-    float phj = kj * dot(Dj, Pm) - wj * T + j * 1.7;
-    G += Dj * (cos(phj) * 0.035 * Cap);
+    float phj = dot(Kj, Pr) - wj * T + Rc[j].w;
+    float Sj = exp(sin(phj) - 1.0) * cos(phj);
+    float Seen = saturate(1.35 - Footprint * kj * 0.45);
+    float Aj = 0.075 * Cap;
+    float3 Dj = Kj / kj;
+    G += Dj * (Sj * Aj * Seen);
+    Pr += Dj * (Sj * 0.16 / kj);
+    Lost += Aj * Aj * 0.13 * (1.0 - Seen * Seen); // 0.13: mean square of Sj, times 2/3 for the tangent part
 }
 G -= dot(G, Nv) * Nv;
 float3 Nw = normalize(Nv - G);
@@ -246,7 +295,11 @@ float3 Vc = normalize(Vcam);
         Nw = normalize(Nw + Nv * (MinReflectUp - Up + 0.01));
     }
 }
-RoughOut = lerp(Rough + 0.07 * saturate(Dist / 350.0), 0.55, Foam);
+// GGX: alpha = roughness^2 and alpha^2 grows by twice the slope variance that is no longer drawn.
+// Held under 0.3: Lumen stops tracing sharp reflections at 0.4, and at grazing angles waves hide
+// each other's far sides, so less of the slope is seen than exists.
+RoughOut = min(sqrt(sqrt(pow(Rough, 4.0) + 2.0 * 0.5 * (Lost + LostWaves))), max(Rough, 0.3));
+RoughOut = lerp(RoughOut, 0.55, Foam);
 // The sun's glint off tilted ripples right under the eye drew a few pixels at the sun's radiance
 // (half-float range), which bloom turned into red-orange half-discs along the frame's bottom edge
 // (Kanpeki, PR 34 round 2: gone only with bloom off). A small roughness floor spreads the glint
