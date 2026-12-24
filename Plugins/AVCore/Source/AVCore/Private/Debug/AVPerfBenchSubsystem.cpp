@@ -85,7 +85,6 @@ void UAVPerfBenchSubsystem::BuildPhases()
 	Add(TEXT("plant lever: shadows to LOD 2"), {TEXT("AV.Vegetation.ShadowMaxLod 2")});
 	Add(TEXT("plant lever: shadow budget 1.5"), {TEXT("r.Shadow.Virtual.DynamicRes.LoadBudget 1.5")});
 	Add(TEXT("plant lever: no coarse shadow pages"), {TEXT("r.Shadow.Virtual.MarkCoarsePagesDirectional 0")});
-	Add(TEXT("Nanite material visibility off (old)"), {TEXT("r.Nanite.MaterialVisibility 0")});
 	Add(TEXT("sea plants hidden"), {TEXT("AV.Vegetation.SeaPlants 0")});
 	Add(TEXT("sea animals off"), {TEXT("AV.Sea.Enable 0")});
 	Add(TEXT("underwater view off"), {TEXT("AV.Water.Underwater 0")});
@@ -138,6 +137,14 @@ void UAVPerfBenchSubsystem::BeginPhase(FPhase& P)
 		}
 		if (IConsoleVariable* V = CM.FindConsoleVariable(*Name))
 		{
+			if (V->TestFlags(ECVF_ReadOnly))
+			{
+				// Set() may still change the value, but the engine only expects it at start-up, so the
+				// numbers would mean nothing. Compare two starts with -dpcvars instead.
+				P.bSkipped = true;
+				P.bNeedsRestart = true;
+				continue;
+			}
 			P.Saved.Emplace(Name, V->GetString());
 			V->Set(*Value, ECVF_SetByConsole);
 		}
@@ -233,7 +240,8 @@ void UAVPerfBenchSubsystem::Report()
 	{
 		if (P.bSkipped || P.Count == 0)
 		{
-			UE_LOG(LogAetherVoxel, Display, TEXT("AV perf  %-42s skipped (not in this build)"), *P.Name);
+			UE_LOG(LogAetherVoxel, Display, TEXT("AV perf  %-42s skipped (%s)"), *P.Name,
+				P.bNeedsRestart ? TEXT("read-only while running: compare two starts with -dpcvars") : TEXT("not in this build"));
 			Csv.Add(FString::Printf(TEXT("\"%s\",,,,,,,,,,0"), *P.Name));
 			continue;
 		}

@@ -44,6 +44,7 @@ private:
 		TArray<FString> Revert;  // console text for commands that are not variables (variables restore themselves)
 		TArray<TPair<FString, FString>> Saved; // variable -> previous value
 		bool bSkipped = false;
+		bool bNeedsRestart = false; // a read-only setting: it cannot be compared while running
 		int32 Count = 0;
 		double Gpu = 0.0, Game = 0.0, Render = 0.0, Rhi = 0.0, Frame = 0.0;
 		TArray<float> GpuSamples;
