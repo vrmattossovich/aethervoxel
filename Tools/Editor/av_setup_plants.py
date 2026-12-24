@@ -179,9 +179,17 @@ class Graph:
         try_set(mat, "max_world_position_offset_displacement", reach)
 
 
-def set_usage(mat):
+def set_usage(mat, tree):
     mat.set_editor_property("used_with_instanced_static_meshes", True)
     try_set(mat, "used_with_nanite", True)
+    if tree:
+        # For --voxelize. Without the flag a voxelized tree is drawn whole, near and far, in the grey default material.
+        usage = next((getattr(unreal.MaterialUsage, n) for n in ("MATUSAGE_VOXELS", "MATUSAGE_NANITE_VOXELS") if hasattr(unreal.MaterialUsage, n)), None)
+        if usage is None:
+            warn("plants: this engine has no voxel usage flag; do not bake with --voxelize")
+        else:
+            MEL.set_material_usage(mat, usage)
+            log("plants: %s voxel flag: %s" % (mat.get_name(), MEL.has_material_usage(mat, usage)))
 
 
 def finish(mat):
@@ -193,7 +201,7 @@ def finish(mat):
 
 def build_solid(name, arrays, tiles, reach, tree=False):
     mat = fresh_material(name)
-    set_usage(mat)
+    set_usage(mat, tree)
     mat.set_editor_property("tangent_space_normal", False)
     g = Graph(mat)
     # Screen derivatives through graph nodes: the engine then uses exact ones for Nanite.
@@ -227,7 +235,7 @@ def build_solid(name, arrays, tiles, reach, tree=False):
 
 def build_leaf(name, reach, tree=False):
     mat = fresh_material(name)
-    set_usage(mat)
+    set_usage(mat, tree)
     mat.set_editor_property("shading_model", unreal.MaterialShadingModel.MSM_TWO_SIDED_FOLIAGE)
     mat.set_editor_property("two_sided", True)
     mat.set_editor_property("tangent_space_normal", False)
