@@ -316,7 +316,9 @@ AAVSaucer::AAVSaucer(const FObjectInitializer& ObjectInitializer)
 		const float A = FMath::DegreesToRadians(N.AngleDeg);
 		L->SetRelativeLocation(FVector(FMath::Cos(A) * 7.1f, FMath::Sin(A) * 7.1f, 0.0f) * SaucerUUPerMetre);
 		L->SetIntensityUnits(ELightUnits::Candelas);
-		L->SetIntensity(40.0f);
+		// Only the spill on the surroundings (the lenses glow by themselves). The game's sun is 10 lux, not
+		// 100,000: at 40 cd these lit the ground and a bush neon red and green in full daylight.
+		L->SetIntensity(0.8f);
 		L->SetAttenuationRadius(12.0f * SaucerUUPerMetre);
 		L->SetLightColor(N.Colour);
 		L->SetCastShadows(false);

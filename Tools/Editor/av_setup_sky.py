@@ -815,6 +815,10 @@ float DustA = Dust * saturate(0.25 + 0.75 * N) * 0.55;
 
 Opacity = saturate(RainA + SnowA + DustA) * EndFade;
 float Wt = max(RainA + SnowA + DustA, 1e-4);
+// How softly the cylinder meets what is behind it (cm). Drops and flakes are separate, 60 cm is enough.
+// Dust is a closed sheet: with 60 cm each cylinder cut the ground in a visible ring around the player
+// (Kanpeki, PR 48: a "dark disc" on the salt pans). Over its own radius the haze builds up evenly.
+FadeCm = lerp(60.0, 100.0 * UV1.y, DustA / Wt);
 float3 Alb = (float3(0.36, 0.38, 0.41) * RainA + float3(0.95, 0.96, 0.98) * SnowA + DustC.rgb * DustA) / Wt;
 // Skylight: the translucency lighting volume misses most of the sky's light near the camera, so
 // under a storm deck snow read as black blobs against a grey sky (Kanpeki, round 2). A particle is
@@ -846,12 +850,14 @@ def build_precipitation(mpc):
                         default_value=unreal.LinearColor(0.75, 0.55, 0.35, 1.0))
     ins["RainGlow"] = av_mpc.collection_param(MEL, mat, mpc, "RainGlow", -1300, y + 120)
     ins["AmbientScale"] = node(mat, unreal.MaterialExpressionScalarParameter, -1300, y + 220, parameter_name="AmbientScale", default_value=4.0)
-    c = custom(mat, -700, 100, "AV rain / snow / dust", PRECIP_HLSL, list(ins.keys()), F3, [("Opacity", F1), ("Emissive", F3)])
+    c = custom(mat, -700, 100, "AV rain / snow / dust", PRECIP_HLSL, list(ins.keys()), F3, [("Opacity", F1), ("Emissive", F3), ("FadeCm", F1)])
     for n, src in ins.items():
         link(src, "", c, n)
     fade = node(mat, unreal.MaterialExpressionDepthFade, -300, 300)
     link(c, "Opacity", fade, "Opacity")
     try_set(fade, "fade_distance_default", 60.0)
+    if not any(MEL.connect_material_expressions(c, "FadeCm", fade, pin) for pin in ("FadeDistance", "Fade Distance")):
+        warn("precipitation: DepthFade has no FadeDistance input; dust sheets will show as rings on the ground")
     to_prop(c, "", unreal.MaterialProperty.MP_BASE_COLOR)
     to_prop(c, "Emissive", unreal.MaterialProperty.MP_EMISSIVE_COLOR)
     to_prop(fade, "", unreal.MaterialProperty.MP_OPACITY)
