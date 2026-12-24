@@ -685,6 +685,7 @@ void UAVWeatherSubsystem::UpdateLocal(double UniversalTime, double GameDt, float
 		const double Alt = Cam.Length() - S->GetMeanRadius();
 		Local.bUnderCover = Alt < P.Height - 3.0 || (P.bUnderwater && Alt < P.WaterSurfaceHeight);
 		Local.GroundTemperatureC = float(P.TemperatureC);
+		Local.HeightAboveGroundM = float(Alt - P.Height);
 	}
 
 	// Smooth the visuals over a couple of seconds so cell edges never pop.

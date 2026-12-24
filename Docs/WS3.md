@@ -182,6 +182,9 @@ Paid or licensed packs (Fab, Marketplace) must never be committed: the repositor
   keyword file's `"pack"` block fills `FAVPackParameters` (wind direction, strength and speed
   parameter names and scales, plus a snow amount driven by the local ground snow cover). The
   shared library never refers to a licensed collection.
+* `av_check_pack_materials.py` lists every bound mesh with its materials and names the ones that will
+  draw in the engine's grey checker in game: empty slots, or materials never flagged for instancing or
+  Nanite (the editor flags them by itself, `-game` cannot). `--fix` sets the flags and saves.
 * **Ground**: `Content/ThirdParty/AVLocal/ground.json` names the pack textures that replace generated
   ground surfaces. `av_setup_environment.py` reads it and bakes them into the terrain's texture arrays,
   which are gitignored too. Surfaces it does not name, and textures that cannot be read, stay

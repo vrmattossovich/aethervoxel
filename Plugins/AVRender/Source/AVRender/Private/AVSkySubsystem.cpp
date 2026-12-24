@@ -5,6 +5,7 @@
 #include "Engine/Texture2D.h"
 #include "AVRenderSettings.h"
 #include "AVWeatherSubsystem.h"
+#include "AVSurfaceTrailSubsystem.h"
 #include "AVHazardSubsystem.h"
 
 #include "AVCoreConversions.h"
@@ -87,6 +88,8 @@ static TAutoConsoleVariable<bool> CVarExposure(TEXT("AV.Sky.Exposure"), true,
 	TEXT("Unbound post-process: wide auto-exposure range, darker nights, overcast grading."));
 static TAutoConsoleVariable<float> CVarNightExposureBias(TEXT("AV.Sky.NightExposureBias"), -0.75f,
 	TEXT("Exposure compensation at full night (stops): keeps nights dark after auto exposure adapts."));
+static TAutoConsoleVariable<float> CVarSnowExposureBias(TEXT("AV.Sky.SnowExposureBias"), 0.9f,
+	TEXT("Exposure compensation by day while standing on snow (stops): auto exposure alone renders snow grey."));
 static TAutoConsoleVariable<float> CVarShadeFill(TEXT("AV.Sky.ShadeFill"), 0.12f,
 	TEXT("Sky light added where Lumen rays hit something, as a fraction of the sky. Stands in for sunlight bounced off the ground:\n")
 	TEXT("the voxel terrain has no surface cache, so Lumen sees it black and daytime shade had no bounce at all. Off in caves, 0 = off."));
@@ -857,7 +860,18 @@ void UAVSkySubsystem::UpdatePostProcess(double Daylight)
 	S.bOverride_AutoExposureSpeedDown = true;
 	S.AutoExposureSpeedDown = 1.0f;
 	S.bOverride_AutoExposureBias = true;
-	S.AutoExposureBias = FMath::Lerp(CVarNightExposureBias.GetValueOnGameThread(), 0.0f, float(Daylight));
+	// A meter turns a view full of snow mid-grey, so open up over deep snow, as a photographer does.
+	// Low over the ground only: from the air the snow is one part of the view.
+	const double Now = FPlatformTime::Seconds();
+	if (Now >= NextSnowCheckSeconds)
+	{
+		NextSnowCheckSeconds = Now + 0.5;
+		const UAVSurfaceTrailSubsystem* Trails = GetWorld()->GetSubsystem<UAVSurfaceTrailSubsystem>();
+		const float Depth = Trails && Weather && Weather->GetLocal().HeightAboveGroundM < 200.0f ? Trails->QueryGround(LastCam).SnowDepthM : 0.0f;
+		SnowUnderfoot = FMath::Clamp(Depth / 0.15f, 0.0f, 1.0f);
+	}
+	SnowExposure += (SnowUnderfoot * ShadeOpenness - SnowExposure) * FMath::Clamp(GetWorld()->GetDeltaSeconds(), 0.0f, 1.0f);
+	S.AutoExposureBias = FMath::Lerp(CVarNightExposureBias.GetValueOnGameThread(), CVarSnowExposureBias.GetValueOnGameThread() * SnowExposure, float(Daylight));
 	// Daytime shade: eased back to the plain image at night (which must stay dark) and in caves.
 	// The camera going under cover is a switch, so follow it over about a second.
 	const float Open = Weather && Weather->GetLocal().bUnderCover ? 0.0f : 1.0f;

@@ -45,6 +45,7 @@ struct FAVLocalWeather
 	float SnowCover = 0.0f;
 	float Flash = 0.0f;      // lightning flash 0..1, decays in ~0.3 s
 	float GroundTemperatureC = 15.0f;
+	float HeightAboveGroundM = 0.0f;
 	bool bUnderCover = false;
 	FVector WindEngine = FVector::ZeroVector; // cm/s
 };

@@ -196,6 +196,7 @@ log and on screen. Run it at the spawn, at 2 km and from orbit.
 | `AV.Sky.NightShadows` | 1 | night light casts while the sun is down |
 | `AV.Sky.PerPixelTransmittance` | 1 | per-pixel atmosphere transmittance on the sun |
 | `AV.Sky.Exposure` / `AV.Sky.NightExposureBias` | 1 / −0.75 | post-process volume |
+| `AV.Sky.SnowExposureBias` | 0.9 | stops of extra exposure by day while standing on snow, which auto exposure alone renders grey |
 | `AV.Sky.ShadeFill` | 0.12 | daytime sky light added where Lumen rays hit something (stand-in for bounce off the terrain); 0 = off |
 | `AV.Sky.LocalExposureShadows` / `AV.Sky.LocalExposureHighlights` | 0.7 / 0.85 | local exposure contrast by day; 1 = none |
 | `AV.Clouds.Enable` / `AV.Clouds.Quality` | 1 / 2 | volumetric clouds |

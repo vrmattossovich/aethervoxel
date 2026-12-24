@@ -118,6 +118,10 @@ private:
 	float AppliedSampleScale = -1.0f;
 	/** 1 in the open, 0 in caves and under water (smoothed): scales the daytime shade fill. */
 	float ShadeOpenness = 1.0f;
+	/** Snow under the camera 0..1 (checked twice a second) and its smoothed value: brightens daytime exposure. */
+	double NextSnowCheckSeconds = 0.0;
+	float SnowUnderfoot = 0.0f;
+	float SnowExposure = 0.0f;
 	float AppliedStartMaxKm = -1.0f;
 	// Cloud shadows seen from high above the layer (UpdateCloudShadowReach).
 	bool bAtmosphereCloudShadows = true;

@@ -780,7 +780,6 @@ def ripple_texture_param(mat, x, y):
 
 def build_water():
     mat = fresh_material("M_AVWater")
-    mat.set_editor_property("shading_model", unreal.MaterialShadingModel.MSM_SINGLE_LAYER_WATER)
     mat.set_editor_property("tangent_space_normal", False)
     mat.set_editor_property("two_sided", False)
     local, org = texture_space_inputs(mat, -1600, -300)
@@ -885,6 +884,9 @@ def build_water():
     link_any(c, "ScatterOut", out, ["Scattering Coefficients", "ScatteringCoefficients"])
     link_any(absn, "", out, ["Absorption Coefficients", "AbsorptionCoefficients"])
     link_any(phase, "", out, ["Phase G", "PhaseG"])
+    # Last: every edit recompiles, and this shading model fails until its output node is wired
+    # (75 "Failed to compile M_AVWater" warnings per run, though the finished material was fine).
+    mat.set_editor_property("shading_model", unreal.MaterialShadingModel.MSM_SINGLE_LAYER_WATER)
     finish(mat)
 
 

@@ -368,7 +368,9 @@ float3 C = lerp(BaseColor, lerp(Damp, Packed, SnowW), InPrint * 0.85);
 // Berms: broken crust and loose spill catch the light (snow sparkles, dry sand is paler).
 C *= 1.0 + Rim * lerp(0.07, 0.05, SnowW);
 // Direct light blocked by the wall (base-colour shading: Lumen's sky light still fills it).
-C *= 1.0 - 0.42 * Shadow;
+// Snow passes light on from grain to grain, so a print's shade in it is pale and soft (Kanpeki, PR 48:
+// a flat dark pad): a third of the loss, and least along the walls that face the light.
+C *= 1.0 - lerp(0.42, 0.15, SnowW) * Shadow * lerp(1.0, saturate(1.0 - 0.5 * length(Grad)), SnowW);
 RoughOut = lerp(Rough, lerp(0.75, 0.42, SnowW), InPrint * 0.7);
 RoughOut = lerp(RoughOut, 0.9, Rim * 0.5);
 // Sky occlusion the terrain mesh cannot see (the print is parallax, not geometry): the floor of a
@@ -376,7 +378,7 @@ RoughOut = lerp(RoughOut, 0.9, Rim * 0.5);
 // shading a snow print gets (Kanpeki round 4: faint prints in flat light), so the floor term grows
 // as direct sun fades.
 float Direct = Sun.w * saturate(SunN * 3.0);
-float FloorOcc = (lerp(0.05, 0.12, SnowW) + 0.3 * SnowW * (1.0 - Direct)) * saturate(D0 / 0.2);
+float FloorOcc = (lerp(0.05, 0.12, SnowW) + 0.2 * SnowW * (1.0 - Direct)) * saturate(D0 / 0.2);
 AOOut = AO * (1.0 - 0.35 * saturate(D0 / 0.25) * saturate(length(Grad) * 0.5)) * (1.0 - FloorOcc);
 // Overcast light is blue: an occluded snow floor reads cooler.
 C *= lerp(float3(1, 1, 1), float3(0.9, 0.94, 1.0), SnowW * (1.0 - Direct) * saturate(D0 / 0.15));
