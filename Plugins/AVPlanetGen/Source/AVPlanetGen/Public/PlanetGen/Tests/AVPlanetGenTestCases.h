@@ -46,7 +46,8 @@ namespace AV::PlanetGen::Tests
 	inline constexpr GoldenEntry Golden[] = {
 		// Re-pinned 2026-12-23: sand and silt blend on the sea floor (Ocean and Beach altitude fades). Heights
 		// moved in 62 of 300,000 sampled places, by at most 0.35 m; elsewhere only the material changed.
-		{Presets::Id::TemperateHome, Presets::HomePlanetSeed, 0x3bbf0ce1a63dd4f8ull},
+		// Re-pinned 2026-12-24: tunnels keep their cover under beaches and the sea bed.
+		{Presets::Id::TemperateHome, Presets::HomePlanetSeed, 0x9bc6795cc496e753ull},
 		// The moon, DuneWorld and the volcanic world re-pinned 2026-12-24: every biome altitude limit fades (SoftenBiomeBorders).
 		{Presets::Id::AirlessMoon, Presets::MoonSeed, 0xa98ff1f2869dd8f0ull},
 		{Presets::Id::DuneWorld, Presets::HomePlanetSeed, 0x0b2e2fb0303d4dbcull},
@@ -749,6 +750,37 @@ namespace AV::PlanetGen::Tests
 			}
 		}
 		R.True("Caves: tunnels exist below the surface in cave regions", Air > 0 && Probed > 0);
+	}
+
+	/** Tunnels that broke through a beach left ragged holes with sea water in them. */
+	inline void BeachesHaveNoHoles(Reporter& R)
+	{
+		const PlanetGenerator G = MakePlanet(Presets::Id::TemperateHome, Presets::HomePlanetSeed);
+		DVec3 Up;
+		if (!FindSpawnDirection(G, Up))
+		{
+			R.True("Caves: beach test found the spawn", false);
+			return;
+		}
+		const double Rad = G.Archetype().DefaultRadius;
+		const DVec3 East = DVec3{-Up.Y, Up.X, 0.0}.Normalized();
+		const DVec3 North = DVec3{Up.Y * East.Z - Up.Z * East.Y, Up.Z * East.X - Up.X * East.Z, Up.X * East.Y - Up.Y * East.X};
+		int Beach = 0, Holes = 0;
+		for (int I = -300; I <= 300; ++I)
+		{
+			for (int J = -300; J <= 300; ++J)
+			{
+				const DVec3 D = (Up + East * (I * 16.0 / Rad) + North * (J * 16.0 / Rad)).Normalized();
+				const double H = G.QuerySurface(D, 2).Height;
+				if (H > -4.0 && H < 4.0)
+				{
+					++Beach;
+					Holes += G.Sample(D * (Rad + H - 1.0), 1).Distance > 0.0f ? 1 : 0;
+				}
+			}
+		}
+		R.True("Caves: beaches found near the spawn", Beach > 1000);
+		R.True("Caves: no tunnel breaks through a beach", Holes == 0);
 	}
 
 	inline void GasGiantIslands(Reporter& R)
@@ -1555,6 +1587,7 @@ namespace AV::PlanetGen::Tests
 		MoonIsAirlessAndDead(R);
 		LandmarksExist(R);
 		CavesExist(R);
+		BeachesHaveNoHoles(R);
 		GasGiantIslands(R);
 		ScatterDeterministicAndOnGround(R);
 		ScatterTilesWithoutDuplicates(R);

@@ -2031,6 +2031,7 @@ namespace AV::PlanetGen
 			SurfaceInfo Surface;
 			double SlopeNorm = 1.0; // sqrt(1 + slope^2), the heightfield -> SDF correction
 			double CaveRegionFade = 0.0; // smoothstep of the cave-region mask; 0 = no caves in this column
+			double CaveMinDepth = 0.0; // CaveDef::MinDepth, deeper under low shores and the sea bed
 			SpireSet Spires;
 			RuinSet Ruins;
 		};
@@ -2044,6 +2045,13 @@ namespace AV::PlanetGen
 			Out.CaveRegionFade = (Cv.bEnabled && Lod <= Cv.MaxLod && Out.Surface.CaveRegion > Cv.RegionThreshold)
 				? SmoothStep(Cv.RegionThreshold, Cv.RegionThreshold + 0.15, Out.Surface.CaveRegion)
 				: 0.0;
+			// Sand holds no roof: under beaches and the sea bed tunnels keep 12 m or more of cover. Those that
+			// broke the surface there left ragged holes with sea water in them. Higher up they open as entrances.
+			Out.CaveMinDepth = Cv.MinDepth;
+			if (Arch.Terrain.bHasOcean && Cv.MinDepth < 12.0)
+			{
+				Out.CaveMinDepth += (12.0 - Cv.MinDepth) * (1.0 - SmoothStep(5.0, 25.0, Out.Surface.Height));
+			}
 			Out.Spires.Num = 0;
 			if (NumSpireLayers > 0)
 			{
@@ -2138,15 +2146,15 @@ namespace AV::PlanetGen
 			// Caves carve the solid.
 			bool bCave = false;
 			const CaveDef& Cv = Arch.Caves;
-			if (Column->CaveRegionFade > 0.0 && Depth > Cv.MinDepth && Depth < Cv.MaxDepth)
+			if (Column->CaveRegionFade > 0.0 && Depth > Column->CaveMinDepth && Depth < Cv.MaxDepth)
 			{
 				{
 					// Region fade is per column. Inside the depth band both depth smoothsteps are
 					// exactly 1 and 0, so skipping them leaves Fade bit-identical.
-					const double Fade = (Depth >= Cv.MinDepth + 12.0 && Depth <= Cv.MaxDepth - 60.0)
+					const double Fade = (Depth >= Column->CaveMinDepth + 12.0 && Depth <= Cv.MaxDepth - 60.0)
 						? Column->CaveRegionFade * 1.0 * (1.0 - 0.0)
 						: Column->CaveRegionFade
-							* SmoothStep(Cv.MinDepth, Cv.MinDepth + 12.0, Depth)
+							* SmoothStep(Column->CaveMinDepth, Column->CaveMinDepth + 12.0, Depth)
 							* (1.0 - SmoothStep(Cv.MaxDepth - 60.0, Cv.MaxDepth, Depth));
 					if (Fade > 0.0)
 					{

@@ -10,7 +10,7 @@ only interprets archetype data. No biome, vegetation, material or climate is har
 | Terrain shape | domain warp, continents (+ sea-level bias, ocean on/off), ridged mountain ranges masked to continental interiors, hills with derivative erosion, metre-scale detail |
 | Climate model | temperature from latitude, altitude lapse rate and noise; moisture from noise and continental drying |
 | Biomes | climate niche (temperature, moisture, altitude band), surface / subsurface / cliff materials, soil depths, biome relief (dunes, hummocks, badlands), vegetation set |
-| Strata, caves | warped rock layers; spaghetti tunnels clustered in cave regions, optional surface entrances |
+| Strata, caves | warped rock layers; spaghetti tunnels clustered in cave regions, optional surface entrances (never through a beach or the sea bed) |
 | Landmarks | crater, mesa and spire layers, one lattice lookup per layer |
 | Gas world | crushing core, floating sky islands with their own biomes, cloud bands |
 | Atmosphere | density, scale height, pressure, breathable, composition, sky tint (feeds `BodyEnvironmentModel`) |
