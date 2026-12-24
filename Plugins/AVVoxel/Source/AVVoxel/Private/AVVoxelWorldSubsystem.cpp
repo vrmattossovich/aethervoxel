@@ -93,6 +93,9 @@ static TAutoConsoleVariable<int32> CVarChurnCycles(TEXT("AV.Voxel.ChurnCycles"),
 static TAutoConsoleVariable<int32> CVarMaxJobs(TEXT("AV.Voxel.MaxJobs"), 0, TEXT("Mesh jobs in flight; 0 = 2 x worker threads."));
 static TAutoConsoleVariable<float> CVarSelectInterval(TEXT("AV.Voxel.SelectInterval"), 0.1f, TEXT("Seconds between LOD selections."));
 static TAutoConsoleVariable<float> CVarGameThreadBudget(TEXT("AV.Voxel.GameThreadBudgetMs"), 1.0f, TEXT("Time-sliced upload budget per frame (ms); selection, swap and bookkeeping add ~0.3-0.5 ms on top, so 1.0 keeps the total near the 1.5 ms target."));
+static TAutoConsoleVariable<float> CVarUploadMBPerFrame(TEXT("AV.Voxel.UploadMBPerFrame"), 8.0f,
+	TEXT("GPU data of new terrain handed to the render thread per frame (MB), at least one batch; a commit never takes more than 30 frames. ")
+	TEXT("Without a limit one commit arrived in one or two frames and froze the render thread for 40-85 ms."));
 static TAutoConsoleVariable<int32> CVarCollisionMaxLod(TEXT("AV.Voxel.CollisionMaxLod"), 1, TEXT("Chunks at this LOD or finer get collision (async cooked; the swap waits up to AV.Voxel.CollisionWaitMs for it)."));
 static TAutoConsoleVariable<int32> CVarMeshCacheMB(TEXT("AV.Voxel.MeshCacheMB"), 1024, TEXT("CPU mesh cache cap (MB)."));
 static TAutoConsoleVariable<int32> CVarSampleCacheMB(TEXT("AV.Voxel.SampleCacheMB"), 256, TEXT("Compressed sample grid cache cap (MB)."));
@@ -308,6 +311,7 @@ struct FAVVoxelSelectionResult
 	TSharedPtr<FAVVoxelBodyContext> Context;
 	TSharedPtr<AV::Voxel::VoxelOctree> Tree;
 	std::vector<std::pair<uint64_t, AV::Voxel::LodRing>> Leaves; // highest error (nearest) first
+	FString LodHistogram; // " lod:count ..."
 	AV::Voxel::SelectionStats Stats;
 	double Ms = 0.0;
 };
@@ -607,6 +611,10 @@ double UAVVoxelWorldSubsystem::ShellAltitude() const
 
 namespace AVVoxelPrivate
 {
+	/** Target leaves the schedule walk and the commit check handle per frame (about 1 ms and 0.5 ms). */
+	constexpr int32 ScanSlice = 2048;
+	constexpr int32 CommitSlice = 4096;
+
 	/** Smoothed wall time of one Tick section, for the overlay's game-thread breakdown. */
 	struct FSectionTimer
 	{
@@ -627,6 +635,10 @@ void UAVVoxelWorldSubsystem::Tick(float DeltaTime)
 
 	// The frame that shows a swap is paid for over the next frames (the render thread runs one
 	// frame behind): log the worst of them, so a swap hitch is measured, not sampled.
+	if (VoxelLayer.IsValid() && !VoxelLayer->IsIdle())
+	{
+		StageHitchMaxMs = FMath::Max(StageHitchMaxMs, FApp::GetDeltaTime() * 1000.0); // staging has its own cost
+	}
 	if (SwapHitchFrames > 0)
 	{
 		SwapHitchMaxMs = FMath::Max(SwapHitchMaxMs, FApp::GetDeltaTime() * 1000.0);
@@ -636,8 +648,9 @@ void UAVVoxelWorldSubsystem::Tick(float DeltaTime)
 		if (--SwapHitchFrames == 0 && CVarLogCommits.GetValueOnGameThread())
 		{
 			const IConsoleVariable* Prebuild = IConsoleManager::Get().FindConsoleVariable(TEXT("AV.Voxel.PrebuildGpu"));
-			UE_LOG(LogAetherVoxel, Log, TEXT("AVVoxel: commit %d swap: worst frame %.1f ms over the next 4 (game %.1f, render %.1f, GPU %.1f; showing it took %.1f, telling the others %.1f; +%d -%d chunks, prebuilt GPU %s)."),
-				SwapHitchCommit, SwapHitchMaxMs, SwapHitchGameMs, SwapHitchRenderMs, SwapHitchGpuMs, SwapShowMs, SwapPublishMs, SwapHitchAdded, SwapHitchRemoved, Prebuild && Prebuild->GetBool() ? TEXT("on") : TEXT("off"));
+			UE_LOG(LogAetherVoxel, Log, TEXT("AVVoxel: commit %d swap: worst frame %.1f ms over the next 4 (game %.1f, render %.1f, GPU %.1f; showing it took %.1f, telling the others %.1f; +%d -%d chunks, prebuilt GPU %s); worst while staging %.1f ms (%.0f MB in %d frames)."),
+				SwapHitchCommit, SwapHitchMaxMs, SwapHitchGameMs, SwapHitchRenderMs, SwapHitchGpuMs, SwapShowMs, SwapPublishMs, SwapHitchAdded, SwapHitchRemoved, Prebuild && Prebuild->GetBool() ? TEXT("on") : TEXT("off"),
+				SwapStageMs, double(VoxelLayer->LastStagedBytes()) / 1048576.0, VoxelLayer->LastStagedFrames());
 		}
 	}
 
@@ -876,7 +889,7 @@ void UAVVoxelWorldSubsystem::RestreamInPlace()
 	MeshCacheBytes = 0;
 	JobsInFlight.Empty();
 	StaleJobs.Empty();
-	Target.Empty();
+	ClearTarget();
 	TargetTree.Reset();
 	CommittingTree.Reset();
 	PendingMeshes = 0;
@@ -993,7 +1006,7 @@ void UAVVoxelWorldSubsystem::ResetBody()
 	MeshCacheBytes = 0;
 	JobsInFlight.Empty();
 	StaleJobs.Empty();
-	Target.Empty();
+	ClearTarget();
 	TargetTree.Reset();
 	CommittingTree.Reset();
 	Committed.Reset();
@@ -1230,13 +1243,27 @@ void UAVVoxelWorldSubsystem::UpdateMode()
 	}
 }
 
+void UAVVoxelWorldSubsystem::ClearTarget()
+{
+	// The leaves hold references to their meshes: let a worker drop them.
+	if (!Target.IsEmpty())
+	{
+		UE::Tasks::Launch(UE_SOURCE_LOCATION, [Old = MoveTemp(Target)]() mutable { Old.Empty(); }, UE::Tasks::ETaskPriority::BackgroundNormal);
+	}
+	Target.Reset();
+	ScanNext = INDEX_NONE;
+	CommitItems.Reset();
+	CommitNext = 0;
+	++LeavesRevision;
+}
+
 void UAVVoxelWorldSubsystem::DropVoxelDisplay()
 {
 	TArray<uint64> Removed;
 	VoxelLayer->ReleaseAll(&Removed);
 	PublishChunkEvent({}, Removed, true);
 	Committed = MakeShared<AV::Voxel::VoxelOctree>(&Context->Lattice);
-	Target.Empty();
+	ClearTarget();
 	TargetTree.Reset();
 	CommittingTree.Reset();
 	PendingMeshes = 0;
@@ -1338,6 +1365,18 @@ void UAVVoxelWorldSubsystem::MaybeStartSelection(double Now)
 		{
 			R->Leaves.emplace_back(O.second, R->Tree->BuildRing(AV::Voxel::ChunkKey::Unpack(O.second)));
 		}
+		int32 PerLod[64] = {};
+		for (const auto& L : R->Leaves)
+		{
+			++PerLod[FMath::Clamp(int32(AV::Voxel::ChunkKey::Unpack(L.first).Lod), 0, 63)];
+		}
+		for (int32 L = 0; L < 64; ++L)
+		{
+			if (PerLod[L] > 0)
+			{
+				R->LodHistogram += FString::Printf(TEXT(" %d:%d"), L, PerLod[L]);
+			}
+		}
 		R->Ms = (FPlatformTime::Seconds() - T0) * 1000.0;
 		return R;
 	});
@@ -1386,7 +1425,9 @@ void UAVVoxelWorldSubsystem::AdoptSelection()
 	{
 		NewChunkBudget = Base;
 	}
-	Target.Reset(int32(R->Leaves.size()));
+	TargetLodHistogram = MoveTemp(R->LodHistogram);
+	ClearTarget();
+	Target.Reserve(int32(R->Leaves.size()));
 	for (const auto& L : R->Leaves)
 	{
 		FTargetLeaf& T = Target.AddDefaulted_GetRef();
@@ -1404,7 +1445,7 @@ void UAVVoxelWorldSubsystem::ScheduleJobs()
 	// Walking the whole target (~2.6k leaves, a map lookup each) every frame was a steady cost
 	// near the ground. Re-walk only when the target or the meshes changed, or when a job slot
 	// freed up while leaves were still waiting for one.
-	if (!bVoxelScheduleDirty && !(bVoxelJobLimitHit && Context->InFlight.load() < JobLimit))
+	if (!bVoxelScheduleDirty && ScanNext == INDEX_NONE && !(bVoxelJobLimitHit && Context->InFlight.load() < JobLimit))
 	{
 		return;
 	}
@@ -1422,10 +1463,16 @@ void UAVVoxelWorldSubsystem::ScheduleJobs()
 	std::vector<AV::Voxel::EditOp> Ops;
 
 	// Returns true while the leaf still needs a mesh; launches its job if a slot is free.
-	auto Visit = [&](const FTargetLeaf& Leaf) -> bool
+	auto Visit = [&](FTargetLeaf& Leaf) -> bool
 	{
 		if (const FCachedMesh* Cached = MeshCache.Find(Leaf.Key); Cached && Cached->RingHash == Leaf.RingHash)
 		{
+			if (Leaf.Version != Cached->Version)
+			{
+				Leaf.Version = Cached->Version;
+				Leaf.Mesh = Cached->Mesh;
+				++LeavesRevision;
+			}
 			return false;
 		}
 		if (const uint64* Running = JobsInFlight.Find(Leaf.Key); Running && (*Running == Leaf.RingHash || StaleJobs.Contains(Leaf.Key)))
@@ -1453,14 +1500,26 @@ void UAVVoxelWorldSubsystem::ScheduleJobs()
 	{
 		// New target, or cache entries were dropped: walk every leaf once and remember the
 		// unmeshed ones (in target order, highest error first).
+		// In flight the target has 30k leaves and the walk took 14-23 ms, so it is sliced. The
+		// first slice holds the leaves with the highest error: their jobs start at once.
 		bVoxelFullScan = false;
 		PendingLeaves.Reset();
-		for (int32 I = 0; I < Target.Num(); ++I)
+		ScanNext = 0;
+	}
+	if (ScanNext != INDEX_NONE)
+	{
+		const int32 SliceEnd = FMath::Min(ScanNext + AVVoxelPrivate::ScanSlice, Target.Num());
+		for (; ScanNext < SliceEnd; ++ScanNext)
 		{
-			if (Visit(Target[I]))
+			if (Visit(Target[ScanNext]))
 			{
-				PendingLeaves.Add(I);
+				PendingLeaves.Add(ScanNext);
 			}
+		}
+		if (ScanNext >= Target.Num())
+		{
+			ScanNext = INDEX_NONE;
+			bVoxelScheduleDirty = true; // meshes that arrived during the walk
 		}
 	}
 	else
@@ -1495,7 +1554,8 @@ void UAVVoxelWorldSubsystem::ScheduleJobs()
 		}
 		PendingLeaves.SetNum(Out, EAllowShrinking::No);
 	}
-	PendingMeshes = PendingLeaves.Num();
+	// Leaves the walk has not reached yet count as waiting: nothing may be committed or called settled.
+	PendingMeshes = PendingLeaves.Num() + (ScanNext != INDEX_NONE ? Target.Num() - ScanNext : 0);
 	if (PendingMeshes == 0 && StepMeshedTime < 0.0)
 	{
 		StepMeshedTime = FPlatformTime::Seconds();
@@ -1563,26 +1623,43 @@ void UAVVoxelWorldSubsystem::MaybeBeginVoxelCommit()
 	{
 		return; // (frozen: the display stays exactly as it is, no pending target swaps in)
 	}
-	bVoxelCommitDirty = false;
 	if (Target.IsEmpty() || PendingMeshes > 0 || !TargetTree)
 	{
+		bVoxelCommitDirty = false;
 		return;
 	}
-	TArray<FAVTerrainCommitItem> Items;
-	Items.Reserve(Target.Num());
-	for (const FTargetLeaf& Leaf : Target)
+	if (CommitNext == 0 || CommitRevision != LeavesRevision)
 	{
-		const FCachedMesh& C = MeshCache[Leaf.Key];
-		Items.Add(FAVTerrainCommitItem{Leaf.Key, C.Version, C.Mesh});
+		CommitItems.Reset(Target.Num());
+		CommitNext = 0;
+		CommitRevision = LeavesRevision;
+		bCommitDiffers = Target.Num() != VoxelLayer->NumChunks();
 	}
-	if (!VoxelLayer->NeedsCommit(Items))
+	const int32 SliceEnd = FMath::Min(CommitNext + AVVoxelPrivate::CommitSlice, Target.Num());
+	for (; CommitNext < SliceEnd; ++CommitNext)
 	{
+		const FTargetLeaf& Leaf = Target[CommitNext];
+		CommitItems.Add(FAVTerrainCommitItem{Leaf.Key, Leaf.Version, Leaf.Mesh});
+		bCommitDiffers = bCommitDiffers || !VoxelLayer->Shows(Leaf.Key, Leaf.Version);
+	}
+	if (CommitNext < Target.Num())
+	{
+		return; // still dirty: the next slice comes next frame
+	}
+	CommitNext = 0;
+	bVoxelCommitDirty = false;
+	if (!bCommitDiffers)
+	{
+		CommitItems.Reset();
 		bTargetShown = true;
 		return;
 	}
 	CommittingTree = TargetTree;
+	CommittingLodHistogram = TargetLodHistogram;
 	StepCommitTime = FPlatformTime::Seconds();
-	VoxelLayer->BeginCommit(MoveTemp(Items));
+	StageHitchMaxMs = 0.0;
+	VoxelLayer->BeginCommit(MoveTemp(CommitItems));
+	CommitItems.Reset();
 	if (bSelectionInFlight && SelectionCommitStamp == CommitsDone)
 	{
 		// Started against the old display: it would be dropped after the swap anyway. Let it
@@ -1725,6 +1802,10 @@ void UAVVoxelWorldSubsystem::TickLayers(double Deadline)
 	const UAVFrameSubsystem* Frames = UAVFrameSubsystem::Get(this);
 	auto ToEngine = [Frames](const AV::DVec3& P) { return Frames ? Frames->FrameLocalToEngine(P) : AV::ToUU(P); };
 
+	const int64 UploadBytes = int64(FMath::Max(0.25f, CVarUploadMBPerFrame.GetValueOnGameThread()) * 1048576.0f);
+	VoxelLayer->SetUploadBytesPerFrame(UploadBytes);
+	ShellLayer->SetUploadBytesPerFrame(UploadBytes);
+
 	FAVTerrainChunkDiff Diff;
 	const double ShowStart = FPlatformTime::Seconds();
 	if (VoxelLayer->Tick(Deadline, ToEngine, Diff))
@@ -1735,24 +1816,17 @@ void UAVVoxelWorldSubsystem::TickLayers(double Deadline)
 			// Selections are adopted only while the layer is idle, so the tree that just swapped
 			// in is still the target.
 			bTargetShown = CommittingTree == TargetTree;
+			// The old tree (tens of thousands of hash nodes) dies on a worker.
+			UE::Tasks::Launch(UE_SOURCE_LOCATION, [Old = MoveTemp(Committed)]() mutable { Old.Reset(); }, UE::Tasks::ETaskPriority::BackgroundNormal);
 			Committed = MoveTemp(CommittingTree);
 			CommittingTree.Reset();
-			TMap<int32, int32> PerLod;
-			for (uint64 P : Committed->LeafSet())
-			{
-				++PerLod.FindOrAdd(AV::Voxel::ChunkKey::Unpack(P).Lod);
-			}
-			CommittedLodHistogram.Reset();
-			for (int32 L = 0; L <= Context->Lattice.RootLod; ++L)
-			{
-				if (const int32* Count = PerLod.Find(L))
-				{
-					CommittedLodHistogram += FString::Printf(TEXT(" %d:%d"), L, *Count);
-				}
-			}
+			CommittedLodHistogram = MoveTemp(CommittingLodHistogram);
 		}
 		bSelectSoon = true;
-		bVoxelCommitDirty = true; // the target may have moved on while this commit ran
+		if (LeavesRevision != CommitRevision)
+		{
+			bVoxelCommitDirty = true; // the target moved on while this commit ran
+		}
 		++CommitsDone;
 		if (!bSettleLogged && CVarLogCommits.GetValueOnGameThread() &&
 			(SettleEpochReason != TEXT("movement") || FPlatformTime::Seconds() - SettleEpochStart > 3.0))
@@ -1768,6 +1842,7 @@ void UAVVoxelWorldSubsystem::TickLayers(double Deadline)
 			SwapHitchFrames = 4;
 			SwapHitchMaxMs = SwapHitchGameMs = SwapHitchRenderMs = SwapHitchGpuMs = 0.0;
 			SwapHitchCommit = CommitsDone;
+			SwapStageMs = StageHitchMaxMs;
 			SwapHitchAdded = Diff.Added.Num();
 			SwapHitchRemoved = Diff.Removed.Num();
 		}
@@ -1833,7 +1908,8 @@ void UAVVoxelWorldSubsystem::EvictCaches()
 	};
 	// Displayed meshes stay alive through the batches that share them; evicting the cache entry
 	// only means a re-mesh if the chunk is needed again after it leaves the target.
-	if (Evict(MeshCache, MeshCacheBytes, int64(CVarMeshCacheMB.GetValueOnGameThread()) << 20, [this]()
+	// (The target's own meshes were just marked as used and stay, so nothing has to be rescheduled.)
+	Evict(MeshCache, MeshCacheBytes, int64(CVarMeshCacheMB.GetValueOnGameThread()) << 20, [this]()
 		{
 			for (const FTargetLeaf& Leaf : Target)
 			{
@@ -1842,10 +1918,7 @@ void UAVVoxelWorldSubsystem::EvictCaches()
 					C->LastUsedFrame = FrameCounter;
 				}
 			}
-		}))
-	{
-		bVoxelScheduleDirty = bVoxelCommitDirty = bVoxelFullScan = true;
-	}
+		});
 	if (Evict(ShellCache, ShellCacheBytes, int64(CVarShellCacheMB.GetValueOnGameThread()) << 20, [this]()
 		{
 			for (const uint64 Key : ShellTarget)

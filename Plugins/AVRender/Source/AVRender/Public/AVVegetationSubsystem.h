@@ -121,7 +121,9 @@ private:
 		FVector3d Dir = FVector3d::ZeroVector;    // unit direction of the chunk centre (cluster cell)
 		double ChunkAngle = 0.0;                  // chunk width on the unit cube face
 		FVector3d AnchorM = FVector3d::ZeroVector; // frame-local metres
-		/** By component key (slot * 2 + collides); translations in frame-local centimetres. */
+		uint64 Serial = 0;                         // differs between any two builds
+		bool bCollides = false;                    // holds something solid
+		/** By component key (mesh slot); translations in frame-local centimetres. */
 		TMap<int32, TArray<FTransform>> Transforms;
 	};
 
@@ -136,8 +138,18 @@ private:
 	{
 		TSet<uint64> Chunks;
 		TMap<int32, TObjectPtr<UInstancedStaticMeshComponent>> Components;
+		TMap<int32, uint64> Contents;              // what each component holds (see RebuildCluster)
 		FVector3d AnchorM = FVector3d::ZeroVector; // frame-local metres
 		int32 Instances = 0;
+	};
+
+	/** The solid plants and rocks of one chunk near the player: hidden components, bodies only. */
+	struct FChunkColliders
+	{
+		uint64 Serial = 0; // of the chunk
+		bool bComplete = false;
+		TSet<int32> Slots; // done
+		TArray<TObjectPtr<UInstancedStaticMeshComponent>> Components;
 	};
 
 	/** Chunks removed by one event, kept until that event's added chunks have vegetation. */
@@ -164,14 +176,20 @@ private:
 	void ProcessDeferredRemovals(bool bForceAll);
 	void ReleaseChunk(uint64 Key);
 	void BuildChunk(const FAVVegetationJobResult& R);
-	void RebuildDirtyClusters(int32 InstanceBudget);
-	void RebuildCluster(uint64 ClusterKey, FCluster& Cluster);
+	void RebuildDirtyClusters(int32 InstanceBudget, double Deadline);
+	/** False when Deadline came first: call again (what is done stays done). */
+	bool RebuildCluster(uint64 ClusterKey, FCluster& Cluster, double Deadline);
+	static void AppendRelative(const TArray<FTransform>& In, const FVector3d& AnchorCm, TArray<FTransform>& Out);
+	/** Physics bodies for the trees and rocks near the player, apart from what draws them. */
+	void UpdateColliders();
+	UInstancedStaticMeshComponent* AcquireCollider(UStaticMesh* Mesh);
+	void ReleaseColliders(uint64 Key);
 	uint64 ClusterKeyFor(int32 Lod, const FVector3d& Dir, double ChunkAngle) const;
 	int32 ClusterSide(int32 Lod) const;
 	/** Re-groups every displayed chunk after a cluster/instancer setting changed (no re-scatter). */
 	void Recluster();
 	bool WantsIsm(const UStaticMesh* Mesh) const;
-	UInstancedStaticMeshComponent* AcquireComponent(const FTypeVisual& Visual, UStaticMesh* Mesh, bool bCollide, int32 ClusterLod);
+	UInstancedStaticMeshComponent* AcquireComponent(const FTypeVisual& Visual, UStaticMesh* Mesh, int32 ClusterLod);
 	/** Shadow, cull, sway, shadow-cache and ray-tracing settings from the live cvars. */
 	void ApplyRenderSettings(UInstancedStaticMeshComponent* C, const FTypeVisual& Visual, int32 ClusterLod) const;
 	uint32 RenderSettingsHash() const;
@@ -203,6 +221,7 @@ private:
 	UPROPERTY() TObjectPtr<AActor> VegetationActor;
 	UPROPERTY() TArray<TObjectPtr<UInstancedStaticMeshComponent>> PoolIsm;   // plain ISM (GPU instance culling)
 	UPROPERTY() TArray<TObjectPtr<UInstancedStaticMeshComponent>> PoolHism;  // HISM (CPU cluster tree)
+	UPROPERTY() TArray<TObjectPtr<UInstancedStaticMeshComponent>> PoolColliders;
 	// Cluster/instancer settings the current clusters were built with (a change re-clusters).
 	int32 AppliedClusterChunks = 4;
 	int32 AppliedClusterGrowLod = -1;
@@ -233,10 +252,17 @@ private:
 
 	TMap<uint64, FChunkVegetation> Chunks;
 	TMap<uint64, FCluster> Clusters;
+	uint64 NextChunkSerial = 0;
+	TMap<uint64, FChunkColliders> Colliders;
+	TArray<uint64> ColliderQueue; // nearest last
+	FVector3d ColliderEye = FVector3d::ZeroVector;
+	bool bCollidersDirty = true;
+	bool bColliderDrops = false;
 	TSet<uint64> DirtyClusters;
 	TArray<TPair<UStaticMesh*, int32>> SlotMeshes; // slot -> (mesh, first type that uses it)
 	TMap<uint64, FAVTerrainChunkInfo> Wanted;   // displayed chunks that should have vegetation
-	TArray<uint64> PendingLaunch;               // wanted, not yet launched (finest LOD first)
+	TArray<uint64> PendingLaunch;               // wanted, not yet launched (finest LOD last, once sorted)
+	bool bPendingLaunchSorted = false;
 	TSet<uint64> Launched;                      // job in flight
 	TArray<FDeferredRemoval> Deferred;
 	TArray<TSharedPtr<FAVVegetationJobResult>> ReadyToBuild;

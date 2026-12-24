@@ -12,6 +12,7 @@
 #include "Debug/AVDebugSubsystem.h"
 #include "Debug/AVStats.h"
 #include "Frames/AVFrameSubsystem.h"
+#include "Pure/AVHash.h"
 #include "Pure/AVPlantSizes.h"
 #include "Pure/AVVegetationRange.h"
 #include "Services/AVServiceRegistry.h"
@@ -39,6 +40,7 @@
 #include "UObject/UnrealType.h"
 
 DECLARE_CYCLE_STAT(TEXT("Vegetation adopt"), STAT_AV_VegetationAdopt, STATGROUP_AetherVoxel);
+DECLARE_CYCLE_STAT(TEXT("Vegetation collision"), STAT_AV_VegetationCollision, STATGROUP_AetherVoxel);
 DECLARE_CYCLE_STAT(TEXT("Vegetation scatter job"), STAT_AV_VegetationJob, STATGROUP_AetherVoxel);
 DECLARE_DWORD_COUNTER_STAT(TEXT("Vegetation instances"), STAT_AV_VegetationInstances, STATGROUP_AetherVoxel);
 
@@ -54,6 +56,9 @@ static TAutoConsoleVariable<bool> CVarVegHideOutOfRange(TEXT("AV.Vegetation.Hide
 static TAutoConsoleVariable<bool> CVarVegSeaPlants(TEXT("AV.Vegetation.SeaPlants"), true,
 	TEXT("Draw what grows under water (corals, kelp, seagrass, sea boulders). Live, so one run can price the reef on its own."));
 static TAutoConsoleVariable<int32> CVarVegMaxJobs(TEXT("AV.Vegetation.MaxJobs"), 8, TEXT("Scatter jobs in flight at once."));
+static TAutoConsoleVariable<float> CVarVegFrameMs(TEXT("AV.Vegetation.FrameMs"), 2.0f,
+	TEXT("Game-thread time per frame for building plants of new terrain (ms), at least one chunk and one cluster; up to 4x this while a lot is waiting. ")
+	TEXT("0 = only AV.Vegetation.InstancesPerFrame limits it (10-17 ms spikes in flight)."));
 static TAutoConsoleVariable<int32> CVarVegFrameBudget(TEXT("AV.Vegetation.InstancesPerFrame"), 40000,
 	TEXT("Instances added to components per frame (at least one chunk is always adopted)."));
 static TAutoConsoleVariable<float> CVarWindDistance(TEXT("AV.Vegetation.WindDistance"), 60.0f,
@@ -75,6 +80,9 @@ static TAutoConsoleVariable<float> CVarVegAirReach(TEXT("AV.Vegetation.AirReach"
 	TEXT("from 460 m; never past 5 km), so a forest seen from the air has no edge. 1 = the same distance everywhere."));
 static TAutoConsoleVariable<int32> CVarVegCollisionLod(TEXT("AV.Vegetation.CollisionMaxLod"), 1,
 	TEXT("Coarsest chunk LOD whose trees and rocks get collision."));
+static TAutoConsoleVariable<float> CVarVegCollisionDistance(TEXT("AV.Vegetation.CollisionDistance"), 120.0f,
+	TEXT("Trees and rocks are solid within this distance (m) of the camera. Their bodies are made a few per frame, nearest first: ")
+	TEXT("a whole cluster at once took 11-27 ms plus as much again in the physics step while walking."));
 static TAutoConsoleVariable<float> CVarVegThinning(TEXT("AV.Vegetation.Thinning"), 0.35f,
 	TEXT("Fraction of instances kept per LOD step past each kind's full-density LOD (1 = no thinning). ")
 	TEXT("Distant chunks are coarse, so they keep fewer, slightly larger trees (0.35: same look as 0.5 on the ground, 2 km view 58 -> 80 fps on Kanpeki)."));
@@ -398,9 +406,11 @@ void UAVVegetationSubsystem::OnChunksChanged(const FAVTerrainChunksChangedEvent&
 			continue;
 		}
 		Wanted.Add(C.Key, C);
-		if (!Chunks.Contains(C.Key) && !Launched.Contains(C.Key))
+		// (Chunks too coarse for plants stay out once that limit is known; ResetBody starts over from Wanted.)
+		if ((MaxScatterLod < 0 || C.Lod <= MaxScatterLod) && !Chunks.Contains(C.Key) && !Launched.Contains(C.Key))
 		{
 			PendingLaunch.Add(C.Key); // duplicates are skipped at launch (Launched/Chunks checks)
+			bPendingLaunchSorted = false;
 		}
 		if (MaxScatterLod >= 0 && C.Lod <= MaxScatterLod && !Chunks.Contains(C.Key))
 		{
@@ -413,8 +423,7 @@ void UAVVegetationSubsystem::OnChunksChanged(const FAVTerrainChunksChangedEvent&
 		{
 			continue;
 		}
-		Wanted.Remove(Key);
-		PendingLaunch.RemoveSwap(Key, EAllowShrinking::No);
+		Wanted.Remove(Key); // its PendingLaunch entry is skipped at launch: searching the list for each of 1,000 keys was slow
 		for (FDeferredRemoval& D : Deferred)
 		{
 			D.WaitingFor.Remove(Key); // a chunk that is itself gone can no longer be waited for
@@ -463,6 +472,13 @@ void UAVVegetationSubsystem::ResetBody()
 	}
 	Clusters.Reset();
 	DirtyClusters.Reset();
+	Colliders.GetKeys(Keys);
+	for (uint64 Key : Keys)
+	{
+		ReleaseColliders(Key);
+	}
+	ColliderQueue.Reset();
+	bCollidersDirty = true;
 	Deferred.Reset();
 	const UAVFrameSubsystem* Frames = UAVFrameSubsystem::Get(this);
 	const FName NewBody = Frames ? Frames->GetActiveFrameId() : NAME_None;
@@ -495,6 +511,7 @@ void UAVVegetationSubsystem::ResetBody()
 	if (WantedBody == ActiveBody)
 	{
 		Wanted.GetKeys(PendingLaunch);
+		bPendingLaunchSorted = false;
 	}
 }
 
@@ -928,6 +945,7 @@ void UAVVegetationSubsystem::Tick(float DeltaTime)
 	UpdateCameraRings();
 	AdoptResults();
 	ProcessDeferredRemovals(false);
+	UpdateColliders();
 	LaunchJobs();
 	SET_DWORD_STAT(STAT_AV_VegetationInstances, TotalInstances);
 }
@@ -944,12 +962,16 @@ void UAVVegetationSubsystem::LaunchJobs()
 		return;
 	}
 	// Finest chunks first: they are the ones next to the camera.
-	PendingLaunch.Sort([this](uint64 A, uint64 B)
+	if (!bPendingLaunchSorted)
 	{
-		const FAVTerrainChunkInfo* CA = Wanted.Find(A);
-		const FAVTerrainChunkInfo* CB = Wanted.Find(B);
-		return (CA ? CA->Lod : MAX_int32) > (CB ? CB->Lod : MAX_int32); // pop from the back
-	});
+		bPendingLaunchSorted = true;
+		PendingLaunch.Sort([this](uint64 A, uint64 B)
+		{
+			const FAVTerrainChunkInfo* CA = Wanted.Find(A);
+			const FAVTerrainChunkInfo* CB = Wanted.Find(B);
+			return (CA ? CA->Lod : MAX_int32) > (CB ? CB->Lod : MAX_int32); // pop from the back
+		});
+	}
 	const uint32 Epoch = Jobs->Epoch.load();
 	while (!PendingLaunch.IsEmpty() && Jobs->InFlight.load() < MaxJobs)
 	{
@@ -996,12 +1018,18 @@ void UAVVegetationSubsystem::AdoptResults()
 	// Build under a per-frame instance budget, finest chunks first.
 	ReadyToBuild.Sort([](const TSharedPtr<FAVVegetationJobResult>& A, const TSharedPtr<FAVVegetationJobResult>& B) { return A->Lod < B->Lod; });
 	const int32 Budget = FMath::Max(1, CVarVegFrameBudget.GetValueOnGameThread());
+	// And under a time budget: 40,000 instances can take 17 ms. It grows with the backlog, so an
+	// arrival in a new place still fills in quickly.
+	const float FrameMs = CVarVegFrameMs.GetValueOnGameThread();
+	const double Boost = FMath::Clamp(double(ReadyToBuild.Num() + DirtyClusters.Num()) / 100.0, 1.0, 4.0);
+	const double BuildDeadline = FrameMs > 0.0f ? T0 + FrameMs * Boost * 0.0005 : 1e30;
+	const double Deadline = FrameMs > 0.0f ? T0 + FrameMs * Boost * 0.001 : 1e30;
 	int32 Spent = 0;
 	int32 Built = 0;
 	for (; Built < ReadyToBuild.Num(); ++Built)
 	{
 		const FAVVegetationJobResult& Job = *ReadyToBuild[Built];
-		if (Built > 0 && Spent + Job.Instances.Num() > Budget)
+		if (Built > 0 && (Spent + Job.Instances.Num() > Budget || FPlatformTime::Seconds() >= BuildDeadline))
 		{
 			break;
 		}
@@ -1012,7 +1040,7 @@ void UAVVegetationSubsystem::AdoptResults()
 		}
 	}
 	ReadyToBuild.RemoveAt(0, Built, EAllowShrinking::No);
-	RebuildDirtyClusters(Budget);
+	RebuildDirtyClusters(Budget, Deadline);
 	if (Built > 0)
 	{
 		LastAdoptMs = (FPlatformTime::Seconds() - T0) * 1000.0;
@@ -1106,11 +1134,11 @@ void UAVVegetationSubsystem::BuildChunk(const FAVVegetationJobResult& R)
 	}
 	FChunkVegetation& Chunk = Chunks.Add(R.Key);
 	Chunk.Lod = R.Lod;
+	Chunk.Serial = ++NextChunkSerial;
 	Chunk.Dir = (Info->Corners[0] + Info->Corners[1] + Info->Corners[2] + Info->Corners[3]).GetSafeNormal();
 	Chunk.ChunkAngle = (Info->Corners[1] - Info->Corners[0]).Length();
 	Chunk.AnchorM = R.Anchor;
 	Chunk.Cluster = ClusterKeyFor(Chunk.Lod, Chunk.Dir, Chunk.ChunkAngle);
-	const bool bCollisionLod = R.Lod <= CVarVegCollisionLod.GetValueOnGameThread();
 	const float Thinning = FMath::Clamp(CVarVegThinning.GetValueOnGameThread(), 0.01f, 1.0f);
 	const TConstArrayView<FAVVegetationType> Types = Surface ? Surface->GetVegetationTypes() : TConstArrayView<FAVVegetationType>();
 
@@ -1151,11 +1179,12 @@ void UAVVegetationSubsystem::BuildChunk(const FAVVegetationJobResult& R)
 		// Sink so trunks and rocks never float on slopes; lift placeholders off their centre pivot.
 		const double Lift = (double(V.PivotLift) - double(V.SinkDepth)) * S;
 		const FVector3d PosCm = (I.Position + FVector3d(Up) * Lift) * AV::MetresToUU;
-		const int32 Key = V.Slots[Variant] * 2 + ((V.bCollision && bCollisionLod) ? 1 : 0);
-		Chunk.Transforms.FindOrAdd(Key).Emplace(Tilt * Yaw, PosCm, Scale);
+		Chunk.bCollides |= V.bCollision;
+		Chunk.Transforms.FindOrAdd(V.Slots[Variant]).Emplace(Tilt * Yaw, PosCm, Scale);
 		++Chunk.Instances;
 	}
 	TotalInstances += Chunk.Instances;
+	bCollidersDirty |= Chunk.bCollides;
 
 	FCluster& Cluster = Clusters.FindOrAdd(Chunk.Cluster);
 	if (Cluster.Chunks.IsEmpty())
@@ -1164,14 +1193,9 @@ void UAVVegetationSubsystem::BuildChunk(const FAVVegetationJobResult& R)
 	}
 	Cluster.Chunks.Add(R.Key);
 	DirtyClusters.Add(Chunk.Cluster);
-
-	for (FDeferredRemoval& D : Deferred)
-	{
-		D.WaitingFor.Remove(R.Key);
-	}
 }
 
-void UAVVegetationSubsystem::RebuildDirtyClusters(int32 InstanceBudget)
+void UAVVegetationSubsystem::RebuildDirtyClusters(int32 InstanceBudget, double Deadline)
 {
 	int32 Spent = 0;
 	for (auto It = DirtyClusters.CreateIterator(); It; ++It)
@@ -1188,12 +1212,28 @@ void UAVVegetationSubsystem::RebuildDirtyClusters(int32 InstanceBudget)
 					Cost += V->Instances;
 				}
 			}
+			if (Spent > 0 && FPlatformTime::Seconds() >= Deadline)
+			{
+				break;
+			}
 			if (Spent > 0 && Spent + Cost > InstanceBudget)
 			{
 				continue;
 			}
-			Spent += Cost;
-			RebuildCluster(Key, *Cluster);
+			Spent += FMath::Max(Cost, 1);
+			if (!RebuildCluster(Key, *Cluster, Deadline))
+			{
+				break; // stays dirty and goes on next frame
+			}
+			// Only now are these plants on screen. The chunks they replace wait for this, not for
+			// BuildChunk: with rebuilds spread over frames, trees would be gone for a few of them.
+			for (FDeferredRemoval& D : Deferred)
+			{
+				for (uint64 C : Cluster->Chunks)
+				{
+					D.WaitingFor.Remove(C);
+				}
+			}
 			if (Cluster->Chunks.IsEmpty())
 			{
 				Clusters.Remove(Key);
@@ -1203,75 +1243,256 @@ void UAVVegetationSubsystem::RebuildDirtyClusters(int32 InstanceBudget)
 	}
 }
 
-void UAVVegetationSubsystem::RebuildCluster(uint64 ClusterKey, FCluster& Cluster)
+bool UAVVegetationSubsystem::RebuildCluster(uint64 ClusterKey, FCluster& Cluster, double Deadline)
 {
-	// Gather every chunk's transforms by component key, relative to the cluster anchor.
-	const FVector3d AnchorCm = Cluster.AnchorM * AV::MetresToUU;
-	TMap<int32, TArray<FTransform>> ByKey;
+	// What each component should hold: a sum over its chunks, so their order does not matter.
+	TMap<int32, uint64> Signatures;
 	int32 Instances = 0;
 	for (uint64 C : Cluster.Chunks)
 	{
-		const FChunkVegetation* V = Chunks.Find(C);
-		if (!V)
+		if (const FChunkVegetation* V = Chunks.Find(C))
 		{
-			continue;
-		}
-		for (const TPair<int32, TArray<FTransform>>& P : V->Transforms)
-		{
-			TArray<FTransform>& Out = ByKey.FindOrAdd(P.Key);
-			Out.Reserve(Out.Num() + P.Value.Num());
-			for (const FTransform& T : P.Value)
+			for (const TPair<int32, TArray<FTransform>>& P : V->Transforms)
 			{
-				FTransform L = T;
-				L.SetTranslation(T.GetTranslation() - AnchorCm);
-				Out.Add(L);
+				Signatures.FindOrAdd(P.Key) += AV::Mix64(V->Serial);
+				Instances += P.Value.Num();
 			}
-			Instances += P.Value.Num();
 		}
 	}
 
-	// Components whose key vanished go back to the pool.
-	for (auto It = Cluster.Components.CreateIterator(); It; ++It)
-	{
-		if (!ByKey.Contains(It.Key()))
-		{
-			ReleaseComponent(It.Value());
-			It.RemoveCurrent();
-		}
-	}
-
+	const FVector3d AnchorCm = Cluster.AnchorM * AV::MetresToUU;
 	const UAVFrameSubsystem* Frames = UAVFrameSubsystem::Get(this);
 	const FVector AnchorUU = Frames ? Frames->FrameLocalToEngine(AV::DVec3{Cluster.AnchorM.X, Cluster.AnchorM.Y, Cluster.AnchorM.Z}) : FVector(AnchorCm);
-	for (TPair<int32, TArray<FTransform>>& P : ByKey)
+	int32 Filled = 0;
+	for (const TPair<int32, uint64>& P : Signatures)
 	{
-		const int32 Slot = P.Key / 2;
+		const int32 Slot = P.Key;
 		if (!SlotMeshes.IsValidIndex(Slot) || !Visuals.IsValidIndex(SlotMeshes[Slot].Value))
 		{
 			continue;
 		}
 		TObjectPtr<UInstancedStaticMeshComponent>* Existing = Cluster.Components.Find(P.Key);
 		UInstancedStaticMeshComponent* C = Existing ? Existing->Get() : nullptr;
+		if (const uint64* Shown = Cluster.Contents.Find(P.Key); C && Shown && *Shown == P.Value)
+		{
+			continue; // most of a cluster: one new chunk brings only some of its species
+		}
+		if (Filled > 0 && FPlatformTime::Seconds() >= Deadline)
+		{
+			return false; // the finished components are skipped next time
+		}
+		++Filled;
+		TArray<FTransform> Transforms;
+		for (uint64 Key : Cluster.Chunks)
+		{
+			const FChunkVegetation* V = Chunks.Find(Key);
+			if (const TArray<FTransform>* T = V ? V->Transforms.Find(P.Key) : nullptr)
+			{
+				AppendRelative(*T, AnchorCm, Transforms);
+			}
+		}
 		if (C)
 		{
 			C->ClearInstances();
 		}
 		else
 		{
-			const int32 ClusterLod = int32(ClusterKey >> 56);
-			C = AcquireComponent(Visuals[SlotMeshes[Slot].Value], SlotMeshes[Slot].Key, (P.Key & 1) != 0, ClusterLod);
+			C = AcquireComponent(Visuals[SlotMeshes[Slot].Value], SlotMeshes[Slot].Key, int32(ClusterKey >> 56));
 			if (!C)
 			{
 				continue;
 			}
 			Cluster.Components.Add(P.Key, C);
 		}
+		Cluster.Contents.Add(P.Key, P.Value);
 		C->SetWorldLocation(AnchorUU);
-		C->AddInstances(P.Value, /*bShouldReturnIndices*/ false, /*bWorldSpace*/ false, /*bUpdateNavigation*/ false);
+		C->AddInstances(Transforms, /*bShouldReturnIndices*/ false, /*bWorldSpace*/ false, /*bUpdateNavigation*/ false);
 		C->SetVisibility(true);
 		C->UpdateBounds();
 		ApplyVisibility(C, Visuals[SlotMeshes[Slot].Value]);
 	}
+
+	// Components whose key vanished go back to the pool.
+	for (auto It = Cluster.Components.CreateIterator(); It; ++It)
+	{
+		if (!Signatures.Contains(It.Key()))
+		{
+			ReleaseComponent(It.Value());
+			Cluster.Contents.Remove(It.Key());
+			It.RemoveCurrent();
+		}
+	}
 	Cluster.Instances = Instances;
+	return true;
+}
+
+void UAVVegetationSubsystem::AppendRelative(const TArray<FTransform>& In, const FVector3d& AnchorCm, TArray<FTransform>& Out)
+{
+	Out.Reserve(Out.Num() + In.Num());
+	for (const FTransform& T : In)
+	{
+		FTransform& L = Out.Add_GetRef(T);
+		L.SetTranslation(T.GetTranslation() - AnchorCm);
+	}
+}
+
+// --- Collision ----------------------------------------------------------------------------------------
+
+UInstancedStaticMeshComponent* UAVVegetationSubsystem::AcquireCollider(UStaticMesh* Mesh)
+{
+	UInstancedStaticMeshComponent* C = nullptr;
+	if (!PoolColliders.IsEmpty())
+	{
+		C = PoolColliders.Pop(EAllowShrinking::No);
+	}
+	else if (VegetationActor)
+	{
+		C = NewObject<UInstancedStaticMeshComponent>(VegetationActor, MakeUniqueObjectName(VegetationActor, UInstancedStaticMeshComponent::StaticClass(), TEXT("VegCollider")));
+		C->SetMobility(EComponentMobility::Movable);
+		C->SetupAttachment(VegetationActor->GetRootComponent());
+		C->SetVisibility(false); // never drawn: the cluster components do that
+		C->SetHiddenInGame(true);
+		C->SetCastShadow(false);
+		C->SetVisibleInRayTracing(false);
+		C->bAffectDistanceFieldLighting = false;
+		C->SetCanEverAffectNavigation(false);
+		C->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+		C->RegisterComponent();
+	}
+	if (C)
+	{
+		C->SetStaticMesh(Mesh);
+		C->SetCollisionProfileName(UCollisionProfile::BlockAll_ProfileName);
+		C->SetCollisionEnabled(ECollisionEnabled::QueryAndPhysics);
+	}
+	return C;
+}
+
+void UAVVegetationSubsystem::ReleaseColliders(uint64 Key)
+{
+	FChunkColliders Set;
+	if (!Colliders.RemoveAndCopyValue(Key, Set))
+	{
+		return;
+	}
+	for (UInstancedStaticMeshComponent* C : Set.Components)
+	{
+		if (C)
+		{
+			C->ClearInstances();
+			C->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+			PoolColliders.Add(C);
+		}
+	}
+}
+
+void UAVVegetationSubsystem::UpdateColliders()
+{
+	AV_SCOPE_CYCLE(STAT_AV_VegetationCollision, VegetationCollision);
+	const UAVFrameSubsystem* Frames = UAVFrameSubsystem::Get(this);
+	const APlayerController* PC = GetWorld() ? GetWorld()->GetFirstPlayerController() : nullptr;
+	if (!Frames || !PC || !PC->PlayerCameraManager)
+	{
+		return;
+	}
+	const AV::DVec3 P = Frames->EngineToFrameLocal(PC->PlayerCameraManager->GetCameraLocation());
+	const FVector3d Eye(P.X, P.Y, P.Z);
+	const double Radius = FMath::Clamp(double(CVarVegCollisionDistance.GetValueOnGameThread()), 10.0, 1000.0);
+	const int32 MaxLod = CVarVegCollisionLod.GetValueOnGameThread();
+	const auto InReach = [&](const FChunkVegetation& V, double Reach)
+	{
+		return V.Lod <= MaxLod && FVector3d::DistSquared(V.AnchorM, Eye) < FMath::Square(Reach);
+	};
+	if (bCollidersDirty || FVector3d::DistSquared(Eye, ColliderEye) > FMath::Square(4.0))
+	{
+		bCollidersDirty = false;
+		ColliderEye = Eye;
+		TArray<TPair<double, uint64>> Near;
+		for (const TPair<uint64, FChunkVegetation>& It : Chunks)
+		{
+			if (It.Value.bCollides && InReach(It.Value, Radius))
+			{
+				const FChunkColliders* Have = Colliders.Find(It.Key);
+				if (!Have || Have->Serial != It.Value.Serial || !Have->bComplete)
+				{
+					Near.Emplace(-FVector3d::DistSquared(It.Value.AnchorM, Eye), It.Key);
+				}
+			}
+		}
+		Near.Sort([](const TPair<double, uint64>& A, const TPair<double, uint64>& B) { return A.Key < B.Key; });
+		ColliderQueue.Reset(Near.Num());
+		for (const TPair<double, uint64>& N : Near)
+		{
+			ColliderQueue.Add(N.Value); // nearest last: popped first
+		}
+		bColliderDrops = true;
+	}
+
+	const double Deadline = FPlatformTime::Seconds() + 0.0005;
+	int32 Filled = 0;
+	while (!ColliderQueue.IsEmpty())
+	{
+		const uint64 Key = ColliderQueue.Last();
+		const FChunkVegetation* V = Chunks.Find(Key);
+		if (!V)
+		{
+			ColliderQueue.Pop(EAllowShrinking::No);
+			continue;
+		}
+		if (const FChunkColliders* Have = Colliders.Find(Key); Have && Have->Serial != V->Serial)
+		{
+			ReleaseColliders(Key);
+		}
+		FChunkColliders& Set = Colliders.FindOrAdd(Key);
+		Set.Serial = V->Serial;
+		const FVector3d AnchorCm = V->AnchorM * AV::MetresToUU;
+		for (const TPair<int32, TArray<FTransform>>& T : V->Transforms)
+		{
+			if (Set.Slots.Contains(T.Key) || !SlotMeshes.IsValidIndex(T.Key) || !Visuals.IsValidIndex(SlotMeshes[T.Key].Value) || !Visuals[SlotMeshes[T.Key].Value].bCollision)
+			{
+				continue;
+			}
+			if (Filled > 0 && FPlatformTime::Seconds() >= Deadline)
+			{
+				return; // goes on with this chunk next frame
+			}
+			++Filled;
+			Set.Slots.Add(T.Key);
+			if (UInstancedStaticMeshComponent* C = AcquireCollider(SlotMeshes[T.Key].Key))
+			{
+				TArray<FTransform> Local;
+				AppendRelative(T.Value, AnchorCm, Local);
+				C->SetWorldLocation(Frames->FrameLocalToEngine(AV::DVec3{V->AnchorM.X, V->AnchorM.Y, V->AnchorM.Z}));
+				C->AddInstances(Local, /*bShouldReturnIndices*/ false, /*bWorldSpace*/ false, /*bUpdateNavigation*/ false);
+				Set.Components.Add(C);
+			}
+		}
+		Set.bComplete = true;
+		ColliderQueue.Pop(EAllowShrinking::No);
+	}
+
+	// Only once everything near is solid: a chunk that changed its detail is never without both.
+	if (bColliderDrops && Filled == 0)
+	{
+		TArray<uint64> Drop;
+		for (const TPair<uint64, FChunkColliders>& It : Colliders)
+		{
+			const FChunkVegetation* V = Chunks.Find(It.Key);
+			if (!V || !InReach(*V, Radius * 1.25))
+			{
+				Drop.Add(It.Key);
+				if (Drop.Num() >= 4)
+				{
+					break;
+				}
+			}
+		}
+		for (uint64 Key : Drop)
+		{
+			ReleaseColliders(Key);
+		}
+		bColliderDrops = Drop.Num() >= 4;
+	}
 }
 
 void UAVVegetationSubsystem::ReportSizes() const
@@ -1469,9 +1690,9 @@ void UAVVegetationSubsystem::Report() const
 	{
 		for (const TPair<int32, TArray<FTransform>>& P : C.Value.Transforms)
 		{
-			if (Rows.IsValidIndex(P.Key / 2))
+			if (Rows.IsValidIndex(P.Key))
 			{
-				Rows[P.Key / 2].Instances += P.Value.Num();
+				Rows[P.Key].Instances += P.Value.Num();
 			}
 		}
 	}
@@ -1479,16 +1700,16 @@ void UAVVegetationSubsystem::Report() const
 	{
 		for (const TPair<int32, TObjectPtr<UInstancedStaticMeshComponent>>& P : C.Value.Components)
 		{
-			if (Rows.IsValidIndex(P.Key / 2))
+			if (Rows.IsValidIndex(P.Key))
 			{
-				Rows[P.Key / 2].Components += 1;
+				Rows[P.Key].Components += 1;
 				const int32 Off = P.Value && P.Value->bHiddenInGame ? 1 : 0;
-				Rows[P.Key / 2].Hidden += Off;
+				Rows[P.Key].Hidden += Off;
 				Hidden += Off;
 				if (P.Value && P.Value->ShadowCacheInvalidationBehavior != EShadowCacheInvalidationBehavior::Rigid)
 				{
-					Rows[P.Key / 2].AutoComponents += 1;
-					Rows[P.Key / 2].AutoInstances += P.Value->GetInstanceCount();
+					Rows[P.Key].AutoComponents += 1;
+					Rows[P.Key].AutoInstances += P.Value->GetInstanceCount();
 				}
 			}
 		}
@@ -1685,7 +1906,7 @@ void UAVVegetationSubsystem::UpdateCameraRings()
 		{
 			if (P.Value)
 			{
-				const int32 Slot = P.Key / 2;
+				const int32 Slot = P.Key;
 				if (SlotMeshes.IsValidIndex(Slot) && Visuals.IsValidIndex(SlotMeshes[Slot].Value))
 				{
 					const FTypeVisual& V = Visuals[SlotMeshes[Slot].Value];
@@ -1724,7 +1945,7 @@ void UAVVegetationSubsystem::ReapplyRenderSettings()
 		const int32 ClusterLod = int32(It.Key >> 56);
 		for (TPair<int32, TObjectPtr<UInstancedStaticMeshComponent>>& P : It.Value.Components)
 		{
-			const int32 Slot = P.Key / 2;
+			const int32 Slot = P.Key;
 			if (P.Value && SlotMeshes.IsValidIndex(Slot) && Visuals.IsValidIndex(SlotMeshes[Slot].Value))
 			{
 				ApplyRenderSettings(P.Value, Visuals[SlotMeshes[Slot].Value], ClusterLod);
@@ -1746,7 +1967,7 @@ bool UAVVegetationSubsystem::WantsIsm(const UStaticMesh* Mesh) const
 	}
 }
 
-UInstancedStaticMeshComponent* UAVVegetationSubsystem::AcquireComponent(const FTypeVisual& V, UStaticMesh* Mesh, bool bCollide, int32 ClusterLod)
+UInstancedStaticMeshComponent* UAVVegetationSubsystem::AcquireComponent(const FTypeVisual& V, UStaticMesh* Mesh, int32 ClusterLod)
 {
 	const bool bIsm = WantsIsm(Mesh);
 	TArray<TObjectPtr<UInstancedStaticMeshComponent>>& Pool = bIsm ? PoolIsm : PoolHism;
@@ -1779,11 +2000,7 @@ UInstancedStaticMeshComponent* UAVVegetationSubsystem::AcquireComponent(const FT
 		}
 	}
 	ApplyRenderSettings(C, V, ClusterLod);
-	C->SetCollisionEnabled(bCollide ? ECollisionEnabled::QueryAndPhysics : ECollisionEnabled::NoCollision);
-	if (bCollide)
-	{
-		C->SetCollisionProfileName(UCollisionProfile::BlockAll_ProfileName);
-	}
+	C->SetCollisionEnabled(ECollisionEnabled::NoCollision); // UpdateColliders makes the near ones solid
 	return C;
 }
 
@@ -1807,6 +2024,7 @@ void UAVVegetationSubsystem::ReleaseChunk(uint64 Key)
 		return;
 	}
 	TotalInstances -= Chunk.Instances;
+	bCollidersDirty |= Chunk.bCollides;
 	if (FCluster* Cluster = Clusters.Find(Chunk.Cluster))
 	{
 		Cluster->Chunks.Remove(Key);

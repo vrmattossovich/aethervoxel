@@ -7,8 +7,9 @@
 //   * Lean vertices, built on a worker: position (float3, cm, relative to the batch origin),
 //     packed tangent frame, palette weights 0-3 in vertex colour, 4-7 in two half-float UVs.
 //     32 bytes per vertex on the GPU and no fat CPU-side vertex struct.
-//   * No game-thread copy: the proxy keeps a shared pointer to the immutable batch and fills
-//     the GPU buffers in a render command.
+//   * No game-thread copy and no render-thread copy loop: the worker that merges a batch also
+//     packs its vertex streams (FAVTerrainBatch::FillGpu); the render command only creates the
+//     buffers from them.
 //   * One draw per batch per pass instead of one per chunk (see Pure/AVTerrainClusters.h).
 //   * Hardware ray tracing: one BLAS per batch, built once, dynamic TLAS instance (the same
 //     route ProceduralMeshComponent uses), gated by the component's bVisibleInRayTracing.
@@ -47,6 +48,20 @@ struct AVVOXEL_API FAVTerrainBatch
 	FVector3f HalfExtent = FVector3f::ZeroVector; // symmetric local bounds, cm
 	bool bRayTracing = true;     // false: no BLAS is built (the near ground, which is replaced every metre)
 
+	FAVTerrainBatch() = default;
+	~FAVTerrainBatch();
+	FAVTerrainBatch(const FAVTerrainBatch&) = delete;
+	FAVTerrainBatch& operator=(const FAVTerrainBatch&) = delete;
+
+	/**
+	 * Any thread, once, after the arrays above are final: pack the vertex streams the GPU buffers
+	 * are created from. Tangent frames for a million vertices take tens of milliseconds, which on
+	 * the render thread was a freeze every time terrain loaded (Kanpeki: 40-85 ms per commit).
+	 */
+	void FillGpu();
+	/** Game thread: take over what FillGpu made (null if it never ran or was taken). */
+	FAVTerrainGpu* TakeGpu() const;
+
 	int64 GetAllocatedBytes() const
 	{
 		return Positions.GetAllocatedSize() + Normals.GetAllocatedSize() + Colors.GetAllocatedSize() + UV0.GetAllocatedSize() + UV1.GetAllocatedSize()
@@ -55,6 +70,9 @@ struct AVVOXEL_API FAVTerrainBatch
 
 	/** GPU bytes: position 12 + tangents 8 + 2 half2 UVs 8 + colour 4; 4-byte indices. */
 	int64 GetGpuBytes() const { return int64(Positions.Num()) * 32 + int64(Indices.Num()) * 4; }
+
+private:
+	mutable FAVTerrainGpu* FilledGpu = nullptr; // owned until TakeGpu; not initialised, so any thread may delete it
 };
 
 UCLASS(ClassGroup = AetherVoxel, NotBlueprintable, HideCategories = (Object, Activation, Cooking))
@@ -72,6 +90,9 @@ public:
 	void ClearBatch();
 
 	const FAVTerrainBatch* GetBatch() const { return Batch.Get(); }
+
+	/** AV.Voxel.PrebuildGpu: staged batches build their GPU buffers while hidden (so workers should fill them). */
+	static bool IsPrebuildEnabled();
 
 	/**
 	 * Draw only these triangles (an index buffer over the batch's vertices); null draws all of them.

@@ -264,3 +264,21 @@ timeouts, bakes, shell); `stat AetherVoxel` (includes "Terrain batches (draws pe
 - Distant bodies as impostors (the moon seen from the home planet), with WS3.
 - Per-batch distance fields if Lumen ever runs without hardware ray tracing.
 - Geomorphing between shell LODs (skirts hide cracks, but LOD pops are visible up close).
+
+## Smoothness while moving
+
+A commit in flight replaces about 1,000 of 30,000 chunks every 2 to 3 seconds. Each part of it once ran in
+a single frame (test PC, climb): packing vertex streams on the render thread 40-85 ms, the swap 8-28 ms, the
+commit check 18 ms, the walk over the target 8-23 ms, plants 7-17 ms. Now:
+
+| Part | Where it runs |
+|---|---|
+| Vertex and index packing | the worker that merges the batch (`FAVTerrainBatch::FillGpu`) |
+| GPU buffers and ray tracing structures | render thread, at most `AV.Voxel.UploadMBPerFrame` (8) MB per frame |
+| Clearing replaced batches | a few per frame after the swap, memory freed on a worker |
+| Target walk, commit check | 2,048 and 4,096 leaves per frame; no check when nothing changed during a commit |
+| Plants of new terrain | `AV.Vegetation.FrameMs` (2) ms per frame; unchanged components are left alone |
+| Solid trees and rocks | bodies in separate hidden components within `AV.Vegetation.CollisionDistance` (120) m |
+
+The commit log line gives the worst frame while staging as well as after the swap. Measure while moving
+(`csvprofile start` / `stop`) and count frames over 33 and 50 ms; standing at spawn shows none of this.

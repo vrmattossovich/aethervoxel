@@ -11,10 +11,13 @@
 //      cluster is merged on its own worker task into one batch per palette group. The game
 //      thread only hands the target over.
 //   2. Uploading: batches go into hidden pooled components, time-sliced on the game thread.
-//      With the custom proxy that is a pointer hand-off; the GPU copy runs on the render thread.
+//      With the custom proxy that is a pointer hand-off; the render thread creates the buffers
+//      and the BLAS. Handing over is so cheap that a time budget alone let hundreds of batches
+//      through in one frame, and the render thread froze on them: UploadBytesPerFrame bounds it.
 //   3. Collision: batches at or below CollisionMaxLod wait (bounded) for their async cook, so
 //      the ground under the player never disappears for a frame.
-//   4. Swap: in one frame, show the staged batches and release the replaced ones.
+//   4. Swap: in one frame, show the staged batches and hide the replaced ones. Those are cleared
+//      and pooled a few per frame afterwards, and their memory is freed on a worker.
 //
 // Meshes are captured as shared pointers at BeginCommit, so an edit during a commit can't tear
 // it: the commit finishes with what it started with and the next one picks up the edit.
@@ -26,6 +29,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "AVTerrainCommitItem.h"
 #include "Pure/AVMath.h"
 #include "Tasks/Task.h"
 #include "UObject/ObjectPtr.h"
@@ -86,7 +90,7 @@ namespace AVTerrain
 		const std::vector<uint32_t>& Indices, const AV::DVec3& Origin, bool bFlip, FAVTerrainMesh& Out);
 
 	/** Merge a cluster's meshes (sorted by key, non-empty) into one batch per palette group. */
-	TArray<TSharedPtr<const FAVTerrainBatch>> MergeCluster(const TArray<TSharedPtr<const FAVTerrainMesh>>& Members);
+	TArray<TSharedPtr<const FAVTerrainBatch>> MergeCluster(const TArray<TSharedPtr<const FAVTerrainMesh>>& Members, bool bFillGpu);
 }
 
 enum class EAVTerrainRenderer : uint8
@@ -105,13 +109,8 @@ struct FAVTerrainLayerSettings
 	int32 ShadowMaxLod = -1;    // batches above don't cast shadows; -1 all cast
 	bool bRayTracing = true;
 	double CollisionWaitSeconds = 0.75;
-};
-
-struct FAVTerrainCommitItem
-{
-	uint64 Key = 0;
-	uint64 Version = 0;
-	TSharedPtr<const FAVTerrainMesh> Mesh;
+	int64 UploadBytesPerFrame = 8 << 20; // GPU data staged per frame; more if a commit would take over UploadMaxFrames
+	int32 UploadMaxFrames = 30;
 };
 
 /** Chunks that appeared (non-empty) and disappeared in a swap, for FAVTerrainChunksChangedEvent. */
@@ -134,11 +133,20 @@ public:
 	void Configure(AActor* InOwner, UMaterialInterface* InMaterial, const FAVTerrainLayerSettings& InSettings);
 	const FAVTerrainLayerSettings& GetSettings() const { return Settings; }
 
+	/** AV.Voxel.UploadMBPerFrame; applies from the next commit. */
+	void SetUploadBytesPerFrame(int64 Bytes) { Settings.UploadBytesPerFrame = Bytes; }
+
 	bool IsIdle() const { return Phase == EPhase::Idle; }
 	bool HasDisplayed() const { return !DisplayedChunks->IsEmpty(); }
 
 	/** True if Target differs from what is displayed (set or any mesh version). */
 	bool NeedsCommit(const TArray<FAVTerrainCommitItem>& Target) const;
+	/** One item of that check, for callers that spread it over frames. */
+	bool Shows(uint64 Key, uint64 Version) const
+	{
+		const FChunkState* D = DisplayedChunks->Find(Key);
+		return D && D->Version == Version;
+	}
 
 	void BeginCommit(TArray<FAVTerrainCommitItem>&& Target);
 
@@ -169,6 +177,8 @@ public:
 	int32 LastKeptClusters() const { return StatKeptClusters; }
 	int32 Commits() const { return StatCommits; }
 	int32 CollisionTimeouts() const { return StatCollisionTimeouts; }
+	int64 LastStagedBytes() const { return StatStagedBytes; }
+	int32 LastStagedFrames() const { return StatStagedFrames; }
 	const TCHAR* PhaseName() const;
 
 private:
@@ -217,10 +227,12 @@ private:
 	};
 
 	static TSharedPtr<FPlan> MakePlan(TArray<FAVTerrainCommitItem>&& Target, const TMap<uint64, uint64>& DisplayedSignatures,
-		const TSharedPtr<const FChunkMap>& Shown, int32 ClusterLevels, int32 RootLod);
+		const TSharedPtr<const FChunkMap>& Shown, int32 ClusterLevels, int32 RootLod, bool bFillGpu);
 
 	UPrimitiveComponent* Acquire();
 	void Release(UPrimitiveComponent* C);
+	/** Clear and pool what the last swap hid: a few per frame, or all of it. */
+	void DrainRetired(double Deadline, bool bAll);
 	void Upload(UPrimitiveComponent* C, const TSharedPtr<const FAVTerrainBatch>& Batch, TFunctionRef<FVector(const AV::DVec3&)> ToEngine);
 	bool IsCollisionPending(UPrimitiveComponent* C) const;
 	bool WantsCollision(int32 Lod) const { return Settings.CollisionMaxLod >= 0 && Lod <= Settings.CollisionMaxLod; }
@@ -245,6 +257,7 @@ private:
 	TMap<uint64, FCluster> Displayed;
 	TSharedPtr<const FChunkMap> DisplayedChunks = MakeShared<FChunkMap>();
 	TArray<TObjectPtr<UPrimitiveComponent>> Pool;
+	TArray<FCluster> Retired; // hidden by a swap, still to be cleared
 
 	int32 DisplayedBatchCount = 0;
 	int64 DisplayedTriangles = 0;
@@ -253,4 +266,7 @@ private:
 	int32 StatKeptClusters = 0;
 	int32 StatCommits = 0;
 	int32 StatCollisionTimeouts = 0;
+	int64 StatStagedBytes = 0;
+	int32 StatStagedFrames = 0;
+	int64 UploadBudget = 0; // bytes per frame for this commit
 };

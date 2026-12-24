@@ -35,6 +35,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "AVTerrainCommitItem.h"
 #include "Subsystems/WorldSubsystem.h"
 #include "Containers/Queue.h"
 #include "Async/Future.h"
@@ -137,6 +138,8 @@ private:
 		uint64 Key = 0;
 		AV::Voxel::LodRing Ring;
 		uint64 RingHash = 0;
+		uint64 Version = 0; // of Mesh
+		TSharedPtr<const FAVTerrainMesh> Mesh; // null until ScheduleJobs finds it in the cache
 	};
 
 	enum class ETerrainMode : uint8
@@ -163,6 +166,7 @@ private:
 	void TickLayers(double Deadline);
 	void TickNearGround();
 	void DropVoxelDisplay();
+	void ClearTarget();
 	void PublishChunkEvent(const TArray<uint64>& Added, const TArray<uint64>& Removed, bool bReset);
 	void EvictCaches();
 	void InvalidateRegion(const AV::DVec3& Centre, double Radius);
@@ -232,7 +236,9 @@ private:
 	double StepCommitTime = 0.0;
 	double StepSelectMs = 0.0;
 	double StepSelectWorkerMs = 0.0;
-	FString CommittedLodHistogram;   // " lod:count ..." of Committed, rebuilt per swap
+	FString CommittedLodHistogram;   // " lod:count ..." of Committed
+	FString TargetLodHistogram;      // the same of TargetTree (made by the selection worker)
+	FString CommittingLodHistogram;
 
 	// Voxel meshes
 	TMap<uint64, FCachedMesh> MeshCache;
@@ -245,10 +251,17 @@ private:
 
 	// Per-frame work runs only when its inputs changed (target, meshes, layer state).
 	bool bVoxelScheduleDirty = true;
-	bool bVoxelFullScan = true;       // next schedule walks the whole target
+	bool bVoxelFullScan = true;       // next schedule starts walking the whole target
+	int32 ScanNext = INDEX_NONE;     // that walk's next leaf, a slice per frame; INDEX_NONE when none runs
 	TArray<int32> PendingLeaves;     // Target indices still waiting for a mesh
 	bool bVoxelJobLimitHit = false;
 	bool bVoxelCommitDirty = true;
+	// The commit check walks the target too (30k leaves, 18 ms in one go): a slice per frame.
+	TArray<FAVTerrainCommitItem> CommitItems;
+	int32 CommitNext = 0;
+	bool bCommitDiffers = false;
+	uint64 LeavesRevision = 1;       // changes with the target and with any leaf's mesh
+	uint64 CommitRevision = 0;       // LeavesRevision the items (then the running commit) were made from
 	bool bShellScheduleDirty = true;
 	bool bShellJobLimitHit = false;
 	bool bShellCommitDirty = true;
@@ -286,6 +299,8 @@ private:
 	/** Swap hitch measurement: worst frame time over the frames after a swap. */
 	int32 SwapHitchFrames = 0;
 	double SwapHitchMaxMs = 0.0;
+	double StageHitchMaxMs = 0.0; // worst frame of the running commit before its swap
+	double SwapStageMs = 0.0;     // the same of the commit being logged
 	double SwapHitchGameMs = 0.0, SwapHitchRenderMs = 0.0, SwapHitchGpuMs = 0.0; // worst of each over those frames
 	double SwapShowMs = 0.0, SwapPublishMs = 0.0;                              // game thread, the swap frame itself
 	int32 SwapHitchCommit = 0;

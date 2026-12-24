@@ -89,6 +89,10 @@ namespace AVNearGroundPrivate
 			Out->UV1[I] = FVector2f(V.W[6], V.W[7]);
 		}
 		Out->Indices.Append(R.Indices.data(), int32(R.Indices.size()));
+		if (UAVTerrainMeshComponent::IsPrebuildEnabled())
+		{
+			Out->FillGpu();
+		}
 		OutBatch = Out;
 		TSharedPtr<TArray<uint32>> Rest = MakeShared<TArray<uint32>>();
 		Rest->Append(R.Kept.data(), int32(R.Kept.size()));

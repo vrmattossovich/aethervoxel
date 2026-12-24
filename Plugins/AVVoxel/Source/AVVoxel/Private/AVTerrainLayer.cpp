@@ -113,7 +113,7 @@ namespace AVTerrain
 		}
 	}
 
-	TArray<TSharedPtr<const FAVTerrainBatch>> MergeCluster(const TArray<TSharedPtr<const FAVTerrainMesh>>& Members)
+	TArray<TSharedPtr<const FAVTerrainBatch>> MergeCluster(const TArray<TSharedPtr<const FAVTerrainMesh>>& Members, bool bFillGpu)
 	{
 		TArray<TSharedPtr<const FAVTerrainBatch>> Out;
 		if (Members.IsEmpty())
@@ -206,6 +206,10 @@ namespace AVTerrain
 				++B->NumChunks;
 			}
 			B->HalfExtent = Extent + FVector3f(1.0f);
+			if (bFillGpu)
+			{
+				B->FillGpu();
+			}
 			Out.Add(B);
 		}
 		return Out;
@@ -285,6 +289,10 @@ void FAVTerrainLayer::AddReferencedObjects(FReferenceCollector& Collector)
 	{
 		Collector.AddReferencedObjects(S.Cluster.Components);
 	}
+	for (FCluster& R : Retired)
+	{
+		Collector.AddReferencedObjects(R.Components);
+	}
 }
 
 bool FAVTerrainLayer::NeedsCommit(const TArray<FAVTerrainCommitItem>& Target) const
@@ -306,7 +314,7 @@ bool FAVTerrainLayer::NeedsCommit(const TArray<FAVTerrainCommitItem>& Target) co
 }
 
 TSharedPtr<FAVTerrainLayer::FPlan> FAVTerrainLayer::MakePlan(TArray<FAVTerrainCommitItem>&& Target, const TMap<uint64, uint64>& DisplayedSignatures,
-	const TSharedPtr<const FChunkMap>& Shown, int32 ClusterLevels, int32 RootLod)
+	const TSharedPtr<const FChunkMap>& Shown, int32 ClusterLevels, int32 RootLod, bool bFillGpu)
 {
 	TSharedPtr<FPlan> Plan = MakeShared<FPlan>();
 	TSharedPtr<FChunkMap> TargetChunks = MakeShared<FChunkMap>();
@@ -370,7 +378,7 @@ TSharedPtr<FAVTerrainLayer::FPlan> FAVTerrainLayer::MakePlan(TArray<FAVTerrainCo
 		S.Signature = Signature;
 		S.Cluster.Signature = Signature;
 		S.bHasMerge = true;
-		S.Merge = UE::Tasks::Launch(UE_SOURCE_LOCATION, [Members = MoveTemp(Members)]() { return AVTerrain::MergeCluster(Members); },
+		S.Merge = UE::Tasks::Launch(UE_SOURCE_LOCATION, [Members = MoveTemp(Members), bFillGpu]() { return AVTerrain::MergeCluster(Members, bFillGpu); },
 			UE::Tasks::ETaskPriority::BackgroundHigh);
 	}
 	Plan->TargetChunks = MoveTemp(TargetChunks);
@@ -388,10 +396,11 @@ void FAVTerrainLayer::BeginCommit(TArray<FAVTerrainCommitItem>&& Target)
 	{
 		Signatures.Add(It.Key, It.Value.Signature);
 	}
+	const bool bFillGpu = Settings.Renderer == EAVTerrainRenderer::Proxy && UAVTerrainMeshComponent::IsPrebuildEnabled();
 	PlanTask = UE::Tasks::Launch(UE_SOURCE_LOCATION,
-		[Target = MoveTemp(Target), Signatures = MoveTemp(Signatures), Shown = DisplayedChunks, Levels = Settings.ClusterLevels, Root = Settings.RootLod]() mutable
+		[Target = MoveTemp(Target), Signatures = MoveTemp(Signatures), Shown = DisplayedChunks, Levels = Settings.ClusterLevels, Root = Settings.RootLod, bFillGpu]() mutable
 		{
-			return MakePlan(MoveTemp(Target), Signatures, Shown, Levels, Root);
+			return MakePlan(MoveTemp(Target), Signatures, Shown, Levels, Root, bFillGpu);
 		},
 		UE::Tasks::ETaskPriority::BackgroundHigh);
 	bHasPlanTask = true;
@@ -400,6 +409,7 @@ void FAVTerrainLayer::BeginCommit(TArray<FAVTerrainCommitItem>&& Target)
 
 bool FAVTerrainLayer::Tick(double Deadline, TFunctionRef<FVector(const AV::DVec3&)> ToEngine, FAVTerrainChunkDiff& OutDiff)
 {
+	DrainRetired(Deadline, false);
 	if (Phase == EPhase::Idle)
 	{
 		return false;
@@ -439,6 +449,16 @@ bool FAVTerrainLayer::Tick(double Deadline, TFunctionRef<FVector(const AV::DVec3
 				S.bHasMerge = false;
 			}
 		}
+		StatStagedBytes = 0;
+		StatStagedFrames = 0;
+		for (const FStaged& S : Staged)
+		{
+			for (const TSharedPtr<const FAVTerrainBatch>& B : S.Cluster.Batches)
+			{
+				StatStagedBytes += B->GetGpuBytes();
+			}
+		}
+		UploadBudget = FMath::Max3(int64(1), Settings.UploadBytesPerFrame, StatStagedBytes / FMath::Max(1, Settings.UploadMaxFrames));
 		Phase = EPhase::Uploading;
 	}
 	if (Phase == EPhase::Uploading)
@@ -450,14 +470,18 @@ bool FAVTerrainLayer::Tick(double Deadline, TFunctionRef<FVector(const AV::DVec3
 		}
 		// At least one batch per frame so the commit always advances.
 		int32 Uploaded = 0;
+		int64 UploadedBytes = 0;
+		++StatStagedFrames;
 		for (FStaged& S : Staged)
 		{
 			while (S.NextUpload < S.Cluster.Batches.Num())
 			{
-				if (Uploaded > 0 && FPlatformTime::Seconds() >= Deadline)
+				const int64 Bytes = S.Cluster.Batches[S.NextUpload]->GetGpuBytes();
+				if (Uploaded > 0 && (UploadedBytes + Bytes > UploadBudget || FPlatformTime::Seconds() >= Deadline))
 				{
 					return false;
 				}
+				UploadedBytes += Bytes;
 				UPrimitiveComponent* C = Acquire();
 				Upload(C, S.Cluster.Batches[S.NextUpload], ToEngine);
 				S.Cluster.Components.Add(C);
@@ -496,7 +520,8 @@ void FAVTerrainLayer::Swap(FAVTerrainChunkDiff& OutDiff)
 	OutDiff = MoveTemp(PendingDiff);
 	PendingDiff = {};
 
-	// Release clusters that left the set or are replaced.
+	// Hide clusters that left the set or are replaced. Clearing them (render state, collision,
+	// tens of MB of arrays) took most of a 10 ms swap frame: DrainRetired does it afterwards.
 	TSet<uint64> Replaced;
 	for (const FStaged& S : Staged)
 	{
@@ -508,8 +533,10 @@ void FAVTerrainLayer::Swap(FAVTerrainChunkDiff& OutDiff)
 		{
 			for (UPrimitiveComponent* C : It.Value().Components)
 			{
-				Release(C);
+				C->SetVisibility(false);
+				C->SetCollisionEnabled(ECollisionEnabled::NoCollision);
 			}
+			Retired.Add(MoveTemp(It.Value()));
 			It.RemoveCurrent();
 		}
 	}
@@ -553,6 +580,27 @@ void FAVTerrainLayer::Swap(FAVTerrainChunkDiff& OutDiff)
 			DisplayedGpuBytes += B->GetGpuBytes();
 		}
 	}
+}
+
+void FAVTerrainLayer::DrainRetired(double Deadline, bool bAll)
+{
+	if (Retired.IsEmpty())
+	{
+		return;
+	}
+	constexpr int32 MinPerFrame = 8; // the next swap must not find a growing backlog
+	TArray<TSharedPtr<const FAVTerrainBatch>> Garbage;
+	for (int32 Done = 0; !Retired.IsEmpty() && (bAll || Done < MinPerFrame || (Done < 64 && FPlatformTime::Seconds() < Deadline)); ++Done)
+	{
+		FCluster R = Retired.Pop(EAllowShrinking::No);
+		for (UPrimitiveComponent* C : R.Components)
+		{
+			Release(C);
+		}
+		Garbage.Append(MoveTemp(R.Batches));
+	}
+	// The last references go on a worker: freeing arrays of this size returns pages to the OS.
+	UE::Tasks::Launch(UE_SOURCE_LOCATION, [Garbage = MoveTemp(Garbage)]() mutable { Garbage.Empty(); }, UE::Tasks::ETaskPriority::BackgroundNormal);
 }
 
 void FAVTerrainLayer::AbortCommit()
@@ -622,6 +670,7 @@ void FAVTerrainLayer::ForEachDisplayed(TFunctionRef<void(UPrimitiveComponent*, c
 void FAVTerrainLayer::ReleaseAll(TArray<uint64>* OutRemoved)
 {
 	AbortCommit();
+	DrainRetired(0.0, true);
 	if (OutRemoved)
 	{
 		for (const auto& It : *DisplayedChunks)

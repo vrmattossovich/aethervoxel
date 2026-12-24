@@ -19,6 +19,7 @@
 #include "DynamicMeshBuilder.h"
 #include "LocalVertexFactory.h"
 #include "MeshBatch.h"
+#include "RHI.h"
 #include "RenderResource.h"
 #include "RenderingThread.h"
 #include "SceneManagement.h"
@@ -108,19 +109,18 @@ struct FAVTerrainGpu
 		}
 	}
 
-	/** Render thread only: fill and create the GPU buffers (and the BLAS) from the batch. */
-	void Init(FRHICommandListBase& RHICmdList, const FAVTerrainBatch& B)
+	/** Any thread, before Init: pack the vertex and index data. Touches no RHI object. */
+	void Fill(const FAVTerrainBatch& B)
 	{
 		const int32 NumVertices = B.Positions.Num();
-		const int32 NumIndices = B.Indices.Num();
-		if (NumVertices == 0 || NumIndices == 0)
+		if (NumVertices == 0 || B.Indices.IsEmpty())
 		{
 			return;
 		}
 		FPositionVertexBuffer& Positions = VertexBuffers.PositionVertexBuffer;
 		FStaticMeshVertexBuffer& Tangents = VertexBuffers.StaticMeshVertexBuffer;
 		FColorVertexBuffer& Colors = VertexBuffers.ColorVertexBuffer;
-		// No CPU copies: the batch (shared with the mesh cache) is the CPU copy.
+		// Not kept after the upload: the batch (shared with the mesh cache) is the CPU copy.
 		Positions.Init(uint32(NumVertices), false);
 		Tangents.Init(uint32(NumVertices), 2, false);
 		Colors.Init(uint32(NumVertices), false);
@@ -137,6 +137,26 @@ struct FAVTerrainGpu
 			Tangents.SetVertexUV(I, 1, B.UV1[I]);
 			Colors.VertexColor(I) = B.Colors[I];
 		}
+		IndexBuffer.Indices = B.Indices;
+		bFilled = true;
+	}
+
+	/** Render thread only: create the GPU buffers (and the BLAS) from the batch. */
+	void Init(FRHICommandListBase& RHICmdList, const FAVTerrainBatch& B)
+	{
+		const int32 NumVertices = B.Positions.Num();
+		const int32 NumIndices = B.Indices.Num();
+		if (NumVertices == 0 || NumIndices == 0)
+		{
+			return;
+		}
+		if (!bFilled)
+		{
+			Fill(B);
+		}
+		FPositionVertexBuffer& Positions = VertexBuffers.PositionVertexBuffer;
+		FStaticMeshVertexBuffer& Tangents = VertexBuffers.StaticMeshVertexBuffer;
+		FColorVertexBuffer& Colors = VertexBuffers.ColorVertexBuffer;
 		Positions.InitResource(RHICmdList);
 		Tangents.InitResource(RHICmdList);
 		Colors.InitResource(RHICmdList);
@@ -150,8 +170,8 @@ struct FAVTerrainGpu
 		VertexFactory.SetData(RHICmdList, Data);
 		VertexFactory.InitResource(RHICmdList);
 
-		IndexBuffer.Indices = B.Indices;
 		IndexBuffer.InitResource(RHICmdList);
+		IndexBuffer.Indices.Empty(); // uploaded; the batch still has them
 
 #if RHI_RAYTRACING && AV_VOXEL_PROXY_RAYTRACING
 		if (IsRayTracingEnabled() && B.bRayTracing)
@@ -176,6 +196,7 @@ struct FAVTerrainGpu
 		bReady = true;
 	}
 
+	bool bFilled = false;          // before Init: whoever fills it; then render thread
 	bool bReady = false;           // render thread
 	bool bDrawnOnly = false;       // render thread
 	bool bRayTracingReady = false; // render thread
@@ -495,7 +516,39 @@ void AVTerrainResidency::Request(FAVTerrainSceneProxy* Proxy)
 
 #endif // AV_VOXEL_WITH_PROXY
 
+// --- Batch -----------------------------------------------------------------------------------------
+
+FAVTerrainBatch::~FAVTerrainBatch()
+{
+#if AV_VOXEL_WITH_PROXY
+	delete FilledGpu; // never taken, so never initialised: nothing for the render thread to release
+#endif
+}
+
+void FAVTerrainBatch::FillGpu()
+{
+#if AV_VOXEL_WITH_PROXY
+	if (!FilledGpu && !Positions.IsEmpty() && !Indices.IsEmpty())
+	{
+		FilledGpu = new FAVTerrainGpu(GMaxRHIFeatureLevel);
+		FilledGpu->Fill(*this);
+	}
+#endif
+}
+
+FAVTerrainGpu* FAVTerrainBatch::TakeGpu() const
+{
+	FAVTerrainGpu* G = FilledGpu;
+	FilledGpu = nullptr;
+	return G;
+}
+
 // --- Component -------------------------------------------------------------------------------------
+
+bool UAVTerrainMeshComponent::IsPrebuildEnabled()
+{
+	return CVarPrebuildGpu.GetValueOnAnyThread();
+}
 
 UAVTerrainMeshComponent::UAVTerrainMeshComponent(const FObjectInitializer& ObjectInitializer)
 	: Super(ObjectInitializer)
@@ -571,7 +624,11 @@ void UAVTerrainMeshComponent::PrebuildGpu()
 	{
 		return;
 	}
-	FAVTerrainGpu* G = new FAVTerrainGpu(World->Scene->GetFeatureLevel());
+	FAVTerrainGpu* G = Batch->TakeGpu(); // packed on a worker
+	if (!G)
+	{
+		G = new FAVTerrainGpu(World->Scene->GetFeatureLevel());
+	}
 	PrebuiltGpu = G;
 	PrebuiltFor = Batch.Get();
 	ENQUEUE_RENDER_COMMAND(AVTerrainPrebuild)(
