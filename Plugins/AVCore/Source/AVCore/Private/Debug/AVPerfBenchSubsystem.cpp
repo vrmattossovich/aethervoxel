@@ -85,7 +85,7 @@ void UAVPerfBenchSubsystem::BuildPhases()
 	Add(TEXT("plant lever: shadows to LOD 2"), {TEXT("AV.Vegetation.ShadowMaxLod 2")});
 	Add(TEXT("plant lever: shadow budget 1.5"), {TEXT("r.Shadow.Virtual.DynamicRes.LoadBudget 1.5")});
 	Add(TEXT("plant lever: no coarse shadow pages"), {TEXT("r.Shadow.Virtual.MarkCoarsePagesDirectional 0")});
-	Add(TEXT("plant lever: Nanite material visibility"), {TEXT("r.Nanite.MaterialVisibility 1")});
+	Add(TEXT("Nanite material visibility off (old)"), {TEXT("r.Nanite.MaterialVisibility 0")});
 	Add(TEXT("sea plants hidden"), {TEXT("AV.Vegetation.SeaPlants 0")});
 	Add(TEXT("sea animals off"), {TEXT("AV.Sea.Enable 0")});
 	Add(TEXT("underwater view off"), {TEXT("AV.Water.Underwater 0")});
