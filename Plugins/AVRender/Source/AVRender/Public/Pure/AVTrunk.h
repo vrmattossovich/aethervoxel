@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstddef>
 #include <vector>
 
 namespace AV::Render::Trunk
@@ -61,7 +62,7 @@ namespace AV::Render::Trunk
 		}
 		auto Middle = [](std::vector<float>& V)
 		{
-			std::nth_element(V.begin(), V.begin() + V.size() / 2, V.end());
+			std::nth_element(V.begin(), V.begin() + static_cast<std::ptrdiff_t>(V.size() / 2), V.end());
 			return V[V.size() / 2];
 		};
 		const float Cx = Middle(Xs), Cy = Middle(Ys);
@@ -78,11 +79,11 @@ namespace AV::Render::Trunk
 			return Out;
 		}
 		// Bark is all at about one distance; leaves around it are farther out, so take a low rank.
-		const std::size_t Rank = Away.size() * 3 / 10;
+		const std::ptrdiff_t Rank = static_cast<std::ptrdiff_t>(Away.size()) * 3 / 10;
 		std::nth_element(Away.begin(), Away.begin() + Rank, Away.end());
 		Out.X = Cx;
 		Out.Y = Cy;
-		Out.Radius = std::clamp(Away[Rank], 0.5f * Guess, 3.0f * Guess);
+		Out.Radius = std::clamp(Away[static_cast<std::size_t>(Rank)], 0.5f * Guess, 3.0f * Guess);
 		Out.bMeasured = true;
 		return Out;
 	}
