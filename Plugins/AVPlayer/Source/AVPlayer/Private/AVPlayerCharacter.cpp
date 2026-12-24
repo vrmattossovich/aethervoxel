@@ -1385,7 +1385,7 @@ bool AAVPlayerCharacter::GotoGround(const FString& MaterialName, FName BodyId, b
 	auto Probe = [&](const AV::DVec3& Dir) -> bool
 	{
 		const FAVSurfacePoint P = Surface->QuerySurface(FVector3d(Dir.X, Dir.Y, Dir.Z), 0);
-		if (P.bUnderwater || (bSteep ? (P.SlopeDegrees < 28.0 || P.SlopeDegrees > 45.0) : P.SlopeDegrees > 18.0))
+		if (P.bUnderwater || (bSteep ? (P.SlopeDegrees < 28.0 || P.SlopeDegrees > 60.0) : P.SlopeDegrees > 18.0))
 		{
 			return false;
 		}
@@ -1481,7 +1481,7 @@ bool AAVPlayerCharacter::GotoDirection(const AV::DVec3& Dir)
 
 static FAutoConsoleCommandWithWorldAndArgs GAVPlayerGotoGroundCmd(
 	TEXT("AV.Player.GotoGround"),
-	TEXT("AV.Player.GotoGround <Material> [BodyId|-] [slope] — debug travel: nearest flat, dry ground of that terrain material (Snow, Sand, RedSand, Grass, Regolith, Ash, Mud, ...); with slope, the nearest 28-45 degree slope of it (Rock, Gravel, ...)."),
+	TEXT("AV.Player.GotoGround <Material> [BodyId|-] [slope] — debug travel: nearest flat, dry ground of that terrain material (Snow, Sand, RedSand, Grass, Regolith, Ash, Mud, ...); with slope, the nearest 28-60 degree slope of it (Rock, Gravel, ...)."),
 	FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& Args, UWorld* World)
 	{
 		if (!World || Args.Num() == 0)

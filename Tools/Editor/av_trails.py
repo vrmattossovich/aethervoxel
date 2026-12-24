@@ -259,9 +259,11 @@ float Dc = 0.0;
 if (K < 2) { AV_DEPTH_K(K + 1, uv, Dc); }
 if (K < 2 && Fade < 1.0) { D0 = lerp(Dc, D0, Fade); }
 else if (K == 2) { D0 *= Fade; }
-if (abs(D0) < 0.0005 && abs(Dc) < 0.0005)
+// Loose ground: wind ripples (sand) and sastrugi (snow) across the prevailing wind. They run on around
+// a print and end only where the ground is pressed or heaped: left out of the whole stamped area, they
+// made it a patch of another colour with hard edges (Kanpeki, PR 48, red sand under a low sun).
+float3 Rip = 0.0;
 {
-    // Untouched loose ground: wind ripples (sand) and sastrugi (snow) across the prevailing wind.
     float3 Wd = Drift.xyz - Up * dot(Drift.xyz, Up);
     float Ws = saturate((Drift.w - 3.0) / 9.0) * saturate(1.0 - Dist / 40.0);
     if (Ws > 0.01 && dot(Wd, Wd) > 1e-4)
@@ -273,8 +275,12 @@ if (abs(D0) < 0.0005 && abs(Dc) < 0.0005)
         float lam = lerp(0.12, 0.55, SnowF);            // sand ripples ~12 cm, sastrugi ~0.5 m
         float ph = (s + warp * lam) * 6.2831853 / lam;
         float slope = cos(ph) * 0.22 * Ws * max(GranF, SnowF * 0.6);
-        NormalOut = normalize(Nv - Wd * slope);
+        Rip = Wd * slope;
     }
+}
+if (abs(D0) < 0.0005 && abs(Dc) < 0.0005)
+{
+    NormalOut = normalize(Nv - Rip);
     return BaseColor;
 }
 
@@ -330,7 +336,7 @@ AV_DEPTH_K(K, uvP - float2(0, Tk), Dym);
 float2 Grad = float2(Dxm - Dxp, Dym - Dyp) / (2.0 * Tk);     // gradient of -depth
 Grad = clamp(Grad, -3.0, 3.0);
 float3 Tilt = Tr.X * Grad.x + Tr.Y * Grad.y;
-NormalOut = normalize(Nv - Tilt);
+NormalOut = normalize(Nv - Tilt - Rip * saturate(1.0 - abs(D0) / 0.006));
 
 // Sun shadow inside the print: what makes a dent read as a dent (Kanpeki round 3: soft grey blobs
 // under a low sun). Near the camera, march from the floor point toward the sun through the depth

@@ -700,7 +700,7 @@ namespace AV::PlanetGen::Presets
 		BiomeDef Oasis = Biome("Oasis", {70, 140, 70}, 32.0, 12.0, 0.42, 0.12, Mat::Grass, Mat::Mud, Mat::Rock);
 		Oasis.MaxAltitude = 600.0;
 		Oasis.Vegetation = {
-			Veg("Date Palm", VK::Tree, 1.5, 0.4, 0.8, 1.3),
+			Veg("Date Palm", VK::Tree, 0.45, 0.4, 0.8, 1.3), // 45 a hectare: crowns 6-8 m wide leave sky between them
 			Veg("Reeds", VK::Grass, 10.0, 0.3, 0.7, 1.2, -1.0e9, 1.0e9, true)};
 
 		BiomeDef Steppe = Biome("Cold steppe", {150, 140, 100}, 6.0, 10.0, 0.25, 0.2, Mat::Gravel, Mat::Dirt, Mat::Rock);

@@ -30,7 +30,7 @@ the ONLY spec used, so a pack only replaces the types it lists (no kind fallback
 "kinds"): a conifer pack must not turn every placeholder tree on the planet into its dead tree.
 Without --local it is merged in front of the shared keywords. Keep pack-specific keyword files
 next to the pack under Content/ThirdParty, not in the repo. A type may also give "scale", "cull"
-(m), "sink" (m), "shadow" (true/false) and "variants" (how many meshes at most) for its binding, and the file may give "pack" (FAVPackParameters fields).
+(m), "sink" (m), "shadow" (true/false), "variants" (how many meshes at most) and "look" (see make_look) for its binding, and the file may give "pack" (FAVPackParameters fields).
 """
 
 import json
@@ -137,6 +137,102 @@ def kind_enum(kind):
     return getattr(unreal.AVVegetationKind, kind.upper())
 
 
+def sampler_type(tex):
+    """The sampler a texture's own compression asks for; a mismatch fails the material."""
+    c = unreal.TextureCompressionSettings
+    comp = tex.get_editor_property("compression_settings")
+    srgb = tex.get_editor_property("srgb")
+    if comp == c.TC_NORMALMAP:
+        name = "NORMAL"
+    elif comp == c.TC_MASKS:
+        name = "MASKS"
+    elif comp in (c.TC_GRAYSCALE, c.TC_ALPHA):
+        name = "GRAYSCALE" if srgb else "LINEAR_GRAYSCALE"
+    else:
+        name = "COLOR" if srgb else "LINEAR_COLOR"
+    if tex.get_editor_property("virtual_texture_streaming"):
+        name = "VIRTUAL_" + name
+    return getattr(unreal.MaterialSamplerType, "SAMPLERTYPE_" + name)
+
+
+def make_look(type_name, look):
+    """
+    Material for a type whose scans show another stone: {"colour", "normal", "roughness": texture paths
+    (":G" picks a channel), "uv": repeats, "tint": [r, g, b], "grey": 0..1 desaturation,
+    "rough": roughness without a texture, "opengl_normal": true}. Written next to the local library.
+    """
+    lib = unreal.MaterialEditingLibrary
+    name = "M_AVLook_" + "".join(ch for ch in type_name if ch.isalnum())
+    path = LOCAL_LIB_DIR + "/" + name
+    if EAL.does_asset_exist(path):
+        mat = EAL.load_asset(path)
+        lib.delete_all_material_expressions(mat)
+    else:
+        mat = unreal.AssetToolsHelpers.get_asset_tools().create_asset(name, LOCAL_LIB_DIR, unreal.Material, unreal.MaterialFactoryNew())
+    # Without these two flags the packaged game draws the grey default material.
+    mat.set_editor_property("used_with_nanite", True)
+    mat.set_editor_property("used_with_instanced_static_meshes", True)
+
+    def node(cls, x, y, **props):
+        e = lib.create_material_expression(mat, cls, x, y)
+        for k, v in props.items():
+            e.set_editor_property(k, v)
+        return e
+
+    def link(a, out, b, pin):
+        if not lib.connect_material_expressions(a, out, b, pin):
+            warn("%s: could not connect %s to %s" % (name, a.get_name(), pin or b.get_name()))
+
+    def prop(a, out, p):
+        if not lib.connect_material_property(a, out, p):
+            warn("%s: could not connect %s" % (name, p))
+
+    uv = float(look.get("uv", 1.0))
+    coord = node(unreal.MaterialExpressionTextureCoordinate, -900, 0, u_tiling=uv, v_tiling=uv)
+
+    def sample(key, y):
+        asset, _, channel = look[key].partition(":")
+        tex = unreal.load_asset(asset)
+        if not tex:
+            warn("%s: no texture %s" % (name, asset))
+            return None, "", None
+        kind = sampler_type(tex)
+        s = node(unreal.MaterialExpressionTextureSample, -650, y, texture=tex, sampler_type=kind)
+        link(coord, "", s, "UVs")
+        return s, channel or "RGB", kind
+
+    col, out, _ = sample("colour", 0)
+    if col:
+        grey = node(unreal.MaterialExpressionDesaturation, -400, 0)
+        link(col, out, grey, "")
+        link(node(unreal.MaterialExpressionConstant, -550, 160, r=float(look.get("grey", 0.0))), "", grey, "Fraction")
+        tint = node(unreal.MaterialExpressionMultiply, -200, 0)
+        t = look.get("tint", [1.0, 1.0, 1.0])
+        link(grey, "", tint, "A")
+        link(node(unreal.MaterialExpressionConstant3Vector, -400, 220, constant=unreal.LinearColor(t[0], t[1], t[2], 1.0)), "", tint, "B")
+        clamp = node(unreal.MaterialExpressionSaturate, -50, 0)
+        link(tint, "", clamp, "")
+        prop(clamp, "", unreal.MaterialProperty.MP_BASE_COLOR)
+    nrm, out, kind = sample("normal", 400) if "normal" in look else (None, "", None)
+    if nrm and "NORMAL" not in str(kind):
+        warn("%s: %s is not compressed as a normal map; left out" % (name, look["normal"]))
+    elif nrm:
+        flip = node(unreal.MaterialExpressionMultiply, -300, 400)
+        link(nrm, out, flip, "A")
+        # OpenGL maps have green pointing up, Unreal's point down.
+        g = -1.0 if look.get("opengl_normal") else 1.0
+        link(node(unreal.MaterialExpressionConstant3Vector, -500, 560, constant=unreal.LinearColor(1.0, g, 1.0, 1.0)), "", flip, "B")
+        prop(flip, "", unreal.MaterialProperty.MP_NORMAL)
+    rgh, out, _ = sample("roughness", 750) if "roughness" in look else (None, "", None)
+    if rgh:
+        prop(rgh, "R" if out == "RGB" else out, unreal.MaterialProperty.MP_ROUGHNESS)
+    else:
+        prop(node(unreal.MaterialExpressionConstant, -300, 750, r=float(look.get("rough", 0.85))), "", unreal.MaterialProperty.MP_ROUGHNESS)
+    lib.recompile_material(mat)
+    EAL.save_loaded_asset(mat)
+    return mat
+
+
 def make_binding(type_name, kind, paths, extra=None):
     extra = extra or {}
     b = unreal.AVVegetationBinding()
@@ -148,6 +244,8 @@ def make_binding(type_name, kind, paths, extra=None):
     b.set_editor_property("cast_shadow", bool(extra.get("shadow", kind not in NO_SHADOW)))
     b.set_editor_property("collision", kind in COLLIDES)
     b.set_editor_property("sink_depth", float(extra.get("sink", 0.25 if kind in ("Tree", "Rock") else 0.05)))
+    if extra.get("look"):
+        b.set_editor_property("material", make_look(type_name, extra["look"]))
     return b
 
 

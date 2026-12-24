@@ -89,7 +89,7 @@ private:
 	struct FTypeVisual
 	{
 		TArray<TObjectPtr<UStaticMesh>> Meshes;
-		TObjectPtr<UMaterialInterface> OverrideMaterial = nullptr; // placeholders only
+		TObjectPtr<UMaterialInterface> OverrideMaterial = nullptr; // placeholders, and bindings that name a material
 		FVector3f PlaceholderSize = FVector3f::OneVector;          // metres; (1,1,1) for real meshes
 		float PivotLift = 0.0f;                                    // metres along Up (placeholders)
 		float ScaleMultiplier = 1.0f;

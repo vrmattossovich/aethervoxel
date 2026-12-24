@@ -275,6 +275,16 @@ void UAVSurfaceTrailSubsystem::UpdateClocks(float DeltaTime)
 	const FVector NewAvg = Avg + (W - Avg) * K;
 	DriftSpeed = float(NewAvg.Size());
 	DriftDirection = DriftSpeed > 1e-3f ? NewAvg / DriftSpeed : FVector::ZeroVector;
+
+	// The ripples' phase is measured from up to 1 km away, so even this slow turn slid them along every
+	// frame and temporal antialiasing smeared them. They keep one direction, and take the new one only
+	// after the wind has turned 25 degrees: flat for a moment in between, never sliding.
+	const bool bTurned = RippleDirection.IsZero() || FVector::DotProduct(RippleDirection, DriftDirection) < 0.906;
+	RippleShow = FMath::Clamp(RippleShow + (bTurned ? -DeltaTime : DeltaTime) / 4.0f, 0.0f, 1.0f);
+	if (bTurned && RippleShow <= 0.0f)
+	{
+		RippleDirection = DriftDirection;
+	}
 }
 
 uint8 UAVSurfaceTrailSubsystem::MaterialAt(const AV::DVec3& P, const AV::DVec3& Up) const
@@ -628,7 +638,7 @@ void UAVSurfaceTrailSubsystem::WriteParameters()
 	I->SetVectorParameterValue(TEXT("TrailCentre2"), FLinearColor(float(F.GetCascade(2).CentreU()), float(F.GetCascade(2).CentreV()), 0.0f, 0.0f));
 	I->SetVectorParameterValue(TEXT("TrailClock"), FLinearColor(float(B->Clocks.Snow), float(B->Clocks.Sand), float(B->Clocks.Time),
 		float(CVarTrailsDebug.GetValueOnGameThread())));
-	I->SetVectorParameterValue(TEXT("TrailDrift"), Vec4(DriftDirection, DriftSpeed));
+	I->SetVectorParameterValue(TEXT("TrailDrift"), Vec4(RippleDirection, DriftSpeed * RippleShow));
 
 	// Live grass benders: the four pushers and two wash sources nearest the camera.
 	TArray<const FPusher*> NearPushers;

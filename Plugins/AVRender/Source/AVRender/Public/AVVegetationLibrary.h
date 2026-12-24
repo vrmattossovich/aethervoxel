@@ -14,6 +14,7 @@
 #include "Contracts/AVPlanetSurface.h"
 #include "AVVegetationLibrary.generated.h"
 
+class UMaterialInterface;
 class UStaticMesh;
 class UMaterialParameterCollection;
 
@@ -37,6 +38,8 @@ struct AVRENDER_API FAVVegetationBinding
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Vegetation") bool bCollision = false;
 	/** Sink into the ground by this much (m) so trunks and rocks never float on slopes. */
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Vegetation", meta = (Units = "m")) float SinkDepth = 0.1f;
+	/** Drawn on every slot in place of the meshes' own materials: one scan as black lava, pumice or ice. Needs the Nanite and instancing usage flags. */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Vegetation") TSoftObjectPtr<UMaterialInterface> Material;
 };
 
 /**

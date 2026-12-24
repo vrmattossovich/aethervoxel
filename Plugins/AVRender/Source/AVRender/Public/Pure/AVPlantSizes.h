@@ -90,6 +90,8 @@ namespace AV::Render::PlantSizes
 			{"Lava Boulder", 0.5f, 3.2f, true},
 			{"Volcanic Bomb", 0.3f, 2.0f, true},
 			{"Pumice Block", 0.4f, 2.5f, true},
+			{"Lava Spatter Cone", 1.5f, 4.0f, false},
+			{"Fumarole Chimney", 0.6f, 2.0f, false},
 			{"Ejecta Boulder", 0.4f, 5.0f, true},
 			{"Ice Boulder", 0.4f, 2.6f, true},
 		};

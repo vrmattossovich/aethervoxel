@@ -615,6 +615,10 @@ void UAVVegetationSubsystem::ResolveVisuals()
 			V.bCastShadow = B->bCastShadow;
 			V.bCollision = B->bCollision;
 			V.SinkDepth = B->SinkDepth;
+			if (!V.Meshes.IsEmpty() && !B->Material.IsNull())
+			{
+				V.OverrideMaterial = B->Material.LoadSynchronous();
+			}
 		}
 		// No scan bound: the generated species of that name. Bound scans keep first place.
 		if (V.Meshes.IsEmpty() && CVarVegGenerated.GetValueOnGameThread())
@@ -1613,7 +1617,10 @@ UInstancedStaticMeshComponent* UAVVegetationSubsystem::AcquireComponent(const FT
 	C->EmptyOverrideMaterials();
 	if (V.OverrideMaterial)
 	{
-		C->SetMaterial(0, V.OverrideMaterial);
+		for (int32 M = 0; M < FMath::Max(1, C->GetNumMaterials()); ++M)
+		{
+			C->SetMaterial(M, V.OverrideMaterial);
+		}
 	}
 	ApplyRenderSettings(C, V, ClusterLod);
 	C->SetCollisionEnabled(bCollide ? ECollisionEnabled::QueryAndPhysics : ECollisionEnabled::NoCollision);
