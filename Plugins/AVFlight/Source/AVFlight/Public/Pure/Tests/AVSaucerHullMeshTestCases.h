@@ -8,6 +8,7 @@
 
 #include "Pure/AVSaucerHullMesh.h"
 #include "Pure/AVSaucerModel.h"
+#include "Pure/AVParking.h"
 #include "Pure/Tests/AVCoreTestCases.h" // Reporter
 
 #include <cmath>
@@ -242,6 +243,29 @@ namespace AV::Tests::SaucerMesh
 		R.True("SaucerMesh: wormhole throat faces both ways", bThroatOut);
 	}
 
+	/** The disc's 7 m rim never reaches over the way straight ahead of the player. */
+	inline void ParkedBeside(Reporter& R)
+	{
+		using AV::Parking::InWalkingLane;
+		bool bClear = true;
+		int Free = 0;
+		for (double D = 20.0; D <= 90.0; D += 10.0)
+		{
+			for (int K = 0; K < 360; ++K)
+			{
+				const double A = K * TwoPi / 360.0;
+				if (!InWalkingLane(D, A))
+				{
+					++Free;
+					bClear = bClear && (std::cos(A) <= 0.0 || D * std::fabs(std::sin(A)) - Dimensions().RimRadius >= 6.9);
+				}
+			}
+		}
+		R.True("Parking: the way ahead stays clear by the saucer's rim and more", bClear);
+		R.True("Parking: most places around the player are still allowed", Free > 8 * 360 * 6 / 10);
+		R.True("Parking: straight ahead is in the way, behind is not", InWalkingLane(20.0, 0.0) && !InWalkingLane(20.0, Pi));
+	}
+
 	inline void RunAll(Reporter& R)
 	{
 		HullSections(R);
@@ -249,5 +273,6 @@ namespace AV::Tests::SaucerMesh
 		SmoothShading(R);
 		OutwardNormals(R);
 		Parts(R);
+		ParkedBeside(R);
 	}
 } // namespace AV::Tests::SaucerMesh

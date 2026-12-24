@@ -154,6 +154,29 @@ AAVAircraft::AAVAircraft(const FObjectInitializer& ObjectInitializer)
 	Hull->SetCanEverAffectNavigation(false);
 	RootComponent = Hull;
 
+	// The fuselage box ends at the tail and has no wings: these keep a walker out of the rest of the airframe.
+	// Solid to pawns only, and of a type that ground traces, wheels and the obstacle sweep don't look for.
+	struct FAirframeBox { const TCHAR* Name; FVector Centre, Half; };
+	const FAirframeBox Airframe[] = {
+		{TEXT("WingBlock"), FVector(-0.375, 0.0, -0.35), FVector(0.75, 5.5, 0.08)},
+		{TEXT("TailBlock"), FVector(-3.9, 0.0, 0.12), FVector(1.0, 0.3, 0.32)},
+		{TEXT("StabilizerBlock"), FVector(-4.35, 0.0, 0.15), FVector(0.42, 1.8, 0.05)},
+		{TEXT("FinBlock"), FVector(-4.35, 0.0, 0.95), FVector(0.45, 0.06, 0.7)}};
+	for (const FAirframeBox& B : Airframe)
+	{
+		UBoxComponent* Box = CreateDefaultSubobject<UBoxComponent>(B.Name);
+		Box->SetupAttachment(Hull);
+		Box->SetRelativeLocation(B.Centre * UUPerMetre);
+		Box->SetBoxExtent(B.Half * UUPerMetre);
+		Box->SetCollisionObjectType(ECC_Vehicle);
+		Box->SetCollisionResponseToAllChannels(ECR_Ignore);
+		Box->SetCollisionResponseToChannel(ECC_Pawn, ECR_Block);
+		Box->SetCollisionEnabled(ECollisionEnabled::QueryAndPhysics);
+		Box->SetGenerateOverlapEvents(false);
+		Box->SetCanEverAffectNavigation(false);
+		Box->SetHiddenInGame(true);
+	}
+
 	FrameAnchor = CreateDefaultSubobject<UAVFrameAnchorComponent>(TEXT("FrameAnchor"));
 	FrameAnchor->bStaysOnBody = true; // parked, it waits on its own body while the player is elsewhere
 	FlightMovement = CreateDefaultSubobject<UAVFlightMovementComponent>(TEXT("FlightMovement"));

@@ -632,6 +632,15 @@ void UAVVoxelWorldSubsystem::Tick(float DeltaTime)
 	const double Start = FPlatformTime::Seconds();
 	const double Deadline = Start + CVarGameThreadBudget.GetValueOnGameThread() * 0.001;
 	++FrameCounter;
+	if (FrameCounter % 60 == 0)
+	{
+		uint32 NotDrawn = 0, NotTraced = 0;
+		UAVTerrainMeshComponent::TakeFlicker(NotDrawn, NotTraced);
+		if (NotDrawn + NotTraced > 0)
+		{
+			UE_LOG(LogAetherVoxel, Warning, TEXT("AVVoxel: flicker risk in the last 60 frames: terrain shown before its buffers %u times, left out of ray tracing (evicted) %u times."), NotDrawn, NotTraced);
+		}
+	}
 
 	// The frame that shows a swap is paid for over the next frames (the render thread runs one
 	// frame behind): log the worst of them, so a swap hitch is measured, not sampled.

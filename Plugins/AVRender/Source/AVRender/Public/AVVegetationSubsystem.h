@@ -180,6 +180,16 @@ private:
 	/** False when Deadline came first: call again (what is done stays done). */
 	bool RebuildCluster(uint64 ClusterKey, FCluster& Cluster, double Deadline);
 	static void AppendRelative(const TArray<FTransform>& In, const FVector3d& AnchorCm, TArray<FTransform>& Out);
+	/** What stands in for one mesh slot in the physics scene. */
+	struct FSolidShape
+	{
+		TObjectPtr<UStaticMesh> Mesh; // the plant itself, or a cylinder for a trunk that has no shape of its own
+		bool bStandIn = false;
+		FVector Centre = FVector::ZeroVector; // of the stand-in, in the plant's own centimetres
+		FVector Scale = FVector::OneVector;
+	};
+	/** Finds (once per slot) what makes this plant solid. Many pack trees have no collision shape at all. */
+	const FSolidShape& SolidShapeFor(int32 Slot);
 	/** Physics bodies for the trees and rocks near the player, apart from what draws them. */
 	void UpdateColliders();
 	UInstancedStaticMeshComponent* AcquireCollider(UStaticMesh* Mesh);
@@ -256,6 +266,11 @@ private:
 	TMap<uint64, FChunkColliders> Colliders;
 	TArray<uint64> ColliderQueue; // nearest last
 	FVector3d ColliderEye = FVector3d::ZeroVector;
+	FVector3d LastEye = FVector3d::ZeroVector; // frame-local metres, for the speed the player moves at
+	FVector3d EyeVelocity = FVector3d::ZeroVector;
+	double LastEyeTime = 0.0;
+	TMap<int32, FSolidShape> SolidShapes; // by mesh slot; the meshes are kept alive by LoadedMeshes and TrunkShape
+	UPROPERTY() TObjectPtr<UStaticMesh> TrunkShape;
 	bool bCollidersDirty = true;
 	bool bColliderDrops = false;
 	TSet<uint64> DirtyClusters;

@@ -15,6 +15,8 @@
 #include "Misc/ScopeLock.h"
 #include "SceneInterface.h"
 
+#include <atomic>
+
 #if AV_VOXEL_WITH_PROXY
 #include "DynamicMeshBuilder.h"
 #include "LocalVertexFactory.h"
@@ -33,6 +35,16 @@
 static TAutoConsoleVariable<bool> CVarPrebuildGpu(TEXT("AV.Voxel.PrebuildGpu"), true,
 	TEXT("Build a staged terrain batch's GPU buffers (and BLAS) while it is still hidden, spread over the staging frames, ")
 	TEXT("so the frame that shows a whole new target only adds primitives. 0 = build them when the proxy is created (old)."));
+
+/** Terrain that a frame asked for and could not draw or trace: what the eye sees as a flicker. */
+static std::atomic<uint32> GTerrainNotDrawn{0};
+static std::atomic<uint32> GTerrainNotTraced{0};
+
+void UAVTerrainMeshComponent::TakeFlicker(uint32& OutNotDrawn, uint32& OutNotTraced)
+{
+	OutNotDrawn = GTerrainNotDrawn.exchange(0, std::memory_order_relaxed);
+	OutNotTraced = GTerrainNotTraced.exchange(0, std::memory_order_relaxed);
+}
 
 #if AV_VOXEL_WITH_PROXY
 
@@ -308,6 +320,10 @@ public:
 	{
 		FPrimitiveViewRelevance Result;
 		Result.bDrawRelevance = IsShown(View) && bReady;
+		if (!bReady && IsShown(View))
+		{
+			GTerrainNotDrawn.fetch_add(1, std::memory_order_relaxed);
+		}
 		Result.bShadowRelevance = IsShadowCast(View);
 		Result.bStaticRelevance = bStaticPath;
 		Result.bDynamicRelevance = !bStaticPath;
@@ -377,6 +393,10 @@ public:
 		if (bRayTracingReady && RayTracingGeometry.IsEvicted())
 		{
 			Collector.AddReferencedGeometry(RayTracingGeometry.GetGeometryHandle());
+			if (IsDrawnInGame())
+			{
+				GTerrainNotTraced.fetch_add(1, std::memory_order_relaxed);
+			}
 			return;
 		}
 		FRayTracingInstance Instance;

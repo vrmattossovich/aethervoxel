@@ -189,6 +189,17 @@ AAVSaucer::AAVSaucer(const FObjectInitializer& ObjectInitializer)
 	BoardingZone->SetGenerateOverlapEvents(false);
 	BoardingZone->SetCanEverAffectNavigation(false);
 	BoardingZone->SetHiddenInGame(true);
+	Skirt = CreateDefaultSubobject<UProceduralMeshComponent>(TEXT("Skirt"));
+	Skirt->SetupAttachment(HullMesh);
+	Skirt->bUseComplexAsSimpleCollision = false;
+	// Its own object type: ground traces and landing legs look for WorldStatic and WorldDynamic and must not find it.
+	Skirt->SetCollisionObjectType(ECC_Vehicle);
+	Skirt->SetCollisionResponseToAllChannels(ECR_Ignore);
+	Skirt->SetCollisionResponseToChannel(ECC_Pawn, ECR_Block);
+	Skirt->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+	Skirt->SetGenerateOverlapEvents(false);
+	Skirt->SetCanEverAffectNavigation(false);
+	Skirt->SetHiddenInGame(true);
 	SaucerMovement = CreateDefaultSubobject<UAVSaucerMovementComponent>(TEXT("SaucerMovement"));
 	SaucerMovement->SetUpdatedComponent(HullMesh);
 
@@ -405,6 +416,20 @@ void AAVSaucer::BuildGeometry()
 		Convex.Add(SaucerUU(P));
 	}
 	HullMesh->AddCollisionConvexMesh(Convex);
+
+	// The skirt reaches 1 m below the resting ground, for pads that slope away.
+	const HM::Dimensions Dims{};
+	const double SkirtBottom = -AV::Saucer::RestingHeight(AV::Saucer::MakeGasGiantSaucerSpec(), 9.81) - 1.0;
+	TArray<FVector> SkirtPoints;
+	for (int32 K = 0; K < 32; ++K)
+	{
+		const double A = UE_TWO_PI * K / 32.0;
+		const FVector2D At = FVector2D(FMath::Cos(A), FMath::Sin(A)) * (Dims.RimRadius - 0.1);
+		SkirtPoints.Add(FVector(At.X, At.Y, 0.0) * SaucerUUPerMetre);
+		SkirtPoints.Add(FVector(At.X, At.Y, SkirtBottom) * SaucerUUPerMetre);
+	}
+	Skirt->ClearCollisionConvexMeshes();
+	Skirt->AddCollisionConvexMesh(SkirtPoints);
 
 	BuildDetail(bRightHanded);
 
@@ -1242,6 +1267,37 @@ void AAVSaucer::UpdateBoarding(bool bLanded)
 	}
 }
 
+void AAVSaucer::UpdateSkirt(bool bLanded)
+{
+	const bool bSolid = Skirt->GetCollisionEnabled() != ECollisionEnabled::NoCollision;
+	if (bSolid == bLanded)
+	{
+		return;
+	}
+	if (bLanded)
+	{
+		const APlayerController* PC = GetWorld() ? GetWorld()->GetFirstPlayerController() : nullptr;
+		APawn* Player = PC ? PC->GetPawn() : nullptr;
+		if (Player && Player != this && Player != Occupant.Get() && Player->GetActorEnableCollision())
+		{
+			const AV::Saucer::HullMesh::Dimensions Dims{};
+			const FVector Local = GetActorTransform().InverseTransformPosition(Player->GetActorLocation()) / SaucerUUPerMetre;
+			const double Horizontal = FVector2D(Local.X, Local.Y).Size();
+			if (Horizontal < Dims.RimRadius + 0.4 && Local.Z < 0.0 && Local.Z > -4.0)
+			{
+				const FVector2D Dir = Horizontal > 0.1 ? FVector2D(Local.X, Local.Y) / Horizontal : FVector2D(1.0, 0.0);
+				const FVector Beside = GetActorTransform().TransformPosition(FVector(Dir.X * (Dims.RimRadius + 0.9), Dir.Y * (Dims.RimRadius + 0.9), Local.Z + 0.3) * SaucerUUPerMetre);
+				if (!Player->TeleportTo(Beside, Player->GetActorRotation()))
+				{
+					return; // no room there: stay open and look again next frame
+				}
+				UE_LOG(LogAVFlight, Log, TEXT("%s: landed over the player; set them down beside the rim."), *GetName());
+			}
+		}
+	}
+	Skirt->SetCollisionEnabled(bLanded ? ECollisionEnabled::QueryAndPhysics : ECollisionEnabled::NoCollision);
+}
+
 void AAVSaucer::UpdateExitHold(float DeltaSeconds)
 {
 	if (!bExitHeld || !Occupant.IsValid())
@@ -1940,6 +1996,7 @@ void AAVSaucer::Tick(float DeltaSeconds)
 		const bool bLanded = Sst.Phase == AV::Saucer::SaucerPhase::Parked || Sst.Phase == AV::Saucer::SaucerPhase::Grounded
 			|| (Sst.Phase == AV::Saucer::SaucerPhase::Destroyed && (Sst.LegsOnGround > 0 || Sst.bHullContact));
 		UpdateBoarding(bLanded);
+		UpdateSkirt(bLanded);
 	}
 
 	UpdateExitHold(DeltaSeconds);

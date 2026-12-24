@@ -14,6 +14,7 @@
 #include "Frames/AVFrameSubsystem.h"
 #include "Pure/AVHash.h"
 #include "Pure/AVPlantSizes.h"
+#include "Pure/AVTrunk.h"
 #include "Pure/AVVegetationRange.h"
 #include "Services/AVServiceRegistry.h"
 
@@ -36,6 +37,8 @@
 #include "Materials/MaterialParameterCollectionInstance.h"
 #include "Misc/PackageName.h"
 #include "Misc/Paths.h"
+#include "PhysicsEngine/BodySetup.h"
+#include "StaticMeshResources.h"
 #include "Tasks/Task.h"
 #include "UObject/UnrealType.h"
 
@@ -483,6 +486,7 @@ void UAVVegetationSubsystem::ResetBody()
 	const UAVFrameSubsystem* Frames = UAVFrameSubsystem::Get(this);
 	const FName NewBody = Frames ? Frames->GetActiveFrameId() : NAME_None;
 	SlotMeshes.Reset();
+	SolidShapes.Reset();
 	if (NewBody != ActiveBody && !LoadedMeshes.IsEmpty())
 	{
 		LastBodyMeshes = MoveTemp(LoadedMeshes); // a jump back finds them in memory
@@ -1368,6 +1372,75 @@ UInstancedStaticMeshComponent* UAVVegetationSubsystem::AcquireCollider(UStaticMe
 	return C;
 }
 
+const UAVVegetationSubsystem::FSolidShape& UAVVegetationSubsystem::SolidShapeFor(int32 Slot)
+{
+	if (const FSolidShape* Known = SolidShapes.Find(Slot))
+	{
+		return *Known;
+	}
+	FSolidShape& Out = SolidShapes.Add(Slot);
+	UStaticMesh* Mesh = SlotMeshes[Slot].Key;
+	const FTypeVisual& V = Visuals[SlotMeshes[Slot].Value];
+	Out.Mesh = Mesh;
+	UBodySetup* Body = Mesh ? Mesh->GetBodySetup() : nullptr;
+	const int32 Simple = Body ? Body->AggGeom.GetElementCount() : 0;
+	const bool bComplex = Body && Body->GetCollisionTraceFlag() == CTF_UseComplexAsSimple;
+	const FBox Box = Mesh ? Mesh->GetBoundingBox() : FBox(ForceInit);
+	const float Height = float(Box.Max.Z);
+	if (!Mesh || V.bGenerated || V.PivotLift > 0.0f || Height <= 0.0f)
+	{
+		return Out; // ours, with shapes of their own
+	}
+	if (V.bTree)
+	{
+		// The vertices near the ground. They are in memory when the game runs from the editor's files.
+		std::vector<AV::Render::Trunk::Point> Band;
+		const FStaticMeshRenderData* Render = Mesh->GetRenderData();
+		if ((!FPlatformProperties::RequiresCookedData() || Mesh->bAllowCPUAccess) && Render && Render->LODResources.Num() > 0)
+		{
+			const FPositionVertexBuffer& Points = Render->LODResources[0].VertexBuffers.PositionVertexBuffer;
+			const uint32 Num = Points.GetVertexData() ? Points.GetNumVertices() : 0;
+			for (uint32 I = 0; I < Num; ++I)
+			{
+				const FVector3f& P = Points.VertexPosition(I);
+				if (P.Z > AV::Render::Trunk::BandLow * Height && P.Z < AV::Render::Trunk::BandHigh * Height)
+				{
+					Band.push_back({P.X, P.Y, P.Z});
+				}
+			}
+		}
+		const AV::Render::Trunk::Shape Trunk = AV::Render::Trunk::Measure(Band, Height);
+		// A shape of its own is kept unless it is a box around the crown, which would stop a walker metres away.
+		const FVector Own = Simple > 0 ? Body->AggGeom.CalcAABB(FTransform::Identity).GetExtent() : FVector::ZeroVector;
+		const bool bAroundCrown = FMath::Max(Own.X, Own.Y) > 6.0 * Trunk.Radius;
+		if (!bComplex && (Simple == 0 || bAroundCrown))
+		{
+			if (!TrunkShape)
+			{
+				TrunkShape = LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Cylinder.Cylinder")); // 1 m across, 1 m high
+			}
+			if (TrunkShape)
+			{
+				const double Bottom = -100.0, Top = 0.6 * Height;
+				Out.Mesh = TrunkShape;
+				Out.bStandIn = true;
+				Out.Centre = FVector(Trunk.X, Trunk.Y, 0.5 * (Bottom + Top));
+				Out.Scale = FVector(Trunk.Radius / 50.0, Trunk.Radius / 50.0, (Top - Bottom) / 100.0);
+			}
+		}
+		UE_LOG(LogAetherVoxel, Log, TEXT("AVRender: %s is solid by %s (%d shapes of its own, trunk radius %.0f cm %s, %.1f m high)."), *Mesh->GetName(),
+			Out.bStandIn ? TEXT("a cylinder at its trunk") : TEXT("its own shapes"), Simple, Trunk.Radius, Trunk.bMeasured ? TEXT("measured") : TEXT("from the height"), Height * 0.01f);
+	}
+	else if (Body && Simple == 0 && !bComplex)
+	{
+		// A rock or cactus without shapes: its triangles. They are cooked with the mesh either way, only sweeps
+		// ignore them. For this run only; the asset is not saved.
+		Body->CollisionTraceFlag = CTF_UseComplexAsSimple;
+		UE_LOG(LogAetherVoxel, Log, TEXT("AVRender: %s has no collision shapes: solid by its triangles."), *Mesh->GetName());
+	}
+	return Out;
+}
+
 void UAVVegetationSubsystem::ReleaseColliders(uint64 Key)
 {
 	FChunkColliders Set;
@@ -1399,9 +1472,23 @@ void UAVVegetationSubsystem::UpdateColliders()
 	const FVector3d Eye(P.X, P.Y, P.Z);
 	const double Radius = FMath::Clamp(double(CVarVegCollisionDistance.GetValueOnGameThread()), 10.0, 1000.0);
 	const int32 MaxLod = CVarVegCollisionLod.GetValueOnGameThread();
+	// Look ahead by the speed the player moves at, so neither a sprint nor a take-off run outpaces the bodies.
+	const double Now = GetWorld()->GetTimeSeconds();
+	if (const double Dt = Now - LastEyeTime; Dt > 0.0)
+	{
+		const FVector3d Moved = (Eye - LastEye) / Dt;
+		EyeVelocity = Moved.SizeSquared() < FMath::Square(400.0) ? FMath::Lerp(EyeVelocity, Moved, FMath::Min(1.0, Dt * 5.0)) : FVector3d::ZeroVector; // faster: a jump, or high flight
+		LastEye = Eye;
+		LastEyeTime = Now;
+	}
+	const FVector3d Ahead = Eye + (EyeVelocity * 1.5).GetClampedToMaxSize(Radius);
+	const auto Distance = [&](const FVector3d& At) // to the way the player goes in the next moments
+	{
+		return FMath::PointDistToSegment(At, Eye, Ahead);
+	};
 	const auto InReach = [&](const FChunkVegetation& V, double Reach)
 	{
-		return V.Lod <= MaxLod && FVector3d::DistSquared(V.AnchorM, Eye) < FMath::Square(Reach);
+		return V.Lod <= MaxLod && Distance(V.AnchorM) < Reach;
 	};
 	if (bCollidersDirty || FVector3d::DistSquared(Eye, ColliderEye) > FMath::Square(4.0))
 	{
@@ -1415,7 +1502,7 @@ void UAVVegetationSubsystem::UpdateColliders()
 				const FChunkColliders* Have = Colliders.Find(It.Key);
 				if (!Have || Have->Serial != It.Value.Serial || !Have->bComplete)
 				{
-					Near.Emplace(-FVector3d::DistSquared(It.Value.AnchorM, Eye), It.Key);
+					Near.Emplace(-Distance(It.Value.AnchorM), It.Key);
 				}
 			}
 		}
@@ -1428,7 +1515,7 @@ void UAVVegetationSubsystem::UpdateColliders()
 		bColliderDrops = true;
 	}
 
-	const double Deadline = FPlatformTime::Seconds() + 0.0005;
+	const double FillStart = FPlatformTime::Seconds();
 	int32 Filled = 0;
 	while (!ColliderQueue.IsEmpty())
 	{
@@ -1446,6 +1533,8 @@ void UAVVegetationSubsystem::UpdateColliders()
 		FChunkColliders& Set = Colliders.FindOrAdd(Key);
 		Set.Serial = V->Serial;
 		const FVector3d AnchorCm = V->AnchorM * AV::MetresToUU;
+		// What the player can reach within seconds must not wait for the budget.
+		const double Deadline = FillStart + (Distance(V->AnchorM) < 40.0 ? 0.003 : 0.0005);
 		for (const TPair<int32, TArray<FTransform>>& T : V->Transforms)
 		{
 			if (Set.Slots.Contains(T.Key) || !SlotMeshes.IsValidIndex(T.Key) || !Visuals.IsValidIndex(SlotMeshes[T.Key].Value) || !Visuals[SlotMeshes[T.Key].Value].bCollision)
@@ -1458,10 +1547,19 @@ void UAVVegetationSubsystem::UpdateColliders()
 			}
 			++Filled;
 			Set.Slots.Add(T.Key);
-			if (UInstancedStaticMeshComponent* C = AcquireCollider(SlotMeshes[T.Key].Key))
+			const FSolidShape& Solid = SolidShapeFor(T.Key);
+			if (UInstancedStaticMeshComponent* C = AcquireCollider(Solid.Mesh))
 			{
 				TArray<FTransform> Local;
 				AppendRelative(T.Value, AnchorCm, Local);
+				if (Solid.bStandIn)
+				{
+					const FTransform StandIn(FQuat::Identity, Solid.Centre, Solid.Scale);
+					for (FTransform& L : Local)
+					{
+						L = StandIn * L;
+					}
+				}
 				C->SetWorldLocation(Frames->FrameLocalToEngine(AV::DVec3{V->AnchorM.X, V->AnchorM.Y, V->AnchorM.Z}));
 				C->AddInstances(Local, /*bShouldReturnIndices*/ false, /*bWorldSpace*/ false, /*bUpdateNavigation*/ false);
 				Set.Components.Add(C);

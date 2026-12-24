@@ -81,6 +81,12 @@ class AVVOXEL_API UAVTerrainMeshComponent final : public UMeshComponent, public 
 	GENERATED_BODY()
 
 public:
+	/**
+	 * Terrain batches that were on screen without their buffers, or in range without their ray tracing geometry,
+	 * summed over the frames since the last call. Either shows as a flicker too short for a screenshot.
+	 */
+	static void TakeFlicker(uint32& OutNotDrawn, uint32& OutNotTraced);
+
 	UAVTerrainMeshComponent(const FObjectInitializer& ObjectInitializer);
 
 	/** Show a new batch (game thread). bCollision cooks a collision mesh asynchronously. */

@@ -278,7 +278,13 @@ commit check 18 ms, the walk over the target 8-23 ms, plants 7-17 ms. Now:
 | Clearing replaced batches | a few per frame after the swap, memory freed on a worker |
 | Target walk, commit check | 2,048 and 4,096 leaves per frame; no check when nothing changed during a commit |
 | Plants of new terrain | `AV.Vegetation.FrameMs` (2) ms per frame; unchanged components are left alone |
-| Solid trees and rocks | bodies in separate hidden components within `AV.Vegetation.CollisionDistance` (120) m |
+| Solid trees and rocks | bodies in separate hidden components within `AV.Vegetation.CollisionDistance` (120) m of the player and of where they will be in 1.5 s; anything within 40 m may take 3 ms of a frame |
+
+A tree whose mesh has no collision shape gets an upright cylinder at its trunk, measured from the mesh
+(`Pure/AVTrunk.h`); a rock without one is solid by its triangles. The log names each mesh and which it got.
+
+The log warns "flicker risk" when, within 60 frames, terrain was on screen before its buffers existed or was
+left out of the ray tracing scene because its geometry had been evicted. Both last too short for a screenshot.
 
 The commit log line gives the worst frame while staging as well as after the swap. Measure while moving
 (`csvprofile start` / `stop`) and count frames over 33 and 50 ms; standing at spawn shows none of this.

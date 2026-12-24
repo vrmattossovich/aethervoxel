@@ -368,6 +368,17 @@ AAVRocket::AAVRocket(const FObjectInitializer& ObjectInitializer)
 	BoardingZone->SetCanEverAffectNavigation(false);
 	BoardingZone->SetHiddenInGame(true);
 
+	Skirt = CreateDefaultSubobject<UBoxComponent>(TEXT("Skirt"));
+	Skirt->SetupAttachment(ShipMesh);
+	// Its own object type: ground traces and landing legs look for WorldStatic and WorldDynamic and must not find it.
+	Skirt->SetCollisionObjectType(ECC_Vehicle);
+	Skirt->SetCollisionResponseToAllChannels(ECR_Ignore);
+	Skirt->SetCollisionResponseToChannel(ECC_Pawn, ECR_Block);
+	Skirt->SetCollisionEnabled(ECollisionEnabled::QueryAndPhysics);
+	Skirt->SetGenerateOverlapEvents(false);
+	Skirt->SetCanEverAffectNavigation(false);
+	Skirt->SetHiddenInGame(true);
+
 	// Crew seat facing the dorsal windows, nose overhead (the crew lies on its back in the belly flop).
 	const FQuat SeatQ = FRotationMatrix::MakeFromXZ(FVector(0.0, 0.0, 1.0), FVector(1.0, 0.0, 0.0)).ToQuat();
 	HeadBase = SeatQ;
@@ -648,6 +659,9 @@ void AAVRocket::UpdateStackVisibility()
 	const double R = Spec.Stages[St.FirstStage].Radius;
 	BoardingZone->SetBoxExtent(FVector(1.8, R + 2.5, R + 2.5) * RocketUUPerMetre);
 	BoardingZone->SetRelativeLocation(FVector(Foot + 1.8, 0.0, 0.0) * RocketUUPerMetre);
+	const double Base = Spec.Stages[St.FirstStage].BaseX;
+	Skirt->SetBoxExtent(FVector(FMath::Max(0.05, 0.5 * (Base - Foot)), 0.8 * R, 0.8 * R) * RocketUUPerMetre);
+	Skirt->SetRelativeLocation(FVector(0.5 * (Base + Foot), 0.0, 0.0) * RocketUUPerMetre);
 }
 
 void AAVRocket::RebuildMeshes()

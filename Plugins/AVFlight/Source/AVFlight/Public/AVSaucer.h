@@ -273,6 +273,12 @@ protected:
 	 * would only work pressed against the hull (Kanpeki). Enabled while landed and empty.
 	 */
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AetherVoxel|Saucer") TObjectPtr<UBoxComponent> BoardingZone;
+	/**
+	 * What keeps a walker out from under the landed disc: solid to pawns only, from the ground to the rim.
+	 * The rim is 2.25 m up and the hull falls to 0.8 m further in, so without it a runner is wedged under
+	 * the hull with the camera against it.
+	 */
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AetherVoxel|Saucer") TObjectPtr<UProceduralMeshComponent> Skirt;
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AetherVoxel|Saucer") TObjectPtr<UAVSaucerMovementComponent> SaucerMovement;
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AetherVoxel|Saucer") TObjectPtr<USceneComponent> Seat;
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AetherVoxel|Saucer") TObjectPtr<USceneComponent> Head;
@@ -326,6 +332,8 @@ private:
 	void UpdateCockpitFocus();
 	void UpdateExitHold(float DeltaSeconds);
 	void UpdateBoarding(bool bLanded);
+	/** The skirt is solid while landed; a player who is under the hull by then is set down beside the rim. */
+	void UpdateSkirt(bool bLanded);
 	void CollectOverlay(TArray<FString>& Lines) const;
 	FTransform MakeExitTransform(const FVector& OffsetM) const;
 	IAVOrbitalNavigation* GetNavigation() const;

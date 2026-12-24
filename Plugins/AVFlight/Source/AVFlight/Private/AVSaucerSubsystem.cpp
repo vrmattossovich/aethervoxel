@@ -15,6 +15,7 @@
 #include "Debug/AVDebugSubsystem.h"
 #include "Frames/AVFrameAnchorComponent.h"
 #include "Frames/AVFrameSubsystem.h"
+#include "Pure/AVParking.h"
 #include "Pure/AVGasGiantAtmosphere.h"
 #include "Services/AVServiceRegistry.h"
 #include "Time/AVUniversalClockSubsystem.h"
@@ -362,6 +363,10 @@ bool UAVSaucerSubsystem::FindPad(const APawn& Pawn, FVector& OutLocation, FQuat&
 			const double A = (K + 0.5 * FMath::Fmod(R / 10.0, 2.0)) * (2.0 * PI / Headings);
 			const FVector Dir = E1 * FMath::Cos(A) + E2 * FMath::Sin(A);
 			const FVector C = P + Dir * (R * AV::MetresToUU);
+			if (AV::Parking::InWalkingLane(R, A))
+			{
+				continue; // in view, but not in the way
+			}
 			bool bNearAircraft = false;
 			for (const FVector& Ac : Aircraft)
 			{
