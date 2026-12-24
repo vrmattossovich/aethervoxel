@@ -212,6 +212,8 @@ struct FAVSpawnPlanInput
 	AV::DVec3 Up, Right, Forward;
 	AV::Flight::AircraftSpec Aircraft;
 	double Gravity = 9.81, Density = 1.225, Temperature = 288.15;
+	AV::DVec3 Wind;              // mean wind around the player, m/s
+	double Gust = 0.0;           // RMS spread of the samples around that mean, m/s
 };
 
 struct FAVSpawnSite
@@ -345,9 +347,9 @@ namespace AVFlightSpawnSearch
 			const TConstArrayView<FAVVegetationType> Types = In.Surface->GetVegetationTypes();
 			int32 Blockers = 0;
 			constexpr double Segment = 64.0;
-			for (double A0 = -Spec.Behind; A0 < Spec.ClearRun; A0 += Segment)
+			for (double A0 = -Spec.Behind; A0 < S.ClearRun; A0 += Segment)
 			{
-				const double A1 = FMath::Min(A0 + Segment, Spec.ClearRun);
+				const double A1 = FMath::Min(A0 + Segment, S.ClearRun);
 				auto At = [&](double Along, double Lat) { return Direction(S.X + Dx * Along + Nx * Lat, S.Y + Dy * Along + Ny * Lat); };
 				AV::DVec3 C[4] = {At(A0, -Half), At(A0, Half), At(A1, Half), At(A1, -Half)};
 				if (AV::Dot(AV::Cross(C[0], C[1]), C[2]) < 0.0)
@@ -446,21 +448,11 @@ namespace AVFlightSpawnSearch
 		const FAVSpawnPlanInput& In = Job.Input;
 		const double T0 = FPlatformTime::Seconds();
 
-		// 1. How long a field this aircraft needs here.
-		const TakeoffEstimate Takeoff = EstimateTakeoff(In.Aircraft, In.Gravity, In.Density, In.Temperature);
+		// 1. How long a field this aircraft needs here, on each heading in this wind.
 		PlannerSpec Spec;
+		const TakeoffEstimate Takeoff = SizeRuns(Spec, In.Aircraft, In.Gravity, In.Density, In.Temperature,
+			AV::Dot(In.Wind, In.Right), AV::Dot(In.Wind, In.Forward), In.Gust);
 		Spec.HalfWidth = In.Aircraft.Span * 0.5 + 4.5; // room for a crosswind skid just before lift-off
-		if (Takeoff.bFlies)
-		{
-			Spec.ClearRun = FMath::Clamp(Takeoff.Over15m * 1.1, 150.0, 800.0);
-			Spec.GroundRun = FMath::Clamp(Takeoff.GroundRoll * 1.3, 100.0, 700.0);
-		}
-		else
-		{
-			// No wing-borne take-off here (airless): any clear, flat pad will do.
-			Spec.ClearRun = 40.0;
-			Spec.GroundRun = 30.0;
-		}
 
 		FObstacleSource Source(In);
 		auto Ground = [&In, &Source](double X, double Y, GroundPoint& G)
@@ -481,10 +473,10 @@ namespace AVFlightSpawnSearch
 		PlanStats Stats;
 		const TCHAR* Used = nullptr;
 		// One raster for the widest pass; each pass stamps only its new tiles. A pass reaches at
-		// most MaxDistance + ClearRun + Behind, 2 half-widths + 12 m short of its stamped extent,
+		// most MaxDistance + LongestRun + Behind, 2 half-widths + 12 m short of its stamped extent,
 		// so obstacles not stamped yet can never make one of its corridors look clear.
 		const double HalfWidth = Spec.HalfWidth;
-		auto ExtentFor = [&Spec, HalfWidth](double MaxDistance) { return MaxDistance + Spec.ClearRun + 2.0 * HalfWidth + 20.0; };
+		auto ExtentFor = [&Spec, HalfWidth](double MaxDistance) { return MaxDistance + Spec.LongestRun() + 2.0 * HalfWidth + 20.0; };
 		const double MaxExtent = ExtentFor(Passes[UE_ARRAY_COUNT(Passes) - 1].MaxDistance);
 		ClearanceMap Map;
 		Map.Reset(MaxExtent, FMath::Max(2.0, MaxExtent / 900.0));
@@ -524,6 +516,7 @@ namespace AVFlightSpawnSearch
 			if (Pass.bRelaxed)
 			{
 				P.ClearRun = Spec.GroundRun;
+				P.TailClearRun = Spec.TailGroundRun;
 			}
 			const double Extent = ExtentFor(Pass.MaxDistance);
 			if (Extent > MapExtent)
@@ -575,8 +568,9 @@ namespace AVFlightSpawnSearch
 		}
 		const double Ms = (FPlatformTime::Seconds() - T0) * 1000.0;
 		Job.Result.Summary = Used
-			? FString::Printf(TEXT("site %.0f m away %s: %.0f m clear of trees, %.0f m rollable (take-off here: %.0f m roll, %.0f m to 15 m); %d obstacles scattered, %d ground queries, %.0f ms"),
-				Sites.front().Distance, Used, Spec.ClearRun, Spec.GroundRun, Takeoff.GroundRoll, Takeoff.Over15m, Source.NumScattered(), Stats.GroundQueries, Ms)
+			? FString::Printf(TEXT("site %.0f m away %s: %.0f m clear of trees, %.0f m rollable (still-air take-off here: %.0f m roll, %.0f m to 15 m; wind %.1f m/s, gusts %.1f, tailwind allowed for %.1f); %d obstacles scattered, %d ground queries, %.0f ms"),
+				Sites.front().Distance, Used, Sites.front().ClearRun, Sites.front().GroundRun, Takeoff.GroundRoll, Takeoff.Over15m,
+				In.Wind.Length(), In.Gust, Sites.front().Tailwind, Source.NumScattered(), Stats.GroundQueries, Ms)
 			: FString::Printf(TEXT("no clear take-off run within 1.5 km (longest obstacle-free run %.0f m of %.0f m needed); %d obstacles scattered, %.0f ms"),
 				Stats.BestClearRun, Spec.ClearRun, Source.NumScattered(), Ms);
 		Job.Result.Summary += FString::Printf(TEXT("; full-detail run check rejected %d site(s)"), NumRejected);
@@ -688,6 +682,27 @@ bool UAVFlightSubsystem::StartPlan(const APawn& Pawn)
 	}
 	In.Forward = AV::ToDVec(Fwd);
 	In.Right = AV::Cross(In.Up, In.Forward).Normalized();
+	if (const IAVEnvironmentQuery* Env = Registry->Get<IAVEnvironmentQuery>())
+	{
+		// One sample may sit in a lull. Turbulence cells are 50 to 150 m across, so a 300 m ring
+		// around the player gives the mean wind and how far the gusts stray from it.
+		constexpr int32 Ring = 8;
+		AV::DVec3 Winds[Ring];
+		for (int32 I = 0; I < Ring; ++I)
+		{
+			const double A = I * (UE_DOUBLE_PI * 2.0 / Ring);
+			const AV::DVec3 At = In.Origin + (In.Right * FMath::Sin(A) + In.Forward * FMath::Cos(A)) * 300.0;
+			const AV::DVec3 W = AV::ToMetres(Env->QueryEnvironment(Frames->FrameLocalToEngine(At)).Wind);
+			Winds[I] = W - In.Up * AV::Dot(W, In.Up);
+			In.Wind += Winds[I] * (1.0 / Ring);
+		}
+		double Square = 0.0;
+		for (const AV::DVec3& W : Winds)
+		{
+			Square += (W - In.Wind).LengthSquared() / Ring;
+		}
+		In.Gust = FMath::Sqrt(Square * 0.5); // along any one heading
+	}
 	In.Aircraft = AV::Flight::MakeLightSportSpec(In.Gravity);
 	if (const AAVAircraft* Cdo = GetDefault<AAVAircraft>(ResolveAircraftClass()))
 	{
