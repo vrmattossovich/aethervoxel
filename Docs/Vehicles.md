@@ -105,3 +105,12 @@ and is culled at 800 m (cabin 150 m). It is built once and shared by all rockets
 
 Without the materials (a fresh clone) each finish gets a plain tinted section, the glass is left out,
 and the log asks for `av_setup_vehicles.py`.
+
+## Nanite
+
+The vehicles are generated onto procedural meshes, which Unreal cannot draw with Nanite.
+`Tools/Editor/av_setup_nanite_vehicles.py` (run after the three vehicle material scripts) bakes every
+section into a static mesh named after a checksum of its geometry; `UAVNaniteTwins` draws those in the
+game and leaves the procedural components in charge of pose, visibility and materials. A part without
+a matching bake is drawn as before, and so are glass, the propeller disc, plumes and dropped rocket
+stages. `AV.Flight.Nanite 0` (set before the vehicle appears) turns it off for comparison.

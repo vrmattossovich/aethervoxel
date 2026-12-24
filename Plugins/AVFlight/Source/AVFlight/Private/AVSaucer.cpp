@@ -1,6 +1,7 @@
 // Copyright AetherVoxel. All rights reserved.
 
 #include "AVSaucer.h"
+#include "AVNaniteTwins.h"
 #include "AVFlightModule.h"
 #include "AVFlightStats.h"
 #include "AVSaucerMovementComponent.h"
@@ -143,6 +144,7 @@ AAVSaucer::AAVSaucer(const FObjectInitializer& ObjectInitializer)
 {
 	PrimaryActorTick.bCanEverTick = true;
 	PrimaryActorTick.TickGroup = TG_PrePhysics;
+	CreateDefaultSubobject<UAVNaniteTwins>(TEXT("NaniteTwins")); // draws the generated parts with Nanite where they are baked
 	AutoPossessPlayer = EAutoReceiveInput::Disabled;
 	AutoPossessAI = EAutoPossessAI::Disabled;
 	bFindCameraComponentWhenViewTarget = true;

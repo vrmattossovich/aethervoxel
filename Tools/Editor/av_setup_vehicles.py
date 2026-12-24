@@ -156,6 +156,8 @@ def feed(mat, c, inputs):
 
 def finish(mat):
     MEL.layout_material_expressions(mat)
+    if mat.get_editor_property("blend_mode") in (unreal.BlendMode.BLEND_OPAQUE, unreal.BlendMode.BLEND_MASKED):
+        MEL.set_material_usage(mat, unreal.MaterialUsage.MATUSAGE_NANITE)  # baked parts (av_setup_nanite_vehicles.py)
     MEL.recompile_material(mat)
     EAL.save_loaded_asset(mat)
     log("saved " + mat.get_path_name())
