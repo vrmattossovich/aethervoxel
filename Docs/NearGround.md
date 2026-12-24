@@ -37,6 +37,13 @@ They are the bound rock scans as Nanite instances, scaled down, and have no phys
 
 If the material is missing the terrain looks as before.
 
+## Is it drawn?
+
+`AV.Ground.DrawCheck [Seconds]` takes a small depth picture of the terrain straight down from the eye and compares it
+with the terrain's collision: PASS, or FAIL when the ground is not drawn (every frame for that many seconds; it is
+slow while it runs). Run it on foot on sand and on grass after any change to the terrain's materials or scene proxy:
+the unit tests cannot see a picture.
+
 ## Setup and settings
 
 Run `av_setup_trails.py`, then `av_setup_environment.py`.
