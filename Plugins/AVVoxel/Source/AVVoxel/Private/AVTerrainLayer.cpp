@@ -228,21 +228,12 @@ FAVTerrainLayer::~FAVTerrainLayer()
 		PlanTask.Wait();
 		if (const TSharedPtr<FPlan>& Plan = PlanTask.GetResult())
 		{
-			for (FStaged& S : Plan->Staged)
-			{
-				if (S.bHasMerge)
-				{
-					S.Merge.Wait();
-				}
-			}
+			Plan->Merges->Cancel();
 		}
 	}
-	for (FStaged& S : Staged)
+	if (Merges)
 	{
-		if (S.bHasMerge)
-		{
-			S.Merge.Wait();
-		}
+		Merges->Cancel();
 	}
 }
 
@@ -313,7 +304,7 @@ bool FAVTerrainLayer::NeedsCommit(const TArray<FAVTerrainCommitItem>& Target) co
 }
 
 TSharedPtr<FAVTerrainLayer::FPlan> FAVTerrainLayer::MakePlan(TArray<FAVTerrainCommitItem>&& Target, const TMap<uint64, uint64>& DisplayedSignatures,
-	const TSharedPtr<const FChunkMap>& Shown, int32 ClusterLevels, int32 RootLod, bool bFillGpu)
+	const TSharedPtr<const FChunkMap>& Shown, int32 ClusterLevels, int32 RootLod, bool bFillGpu, int32 MergeTasks)
 {
 	TSharedPtr<FPlan> Plan = MakeShared<FPlan>();
 	TSharedPtr<FChunkMap> TargetChunks = MakeShared<FChunkMap>();
@@ -350,6 +341,8 @@ TSharedPtr<FAVTerrainLayer::FPlan> FAVTerrainLayer::MakePlan(TArray<FAVTerrainCo
 		}
 	}
 
+	TSharedPtr<FMerges> Merges = MakeShared<FMerges>();
+	Merges->bFillGpu = bFillGpu;
 	for (auto& It : ByCluster)
 	{
 		std::vector<std::pair<uint64_t, uint64_t>> KV;
@@ -366,7 +359,7 @@ TSharedPtr<FAVTerrainLayer::FPlan> FAVTerrainLayer::MakePlan(TArray<FAVTerrainCo
 		}
 		++Plan->Merged;
 		It.Value.Sort([](const FAVTerrainCommitItem& A, const FAVTerrainCommitItem& B) { return A.Key < B.Key; });
-		TArray<TSharedPtr<const FAVTerrainMesh>> Members;
+		TArray<TSharedPtr<const FAVTerrainMesh>>& Members = Merges->Members.AddDefaulted_GetRef();
 		Members.Reserve(It.Value.Num());
 		for (const FAVTerrainCommitItem* T : It.Value)
 		{
@@ -376,12 +369,49 @@ TSharedPtr<FAVTerrainLayer::FPlan> FAVTerrainLayer::MakePlan(TArray<FAVTerrainCo
 		S.Id = It.Key;
 		S.Signature = Signature;
 		S.Cluster.Signature = Signature;
-		S.bHasMerge = true;
-		S.Merge = UE::Tasks::Launch(UE_SOURCE_LOCATION, [Members = MoveTemp(Members), bFillGpu]() { return AVTerrain::MergeCluster(Members, bFillGpu); },
-			UE::Tasks::ETaskPriority::BackgroundHigh);
 	}
+	const int32 NumMerges = Merges->Members.Num();
+	Merges->Results.SetNum(NumMerges);
+	const int32 NumTasks = MergeTasks > 0 ? FMath::Min(MergeTasks, NumMerges) : NumMerges;
+	Merges->Tasks.Reserve(NumTasks);
+	for (int32 I = 0; I < NumTasks; ++I)
+	{
+		// Waited for before the last reference goes (IsDone, Cancel), so a plain pointer: a shared one would keep itself alive.
+		Merges->Tasks.Add(UE::Tasks::Launch(UE_SOURCE_LOCATION, [M = Merges.Get()]() { M->Run(); }, UE::Tasks::ETaskPriority::BackgroundHigh));
+	}
+	Plan->Merges = MoveTemp(Merges);
 	Plan->TargetChunks = MoveTemp(TargetChunks);
 	return Plan;
+}
+
+void FAVTerrainLayer::FMerges::Run()
+{
+	for (int32 I = Next++; I < Members.Num() && !bCancel; I = Next++)
+	{
+		Results[I] = AVTerrain::MergeCluster(Members[I], bFillGpu);
+		Members[I].Empty();
+	}
+}
+
+bool FAVTerrainLayer::FMerges::IsDone() const
+{
+	for (const UE::Tasks::FTask& T : Tasks)
+	{
+		if (!T.IsCompleted())
+		{
+			return false;
+		}
+	}
+	return true;
+}
+
+void FAVTerrainLayer::FMerges::Cancel()
+{
+	bCancel = true;
+	for (UE::Tasks::FTask& T : Tasks)
+	{
+		T.Wait();
+	}
 }
 
 void FAVTerrainLayer::BeginCommit(TArray<FAVTerrainCommitItem>&& Target)
@@ -397,9 +427,9 @@ void FAVTerrainLayer::BeginCommit(TArray<FAVTerrainCommitItem>&& Target)
 	}
 	const bool bFillGpu = Settings.Renderer == EAVTerrainRenderer::Proxy && UAVTerrainMeshComponent::IsPrebuildEnabled();
 	PlanTask = UE::Tasks::Launch(UE_SOURCE_LOCATION,
-		[Target = MoveTemp(Target), Signatures = MoveTemp(Signatures), Shown = DisplayedChunks, Levels = Settings.ClusterLevels, Root = Settings.RootLod, bFillGpu]() mutable
+		[Target = MoveTemp(Target), Signatures = MoveTemp(Signatures), Shown = DisplayedChunks, Levels = Settings.ClusterLevels, Root = Settings.RootLod, bFillGpu, MergeTasks = Settings.MergeTasks]() mutable
 		{
-			return MakePlan(MoveTemp(Target), Signatures, Shown, Levels, Root, bFillGpu);
+			return MakePlan(MoveTemp(Target), Signatures, Shown, Levels, Root, bFillGpu, MergeTasks);
 		},
 		UE::Tasks::ETaskPriority::BackgroundHigh);
 	bHasPlanTask = true;
@@ -423,6 +453,7 @@ bool FAVTerrainLayer::Tick(double Deadline, TFunctionRef<FVector(const AV::DVec3
 			}
 		}
 	}
+	HandOverCollision(false);
 	DrainRetired(Deadline, false);
 	if (Phase == EPhase::Idle)
 	{
@@ -438,6 +469,7 @@ bool FAVTerrainLayer::Tick(double Deadline, TFunctionRef<FVector(const AV::DVec3
 		PlanTask = {};
 		bHasPlanTask = false;
 		Staged = MoveTemp(Plan->Staged);
+		Merges = MoveTemp(Plan->Merges);
 		TargetClusters = MoveTemp(Plan->TargetClusters);
 		TargetChunks = MoveTemp(Plan->TargetChunks);
 		PendingDiff = MoveTemp(Plan->Diff);
@@ -447,22 +479,15 @@ bool FAVTerrainLayer::Tick(double Deadline, TFunctionRef<FVector(const AV::DVec3
 	}
 	if (Phase == EPhase::Merging)
 	{
-		for (const FStaged& S : Staged)
+		if (!Merges->IsDone())
 		{
-			if (S.bHasMerge && !S.Merge.IsCompleted())
-			{
-				return false;
-			}
+			return false;
 		}
-		for (FStaged& S : Staged)
+		for (int32 I = 0; I < Staged.Num(); ++I)
 		{
-			if (S.bHasMerge)
-			{
-				S.Cluster.Batches = S.Merge.GetResult();
-				S.Merge = {};
-				S.bHasMerge = false;
-			}
+			Staged[I].Cluster.Batches = MoveTemp(Merges->Results[I]);
 		}
+		Merges.Reset();
 		StatStagedBytes = 0;
 		StatStagedFrames = 0;
 		for (const FStaged& S : Staged)
@@ -547,23 +572,45 @@ void FAVTerrainLayer::Swap(FAVTerrainChunkDiff& OutDiff)
 {
 	OutDiff = MoveTemp(PendingDiff);
 	PendingDiff = {};
-	HideLeaving(); // of the swap before, if it came this soon
+	HandOverCollision(true); // of the swap before, if it came this soon
+	HideLeaving();
 
 	// Clusters that left the set or are replaced go. They stay visible for a few more frames, so that a new one that
 	// misses its first frame, for whatever reason, leaves no hole with the sea in it. Clearing them (render state, collision,
 	// tens of MB of arrays) took most of a 10 ms swap frame: DrainRetired does it afterwards.
+	//
+	// Switching collision costs the physics scene 0.1 to 0.3 ms per piece: 60 ms in the swap frame after some minutes of
+	// walking (Kanpeki). So the new ground becomes solid over the next frames, nearest first, and the old ground stays
+	// solid until all of it is: there is always something to stand on. Only where there was no ground to stand on (an
+	// arrival) everything becomes solid now, because whatever is placed there next looks for it.
 	TSet<uint64> Replaced;
 	for (const FStaged& S : Staged)
 	{
 		Replaced.Add(S.Id);
 	}
+	bool bGroundNear = false;
+	for (const auto& It : Displayed)
+	{
+		for (int32 I = 0; I < It.Value.Batches.Num() && !bGroundNear; ++I)
+		{
+			bGroundNear = WantsCollision(It.Value.Batches[I]->Lod) && DistanceToFocus(*It.Value.Batches[I]) < 50.0;
+		}
+	}
 	for (auto It = Displayed.CreateIterator(); It; ++It)
 	{
 		if (!TargetClusters.Contains(It.Key()) || Replaced.Contains(It.Key()))
 		{
-			for (UPrimitiveComponent* C : It.Value().Components)
+			for (int32 I = 0; I < It.Value().Components.Num(); ++I)
 			{
-				C->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+				UPrimitiveComponent* C = It.Value().Components[I];
+				if (WantsCollision(It.Value().Batches[I]->Lod))
+				{
+					CollisionOff.Add({DistanceToFocus(*It.Value().Batches[I]), C});
+				}
+				else
+				{
+					C->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+				}
 				if (UAVTerrainMeshComponent* T = Cast<UAVTerrainMeshComponent>(C))
 				{
 					T->SetReplaced();
@@ -590,12 +637,16 @@ void FAVTerrainLayer::Swap(FAVTerrainChunkDiff& OutDiff)
 			C->SetVisibility(bVisible);
 			if (WantsCollision(S.Cluster.Batches[I]->Lod))
 			{
-				C->SetCollisionEnabled(ECollisionEnabled::QueryAndPhysics);
+				CollisionOn.Add({DistanceToFocus(*S.Cluster.Batches[I]), C});
 			}
 		}
 		Displayed.Add(S.Id, MoveTemp(S.Cluster));
 	}
 	Staged.Reset();
+	auto FarFirst = [](const FHandOver& A, const FHandOver& B) { return A.Distance > B.Distance; };
+	CollisionOn.Sort(FarFirst);
+	CollisionOff.Sort(FarFirst);
+	HandOverCollision(!bGroundNear || Settings.CollisionSwapSeconds <= 0.0);
 	if (TargetChunks.IsValid())
 	{
 		DisplayedChunks = MoveTemp(TargetChunks);
@@ -623,6 +674,40 @@ void FAVTerrainLayer::Swap(FAVTerrainChunkDiff& OutDiff)
 	}
 }
 
+double FAVTerrainLayer::DistanceToFocus(const FAVTerrainBatch& B) const
+{
+	double Nearest = TraceAround.IsEmpty() ? 0.0 : TNumericLimits<double>::Max();
+	for (const AV::DVec3& P : TraceAround)
+	{
+		const AV::DVec3 D = B.Origin - P;
+		const FVector Outside(
+			FMath::Max(0.0, FMath::Abs(D.X) - double(B.HalfExtent.X) * AV::UUToMetres),
+			FMath::Max(0.0, FMath::Abs(D.Y) - double(B.HalfExtent.Y) * AV::UUToMetres),
+			FMath::Max(0.0, FMath::Abs(D.Z) - double(B.HalfExtent.Z) * AV::UUToMetres));
+		Nearest = FMath::Min(Nearest, Outside.Size());
+	}
+	return Nearest;
+}
+
+void FAVTerrainLayer::HandOverCollision(bool bAll)
+{
+	constexpr int32 MinPerFrame = 2;
+	const double Until = FPlatformTime::Seconds() + Settings.CollisionSwapSeconds;
+	for (int32 Done = 0; !CollisionOn.IsEmpty() || !CollisionOff.IsEmpty(); ++Done)
+	{
+		if (!bAll && Done >= MinPerFrame && FPlatformTime::Seconds() >= Until)
+		{
+			return;
+		}
+		const bool bOn = !CollisionOn.IsEmpty();
+		UPrimitiveComponent* C = (bOn ? CollisionOn : CollisionOff).Pop(EAllowShrinking::No).Component;
+		if (IsValid(C))
+		{
+			C->SetCollisionEnabled(bOn ? ECollisionEnabled::QueryAndPhysics : ECollisionEnabled::NoCollision);
+		}
+	}
+}
+
 void FAVTerrainLayer::HideLeaving()
 {
 	for (FCluster& L : Leaving)
@@ -638,9 +723,9 @@ void FAVTerrainLayer::HideLeaving()
 
 void FAVTerrainLayer::DrainRetired(double Deadline, bool bAll)
 {
-	if (Retired.IsEmpty())
+	if (Retired.IsEmpty() || (!bAll && !(CollisionOn.IsEmpty() && CollisionOff.IsEmpty())))
 	{
-		return;
+		return; // replaced ground may still be what the player stands on
 	}
 	constexpr int32 MinPerFrame = 8; // the next swap must not find a growing backlog
 	TArray<TSharedPtr<const FAVTerrainBatch>> Garbage;
@@ -665,23 +750,18 @@ void FAVTerrainLayer::AbortCommit()
 		PlanTask.Wait();
 		if (TSharedPtr<FPlan> Plan = PlanTask.GetResult())
 		{
-			for (FStaged& S : Plan->Staged)
-			{
-				if (S.bHasMerge)
-				{
-					S.Merge.Wait();
-				}
-			}
+			Plan->Merges->Cancel();
 		}
 		PlanTask = {};
 		bHasPlanTask = false;
 	}
+	if (Merges)
+	{
+		Merges->Cancel();
+		Merges.Reset();
+	}
 	for (FStaged& S : Staged)
 	{
-		if (S.bHasMerge)
-		{
-			S.Merge.Wait();
-		}
 		for (UPrimitiveComponent* C : S.Cluster.Components)
 		{
 			Release(C);
@@ -757,6 +837,8 @@ void FAVTerrainLayer::ForEachNext(TFunctionRef<void(UPrimitiveComponent*, const 
 void FAVTerrainLayer::ReleaseAll(TArray<uint64>* OutRemoved)
 {
 	AbortCommit();
+	CollisionOn.Reset(); // Release switches it off
+	CollisionOff.Reset();
 	HideLeaving();
 	HideAllAt = 0;
 	DrainRetired(0.0, true);

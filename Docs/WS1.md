@@ -274,11 +274,18 @@ commit check 18 ms, the walk over the target 8-23 ms, plants 7-17 ms. Now:
 | Part | Where it runs |
 |---|---|
 | Vertex and index packing | the worker that merges the batch (`FAVTerrainBatch::FillGpu`) |
+| Merging clusters | at most `AV.Voxel.MergeTasks` (4) worker tasks at a time |
+| Collision of new and replaced terrain | `AV.Voxel.CollisionSwapMs` (2) ms per frame after the swap, nearest first |
 | GPU buffers and ray tracing structures | render thread, at most `AV.Voxel.UploadMBPerFrame` (8) MB per frame |
 | Clearing replaced batches | a few per frame after the swap, memory freed on a worker |
 | Target walk, commit check | 2,048 and 4,096 leaves per frame; no check when nothing changed during a commit |
 | Plants of new terrain | `AV.Vegetation.FrameMs` (2) ms per frame; unchanged components are left alone |
 | Solid trees and rocks | bodies in separate hidden components within `AV.Vegetation.CollisionDistance` (120) m of the player and of where they will be in 1.5 s; anything within 40 m may take 3 ms of a frame |
+
+The two rows about merging and collision come from a 10-minute walk (Kanpeki, 80 frames over 50 ms). Hundreds of merge
+tasks at once kept the workers from the render thread's own tasks for one frame of 45 to 65 ms. Showing a commit took
+up to 60 ms, and only where it has solid terrain: under 1 ms high in the air with as many clusters. New ground becomes
+solid before old ground stops being so; for up to about a second both are.
 
 A tree whose mesh has no collision shape gets an upright cylinder at its trunk, measured from the mesh
 (`Pure/AVTrunk.h`); a rock without one is solid by its triangles. The log names each mesh and which it got.

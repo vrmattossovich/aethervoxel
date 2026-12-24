@@ -96,6 +96,10 @@ static TAutoConsoleVariable<float> CVarGameThreadBudget(TEXT("AV.Voxel.GameThrea
 static TAutoConsoleVariable<float> CVarUploadMBPerFrame(TEXT("AV.Voxel.UploadMBPerFrame"), 8.0f,
 	TEXT("GPU data of new terrain handed to the render thread per frame (MB), at least one batch; a commit never takes more than 30 frames. ")
 	TEXT("Without a limit one commit arrived in one or two frames and froze the render thread for 40-85 ms."));
+static TAutoConsoleVariable<int32> CVarMergeTasks(TEXT("AV.Voxel.MergeTasks"), 4,
+	TEXT("Terrain clusters a commit merges at the same time. More starves the render thread's own tasks. 0 = all at once (old)."));
+static TAutoConsoleVariable<float> CVarCollisionSwapMs(TEXT("AV.Voxel.CollisionSwapMs"), 2.0f,
+	TEXT("Milliseconds per frame for making new terrain solid after it appears, nearest first; the replaced terrain stays solid until all of it is. 0 = all in one frame (old)."));
 static TAutoConsoleVariable<int32> CVarCollisionMaxLod(TEXT("AV.Voxel.CollisionMaxLod"), 1, TEXT("Chunks at this LOD or finer get collision (async cooked; the swap waits up to AV.Voxel.CollisionWaitMs for it)."));
 static TAutoConsoleVariable<int32> CVarMeshCacheMB(TEXT("AV.Voxel.MeshCacheMB"), 1024, TEXT("CPU mesh cache cap (MB)."));
 static TAutoConsoleVariable<int32> CVarSampleCacheMB(TEXT("AV.Voxel.SampleCacheMB"), 256, TEXT("Compressed sample grid cache cap (MB)."));
@@ -1827,6 +1831,10 @@ void UAVVoxelWorldSubsystem::TickLayers(double Deadline)
 	const int64 UploadBytes = int64(FMath::Max(0.25f, CVarUploadMBPerFrame.GetValueOnGameThread()) * 1048576.0f);
 	VoxelLayer->SetUploadBytesPerFrame(UploadBytes);
 	ShellLayer->SetUploadBytesPerFrame(UploadBytes);
+	const int32 MergeTasks = CVarMergeTasks.GetValueOnGameThread();
+	const double CollisionSwapSeconds = FMath::Max(0.0f, CVarCollisionSwapMs.GetValueOnGameThread()) * 0.001;
+	VoxelLayer->SetPacing(MergeTasks, CollisionSwapSeconds);
+	ShellLayer->SetPacing(MergeTasks, CollisionSwapSeconds);
 
 	const double TraceRange = FMath::Max(0.0f, CVarRayTracingRange.GetValueOnGameThread());
 	TArray<AV::DVec3> TraceAround;

@@ -8,16 +8,17 @@
 //   1. BeginCommit(target): a worker task groups the target's meshes into clusters
 //      (Pure/AVTerrainClusters.h) and diffs them against what is displayed. A cluster whose
 //      (chunk, mesh version) signature matches the displayed one is kept as is; every other
-//      cluster is merged on its own worker task into one batch per palette group. The game
-//      thread only hands the target over.
+//      cluster is merged into one batch per palette group by a few worker tasks (MergeTasks).
+//      The game thread only hands the target over.
 //   2. Uploading: batches go into hidden pooled components, time-sliced on the game thread.
 //      With the custom proxy that is a pointer hand-off; the render thread creates the buffers
 //      and the BLAS. Handing over is so cheap that a time budget alone let hundreds of batches
 //      through in one frame, and the render thread froze on them: UploadBytesPerFrame bounds it.
 //   3. Collision: batches at or below CollisionMaxLod wait (bounded) for their async cook, so
 //      the ground under the player never disappears for a frame.
-//   4. Swap: in one frame, show the staged batches; the replaced ones give up their collision, stay
-//      visible for AV.Voxel.SwapOverlapFrames more frames and are then hidden. Those are cleared
+//   4. Swap: in one frame, show the staged batches; the replaced ones stay visible for
+//      AV.Voxel.SwapOverlapFrames more frames and are then hidden. Over the next frames the new
+//      ones become solid, nearest first, then the replaced ones stop being solid. Those are cleared
 //      and pooled a few per frame afterwards, and their memory is freed on a worker.
 //
 // Meshes are captured as shared pointers at BeginCommit, so an edit during a commit can't tear
@@ -38,6 +39,7 @@
 #include "UObject/UObjectGlobals.h"
 #include "UObject/WeakObjectPtrTemplates.h"
 
+#include <atomic>
 #include <vector>
 
 class AActor;
@@ -113,6 +115,8 @@ struct FAVTerrainLayerSettings
 	double CollisionWaitSeconds = 0.75;
 	int64 UploadBytesPerFrame = 8 << 20; // GPU data staged per frame; more if a commit would take over UploadMaxFrames
 	int32 UploadMaxFrames = 30;
+	int32 MergeTasks = 4;            // clusters merged at the same time; 0 = all of a commit at once
+	double CollisionSwapSeconds = 0.002; // per frame, for handing collision over after a swap; 0 = all in the swap frame
 };
 
 /** Chunks that appeared (non-empty) and disappeared in a swap, for FAVTerrainChunksChangedEvent. */
@@ -137,6 +141,13 @@ public:
 
 	/** AV.Voxel.UploadMBPerFrame; applies from the next commit. */
 	void SetUploadBytesPerFrame(int64 Bytes) { Settings.UploadBytesPerFrame = Bytes; }
+
+	/** AV.Voxel.MergeTasks and AV.Voxel.CollisionSwapMs; apply from the next commit and the next swap. */
+	void SetPacing(int32 MergeTasks, double CollisionSwapSeconds)
+	{
+		Settings.MergeTasks = MergeTasks;
+		Settings.CollisionSwapSeconds = CollisionSwapSeconds;
+	}
 
 	/**
 	 * AV.Voxel.RayTracingRange: coarse batches farther than this (metres) from every one of these frame-local
@@ -223,12 +234,29 @@ private:
 		TArray<TSharedPtr<const FAVTerrainBatch>> Batches;
 	};
 
+	/**
+	 * The merges of one commit, taken one after the other by a few tasks. One task per cluster put hundreds of them,
+	 * and up to 380 MB of new arrays, on every worker at once, and the render thread, which needs the same workers,
+	 * stood still for 45 to 65 ms at the start of a commit (Kanpeki, walking).
+	 */
+	struct FMerges
+	{
+		TArray<TArray<TSharedPtr<const FAVTerrainMesh>>> Members; // per staged cluster; emptied once merged
+		TArray<TArray<TSharedPtr<const FAVTerrainBatch>>> Results;
+		TArray<UE::Tasks::FTask> Tasks;
+		std::atomic<int32> Next{0};
+		std::atomic<bool> bCancel{false};
+		bool bFillGpu = false;
+
+		void Run();
+		bool IsDone() const;
+		void Cancel();
+	};
+
 	struct FStaged
 	{
 		uint64 Id = 0;
 		uint64 Signature = 0;
-		UE::Tasks::TTask<TArray<TSharedPtr<const FAVTerrainBatch>>> Merge;
-		bool bHasMerge = false;
 		FCluster Cluster;
 		int32 NextUpload = 0;
 	};
@@ -243,7 +271,8 @@ private:
 	/** What the planning task works out for a commit (off the game thread). */
 	struct FPlan
 	{
-		TArray<FStaged> Staged; // merge tasks already launched
+		TArray<FStaged> Staged;
+		TSharedPtr<FMerges> Merges; // tasks already launched; same order as Staged
 		TSet<uint64> TargetClusters;
 		TSharedPtr<const FChunkMap> TargetChunks;
 		FAVTerrainChunkDiff Diff;
@@ -252,7 +281,7 @@ private:
 	};
 
 	static TSharedPtr<FPlan> MakePlan(TArray<FAVTerrainCommitItem>&& Target, const TMap<uint64, uint64>& DisplayedSignatures,
-		const TSharedPtr<const FChunkMap>& Shown, int32 ClusterLevels, int32 RootLod, bool bFillGpu);
+		const TSharedPtr<const FChunkMap>& Shown, int32 ClusterLevels, int32 RootLod, bool bFillGpu, int32 MergeTasks);
 
 	UPrimitiveComponent* Acquire();
 	void Release(UPrimitiveComponent* C);
@@ -267,6 +296,10 @@ private:
 	bool IsCollisionPending(UPrimitiveComponent* C) const;
 	bool WantsCollision(int32 Lod) const { return Settings.CollisionMaxLod >= 0 && Lod <= Settings.CollisionMaxLod; }
 	void Swap(FAVTerrainChunkDiff& OutDiff);
+	/** Metres from the nearest streaming focus to the batch's box; 0 without a focus. */
+	double DistanceToFocus(const FAVTerrainBatch& B) const;
+	/** Collision of the last swap: new ground on, then replaced ground off, nearest first. bAll: whatever is left. */
+	void HandOverCollision(bool bAll);
 	void AbortCommit();
 
 	const TCHAR* Name;
@@ -279,6 +312,7 @@ private:
 	UE::Tasks::TTask<TSharedPtr<FPlan>> PlanTask;
 	bool bHasPlanTask = false;
 	TArray<FStaged> Staged;
+	TSharedPtr<FMerges> Merges;
 	TSet<uint64> TargetClusters;
 	TSharedPtr<const FChunkMap> TargetChunks;
 	FAVTerrainChunkDiff PendingDiff;
@@ -295,6 +329,15 @@ private:
 	uint64 LeavingUntil = 0;  // frame
 	uint64 HideAllAt = 0;     // frame in which SetVisible(false) takes effect; 0 = not waiting
 	TArray<FCluster> Retired; // hidden after a swap, still to be cleared
+
+	/** Components whose collision changes hands; Displayed, Leaving or Retired keeps them alive. */
+	struct FHandOver
+	{
+		double Distance = 0.0;
+		UPrimitiveComponent* Component = nullptr;
+	};
+	TArray<FHandOver> CollisionOn;  // new ground, nearest last
+	TArray<FHandOver> CollisionOff; // replaced ground, nearest last; waits until CollisionOn is empty
 
 	int32 DisplayedBatchCount = 0;
 	int64 DisplayedTriangles = 0;
