@@ -67,6 +67,24 @@ namespace
 		{
 			Picture.GammaSpace = EGammaSpace::Linear;
 		}
+		// A 4 x 2 m scan repeats along its short side: fill the square with it, do not stretch it.
+		const int32 Long = FMath::Max(Picture.SizeX, Picture.SizeY), Short = FMath::Min(Picture.SizeX, Picture.SizeY);
+		if (Long > Short && Long % Short == 0)
+		{
+			FImage Square;
+			Square.Init(Long, Long, Picture.Format, Picture.GammaSpace);
+			const int64 Pixel = Picture.GetBytesPerPixel(), SourceRow = Picture.SizeX * Pixel;
+			for (int64 Y = 0; Y < Long; ++Y)
+			{
+				const uint8* From = Picture.RawData.GetData() + (Y % Picture.SizeY) * SourceRow;
+				uint8* To = Square.RawData.GetData() + Y * Long * Pixel;
+				for (int64 X = 0; X < Long; X += Picture.SizeX)
+				{
+					FMemory::Memcpy(To + X * Pixel, From, SourceRow);
+				}
+			}
+			Picture = MoveTemp(Square);
+		}
 		Picture.ResizeTo(Out, M, M, ERawImageFormat::RGBA32F, EGammaSpace::Linear);
 		return Out.SizeX == M && Out.SizeY == M;
 	}
@@ -90,7 +108,7 @@ namespace
 	/** Reads a scan's textures (game thread) at the size at which it repeats inside a Size-texel layer. */
 	bool ReadScan(const FAVGroundScan& In, int32 Size, AV::Render::Ground::Scan& Out)
 	{
-		const float Tile = AV::Render::Ground::TileMetres(In.Surface);
+		const float Tile = In.TileM > 0.0f ? In.TileM : AV::Render::Ground::TileMetres(In.Surface);
 		const int32 Repeats = 1 << FMath::Clamp(FMath::RoundToInt32(FMath::Log2(Tile / FMath::Max(In.SizeM, 0.01f))), 0, 3);
 		Out.M = Size / Repeats;
 		Out.SizeM = Tile / float(Repeats);

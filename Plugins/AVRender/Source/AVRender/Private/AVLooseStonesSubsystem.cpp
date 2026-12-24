@@ -62,20 +62,27 @@ bool UAVLooseStonesSubsystem::ResolveMeshes()
 		return !Meshes.IsEmpty();
 	}
 	bResolved = true;
-	// Bound scans first (this machine's packs, then the project's), then the generated boulders.
+	// Bound scans first (this machine's packs, then the project's): real pebbles, else boulders drawn
+	// small. Then the generated boulders.
 	const UAVRenderSettings* Settings = GetDefault<UAVRenderSettings>();
-	const FName Names[] = {TEXT("Ejecta Boulder"), TEXT("Sea Boulder"), TEXT("Basalt Boulder")};
+	const TArray<FName> Pebbles = {TEXT("Loose Stones")};
+	const TArray<FName> Boulders = {TEXT("Ejecta Boulder"), TEXT("Sea Boulder"), TEXT("Basalt Boulder")};
 	for (const TSoftObjectPtr<UAVVegetationLibrary>& Soft : {Settings->LocalVegetationLibrary, Settings->VegetationLibrary})
 	{
 		const UAVVegetationLibrary* Library = Soft.IsNull() || !FPackageName::DoesPackageExist(Soft.GetLongPackageName()) ? nullptr : Soft.LoadSynchronous();
-		for (const FAVVegetationBinding& B : Library ? Library->Bindings : TArray<FAVVegetationBinding>())
+		for (const TArray<FName>& Names : {Pebbles, Boulders})
 		{
-			for (const TSoftObjectPtr<UStaticMesh>& M : B.Meshes)
+			for (int32 I = 0; Library && Meshes.IsEmpty() && I < Names.Num(); ++I)
 			{
-				UStaticMesh* Mesh = MakeArrayView(Names).Contains(B.TypeName) && Meshes.Num() < 6 ? M.LoadSynchronous() : nullptr;
-				if (Mesh && Mesh->HasValidNaniteData())
+				for (const FAVVegetationBinding& B : Library->Bindings)
 				{
-					Meshes.AddUnique(Mesh);
+					for (int32 K = 0; B.TypeName == Names[I] && K < B.Meshes.Num() && Meshes.Num() < 8; ++K)
+					{
+						if (UStaticMesh* Mesh = B.Meshes[K].LoadSynchronous(); Mesh && Mesh->HasValidNaniteData())
+						{
+							Meshes.AddUnique(Mesh);
+						}
+					}
 				}
 			}
 		}
@@ -84,9 +91,9 @@ bool UAVLooseStonesSubsystem::ResolveMeshes()
 			break;
 		}
 	}
-	for (int32 Form = 0; Meshes.Num() < 4 && Form < 4; ++Form)
+	for (int32 Form = 0; Meshes.Num() == Form && Form < 4; ++Form)
 	{
-		const FString Name = UAVPlantBaker::GetPlantAssetName(Names[0].ToString(), Form);
+		const FString Name = UAVPlantBaker::GetPlantAssetName(Boulders[0].ToString(), Form);
 		const FString Package = TEXT("/Game/AVRender/Vegetation/Generated/") + Name;
 		if (UStaticMesh* Mesh = FPackageName::DoesPackageExist(Package) ? LoadObject<UStaticMesh>(nullptr, *(Package + TEXT(".") + Name)) : nullptr)
 		{

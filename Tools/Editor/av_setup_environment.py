@@ -38,6 +38,7 @@ description in av_terrain_layers.json.
 
 import hashlib
 import json
+import math
 import os
 import re
 import sys
@@ -1157,6 +1158,7 @@ def load_ground_scans(layers):
     with open(GROUND_SCANS, "r") as f:
         spec = json.load(f)["layers"]
     ids = dict((l["name"], l["id"]) for l in layers)
+    by_id = dict((l["id"], l) for l in layers)
     scans = []
     for name in sorted(spec):
         entry = spec[name]
@@ -1184,11 +1186,17 @@ def load_ground_scans(layers):
             if prop not in ("colour", "normal"):
                 scan.set_editor_property(prop + "_channel", "RGBA".index(channel.upper() or "R"))
         if ok:
+            # A small scan gets the whole layer and repeats more often: repeating it inside the layer
+            # looks the same and wastes its detail (2 m on an 8 m layer keeps a quarter of the pixels).
+            layer = by_id[ids[name]]
+            wanted = 2.0 ** round(math.log2(max(float(entry.get("size_m", 2.0)), 0.01)))
+            layer["tiling_m"] = min(max(wanted, 2.0), float(layer["tiling_m"]))
+            scan.set_editor_property("tile_m", layer["tiling_m"])
             scans.append(scan)
         else:
             warn("terrain: %s stays generated (needs colour, normal and roughness)" % name)
     log("terrain: %d ground surfaces from local scans" % len(scans))
-    used = json.dumps(spec, sort_keys=True) + "|%d" % len(scans)
+    used = json.dumps(spec, sort_keys=True) + "|%d|tile" % len(scans)
     return scans, "+" + hashlib.sha1(used.encode("utf-8")).hexdigest()[:10]
 
 

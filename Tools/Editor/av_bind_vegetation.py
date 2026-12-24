@@ -17,6 +17,8 @@ empty or was written by this script (tag "auto" in the asset's metadata).
 
 Megascans plants are authored at real size and are Nanite-ready; keep ScaleMultiplier at 1.
 
+"Loose Stones" is not a plant type: its meshes are the pebbles a walking player kicks (AVLooseStones.h).
+
 Licensed packs (Fab) live under the gitignored /Game/ThirdParty and must never be referenced by a
 committed asset. Bind them with --local: it scans /Game/ThirdParty and writes
 /Game/ThirdParty/AVLocal/DA_AVVegetationLibrary_Local, which AVRender prefers when it exists
@@ -28,7 +30,7 @@ the ONLY spec used, so a pack only replaces the types it lists (no kind fallback
 "kinds"): a conifer pack must not turn every placeholder tree on the planet into its dead tree.
 Without --local it is merged in front of the shared keywords. Keep pack-specific keyword files
 next to the pack under Content/ThirdParty, not in the repo. A type may also give "scale", "cull"
-(m), "sink" (m) and "shadow" (true/false) for its binding, and the file may give "pack" (FAVPackParameters fields).
+(m), "sink" (m), "shadow" (true/false) and "variants" (how many meshes at most) for its binding, and the file may give "pack" (FAVPackParameters fields).
 """
 
 import json
@@ -79,14 +81,14 @@ def static_meshes(root):
     return out
 
 
-def matches(meshes, keywords):
+def matches(meshes, keywords, limit=MAX_VARIANTS):
     found = []
     for kw in keywords:
         k = kw.lower()
         for low, path in meshes:
             if k in low and path not in found:
                 found.append(path)
-                if len(found) >= MAX_VARIANTS:
+                if len(found) >= limit:
                     return found
     return found
 
@@ -183,7 +185,7 @@ def main():
     for t in spec["types"]:
         if t["name"] in kept_keys:
             continue
-        paths = matches(meshes, t["keywords"])
+        paths = matches(meshes, t["keywords"], int(t.get("variants", MAX_VARIANTS)))
         if paths:
             log("%-20s <- %s" % (t["name"], ", ".join(p.split(".")[-1] for p in paths)))
             if not dry:

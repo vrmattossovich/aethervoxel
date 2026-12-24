@@ -26,6 +26,8 @@ struct FAVGroundScan
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "AetherVoxel") int32 Surface = 0;
 	/** Metres across the scanned tile. Rounded so that a power-of-two count fits the terrain layer's tile. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "AetherVoxel") float SizeM = 2.0f;
+	/** Metres one texture layer covers; the terrain material must repeat it at this size. 0 = the generated surface's. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "AetherVoxel") float TileM = 0.0f;
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "AetherVoxel") TObjectPtr<UTexture2D> Colour = nullptr;
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "AetherVoxel") TObjectPtr<UTexture2D> Normal = nullptr;
 	/** The normal map's green points up the image (OpenGL) instead of down (DirectX, Unreal's own). */
