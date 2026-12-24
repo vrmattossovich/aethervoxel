@@ -286,6 +286,8 @@ private:
 	/** Swap hitch measurement: worst frame time over the frames after a swap. */
 	int32 SwapHitchFrames = 0;
 	double SwapHitchMaxMs = 0.0;
+	double SwapHitchGameMs = 0.0, SwapHitchRenderMs = 0.0, SwapHitchGpuMs = 0.0; // worst of each over those frames
+	double SwapShowMs = 0.0, SwapPublishMs = 0.0;                              // game thread, the swap frame itself
 	int32 SwapHitchCommit = 0;
 	int32 SwapHitchAdded = 0;
 	int32 SwapHitchRemoved = 0;

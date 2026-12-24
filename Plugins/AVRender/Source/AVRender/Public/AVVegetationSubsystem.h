@@ -39,6 +39,7 @@ class UInstancedStaticMeshComponent;
 class UHierarchicalInstancedStaticMeshComponent;
 class UStaticMesh;
 class UMaterialInterface;
+struct FStreamableHandle;
 
 /** Scatter output of one chunk, produced on a worker. */
 struct FAVVegetationJobResult
@@ -148,6 +149,12 @@ private:
 
 	void OnChunksChanged(const FAVTerrainChunksChangedEvent& E);
 	void ResetBody();
+	/** Loads the active body's plants in the background; ResolveVisuals runs once they are in memory. */
+	void BeginMeshLoad();
+	/** False while they load. */
+	bool FinishMeshLoad();
+	void CancelMeshLoad();
+	const UAVVegetationLibrary* LoadLocalLibrary() const;
 	void ResolveVisuals();
 	/** Writes the bound pack's wind/snow collections from the local weather (no-op without one). */
 	void UpdatePackParameters();
@@ -211,6 +218,10 @@ private:
 	UPROPERTY() TObjectPtr<UMaterialParameterCollection> PackSnow;
 	FAVPackParameters PackParams;
 	UPROPERTY() TArray<TObjectPtr<UStaticMesh>> LoadedMeshes; // keeps every bound mesh alive while the body is active
+	UPROPERTY() TArray<TObjectPtr<UStaticMesh>> LastBodyMeshes; // and those of the body before it
+	TSharedPtr<FStreamableHandle> MeshLoad;
+	double MeshLoadStart = 0.0;
+	int32 MeshLoadCount = 0;
 
 	TArray<FTypeVisual> Visuals;      // by FAVScatterInstance::Type
 	int32 MaxScatterLod = -1;         // coarsest LOD any type scatters at

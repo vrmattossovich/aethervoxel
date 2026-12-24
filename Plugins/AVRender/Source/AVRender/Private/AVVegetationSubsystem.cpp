@@ -20,7 +20,9 @@
 #include "Components/InstancedStaticMeshComponent.h"
 #include "Components/StaticMeshComponent.h"
 #include "Camera/PlayerCameraManager.h"
+#include "Engine/AssetManager.h"
 #include "Engine/CollisionProfile.h"
+#include "Engine/StreamableManager.h"
 #include "GameFramework/PlayerController.h"
 #include "Engine/StaticMesh.h"
 #include "Engine/World.h"
@@ -205,9 +207,9 @@ namespace
 	 * Generated species (Pure/AVPlantMesh.h) baked by Tools/Editor/av_setup_plants.py: every form of
 	 * the archetype's plant name. Empty when the script has not run on this machine.
 	 */
-	TArray<UStaticMesh*> LoadGeneratedPlant(FName TypeName)
+	TArray<FString> GeneratedPlantPaths(FName TypeName)
 	{
-		TArray<UStaticMesh*> Out;
+		TArray<FString> Out;
 		for (int32 Form = 0;; ++Form)
 		{
 			const FString Name = UAVPlantBaker::GetPlantAssetName(TypeName.ToString(), Form);
@@ -216,10 +218,7 @@ namespace
 			{
 				return Out;
 			}
-			if (UStaticMesh* M = LoadObject<UStaticMesh>(nullptr, *(Package + TEXT(".") + Name), nullptr, LOAD_NoWarn | LOAD_Quiet))
-			{
-				Out.Add(M);
-			}
+			Out.Add(Package + TEXT(".") + Name);
 		}
 	}
 
@@ -327,6 +326,7 @@ void UAVVegetationSubsystem::OnWorldBeginPlay(UWorld& InWorld)
 void UAVVegetationSubsystem::Deinitialize()
 {
 	CancelJobs();
+	CancelMeshLoad();
 	if (UAVEventBus* Bus = UAVEventBus::Get(this))
 	{
 		Bus->Unsubscribe(ChunksHandle);
@@ -442,6 +442,7 @@ void UAVVegetationSubsystem::ResetBody()
 {
 	bResetRequested = false;
 	CancelJobs();
+	CancelMeshLoad();
 	ProcessDeferredRemovals(true);
 	TArray<uint64> Keys;
 	Chunks.GetKeys(Keys);
@@ -460,7 +461,13 @@ void UAVVegetationSubsystem::ResetBody()
 	Clusters.Reset();
 	DirtyClusters.Reset();
 	Deferred.Reset();
+	const UAVFrameSubsystem* Frames = UAVFrameSubsystem::Get(this);
+	const FName NewBody = Frames ? Frames->GetActiveFrameId() : NAME_None;
 	SlotMeshes.Reset();
+	if (NewBody != ActiveBody && !LoadedMeshes.IsEmpty())
+	{
+		LastBodyMeshes = MoveTemp(LoadedMeshes); // a jump back finds them in memory
+	}
 	LoadedMeshes.Reset();
 	PackWind = nullptr;
 	PackSnow = nullptr;
@@ -469,16 +476,15 @@ void UAVVegetationSubsystem::ResetBody()
 	Surface = nullptr;
 	SurfaceObject = nullptr;
 
-	const UAVFrameSubsystem* Frames = UAVFrameSubsystem::Get(this);
 	const UAVServiceRegistry* Registry = UAVServiceRegistry::Get(this);
-	ActiveBody = Frames ? Frames->GetActiveFrameId() : NAME_None;
+	ActiveBody = NewBody;
 	UObject* Obj = Registry ? Registry->GetRaw(UAVPlanetSurface::StaticClass(), ActiveBody) : nullptr;
 	const IAVPlanetSurface* S = Cast<IAVPlanetSurface>(Obj);
 	if (S && S->HasSolidSurface())
 	{
 		SurfaceObject = Obj;
 		Surface = S;
-		ResolveVisuals();
+		BeginMeshLoad();
 	}
 
 	// Everything still displayed scatters again (finest first).
@@ -529,8 +535,89 @@ namespace
 	}
 }
 
+const UAVVegetationLibrary* UAVVegetationSubsystem::LoadLocalLibrary() const
+{
+	// Machine-local third-party bindings (never in the repo): only touched when the package exists,
+	// so public builds log nothing and behave exactly as before.
+	const TSoftObjectPtr<UAVVegetationLibrary>& Path = GetDefault<UAVRenderSettings>()->LocalVegetationLibrary;
+	return CVarVegLocalLibrary.GetValueOnGameThread() && !Path.IsNull() && FPackageName::DoesPackageExist(Path.ToSoftObjectPath().GetLongPackageName())
+		? Path.LoadSynchronous() : nullptr;
+}
+
+void UAVVegetationSubsystem::BeginMeshLoad()
+{
+	// The libraries only name meshes, so they are small. The meshes and their materials are not: loaded on the
+	// spot they froze the game for a third of a second when a jump brought a new world up.
+	const UAVVegetationLibrary* Library = GetDefault<UAVRenderSettings>()->VegetationLibrary.LoadSynchronous();
+	const UAVVegetationLibrary* LocalLibrary = LoadLocalLibrary();
+	TArray<FSoftObjectPath> Missing;
+	const auto Want = [&Missing](const FSoftObjectPath& Path)
+	{
+		if (!Path.IsNull() && !Path.ResolveObject() && FPackageName::DoesPackageExist(Path.GetLongPackageName()))
+		{
+			Missing.AddUnique(Path);
+		}
+	};
+	for (const FAVVegetationType& Type : Surface->GetVegetationTypes())
+	{
+		Want(Type.Mesh.ToSoftObjectPath());
+		const FAVVegetationBinding* B = FindBinding(LocalLibrary, Library, Type.Name, Type.Kind);
+		if (BindingLoads(B))
+		{
+			for (const TSoftObjectPtr<UStaticMesh>& M : B->Meshes)
+			{
+				Want(M.ToSoftObjectPath());
+			}
+			Want(B->Material.ToSoftObjectPath());
+		}
+		else if (CVarVegGenerated.GetValueOnGameThread())
+		{
+			for (const FString& Path : GeneratedPlantPaths(Type.Name))
+			{
+				Want(FSoftObjectPath(Path));
+			}
+		}
+	}
+	MeshLoadStart = FPlatformTime::Seconds();
+	MeshLoadCount = Missing.Num();
+	if (!Missing.IsEmpty())
+	{
+		MeshLoad = UAssetManager::GetStreamableManager().RequestAsyncLoad(MoveTemp(Missing));
+	}
+	if (!MeshLoad.IsValid())
+	{
+		ResolveVisuals(); // everything is in memory already
+	}
+}
+
+bool UAVVegetationSubsystem::FinishMeshLoad()
+{
+	if (!MeshLoad.IsValid())
+	{
+		return true;
+	}
+	if (MeshLoad->IsLoadingInProgress())
+	{
+		return false;
+	}
+	const TSharedPtr<FStreamableHandle> Done = MoveTemp(MeshLoad); // keeps the assets until LoadedMeshes does
+	MeshLoad.Reset();
+	ResolveVisuals();
+	return true;
+}
+
+void UAVVegetationSubsystem::CancelMeshLoad()
+{
+	if (MeshLoad.IsValid())
+	{
+		MeshLoad->CancelHandle();
+		MeshLoad.Reset();
+	}
+}
+
 void UAVVegetationSubsystem::ResolveVisuals()
 {
+	const double ResolveStart = FPlatformTime::Seconds();
 	const TConstArrayView<FAVVegetationType> Types = Surface->GetVegetationTypes();
 	const UAVRenderSettings* Settings = GetDefault<UAVRenderSettings>();
 	const UAVVegetationLibrary* Library = Settings->VegetationLibrary.LoadSynchronous();
@@ -539,16 +626,10 @@ void UAVVegetationSubsystem::ResolveVisuals()
 		UE_LOG(LogAetherVoxel, Warning, TEXT("AVRender: vegetation library '%s' missing (run Tools/Editor/av_bind_vegetation.py)%s."),
 			*Settings->VegetationLibrary.ToString(), Settings->bUsePlaceholderMeshes ? TEXT("; using placeholder shapes") : TEXT(""));
 	}
-	// Machine-local third-party bindings (never in the repo): only touched when the package exists,
-	// so public builds log nothing and behave exactly as before.
-	const UAVVegetationLibrary* LocalLibrary = nullptr;
-	if (CVarVegLocalLibrary.GetValueOnGameThread() && !Settings->LocalVegetationLibrary.IsNull() && FPackageName::DoesPackageExist(Settings->LocalVegetationLibrary.ToSoftObjectPath().GetLongPackageName()))
+	const UAVVegetationLibrary* LocalLibrary = LoadLocalLibrary();
+	if (LocalLibrary)
 	{
-		LocalLibrary = Settings->LocalVegetationLibrary.LoadSynchronous();
-		if (LocalLibrary)
-		{
-			UE_LOG(LogAetherVoxel, Log, TEXT("AVRender: local vegetation library '%s' in use."), *Settings->LocalVegetationLibrary.ToString());
-		}
+		UE_LOG(LogAetherVoxel, Log, TEXT("AVRender: local vegetation library '%s' in use."), *Settings->LocalVegetationLibrary.ToString());
 	}
 	// Pack wind/snow bridge: the local library's if it names a collection, else the shared one's.
 	PackWind = nullptr;
@@ -634,9 +715,12 @@ void UAVVegetationSubsystem::ResolveVisuals()
 		// No scan bound: the generated species of that name. Bound scans keep first place.
 		if (V.Meshes.IsEmpty() && CVarVegGenerated.GetValueOnGameThread())
 		{
-			for (UStaticMesh* M : LoadGeneratedPlant(Type.Name))
+			for (const FString& Path : GeneratedPlantPaths(Type.Name))
 			{
-				V.Meshes.Add(M);
+				if (UStaticMesh* M = LoadObject<UStaticMesh>(nullptr, *Path, nullptr, LOAD_NoWarn | LOAD_Quiet))
+				{
+					V.Meshes.Add(M);
+				}
 			}
 			if (!V.Meshes.IsEmpty())
 			{
@@ -706,6 +790,8 @@ void UAVVegetationSubsystem::ResolveVisuals()
 	}
 	UE_LOG(LogAetherVoxel, Log, TEXT("AVRender: body %s has %d vegetation types (%d generated, %d placeholders) in %d mesh slots (%d Nanite), scattered up to LOD %d."),
 		*ActiveBody.ToString(), Types.Num(), GeneratedPlants, Placeholders, SlotMeshes.Num(), NaniteSlots, MaxScatterLod);
+	UE_LOG(LogAetherVoxel, Log, TEXT("AVRender: %d plant assets loaded in the background in %.0f ms, set up in %.1f ms on the game thread."),
+		MeshLoadCount, (ResolveStart - MeshLoadStart) * 1000.0, (FPlatformTime::Seconds() - ResolveStart) * 1000.0);
 	if (Placeholders > 0)
 	{
 		UE_LOG(LogAetherVoxel, Verbose, TEXT("AVRender: placeholder shapes for: %s"), *FString::Join(PlaceholderNames, TEXT(", ")));
@@ -808,7 +894,7 @@ void UAVVegetationSubsystem::Tick(float DeltaTime)
 	{
 		ResetBody();
 	}
-	if (!Surface)
+	if (!Surface || !FinishMeshLoad())
 	{
 		return;
 	}

@@ -34,6 +34,8 @@
 #include "HAL/IConsoleManager.h"
 #include "HAL/PlatformTime.h"
 #include "Materials/MaterialInterface.h"
+#include "RHI.h"
+#include "RenderCore.h"
 #include "Misc/FileHelper.h"
 #include "Misc/Paths.h"
 #include "Misc/ScopeExit.h"
@@ -628,11 +630,14 @@ void UAVVoxelWorldSubsystem::Tick(float DeltaTime)
 	if (SwapHitchFrames > 0)
 	{
 		SwapHitchMaxMs = FMath::Max(SwapHitchMaxMs, FApp::GetDeltaTime() * 1000.0);
+		SwapHitchGameMs = FMath::Max(SwapHitchGameMs, double(FPlatformTime::ToMilliseconds(GGameThreadTime)));
+		SwapHitchRenderMs = FMath::Max(SwapHitchRenderMs, double(FPlatformTime::ToMilliseconds(GRenderThreadTime)));
+		SwapHitchGpuMs = FMath::Max(SwapHitchGpuMs, double(FPlatformTime::ToMilliseconds64(RHIGetGPUFrameCycles(0))));
 		if (--SwapHitchFrames == 0 && CVarLogCommits.GetValueOnGameThread())
 		{
 			const IConsoleVariable* Prebuild = IConsoleManager::Get().FindConsoleVariable(TEXT("AV.Voxel.PrebuildGpu"));
-			UE_LOG(LogAetherVoxel, Log, TEXT("AVVoxel: commit %d swap: worst frame %.1f ms over the next 4 (+%d -%d chunks, prebuilt GPU %s)."),
-				SwapHitchCommit, SwapHitchMaxMs, SwapHitchAdded, SwapHitchRemoved, Prebuild && Prebuild->GetBool() ? TEXT("on") : TEXT("off"));
+			UE_LOG(LogAetherVoxel, Log, TEXT("AVVoxel: commit %d swap: worst frame %.1f ms over the next 4 (game %.1f, render %.1f, GPU %.1f; showing it took %.1f, telling the others %.1f; +%d -%d chunks, prebuilt GPU %s)."),
+				SwapHitchCommit, SwapHitchMaxMs, SwapHitchGameMs, SwapHitchRenderMs, SwapHitchGpuMs, SwapShowMs, SwapPublishMs, SwapHitchAdded, SwapHitchRemoved, Prebuild && Prebuild->GetBool() ? TEXT("on") : TEXT("off"));
 		}
 	}
 
@@ -1721,8 +1726,10 @@ void UAVVoxelWorldSubsystem::TickLayers(double Deadline)
 	auto ToEngine = [Frames](const AV::DVec3& P) { return Frames ? Frames->FrameLocalToEngine(P) : AV::ToUU(P); };
 
 	FAVTerrainChunkDiff Diff;
+	const double ShowStart = FPlatformTime::Seconds();
 	if (VoxelLayer->Tick(Deadline, ToEngine, Diff))
 	{
+		SwapShowMs = (FPlatformTime::Seconds() - ShowStart) * 1000.0;
 		if (CommittingTree)
 		{
 			// Selections are adopted only while the layer is idle, so the tree that just swapped
@@ -1759,12 +1766,14 @@ void UAVVoxelWorldSubsystem::TickLayers(double Deadline)
 				bAdoptedLimited ? TEXT(" limited") : TEXT(""), StepSelectMs, StepSelectWorkerMs, (Meshed - StepAdoptTime) * 1000.0, MaxJobs(),
 				(SwapTime - StepCommitTime) * 1000.0, VoxelLayer->LastMergedClusters(), VoxelLayer->LastKeptClusters(), VoxelLayer->CollisionTimeouts());
 			SwapHitchFrames = 4;
-			SwapHitchMaxMs = 0.0;
+			SwapHitchMaxMs = SwapHitchGameMs = SwapHitchRenderMs = SwapHitchGpuMs = 0.0;
 			SwapHitchCommit = CommitsDone;
 			SwapHitchAdded = Diff.Added.Num();
 			SwapHitchRemoved = Diff.Removed.Num();
 		}
+		const double PublishStart = FPlatformTime::Seconds();
 		PublishChunkEvent(Diff.Added, Diff.Removed, false);
+		SwapPublishMs = (FPlatformTime::Seconds() - PublishStart) * 1000.0;
 		if (Mode == ETerrainMode::Shell)
 		{
 			// Down: the voxel terrain is complete, hide the shell in the same frame.

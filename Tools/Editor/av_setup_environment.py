@@ -412,6 +412,7 @@ float Hmax = -1.0;
 float Win = lerp(0.12, 0.9, FarK);
 float Wsum = 0.0;
 float3 Alb = 0, FarAlb = 0, Nsum = 0;
+float Can = 0;
 float Rgh = 0, Occ = 0, PatA = 0, PatP = 0;
 float3 Up = normalize(Pp);
 float Steep = saturate((0.8 - abs(dot(Nv, Up))) / 0.35);
@@ -444,6 +445,7 @@ float AltM = length(Pp) * 0.01;
         }
         Alb += a * w;
         FarAlb += FarCol[id] * w;
+        Can += Canopy[id] * w;
         Rgh += LNR[t4].z * w;
         Occ += LNR[t4].w * w;
         Nsum += LN[t4] * w;
@@ -502,6 +504,7 @@ float Win = lerp(0.2, 0.9, FarK);
 float Wsum = 0.0;
 float3 Alb = 0;
 float3 FarAlb = 0;
+float Can = 0;
 float Rgh = 0;
 float Bmp = 0;
 float Occ = 0;
@@ -514,6 +517,7 @@ float PatP = 0;
     float3 a = Col[id] * (0.78 + 0.44 * Macro) * (0.88 + 0.24 * lerp(Mid, Fine, Detail));
     Alb += a * w;
     FarAlb += FarCol[id] * w;
+    Can += Canopy[id] * w;
     Rgh += saturate(Rough[id] + (Fine - 0.5) * 0.15) * w;
     Bmp += Bump[id] * w;
     Occ += lerp(1.0, 0.75 + 0.25 * Fine, Bump[id]) * w;
@@ -538,6 +542,7 @@ def terrain_hlsl(layers, ground=None):
                          lambda v: "float3(%.4f, %.4f, %.4f)" % tuple(v))
     tables += hlsl_array("float3", "FarCol", [[srgb_to_linear(c) for c in L.get("far_color_srgb", L["color_srgb"])] for L in layers],
                          lambda v: "float3(%.4f, %.4f, %.4f)" % tuple(v))
+    tables += hlsl_array("float", "Canopy", [float(L.get("canopy", 0.0)) for L in layers], lambda v: "%.2f" % v)
     tables += hlsl_array("float", "Rough", [L["roughness"] for L in layers], lambda v: "%.3f" % v)
     tables += hlsl_array("float", "Bump", [L["bumpiness"] for L in layers], lambda v: "%.3f" % v)
     tables += hlsl_array("float", "Tile", [float(L["tiling_m"]) for L in layers], lambda v: "%.1f" % v)
@@ -581,7 +586,17 @@ float Big = F1 * 0.3 + F2 * 0.35 + F3 * 0.35;
     code = code.replace("const int NUM = %d;", "const int NUM = %d;" % n, 1)
 
     code += r"""
-Alb = lerp(Alb, FarAlb, FarK * 0.85);
+// Trees are drawn out to 1.5 km (local packs) or 5 km (generated). Before the first of them stop, the
+// ground under them turns the colour of their crowns, in crown-sized light and dark, so that a forest
+// seen from the air goes on instead of ending in a line of bare floor.
+float CanK = smoothstep(600.0, 1450.0, Depth * 0.01) * saturate(Can / Wsum);
+[branch] if (CanK > 0.0)
+{
+    float Crowns = Nz.Value(Pk / 9.0, 4096.0) * 0.55 + Nz.Value(Pk / 31.0 + 5.0, 4096.0) * 0.45;
+    float Seen = saturate(1.0 - (Depth * 0.01 - 3000.0) / 6000.0); // smaller than a pixel past that
+    FarAlb *= lerp(1.0, 0.55 + 0.9 * Crowns, CanK * Seen);
+}
+Alb = lerp(Alb, FarAlb, max(FarK * 0.85, CanK * 0.92));
 Occ = lerp(Occ, 1.0, FarK);
 Roughness = Rgh;
 NormalWS = Nw;

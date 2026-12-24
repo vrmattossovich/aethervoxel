@@ -1,5 +1,5 @@
 {
- "_comment": "Terrain material layers by AV terrain material id (Plugins/AVCore/.../Pure/AVTerrainMaterials.h). Ids never change. The surfaces themselves are generated (AVRender Pure/AVGroundTextures.h); tiling_m must equal its TileMetres and divide 1024 (the texture-space wrap). color_srgb is the surface's mean colour; with roughness and bumpiness it draws the noise-only fallback. strata (0-1): level bedding on cliffs. far_color_srgb (optional, default color_srgb) is the colour a layer reads as from kilometres away, where vegetation is no longer drawn: forest floor becomes canopy green, scrub dirt olive. Id 29 Water is open water seen from far away (lakes smaller than a voxel at coarse LODs).",
+ "_comment": "Terrain material layers by AV terrain material id (Plugins/AVCore/.../Pure/AVTerrainMaterials.h). Ids never change. The surfaces themselves are generated (AVRender Pure/AVGroundTextures.h); tiling_m must equal its TileMetres and divide 1024 (the texture-space wrap). color_srgb is the surface's mean colour; with roughness and bumpiness it draws the noise-only fallback. strata (0-1): level bedding on cliffs. far_color_srgb (optional, default color_srgb) is the colour a layer reads as from kilometres away, where vegetation is no longer drawn: forest floor becomes canopy green, scrub dirt olive. canopy (0-1, default 0): how much of the layer trees hide; it takes its far colour already where the trees stop being drawn. Id 29 Water is open water seen from far away (lakes smaller than a voxel at coarse LODs).",
  "layers": [
   {
    "id": 0,
@@ -146,6 +146,7 @@
   {
    "id": 10,
    "name": "Mud",
+   "canopy": 0.5,
    "color_srgb": [
     84,
     67,
@@ -163,6 +164,7 @@
   {
    "id": 11,
    "name": "ForestFloor",
+   "canopy": 1.0,
    "color_srgb": [
     101,
     72,
@@ -300,6 +302,7 @@
   {
    "id": 21,
    "name": "Moss",
+   "canopy": 0.9,
    "color_srgb": [
     71,
     86,
