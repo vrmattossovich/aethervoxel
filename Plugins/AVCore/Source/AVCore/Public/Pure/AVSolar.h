@@ -127,16 +127,14 @@ namespace AV::Solar
 		return T * T * (3.0 - 2.0 * T);
 	}
 	/**
-	 * How far a light may turn at once (as a share of the largest step) without its shadows visibly jumping.
-	 * A shadow's edge is as blurred as the sun is wide (0.5 degrees), whatever its height in the sky, so a step of
-	 * 0.03 degrees moves it by 6% of its own blur: 5 mm on a 10 m tree at noon. Only a low sun needs less: its shadows are
-	 * long, and one of length L = h / tan(e) moves by 2 de L / sin(2e). There the step shrinks with sin(2e), to a third.
+	 * How far a shadow's edge jumps on flat ground when the sun turns by StepRad, as a share of the edge's own blur.
+	 * An edge cast from height h lies at x = h / tan(e); the sun's width smears it over e +- SourceAngle / 2. Both the jump
+	 * and the blur grow with 1 / sin^2(e), so their ratio is StepRad / SourceAngle at any height of the sun: long evening
+	 * shadows jump further, but are blurred by the same factor, and one step size serves all day.
 	 */
-	inline double ShadowStepScale(double ElevationRad)
+	inline double ShadowJumpPerBlur(double ElevationRad, double StepRad, double SourceAngleRad)
 	{
-		constexpr double Quarter = 0.78539816339744830962; // 45 degrees
-		const double E = ElevationRad < 0.0 ? -ElevationRad : ElevationRad;
-		const double S = E >= Quarter ? 1.0 : std::sin(2.0 * E);
-		return S > 0.33 ? S : 0.33;
+		const auto Edge = [](double E) { return std::cos(E) / std::sin(E); };
+		return (Edge(ElevationRad) - Edge(ElevationRad + StepRad)) / (Edge(ElevationRad - 0.5 * SourceAngleRad) - Edge(ElevationRad + 0.5 * SourceAngleRad));
 	}
 } // namespace AV::Solar

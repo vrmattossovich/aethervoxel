@@ -80,8 +80,8 @@ static TAutoConsoleVariable<bool> CVarNightShadows(TEXT("AV.Sky.NightShadows"), 
 	TEXT("The night light casts shadows while the sun is down (only one directional light ever casts)."));
 static TAutoConsoleVariable<bool> CVarPerPixelTransmittance(TEXT("AV.Sky.PerPixelTransmittance"), true,
 	TEXT("Per-pixel atmosphere transmittance on the sun (correct sunset colours across a curved planet)."));
-static TAutoConsoleVariable<float> CVarSunStep(TEXT("AV.Sky.SunStepDeg"), 0.03f,
-	TEXT("Turn the shadow-casting sun / night light only once it has moved this far (degrees, less under a low sun).\n")
+static TAutoConsoleVariable<float> CVarSunStep(TEXT("AV.Sky.SunStepDeg"), 0.06f,
+	TEXT("Turn the shadow-casting sun / night light only once it has moved this far (degrees).\n")
 	TEXT("Any change of a directional light's direction throws away every cached virtual shadow map page, so a light that\n")
 	TEXT("turns a little every frame re-renders all of its shadows every frame. 0 = turn every frame (the old behaviour)."));
 static TAutoConsoleVariable<bool> CVarExposure(TEXT("AV.Sky.Exposure"), true,
@@ -105,17 +105,16 @@ namespace
 	/**
 	 * Shadow-cache-friendly light direction. Virtual shadow maps cache rendered pages across frames,
 	 * but a directional light whose direction changes at all invalidates its whole clipmap. The sun
-	 * follows the planet's spin (0.004 deg/s on a 24 h day), so turning it every frame re-rendered
-	 * every shadow page every frame. Instead the light turns in steps no one can see:
+	 * follows the planet's spin (0.008 deg/s on the home world's 12 h day), so turning it every frame
+	 * re-rendered every shadow page every frame. Instead the light turns in steps of SunStepDeg.
 	 *
-	 *   step = SunStepDeg * Solar::ShadowStepScale(elevation)
-	 *
-	 * Each step redraws every page once (+10 ms on the test PC, a visible hitch), so steps must be rare too: the first
-	 * version shrank them again towards noon and hitched every 1.3 s under a high sun. See ShadowStepScale for the sizes.
+	 * Each step redraws every page once (+10 ms on the test PC, a visible hitch), so steps must be rare: at 0.06 degrees
+	 * one every 7 s. That moves a shadow's edge by an eighth of its own blur whatever the sun's height, see
+	 * Solar::ShadowJumpPerBlur. (Earlier versions shrank the step under a low or high sun: a hitch every 1.3 to 2 s.)
 	 * Under clock warp the steps come every frame.
 	 * Returns true when the light was turned.
 	 */
-	bool StepLightDirection(UDirectionalLightComponent* L, const FVector& WantDir, double ElevationRad, FVector& InOutApplied)
+	bool StepLightDirection(UDirectionalLightComponent* L, const FVector& WantDir, FVector& InOutApplied)
 	{
 		const double StepDeg = FMath::Max(0.0f, CVarSunStep.GetValueOnGameThread());
 		const FVector Want = WantDir.GetSafeNormal();
@@ -126,7 +125,7 @@ namespace
 		const FVector Current = L->GetComponentTransform().GetUnitAxis(EAxis::X); // where the light points now
 		if (StepDeg > 0.0 && !InOutApplied.IsNearlyZero() && Current.Equals(InOutApplied, 1e-6))
 		{
-			const double Step = FMath::DegreesToRadians(StepDeg) * AV::Solar::ShadowStepScale(ElevationRad);
+			const double Step = FMath::DegreesToRadians(StepDeg);
 			const double Angle = FMath::Atan2(FVector::CrossProduct(Want, InOutApplied).Size(), FVector::DotProduct(Want, InOutApplied));
 			if (Angle < Step)
 			{
@@ -505,7 +504,7 @@ void UAVSkySubsystem::UpdateSunAndNight(const FVector& CamEngine, double& OutDay
 		{
 			SunBaseIntensity = L->Intensity;
 		}
-		StepLightDirection(L, -ToF(SunDir), Elev, AppliedSunDir);
+		StepLightDirection(L, -ToF(SunDir), AppliedSunDir);
 		const float I = SunBaseIntensity * float(SunFactor);
 		if (!FMath::IsNearlyEqual(L->Intensity, I, FMath::Max(0.001f, 0.005f * SunBaseIntensity)))
 		{
@@ -561,7 +560,7 @@ void UAVSkySubsystem::UpdateSunAndNight(const FVector& CamEngine, double& OutDay
 		// Stepped only while it casts (at night); a shadowless night light can follow every frame.
 		if (N->CastShadows)
 		{
-			StepLightDirection(N, -ToF(BestDir), AV::Solar::Elevation(P, BestDir), AppliedNightDir);
+			StepLightDirection(N, -ToF(BestDir), AppliedNightDir);
 		}
 		else
 		{
