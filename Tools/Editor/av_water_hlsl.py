@@ -284,7 +284,9 @@ float Away = saturate((Dist - 40.0) / 160.0);
 // sees of a sea from a height. Tone: the water's own colour drifts over kilometres (as in water_body_hlsl).
 float Tone = AVFoam.Noise(Pw, 8192.0, PrintA);
 float3 Warp = float3(Tone, 1.0 - Tone, Tone) * 900.0;
-float Patch = 0.45 * AVFoam.Noise(Pw + Warp, 2048.0, PrintA) + 0.33 * AVFoam.Noise(Pw + Warp + 0.6 * T, 512.0, PrintA) + 0.22 * AVFoam.Noise(Pw - 1.1 * T, 128.0, PrintA);
+// The two finer noises serve three times: here, and below as the far sea's wave groups and the wandering of its crests.
+float3 Wide = AVFoam.Noise3(Pw + Warp + 0.6 * T, 512.0, PrintA), Close = AVFoam.Noise3(Pw - 1.1 * T, 128.0, PrintA);
+float Patch = 0.45 * AVFoam.Noise(Pw + Warp, 2048.0, PrintA) + 0.33 * Wide.x + 0.22 * Close.x;
 float Rv = lerp(0.35, 1.65, smoothstep(0.3, 0.7, Patch)); // share of the mean slope variance here
 AbsMix *= lerp(0.88, 1.14, Tone);
 // Six waves seen from the air are a regular grid. Away from the eye their crests bend over ~200-500 m and each wave
@@ -343,7 +345,6 @@ float Open = Away * (1.0 - saturate(LakeT * 3.0));
     float Sea = 0.35 + 0.65 * min(Chop, 1.6);
     // From high up only a few of these are longer than a pixel, and few straight wave trains weave a cloth. Two noises a few
     // wave lengths wide shift each wave's phase by its own mix, so its crests are short and wander.
-    float3 Wide = AVFoam.Noise3(Pw + 313.7, 512.0, PrintA), Close = AVFoam.Noise3(Pw + 97.3, 128.0, PrintA);
     float4 Tear = float4(Wide.xy, Close.xy) * 2.0 - 1.0;
     float2 Pack = float2(Wide.z, Close.z) * 2.0 - 1.0; // the groups they come in
     [unroll] for (int s = 0; s < AVNumSwell; ++s)
@@ -387,7 +388,7 @@ Gust = lerp(Gust, sqrt(Rv) * 0.8, Away); // from afar the wide patches; these re
 float Cap = (0.3 + 0.7 * saturate(Chop)) * max(Gust, 0.25);
 float Lost = 0; // slope variance too small to draw
 float AllRipples = 0;
-[branch] if (PrintB < 1.0)
+[branch] if (PrintB * (1.0 + AwayRipple) < 0.9) // the longest is 1.9 m
 {
     float3 Pr = Pm;
     // Lumen mirrors the sky sharply in every facet: ripples a few pixels long cut the clouds' mirror image into a hatch
