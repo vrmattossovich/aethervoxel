@@ -1555,11 +1555,14 @@ bool AAVPlayerCharacter::GotoCave()
 		}
 		return true;
 	};
-	int32 Probes = 0;
-	for (double Arc = 10.0; Arc < 4000.0; Arc += 8.0)
+	// Bushes at the rim hide the hole: the clearest of the first openings, a clear one ends the search.
+	int32 Probes = 0, Found = 0, Fewest = MAX_int32;
+	double BestArc = 0.0;
+	AV::DVec3 BestStand, BestHole;
+	for (double Arc = 10.0; Arc < 4000.0 && Found < 60 && Fewest > 0; Arc += 8.0)
 	{
 		const int32 N = FMath::Max(8, FMath::CeilToInt32(UE_DOUBLE_TWO_PI * Arc / 8.0));
-		for (int32 I = 0; I < N; ++I)
+		for (int32 I = 0; I < N && Found < 60 && Fewest > 0; ++I)
 		{
 			const double A = UE_DOUBLE_TWO_PI * I / N;
 			const AV::DVec3 T = T1 * FMath::Cos(A) + T2 * FMath::Sin(A);
@@ -1579,10 +1582,24 @@ bool AAVPlayerCharacter::GotoCave()
 				Back += 0.5;
 			}
 			const AV::DVec3 Stand = (Hole * R - T * (Back + 3.0)).Normalized();
-			const double Ground = R + Surface->QuerySurface(FVector3d(Hole.X, Hole.Y, Hole.Z), 0).Height;
-			UE_LOG(LogAVPlayer, Log, TEXT("AV.Player.GotoCave: opening %.0f m away (%d probes), direction %.6f %.6f %.6f."), Arc, Probes, Hole.X, Hole.Y, Hole.Z);
-			return StandFacing(Stand, Hole * (Ground - 3.0));
+			++Found;
+			const FPlantsNear Near = PlantsNear(*Surface, Stand, 8.0, 3.5);
+			const int32 Plants = Near.Undergrowth + (Near.NearestTreeM < 4.0 ? 1000 : 0);
+			if (Plants < Fewest)
+			{
+				Fewest = Plants;
+				BestArc = Arc;
+				BestStand = Stand;
+				BestHole = Hole;
+			}
 		}
+	}
+	if (Found > 0)
+	{
+		const double Ground = R + Surface->QuerySurface(FVector3d(BestHole.X, BestHole.Y, BestHole.Z), 0).Height;
+		UE_LOG(LogAVPlayer, Log, TEXT("AV.Player.GotoCave: opening %.0f m away (%d probes, clearest of %d), direction %.6f %.6f %.6f."),
+			BestArc, Probes, Found, BestHole.X, BestHole.Y, BestHole.Z);
+		return StandFacing(BestStand, BestHole * (Ground - 3.0));
 	}
 	UE_LOG(LogAVPlayer, Warning, TEXT("AV.Player.GotoCave: no opening within 4 km (%d probes)."), Probes);
 	return false;
