@@ -21,6 +21,7 @@
 #include <cstdio>
 #include <functional>
 #include <string>
+#include <tuple>
 #include <vector>
 
 namespace
@@ -313,7 +314,8 @@ namespace
 		double WorstRadial = 0.0;
 		for (size_t I = 0; I < NV; ++I)
 		{
-			const double Err = std::fabs(Vertex(M, I).Length() - P.Radius);
+			const double Lift = P.bLift && I > 0 ? 0.5 * AV::Render::RingSag(P, static_cast<int32_t>((I - 1) / P.Segments) + 1) : 0.0;
+			const double Err = std::fabs(Vertex(M, I).Length() - P.Radius - Lift);
 			WorstRadial = Err > WorstRadial ? Err : WorstRadial;
 			const DVec3 N{M.Normals[3 * I], M.Normals[3 * I + 1], M.Normals[3 * I + 2]};
 			if (std::fabs(N.Length() - 1.0) > 1e-5)
@@ -380,6 +382,22 @@ namespace
 			}
 			CapIsOnSphereAndWoundOutward(P, ("ocean alt " + std::to_string(static_cast<int>(Alt))).c_str());
 		}
+		// Seen from 1 km up, no facet out to 15 km lies 20 cm off the true sea (a shallow bed would show through); from 10 km
+		// up, none within 40 km lies half a metre off. A facet's middle is Sag below its lifted corners.
+		for (const auto& [Alt, Reach, Off] : {std::tuple{1000.0, 15000.0, 0.2}, std::tuple{10000.0, 40000.0, 0.5}})
+		{
+			const SphereCapParams P = OceanParams(DVec3{0, 0, R + Alt}, R);
+			double Worst = 0.0;
+			for (int32_t I = 1; I <= P.Rings && RingArc(P, I) < Reach; ++I)
+			{
+				Worst = std::fmax(Worst, 0.5 * AV::Render::RingSag(P, I));
+			}
+			Check(Worst < Off, "ocean: facets near the true sea from " + std::to_string(Alt) + " m (worst " + std::to_string(Worst) + " m)");
+		}
+		const SphereCapParams Low = OceanParams(DVec3{0, 0, R + 60.0}, R), High = OceanParams(DVec3{0, 0, R + 1000.0}, R);
+		Check(!AV::Render::OceanStale(29.0, 3.0, Low, Low.Rings) && AV::Render::OceanStale(31.0, 3.0, Low, Low.Rings), "ocean: low grid lasts ten spacings");
+		Check(!AV::Render::OceanStale(900.0, 50.0, High, High.Rings) && AV::Render::OceanStale(1001.0, 50.0, High, High.Rings), "ocean: high grid lasts twenty spacings");
+		Check(AV::Render::OceanStale(0.0, 30.0, High, High.Rings), "ocean: rebuilt after a climb");
 		// Submerged camera (swimming): still a valid cap.
 		const SphereCapParams Under = OceanParams(DVec3{0, 0, R - 3.0}, R);
 		Check(Under.InnerSpacing >= 1.0 && Under.Extent > 1000.0, "ocean: valid from under water");

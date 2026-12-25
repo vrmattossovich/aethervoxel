@@ -177,6 +177,35 @@ slosh while swimming at the surface, and splashes: a crack and falling spray abo
 and a roar of entrained air below. Bubbles ring at their Minnaert frequency,
 `f = sqrt(3 gamma p / rho) / (2 pi r)` (1 mm is about 3.3 kHz), which rises with depth.
 
+## From the air
+
+A camera at height sees each wave smaller than a pixel. What a pixel can't show must still be in its average, or the sea
+turns to glass and shimmers. `water_shade_hlsl()` (`Tools/Editor/av_water_hlsl.py`) handles it in this order:
+
+* **Footprint.** A pixel covers `PrintB` metres across the view and `PrintA = PrintB / cos` along it. Each wave fades by
+  `Keep(step) = exp(-0.22 |step|^2)`, where `step` is its phase change over one pixel in both directions. One number for both
+  directions left the ripples aliasing at slanted views, which shimmers in motion.
+* **Lost waves become roughness.** Their slope variance goes into the roughness, plus the wind's share after Cox and Munk
+  (1954), `0.003 + 0.00512 U`. `AV.Water.MaxRoughness` (0.45) caps it. The normal also tilts toward the eye by the mean slope of
+  the facets one can see, so grazing views don't glare.
+* **Shading-only swell** (24 waves, 300 to 9 m) and wind gust patches give the far sea its structure. They don't move the
+  surface, so buoyancy is unchanged. Their positions wrap after 65,536 m (custom primitive data 11 to 13); the near waves keep
+  the 1024 m origin in 8 to 10.
+* **Whitecaps from afar** cover the share of sea that Monahan and O'Muircheartaigh (1980) give, `3.84e-6 U^3.41`.
+* `WindMs` is the wind that fits the current sea (`WindFromChop`) and `WindWay` its smoothed direction.
+
+The ocean grid is flat between its vertices, so far facets cut below the true sphere and coasts shifted at each rebuild. Above
+400 m the grid is finer (160 x 256), and vertices are raised by half of the sag (`RingSag`).
+
+Unreal's Lumen reflections on Single Layer Water are a mirror at any roughness. `AV.Water.SkyReflectionAbove <m>` switches to
+the sky light's blurred reflection from that height up (0 = never).
+
+Checks:
+
+* `python Tools/water_air_preview.py OUT [--burst]` renders the real shader node without Unreal.
+* `AV.Player.AirTest [scenes=all] [Frames=20] [Chop=0.6]` records sea, coast and lake from 60 m to 10 km, still and moving, one
+  picture a frame. `python Tools/water_flicker.py <folder>` lines the frames up on the water and lists what changes.
+
 ## Testing
 
 * Pure: `AV::Tests::Water::RunAll` (Tools/CoreMathTests, editor `AetherVoxel.Core.Water`),

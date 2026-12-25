@@ -176,6 +176,14 @@ def texture_space_inputs(mat, x, y):
     return local, org
 
 
+def wide_origin(mat, x, y):
+    """The same origin mod 65536 m (CPD 11-13), for patterns that must not repeat every kilometre."""
+    ox = cpd_scalar(mat, "WideX", 11, 0.0, x, y)
+    oy = cpd_scalar(mat, "WideY", 12, 0.0, x, y + 80)
+    oz = cpd_scalar(mat, "WideZ", 13, 0.0, x, y + 160)
+    return append(mat, append(mat, ox, "", oy, "", x + 200, y + 40), "", oz, "", x + 340, y + 80)
+
+
 def finish(mat):
     MEL.layout_material_expressions(mat)
     MEL.recompile_material(mat)
@@ -930,6 +938,12 @@ def build_water():
     # The sky's part of it alone, for FoamMode 1 (AV.Water.FoamSkyFill).
     foamsky = node(mat, unreal.MaterialExpressionVectorParameter, -1600, 4700, parameter_name="FoamSky",
                    default_value=unreal.LinearColor(0.0, 0.0, 0.0, 0.0))
+    # The far look: wind (m/s, and the way it blows), the wide origin, the highest roughness (AV.Water.MaxRoughness).
+    windms = node(mat, unreal.MaterialExpressionScalarParameter, -1600, 4800, parameter_name="WindMs", default_value=5.0)
+    windway = node(mat, unreal.MaterialExpressionVectorParameter, -1600, 4900, parameter_name="WindWay",
+                   default_value=unreal.LinearColor(1.0, 0.0, 0.0, 0.0))
+    maxrough = node(mat, unreal.MaterialExpressionScalarParameter, -1600, 5000, parameter_name="MaxRoughness", default_value=0.45)
+    wide = wide_origin(mat, -1600, 5100)
     foamlight_rgb = node(mat, unreal.MaterialExpressionComponentMask, -1400, 2500, r=True, g=True, b=True, a=False)
     link_any(foamlight, "", foamlight_rgb, ["", "Input"])
     # Eye-adaptation inverse: makes the foam debug view unlit and independent of exposure.
@@ -949,7 +963,7 @@ def build_water():
                ["LocalCm", "Org", "N", "T", "Depth", "Chop", "Rough", "WP", "RipC", "RipAX", "RipAY", "RipInv", "RipOn", "RipTex", "Vcam", "MinReflectUp",
                 "RipNrm", "RipFoamS", "FoamOpS", "DebugFlat", "ScatBase", "FoamCrisp", "FoamMode", "DebugFoam", "MinRough", "FoamLight", "ExpInv", "FoamAlbedo", "WaterSpec",
                 "RipCaus", "RipTexel", "BedDepth", "CausticSun", "CausticCrisp", "CausticTint", "DebugCaus", "AbsC", "CausticFres", "Lake",
-                "LakeAbs", "LakeScat", "InlOn", "InlInv", "InlC", "InlAX", "InlAY", "InlTex", "FoamSky"], F3,
+                "LakeAbs", "LakeScat", "InlOn", "InlInv", "InlC", "InlAX", "InlAY", "InlTex", "FoamSky", "OrgWide", "WindMs", "WindWay", "MaxRough"], F3,
                [("BaseOut", F3), ("RoughOut", F1), ("OpacityOut", F1), ("EmissiveOut", F3), ("ScatterOut", F3), ("SpecOut", F1), ("AbsOut", F3)])
     for n, src in (("LocalCm", local), ("Org", org), ("N", nrm), ("T", t), ("Depth", depth), ("Chop", chop),
                    ("Rough", rough), ("WP", wp), ("RipC", ripc), ("RipAX", ripx), ("RipAY", ripy),
@@ -962,7 +976,8 @@ def build_water():
                    ("CausticCrisp", causcrisp), ("CausticTint", caustint), ("DebugCaus", dbgcaus), ("AbsC", absc_rgb),
                    ("CausticFres", causfres), ("Lake", lake),
                    ("LakeAbs", lakeabs), ("LakeScat", lakescat), ("InlOn", inlon), ("InlInv", inlinv), ("InlC", inlc),
-                   ("InlAX", inlx), ("InlAY", inly), ("InlTex", inltex), ("FoamSky", foamsky)):
+                   ("InlAX", inlx), ("InlAY", inly), ("InlTex", inltex), ("FoamSky", foamsky),
+                   ("OrgWide", wide), ("WindMs", windms), ("WindWay", windway), ("MaxRough", maxrough)):
         link(src, "", c, n)
     to_prop(c, "", unreal.MaterialProperty.MP_NORMAL)
     to_prop(c, "BaseOut", unreal.MaterialProperty.MP_BASE_COLOR)

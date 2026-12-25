@@ -106,6 +106,9 @@ namespace AV::Water
 		return bLake ? C * LakeChopScale : C;
 	}
 
+	/** The wind (m/s) that raises this open sea: ChopFromWind the other way round. */
+	inline double WindFromChop(double Chop) { return 10.0 * std::sqrt(std::max(Chop - 0.25, 0.0) / 0.75); }
+
 	/**
 	 * Distance fade of each wave (as in the material: waves smaller than a few pixels fade).
 	 * Physics near the player passes DistanceM = 0 (no fade).

@@ -38,7 +38,12 @@ namespace AV::Render
 		double Extent = 1000.0;  // arc radius of the last ring, metres
 		int32_t Rings = 64;
 		int32_t Segments = 96;
+		/** Raise each ring by half of what the flat facets around it sag below the sphere. */
+		bool bLift = false;
 	};
+
+	/** How far the middle of a facet at ring I lies below the sphere: chord sag along both of its sides. */
+	inline double RingSag(const SphereCapParams& P, int32_t I);
 
 	/** Arc radius of ring I (1..Rings): geometric from InnerSpacing to Extent. */
 	inline double RingArc(const SphereCapParams& P, int32_t I)
@@ -49,6 +54,13 @@ namespace AV::Render
 		}
 		const double Q = std::pow(P.Extent / P.InnerSpacing, 1.0 / static_cast<double>(P.Rings - 1));
 		return P.InnerSpacing * std::pow(Q, static_cast<double>(I - 1));
+	}
+
+	inline double RingSag(const SphereCapParams& P, int32_t I)
+	{
+		const double Arc = RingArc(P, I), Out = I < P.Rings ? RingArc(P, I + 1) - Arc : Arc - RingArc(P, I - 1);
+		const double Side = TwoPi / static_cast<double>(P.Segments) * P.Radius * std::sin(std::fmin(Arc / P.Radius, 1.5707963267948966));
+		return (Out * Out + Side * Side) / (8.0 * P.Radius);
 	}
 
 	/** Orthonormal tangent basis (T1, T2) with T1 x T2 = N. */
@@ -73,9 +85,9 @@ namespace AV::Render
 		Out.Positions.reserve(static_cast<size_t>(1 + Rings * Segs) * 3);
 		Out.Normals.reserve(Out.Positions.capacity());
 
-		auto Emit = [&](const DVec3& N)
+		auto Emit = [&](const DVec3& N, double Lift)
 		{
-			const DVec3 Pos = N * P.Radius - Out.Origin;
+			const DVec3 Pos = N * (P.Radius + Lift) - Out.Origin;
 			Out.Positions.push_back(static_cast<float>(Pos.X));
 			Out.Positions.push_back(static_cast<float>(Pos.Y));
 			Out.Positions.push_back(static_cast<float>(Pos.Z));
@@ -84,16 +96,17 @@ namespace AV::Render
 			Out.Normals.push_back(static_cast<float>(N.Z));
 		};
 
-		Emit(C);
+		Emit(C, 0.0);
 		for (int32_t R = 1; R <= Rings; ++R)
 		{
 			double Angle = RingArc(P, R) / P.Radius;
 			Angle = Angle < 3.0 ? Angle : 3.0; // never wrap past the antipode
 			const double CA = std::cos(Angle), SA = std::sin(Angle);
+			const double Lift = P.bLift ? 0.5 * RingSag(P, R) : 0.0;
 			for (int32_t S = 0; S < Segs; ++S)
 			{
 				const double Th = TwoPi * static_cast<double>(S) / static_cast<double>(Segs);
-				Emit(C * CA + (T1 * std::cos(Th) + T2 * std::sin(Th)) * SA);
+				Emit(C * CA + (T1 * std::cos(Th) + T2 * std::sin(Th)) * SA, Lift);
 			}
 		}
 
@@ -168,8 +181,22 @@ namespace AV::Render
 		double Extent = 1.5 * Horizon + 4000.0;
 		const double Quarter = 1.5707963267948966 * R; // a hemisphere at most
 		P.Extent = Extent < Quarter ? Extent : Quarter;
-		P.Rings = 96;
-		P.Segments = 128;
+		// From higher up the same rings are farther apart, and their flat facets cut metres below the true sea: at every
+		// rebuild shallow beds and low shores came up through it or went under. A finer grid, and half the sag taken back.
+		const bool bHigh = AbsAlt > 400.0;
+		P.Rings = bHigh ? 160 : 96;
+		P.Segments = bHigh ? 256 : 128;
+		P.bLift = true;
 		return P;
+	}
+	/**
+	 * Whether the ocean grid must be rebuilt: the camera has moved Moved metres along the sea since it was built around
+	 * BuiltSpacing, and would now get Spacing. The fine grid from high up lasts twice as far.
+	 */
+	inline bool OceanStale(double Moved, double BuiltSpacing, const SphereCapParams& Now, int32_t BuiltRings)
+	{
+		const double Ratio = Now.InnerSpacing / (BuiltSpacing > 1e-6 ? BuiltSpacing : 1e-6);
+		const double Far = BuiltRings > 96 ? 20.0 : 10.0;
+		return Moved >= Far * BuiltSpacing || Ratio <= 0.77 || Ratio >= 1.3;
 	}
 } // namespace AV::Render

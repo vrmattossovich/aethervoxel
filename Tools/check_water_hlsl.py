@@ -24,7 +24,7 @@ sys.path.insert(0, str(ROOT / "Tools"))
 import av_water_hlsl  # noqa: E402
 import check_terrain_hlsl  # noqa: E402
 
-VECTORS = {"LocalCm", "Org", "N", "WP", "RipC", "RipAX", "RipAY", "Vcam", "ScatBase", "FoamLight", "AbsC", "LakeAbs", "LakeScat", "InlC", "InlAX", "InlAY", "FoamSky"}
+VECTORS = {"LocalCm", "Org", "N", "WP", "RipC", "RipAX", "RipAY", "Vcam", "ScatBase", "FoamLight", "AbsC", "LakeAbs", "LakeScat", "InlC", "InlAX", "InlAY", "FoamSky", "OrgWide", "WindWay"}
 
 
 def surface_node_errors(shade: str) -> list[str]:
@@ -46,7 +46,8 @@ def surface_node_errors(shade: str) -> list[str]:
     outputs = [("float3" if kind == "F3" else "float", n) for n, kind in re.findall(r'\("(\w+)", (F\d)\)', call.group(2))]
     with tempfile.TemporaryDirectory() as tmp:
         src = Path(tmp) / "water.frag"
-        unreal = "float4 Texture2DSampleLevel(Texture2D Tx, SamplerState Sm, float2 Uv, float Mip) { return Tx.SampleLevel(Sm, Uv, Mip); }\n"
+        unreal = "struct ViewShim { float4x4 ViewToClip; float4 ViewSizeAndInvSize; };\ncbuffer ViewParams { ViewShim View; };\n"
+        unreal += "float4 Texture2DSampleLevel(Texture2D Tx, SamplerState Sm, float2 Uv, float Mip) { return Tx.SampleLevel(Sm, Uv, Mip); }\n"
         src.write_text(unreal + check_terrain_hlsl.wrap_node(shade, args, textures, outputs, "float3", "frag"))
         r = subprocess.run([glslang, "-D", "-V", "-S", "frag", "-e", "main", "-o", str(Path(tmp) / "o.spv"), str(src)], capture_output=True, text=True)
     return [] if r.returncode == 0 else ["the water surface does not compile:\n" + r.stdout[-3000:]]
