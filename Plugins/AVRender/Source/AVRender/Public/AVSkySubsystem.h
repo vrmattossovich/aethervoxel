@@ -124,7 +124,8 @@ private:
 	float SnowExposure = 0.0f;
 	float AppliedStartMaxKm = -1.0f;
 	// Cloud shadows seen from high above the layer (UpdateCloudShadowReach).
-	bool bAtmosphereCloudShadows = false; // AV.Clouds.AirShadows
+	bool bAtmosphereCloudShadows = false; // clouds shadow the air: AV.Clouds.AirShadows
+	bool bAtmosphereMeshShadows = true;   // terrain shadows the air: off far above the clouds
 	float AppliedCloudShadowExtentKm = -1.0f;
 	float SunBaseIntensity = -1.0f;
 	// Directions last given to the shadow-casting lights (see AV.Sky.SunStepDeg); zero = none yet.
