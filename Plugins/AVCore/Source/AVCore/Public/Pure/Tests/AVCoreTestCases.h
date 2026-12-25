@@ -272,6 +272,24 @@ namespace AV::Tests
 		const BodySpin Spin{Period, 0.0, DQuat::Identity()};
 		const DVec3 P{R0, 0.0, 0.0};
 
+		// Light steps: full from 45 degrees up, a third at the horizon, and never a jump of a long shadow over 1% of its length.
+		{
+			const double Deg = Pi / 180.0;
+			R.Near("Solar: full shadow step under a high sun", std::fabs(Solar::ShadowStepScale(82.0 * Deg) - 1.0), 1e-12);
+			R.Near("Solar: a third of a step at the horizon", std::fabs(Solar::ShadowStepScale(0.0) - 0.33), 1e-12);
+			double Worst = 0.0, Jump = 0.0;
+			for (double E = 5.0; E <= 85.0; E += 0.5)
+			{
+				Worst = std::fmax(Worst, std::fabs(Solar::ShadowStepScale(E * Deg) - Solar::ShadowStepScale((E + 0.5) * Deg)));
+				if (E <= 45.0)
+				{
+					Jump = std::fmax(Jump, 2.0 * 0.03 * Deg * Solar::ShadowStepScale(E * Deg) / std::sin(2.0 * E * Deg));
+				}
+			}
+			R.True("Solar: the shadow step changes smoothly", Worst < 0.02);
+			R.True("Solar: long shadows move by under 1% of their length", Jump < 0.01);
+		}
+
 		// Body parked at +X (no orbit motion): the point facing +X faces away from the star.
 		{
 			const KinematicState Parked{{AU, 0.0, 0.0}, {}};

@@ -156,6 +156,7 @@ log and on screen. Run it at the spawn, at 2 km and from orbit.
 | `AV.Sky.Enable` | 1 | sun, night light, stars, clouds, exposure from the frames |
 | `AV.Sky.SetTime <h>` | | advance the clock to that local solar time at the camera |
 | `AV.Sky.Warp <x>` | | clock warp (600 = a 12 h day in 72 s) |
+| `AV.Sky.SunStepDeg` | 0.03 | the casting light turns in steps of this size (a third of it under a low sun); each step redraws all shadows once. 0 = every frame |
 | `AV.Sky.Stars` / `AV.Sky.StarBrightness` | 1 / 1 | star field |
 | `AV.Sky.NightLight` | 0.08 | full-moon light as a fraction of the sun |
 | `AV.Sky.NightFill` | 0.006 | moonless-night fill light (fraction of the sun) |

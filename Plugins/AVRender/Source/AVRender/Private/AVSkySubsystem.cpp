@@ -80,8 +80,8 @@ static TAutoConsoleVariable<bool> CVarNightShadows(TEXT("AV.Sky.NightShadows"), 
 	TEXT("The night light casts shadows while the sun is down (only one directional light ever casts)."));
 static TAutoConsoleVariable<bool> CVarPerPixelTransmittance(TEXT("AV.Sky.PerPixelTransmittance"), true,
 	TEXT("Per-pixel atmosphere transmittance on the sun (correct sunset colours across a curved planet)."));
-static TAutoConsoleVariable<float> CVarSunStep(TEXT("AV.Sky.SunStepDeg"), 0.02f,
-	TEXT("Turn the shadow-casting sun / night light only once it has moved this far (degrees, scaled down toward the horizon).\n")
+static TAutoConsoleVariable<float> CVarSunStep(TEXT("AV.Sky.SunStepDeg"), 0.03f,
+	TEXT("Turn the shadow-casting sun / night light only once it has moved this far (degrees, less under a low sun).\n")
 	TEXT("Any change of a directional light's direction throws away every cached virtual shadow map page, so a light that\n")
 	TEXT("turns a little every frame re-renders all of its shadows every frame. 0 = turn every frame (the old behaviour)."));
 static TAutoConsoleVariable<bool> CVarExposure(TEXT("AV.Sky.Exposure"), true,
@@ -108,13 +108,11 @@ namespace
 	 * follows the planet's spin (0.004 deg/s on a 24 h day), so turning it every frame re-rendered
 	 * every shadow page every frame. Instead the light turns in steps no one can see:
 	 *
-	 *   step = SunStepDeg * clamp(|sin 2e|, 0.15, 1)
+	 *   step = SunStepDeg * Solar::ShadowStepScale(elevation)
 	 *
-	 * A shadow of length L = h / tan(e) moves by dL = h de / sin^2(e); relative to its length that is
-	 * de / (sin e cos e) = 2 de / sin 2e. Scaling the step by sin 2e keeps the relative jump constant
-	 * (about 0.07% at the default), e.g. 5 mm on a 10 m tree at noon and 8 cm at the tip of a 114 m
-	 * shadow at 5 deg. On a 24 h day that is one cache refresh every ~5 s at noon, ~0.7 s near the
-	 * horizon; under clock warp the steps come every frame, as before.
+	 * Each step redraws every page once (+10 ms on the test PC, a visible hitch), so steps must be rare too: the first
+	 * version shrank them again towards noon and hitched every 1.3 s under a high sun. See ShadowStepScale for the sizes.
+	 * Under clock warp the steps come every frame.
 	 * Returns true when the light was turned.
 	 */
 	bool StepLightDirection(UDirectionalLightComponent* L, const FVector& WantDir, double ElevationRad, FVector& InOutApplied)
@@ -128,7 +126,7 @@ namespace
 		const FVector Current = L->GetComponentTransform().GetUnitAxis(EAxis::X); // where the light points now
 		if (StepDeg > 0.0 && !InOutApplied.IsNearlyZero() && Current.Equals(InOutApplied, 1e-6))
 		{
-			const double Step = FMath::DegreesToRadians(StepDeg) * FMath::Clamp(FMath::Abs(FMath::Sin(2.0 * ElevationRad)), 0.15, 1.0);
+			const double Step = FMath::DegreesToRadians(StepDeg) * AV::Solar::ShadowStepScale(ElevationRad);
 			const double Angle = FMath::Atan2(FVector::CrossProduct(Want, InOutApplied).Size(), FVector::DotProduct(Want, InOutApplied));
 			if (Angle < Step)
 			{

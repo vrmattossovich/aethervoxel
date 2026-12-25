@@ -126,4 +126,17 @@ namespace AV::Solar
 		T = T < 0.0 ? 0.0 : (T > 1.0 ? 1.0 : T);
 		return T * T * (3.0 - 2.0 * T);
 	}
+	/**
+	 * How far a light may turn at once (as a share of the largest step) without its shadows visibly jumping.
+	 * A shadow's edge is as blurred as the sun is wide (0.5 degrees), whatever its height in the sky, so a step of
+	 * 0.03 degrees moves it by 6% of its own blur: 5 mm on a 10 m tree at noon. Only a low sun needs less: its shadows are
+	 * long, and one of length L = h / tan(e) moves by 2 de L / sin(2e). There the step shrinks with sin(2e), to a third.
+	 */
+	inline double ShadowStepScale(double ElevationRad)
+	{
+		constexpr double Quarter = 0.78539816339744830962; // 45 degrees
+		const double E = ElevationRad < 0.0 ? -ElevationRad : ElevationRad;
+		const double S = E >= Quarter ? 1.0 : std::sin(2.0 * E);
+		return S > 0.33 ? S : 0.33;
+	}
 } // namespace AV::Solar
