@@ -841,8 +841,9 @@ def world_position(mat, x, y, mode_names):
     return wp
 
 
-def ripple_texture_param(mat, x, y):
-    t = node(mat, unreal.MaterialExpressionTextureObjectParameter, x, y, parameter_name="RippleTex")
+def ripple_texture_param(mat, x, y, name="RippleTex"):
+    """A texture object the game fills in (black until then)."""
+    t = node(mat, unreal.MaterialExpressionTextureObjectParameter, x, y, parameter_name=name)
     black = unreal.load_asset("/Engine/EngineResources/Black.Black")
     if black:
         try_set(t, "texture", black)
@@ -912,6 +913,20 @@ def build_water():
     causfres = node(mat, unreal.MaterialExpressionScalarParameter, -1600, 3700, parameter_name="CausticFresnel", default_value=1.0)
     # 1 on lakes (AVWaterSubsystem): no long swell seen from afar.
     lake = node(mat, unreal.MaterialExpressionScalarParameter, -1600, 3800, parameter_name="Lake", default_value=0.0)
+    # Lake water's own colour, and the map of where the sea's sheet is only a pond (Pure/AVInlandWater.h).
+    lakeabs = node(mat, unreal.MaterialExpressionVectorParameter, -1600, 3900, parameter_name="LakeAbsorption",
+                   default_value=unreal.LinearColor(0.36, 0.13, 0.24, 1.0))
+    lakescat = node(mat, unreal.MaterialExpressionVectorParameter, -1600, 4000, parameter_name="LakeScattering",
+                    default_value=unreal.LinearColor(0.00315, 0.00567, 0.00315, 1.0))
+    inlon = node(mat, unreal.MaterialExpressionScalarParameter, -1600, 4100, parameter_name="InlandOn", default_value=0.0)
+    inlinv = node(mat, unreal.MaterialExpressionScalarParameter, -1600, 4200, parameter_name="InlandInvSize", default_value=1.0 / 4800000.0)
+    inlc = node(mat, unreal.MaterialExpressionVectorParameter, -1600, 4300, parameter_name="InlandCentre",
+                default_value=unreal.LinearColor(0.0, 0.0, 0.0, 0.0))
+    inlx = node(mat, unreal.MaterialExpressionVectorParameter, -1600, 4400, parameter_name="InlandAxisX",
+                default_value=unreal.LinearColor(1.0, 0.0, 0.0, 0.0))
+    inly = node(mat, unreal.MaterialExpressionVectorParameter, -1600, 4500, parameter_name="InlandAxisY",
+                default_value=unreal.LinearColor(0.0, 1.0, 0.0, 0.0))
+    inltex = ripple_texture_param(mat, -1600, 4600, "InlandTex")
     foamlight_rgb = node(mat, unreal.MaterialExpressionComponentMask, -1400, 2500, r=True, g=True, b=True, a=False)
     link_any(foamlight, "", foamlight_rgb, ["", "Input"])
     # Eye-adaptation inverse: makes the foam debug view unlit and independent of exposure.
@@ -930,8 +945,9 @@ def build_water():
     c = custom(mat, -900, 200, "AV water waves, ripples and foam (world-space normal)", av_water_hlsl.water_shade_hlsl(),
                ["LocalCm", "Org", "N", "T", "Depth", "Chop", "Rough", "WP", "RipC", "RipAX", "RipAY", "RipInv", "RipOn", "RipTex", "Vcam", "MinReflectUp",
                 "RipNrm", "RipFoamS", "FoamOpS", "DebugFlat", "ScatBase", "FoamCrisp", "FoamMode", "DebugFoam", "MinRough", "FoamLight", "ExpInv", "FoamAlbedo", "WaterSpec",
-                "RipCaus", "RipTexel", "BedDepth", "CausticSun", "CausticCrisp", "CausticTint", "DebugCaus", "AbsC", "CausticFres", "Lake"], F3,
-               [("BaseOut", F3), ("RoughOut", F1), ("OpacityOut", F1), ("EmissiveOut", F3), ("ScatterOut", F3), ("SpecOut", F1)])
+                "RipCaus", "RipTexel", "BedDepth", "CausticSun", "CausticCrisp", "CausticTint", "DebugCaus", "AbsC", "CausticFres", "Lake",
+                "LakeAbs", "LakeScat", "InlOn", "InlInv", "InlC", "InlAX", "InlAY", "InlTex"], F3,
+               [("BaseOut", F3), ("RoughOut", F1), ("OpacityOut", F1), ("EmissiveOut", F3), ("ScatterOut", F3), ("SpecOut", F1), ("AbsOut", F3)])
     for n, src in (("LocalCm", local), ("Org", org), ("N", nrm), ("T", t), ("Depth", depth), ("Chop", chop),
                    ("Rough", rough), ("WP", wp), ("RipC", ripc), ("RipAX", ripx), ("RipAY", ripy),
                    ("RipInv", ripinv), ("RipOn", ripon), ("RipTex", riptex), ("Vcam", camv), ("MinReflectUp", minup),
@@ -941,7 +957,9 @@ def build_water():
                    ("FoamAlbedo", foamalb), ("WaterSpec", wspec),
                    ("RipCaus", ripcaus), ("RipTexel", riptexel), ("BedDepth", beddepth), ("CausticSun", caussun),
                    ("CausticCrisp", causcrisp), ("CausticTint", caustint), ("DebugCaus", dbgcaus), ("AbsC", absc_rgb),
-                   ("CausticFres", causfres), ("Lake", lake)):
+                   ("CausticFres", causfres), ("Lake", lake),
+                   ("LakeAbs", lakeabs), ("LakeScat", lakescat), ("InlOn", inlon), ("InlInv", inlinv), ("InlC", inlc),
+                   ("InlAX", inlx), ("InlAY", inly), ("InlTex", inltex)):
         link(src, "", c, n)
     to_prop(c, "", unreal.MaterialProperty.MP_NORMAL)
     to_prop(c, "BaseOut", unreal.MaterialProperty.MP_BASE_COLOR)
@@ -955,7 +973,7 @@ def build_water():
     phase = node(mat, unreal.MaterialExpressionConstant, -500, 550, r=0.1)
     # Per pixel: foam (aerated water) scatters far more (av_water_hlsl.py ScatterOut).
     link_any(c, "ScatterOut", out, ["Scattering Coefficients", "ScatteringCoefficients"])
-    link_any(absn, "", out, ["Absorption Coefficients", "AbsorptionCoefficients"])
+    link_any(c, "AbsOut", out, ["Absorption Coefficients", "AbsorptionCoefficients"])
     link_any(phase, "", out, ["Phase G", "PhaseG"])
     # Last: every edit recompiles, and this shading model fails until its output node is wired
     # (75 "Failed to compile M_AVWater" warnings per run, though the finished material was fine).

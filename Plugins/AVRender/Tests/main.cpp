@@ -3,6 +3,7 @@
 // Tests for AVRender's pure layer (water surfaces, weather model). Built by CI without Unreal.
 
 #include "Pure/AVGroundScan.h"
+#include "Pure/AVInlandWater.h"
 #include "Pure/AVGroundTextures.h"
 #include "Pure/AVPlantMesh.h"
 #include "Pure/AVLooseStones.h"
@@ -1055,6 +1056,42 @@ namespace
 		Check(AV::Water::LakeOptics().Transmittance(4.0).Y > 0.5, "a lake bed 4 m down still shows");
 	}
 
+	void InlandWaterMap()
+	{
+		// A coast along X = 0 (sea to the west), a pond 2 km across 8 km inland, and an islet off the coast.
+		AV::Water::InlandParams P;
+		P.Centre = DVec3{0.2, 0.3, 0.9}.Normalized();
+		P.Radius = 500000.0;
+		AV::Water::InlandMap Axes;
+		Axes = AV::Water::BuildInlandMap(P, [](const DVec3&) { return false; });
+		auto At = [&](double X, double Y) { return (Axes.Up * P.Radius + Axes.AxisX * X + Axes.AxisY * Y).Normalized() * P.Radius; };
+		const auto M = AV::Water::BuildInlandMap(P, [&](const DVec3& D)
+		{
+			const double X = AV::Dot(D, Axes.AxisX) * P.Radius, Y = AV::Dot(D, Axes.AxisY) * P.Radius;
+			const bool bIslet = std::hypot(X + 6000.0, Y) < 700.0, bPond = std::hypot(X - 8000.0, Y) < 1000.0;
+			return (X < 0.0 && !bIslet) || bPond;
+		});
+		Check(M.IsValid() && Axes.IsValid(), "inland map is built");
+		Check(M.Sample(At(-10000.0, 3000.0)) == 0.0, "the open sea is sea");
+		Check(M.Sample(At(-100.0, 0.0)) == 0.0, "the shallows of the coast are sea");
+		Check(M.Sample(At(-6000.0, 900.0)) == 0.0, "the water round an islet is sea");
+		Check(M.Sample(At(8000.0, 0.0)) > 0.99 && M.Sample(At(8900.0, 0.0)) > 0.99, "a pond is lake water from bank to bank");
+		Check(M.Sample(At(5000.0, 5000.0)) > 0.99, "water in a cave far from the coast is lake water");
+		Check(M.Sample(At(23900.0, 0.0)) < 0.2 && M.Sample(At(40000.0, 0.0)) == 0.0, "the map fades out at its edge");
+		Check(M.Sample(At(8000.0, 0.0) * -1.0) == 0.0, "the far side of the body reads as sea");
+		double Step = 0.0;
+		for (double X = 0.0; X < 6000.0; X += 20.0)
+		{
+			Step = std::max(Step, std::fabs(M.Sample(At(X + 20.0, 0.0)) - M.Sample(At(X, 0.0))));
+		}
+		Check(Step < 0.08, "sea turns into lake water softly");
+		// A pond and a sea both smaller than the open-sea limit are ponds, wherever they lie.
+		P.OpenAreaM2 = 1.0e12;
+		const auto None = AV::Water::BuildInlandMap(P, [&](const DVec3& D) { return AV::Dot(D, Axes.AxisX) < 0.0; });
+		Check(None.Sample(At(-3000.0, 0.0)) > 0.99, "below the area limit nothing is open sea");
+		Check(AV::Water::InlandHalfExtent(500000.0, 0.0) == 24000.0 && AV::Water::InlandHalfExtent(500000.0, 1.0e6) == 120000.0, "the map grows with altitude, within bounds");
+	}
+
 	void UnderwaterDepthLook()
 	{
 		namespace UW = AV::Render::Underwater;
@@ -1881,6 +1918,7 @@ int main()
 		{"TrailSinkFractions", TrailSinkFractions},
 		{"VegetationRange", VegetationRange},
 		{"LakeWaterLook", LakeWaterLook},
+		{"InlandWaterMap", InlandWaterMap},
 		{"UnderwaterDepthLook", UnderwaterDepthLook},
 		{"TrailClocksAirlessNeverFill", TrailClocksAirlessNeverFill},
 		{"TrailBlizzardFillsTracks", TrailBlizzardFillsTracks},

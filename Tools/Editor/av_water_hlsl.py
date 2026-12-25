@@ -115,6 +115,19 @@ AVFoamFns AVFoam;
 float3 Pm = LocalCm * 0.01 + Org;
 float3 Nv = normalize(N);
 float Dist = Depth * 0.01;
+// How much this is lake water: 1 on lakes, and on the sea's own sheet wherever the inland map (AVInlandWater.h)
+// says it only fills a hollow or a cave on land. Those ponds are most of the "lakes" seen from the air.
+float LakeT = saturate(Lake);
+if (InlOn > 0.5)
+{
+    float3 Ri = WP - InlC;
+    float2 Iuv = float2(dot(Ri, InlAX), dot(Ri, InlAY)) * InlInv + 0.5;
+    float InlEdge = saturate(min(min(Iuv.x, 1.0 - Iuv.x), min(Iuv.y, 1.0 - Iuv.y)) * 20.0);
+    LakeT = max(LakeT, Texture2DSampleLevel(InlTex, InlTexSampler, saturate(Iuv), 0).r * InlEdge);
+}
+float3 AbsMix = lerp(AbsC, LakeAbs, LakeT);
+float3 ScatMix = lerp(ScatBase, LakeScat, LakeT);
+AbsOut = AbsMix;
 float3 G = 0;
 float H = 0, Hmax = 0, LostWaves = 0;
 // Six waves seen from the air are a regular grid. Away from the eye (where nobody can compare the
@@ -134,7 +147,7 @@ float3 Bend = float3(sin(dot(Slow, float3(5, -3, 4)) + 0.4) + 0.6 * sin(dot(Slow
     // The wind has too little room on a lake to raise the sea's swell: only waves up to a few metres
     // long live there. From the air the long ones drew rows of white dashes across every lake (each
     // crest mirrored a cloud). Near the eye they stay: there they are the waves the swimmer feels.
-    a *= 1.0 - saturate(Lake) * Away * saturate((6.2831853 / k - 4.0) / 6.0);
+    a *= 1.0 - LakeT * Away * saturate((6.2831853 / k - 4.0) / 6.0);
     float Group = sin(dot(Slow, float3(8 + 3 * i, 5 - 4 * i, 3 * i - 7)) - 0.03 * T + 1.9 * i) * sin(dot(Slow, float3(4 * i - 9, 7 + 2 * i, 6 - 5 * i)) + 2.7 * i);
     a *= 1.0 + 0.9 * Away * Group;
     float ph = dot(K, Pm + Bend) - w * T;
@@ -224,7 +237,7 @@ if (RipOn > 0.5)
         // CausticFres (AV.Water.CausticFresnel) 0 = PR 40's look, for A/B.
         float Tr = lerp(1.0, 1.0 - (0.02 + 0.98 * pow(1.0 - CosV, 5.0)), saturate(CausticFres));
         float CosT = sqrt(saturate(1.0 - (1.0 - CosV * CosV) / 1.7689));
-        CausticEmissive = Excess * Tr * FoamLight * BedAlbedo * exp(-AbsC * BedDepth * lerp(2.0, 1.0 + 1.0 / max(CosT, 0.6), saturate(CausticFres)));
+        CausticEmissive = Excess * Tr * FoamLight * BedAlbedo * exp(-AbsMix * BedDepth * lerp(2.0, 1.0 + 1.0 / max(CosT, 0.6), saturate(CausticFres)));
         CausticDebug = Cs - 1.0;
     }
 }
@@ -268,7 +281,7 @@ BaseOut = Foam * float3(0.82, 0.86, 0.88);
 // for A/B only.
 OpacityOut = saturate(Foam * 0.9) * FoamOpS;
 // Bubbles scatter light hard and nearly white: blend the water's scattering toward that with foam.
-ScatterOut = lerp(ScatBase, float3(1.6, 1.7, 1.8), saturate(Foam) * (FoamMode > 1.5 ? 0.25 : 1.0));
+ScatterOut = lerp(ScatMix, float3(1.6, 1.7, 1.8), saturate(Foam) * (FoamMode > 1.5 ? 0.25 : 1.0));
 // Froth is an opaque white skin on the surface, which scattering alone cannot draw: over a pale
 // sandy bed it barely changed anything (Kanpeki, PR 34 round 2: foam 0.9 in the field, no white).
 // FoamMode (AV.Water.FoamMode): 0 = scattering only; 1 = also the surface's base colour through
@@ -325,7 +338,7 @@ if (!all(isfinite(Nw)) || !isfinite(RoughOut) || !isfinite(OpacityOut))
 }
 if (!all(isfinite(ScatterOut)))
 {
-    ScatterOut = ScatBase;
+    ScatterOut = ScatMix;
 }
 if (!all(isfinite(CausticEmissive)) || DebugFoam > 0.0 || DebugFlat > 0.0)
 {

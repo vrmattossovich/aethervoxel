@@ -109,6 +109,14 @@ from about 40 m on the material fades waves longer than 4 to 10 m there (they dr
 dashes, each crest mirroring a cloud); their slope stays in the roughness. Near the eye the waves are
 still the ones a swimmer feels. `AV.Water.LakeWater 0` goes back to sea water.
 
+Most "lakes" near the start are none of these. The sea is one sheet at sea level, drawn wherever the
+ground lies lower, so hollows and caves on land hold ponds of it: bright cyan spots in a forest.
+`Pure/AVInlandWater.h` maps the water within 24 km (up to 120 km from high up) on a 192 x 192 grid,
+floods the connected bodies and calls those over 30 km2 open sea. Everything further than 0.5 to 1 km from
+open sea counts as lake water. It is made on a worker (about 0.1 s) and again after a third of its width; the
+water material reads it as a small texture, and the view under water reads the same numbers.
+`AV.Player.GotoLake [pond] [shore]` and `AV.Player.GotoCave` go there.
+
 Coral, kelp and the animals are in `Docs/SeaLife.md`. The engine-shape stand-ins for plants without a mesh are off
 (`AV.Vegetation.SeaLifePlaceholders 0`): under water a 2 m sphere below the diver filled the view.
 

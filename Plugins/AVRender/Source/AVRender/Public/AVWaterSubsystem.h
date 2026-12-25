@@ -33,12 +33,14 @@
 #include "CoreMinimal.h"
 #include "Subsystems/WorldSubsystem.h"
 #include "Pure/AVMath.h"
+#include "Pure/AVInlandWater.h"
 #include "Pure/AVWater.h"
 #include "Pure/AVWaterMesh.h"
 #include "Events/AVEventBus.h"
 #include "Contracts/AVPlanetSurface.h"
 #include "Contracts/AVWaterQuery.h"
 #include "Tasks/Task.h"
+#include <atomic>
 #include "AVWaterSubsystem.generated.h"
 
 class APawn;
@@ -176,6 +178,17 @@ private:
 	AV::DVec3 LakesQueriedAt;
 	double LakesQueryRadius = 0.0;
 	bool bLakesQueried = false;
+
+	/** Where the sea's sheet is only a pond (Pure/AVInlandWater.h): made on a worker, read by the material and the underwater view. */
+	void UpdateInland(const AV::DVec3& Cam);
+	void DropInland();
+	/** 0 (open sea) to 1 (lake water) at a frame-local point under or on this kind of water. */
+	double LakeShare(const AV::DVec3& P, EAVWaterKind Kind) const;
+	AV::Water::InlandMap Inland;
+	UE::Tasks::TTask<AV::Water::InlandMap> InlandQuery;
+	bool bInlandInFlight = false;
+	TSharedPtr<std::atomic<bool>> InlandCancel;
+	UPROPERTY() TObjectPtr<UTexture2D> InlandTexture;
 
 	// Sea state (smoothed: seas build and fall over tens of seconds).
 	double OceanChop = 0.25;
