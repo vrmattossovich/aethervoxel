@@ -44,6 +44,9 @@ with the terrain's collision: PASS, or FAIL when the ground is not drawn (every 
 slow while it runs). Run it on foot on sand and on grass after any change to the terrain's materials or scene proxy:
 the unit tests cannot see a picture.
 
+Walk while it runs: a pass standing still proves little. With `bVelocityRelevance = false` put back on the terrain (the
+fault that hid the ground, see WS1) it passed standing and failed in 180 of 180 frames walking; without it, it passed both.
+
 ## Setup and settings
 
 Run `av_setup_trails.py`, then `av_setup_environment.py`.
