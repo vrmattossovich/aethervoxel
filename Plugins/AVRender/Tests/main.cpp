@@ -1054,6 +1054,14 @@ namespace
 		Check(Lake.Y > 1.5 * Lake.Z && Lake.Y > 1.5 * Lake.X, "lake water glows green-brown, not blue");
 		Check(Lake.Y < 0.6 * Sea.Y && Lake.Z < 0.2 * Sea.Z, "lake water is much darker than the sea's");
 		Check(AV::Water::LakeOptics().Transmittance(4.0).Y > 0.5, "a lake bed 4 m down still shows");
+		// Over pale sand in the shallows and through the visor the water must not turn green: red stays near green.
+		const AV::DVec3 T = AV::Water::LakeOptics().Transmittance(2.0);
+		Check(T.X > 0.8 * T.Y && T.Z < T.X, "lake shallows are brownish, not bright green");
+		namespace UW = AV::Render::Underwater;
+		const auto Seen = UW::SeenThroughVisor(AV::Water::LakeOptics(), 0.8 * UW::LakeBalance(1.0));
+		const double Red = Seen.Scattering.X / Seen.Absorption.X, Green = Seen.Scattering.Y / Seen.Absorption.Y, Blue = Seen.Scattering.Z / Seen.Absorption.Z;
+		Check(Red < Green && Red > 0.5 * Green && Blue < 0.6 * Red, "under water a lake is olive, neither lime nor orange");
+		Check(UW::LakeBalance(0.0) == 1.0 && UW::LakeDarkenEv(0.0) == 0.0, "the sea keeps its look");
 	}
 
 	void InlandWaterMap()

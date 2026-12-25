@@ -111,7 +111,9 @@ namespace AV::Voxel
 		// that an edit op can reach, and steep faces (|n . up| < ShoreMinUp), are left alone.
 		double SeaRadius = 0.0;       // metres from the body centre; <= 0 = no ocean
 		double ShoreBandVoxels = 0.0; // band half-width in voxels of the cell's LOD
-		double ShoreMinOffset = 0.3;  // metres: clamped ground clears the sea surface by at least this
+		double ShoreMinOffset = 0.3;  // metres: clamped ground clears the sea surface by at least this, but by no more
+		                              // than ShoreMinOffsetVoxels of its cell: on a flat bank single LOD 0 vertices
+		                              // a few mm on the wrong side stood 0.3 m up as little pyramids
 		double ShoreMinUp = 0.5;      // cos of the steepest slope the clamp touches (60 degrees)
 	};
 
@@ -121,6 +123,9 @@ namespace AV::Voxel
 		/** In-face grid: lattice points [-1, 33]^3 of the chunk at its own LOD. */
 		static constexpr int32_t GridDim = ChunkCells + 3;
 		static constexpr int32_t GridCount = GridDim * GridDim * GridDim;
+
+		/** Largest forced clearance of a clamped vertex, in voxels of its cell: a 1 in 16 slope. */
+		static constexpr double ShoreMinOffsetVoxels = 0.06;
 
 		bool Mesh(const MeshRequest& Req, ChunkMesh& Out)
 		{
@@ -807,14 +812,15 @@ namespace AV::Voxel
 			VoxelSample Sea;
 			Density->SampleColumns(&Up, 1, &SeaRadius, 1, 0, &Sea);
 			const double D = double(Sea.Distance);
+			const double MinOffset = (std::min)(ShoreMinOffset, ShoreMinOffsetVoxels * L->VoxelSize(Lv));
 			double NewR = R;
 			if (Off > 0.0 && D > 0.0)
 			{
-				NewR = SeaRadius - (std::max)(D, ShoreMinOffset);
+				NewR = SeaRadius - (std::max)(D, MinOffset);
 			}
 			else if (Off < 0.0 && D < 0.0)
 			{
-				NewR = SeaRadius + (std::max)(-D, ShoreMinOffset);
+				NewR = SeaRadius + (std::max)(-D, MinOffset);
 			}
 			else
 			{

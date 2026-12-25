@@ -31,6 +31,14 @@ namespace AV::Render::Underwater
 		return 1.0 - 0.75 * T * T * (3.0 - 2.0 * T);
 	}
 
+	/**
+	 * Lakes are dim and brown, and stay so: the visor's full compensation, tuned for the reef, gave back the
+	 * red and turned pond water lime green. LakeShare 0 = sea, 1 = lake.
+	 */
+	inline double LakeBalance(double LakeShare) { return 1.0 - 0.75 * std::clamp(LakeShare, 0.0, 1.0); }
+	/** Automatic exposure lights a murky pond like open daylight; it should read darker than the air above (stops). */
+	inline double LakeDarkenEv(double LakeShare) { return -0.9 * std::clamp(LakeShare, 0.0, 1.0); }
+
 	struct Medium
 	{
 		DVec3 Absorption;

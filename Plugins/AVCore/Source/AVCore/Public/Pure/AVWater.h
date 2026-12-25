@@ -220,15 +220,16 @@ namespace AV::Water
 	};
 
 	/**
-	 * Lake water: what plants leave in it (humus, algae) swallows blue and then green, so a lake is a
-	 * dark green-brown where the clear sea is blue. With the sea's numbers, lakes in a forest were
-	 * bright cyan from the air.
+	 * Lake water: what plants leave in it (humus) swallows blue most, green least, so a lake is a dark
+	 * olive-brown where the clear sea is blue. With the sea's numbers, lakes in a forest were bright cyan
+	 * from the air. Red and green stay close: the first version kept twice as much green as red, which
+	 * drew a bright green edge along every bank and a lime green view under water.
 	 */
 	inline Optics LakeOptics()
 	{
 		Optics O;
-		O.Absorption = DVec3{0.36, 0.13, 0.24};
-		O.Scattering = DVec3{0.005, 0.009, 0.005};
+		O.Absorption = DVec3{0.24, 0.155, 0.38};
+		O.Scattering = DVec3{0.005, 0.006, 0.004};
 		return O;
 	}
 

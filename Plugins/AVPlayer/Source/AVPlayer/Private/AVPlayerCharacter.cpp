@@ -1389,6 +1389,30 @@ bool AAVPlayerCharacter::GotoLake(bool bPond, bool bShore)
 	// Out from the middle in the direction that reaches dry ground first, and a few steps further up the bank.
 	const AV::DVec3 T1 = AV::Cross(FMath::Abs(Middle.Z) < 0.9 ? AV::DVec3{0, 0, 1} : AV::DVec3{1, 0, 0}, Middle).Normalized();
 	const AV::DVec3 T2 = AV::Cross(Middle, T1);
+	// No tree within 6 m: the first bank tried stood inside a crown.
+	const TConstArrayView<FAVVegetationType> Types = Surface->GetVegetationTypes();
+	auto IsClear = [&](const AV::DVec3& D, const AV::DVec3& Out, const AV::DVec3& Side)
+	{
+		const AV::DVec3 C = D * R;
+		FVector3d Quad[4];
+		const double Sx[4] = {-8.0, 8.0, 8.0, -8.0}, Sy[4] = {-8.0, -8.0, 8.0, 8.0};
+		for (int32 I = 0; I < 4; ++I)
+		{
+			const AV::DVec3 Q = (C + Out * Sx[I] + Side * Sy[I]).Normalized(); // Out x Side points up: counter-clockwise from outside
+			Quad[I] = FVector3d(Q.X, Q.Y, Q.Z);
+		}
+		TArray<FAVScatterInstance> Plants;
+		Surface->ScatterVegetation(Quad, 0, Plants);
+		for (const FAVScatterInstance& P : Plants)
+		{
+			if (Types.IsValidIndex(P.Type) && Types[P.Type].Kind == EAVVegetationKind::Tree
+				&& (AV::DVec3{P.Position.X, P.Position.Y, P.Position.Z}.Normalized() - D).Length() * R < 6.0)
+			{
+				return false;
+			}
+		}
+		return true;
+	};
 	for (double Arc = 2.0; Arc < 6000.0; Arc += FMath::Max(2.0, Arc * 0.01))
 	{
 		for (int32 K = 0; K < 16; ++K)
@@ -1398,7 +1422,7 @@ bool AAVPlayerCharacter::GotoLake(bool bPond, bool bShore)
 			if (!Point((Middle * R + T * Arc).Normalized()).bUnderwater)
 			{
 				const AV::DVec3 Bank = (Middle * R + T * (Arc + 3.0)).Normalized();
-				if (!Point(Bank).bUnderwater)
+				if (!Point(Bank).bUnderwater && IsClear(Bank, T, AV::Cross(Middle, T)))
 				{
 					const FAVSurfacePoint M = Point(Middle);
 					return StandFacing(Bank, Middle * (R + M.WaterSurfaceHeight));
@@ -1435,7 +1459,7 @@ bool AAVPlayerCharacter::GotoCave()
 		for (const double Below : {2.0, 4.0, 6.0})
 		{
 			const AV::DVec3 Q = D * (R + At.Height - Below);
-			if (Density->Sample(Q.X, Q.Y, Q.Z, 0).Material != AV::Mat::None)
+			if (Density->Sample(Q.X, Q.Y, Q.Z, 0).Distance <= 0.0f) // air next to ground carries its material too
 			{
 				return false;
 			}

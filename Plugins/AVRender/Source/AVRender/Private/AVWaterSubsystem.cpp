@@ -40,7 +40,7 @@ DECLARE_CYCLE_STAT(TEXT("Water update"), STAT_AV_WaterUpdate, STATGROUP_AetherVo
 static TAutoConsoleVariable<bool> CVarWaterEnable(TEXT("AV.Water.Enable"), true, TEXT("Draw the active body's ocean and lakes."));
 static TAutoConsoleVariable<bool> CVarWaterLakes(TEXT("AV.Water.Lakes"), true, TEXT("Draw lakes."));
 static TAutoConsoleVariable<bool> CVarLakeWater(TEXT("AV.Water.LakeWater"), true,
-	TEXT("Lakes, and ponds at sea level with no way to the sea, hold lake water (dark green-brown) without the sea's swell in the\n")
+	TEXT("Lakes, and ponds at sea level with no way to the sea, hold lake water (dark olive-brown) without the sea's swell in the\n")
 	TEXT("distance. 0 = sea water, as before."));
 static TAutoConsoleVariable<float> CVarLakeRadius(TEXT("AV.Water.LakeSearchKm"), 12.0f, TEXT("Lake search radius on the ground (km); grows with altitude."));
 static TAutoConsoleVariable<bool> CVarRipples(TEXT("AV.Water.Ripples"), true, TEXT("Interactive ripples, wakes and foam around the camera."));
@@ -1827,7 +1827,8 @@ void UAVWaterSubsystem::UpdateUnderwater(float DeltaTime)
 	AV::DVec3 SunW = -Up;
 	AV::Water::Refract(-AV::ToDVec(SunDir), Up, 1.0, AV::Water::RefractiveIndex, SunW);
 
-	const AV::Water::Optics O = OpticsOf(W.bHasWater ? LakeShare(CamL, W.Kind) : 0.0);
+	const double InLake = W.bHasWater ? LakeShare(CamL, W.Kind) : 0.0;
+	const AV::Water::Optics O = OpticsOf(InLake);
 	const FVector CamRight = PC->PlayerCameraManager->GetCameraRotation().Quaternion().GetRightVector();
 	const FVector CamUp = PC->PlayerCameraManager->GetCameraRotation().Quaternion().GetUpVector();
 	FVector RipCentreRel = FVector::ZeroVector;
@@ -1847,7 +1848,8 @@ void UAVWaterSubsystem::UpdateUnderwater(float DeltaTime)
 	M->SetVectorParameterValue(TEXT("SunE"), SunE);
 	M->SetVectorParameterValue(TEXT("SkyE"), SkyE);
 	// Like a diver's red filter, but in the visor: less of each colour is lost on the way to the eye.
-	const double Balance = FMath::Clamp(double(CVarColourBalance.GetValueOnGameThread()), 0.0, 1.0) * AV::Render::Underwater::BalanceAtDepth(MeanDepth);
+	const double Balance = FMath::Clamp(double(CVarColourBalance.GetValueOnGameThread()), 0.0, 1.0) * AV::Render::Underwater::BalanceAtDepth(MeanDepth)
+		* AV::Render::Underwater::LakeBalance(InLake);
 	const AV::Render::Underwater::Medium Seen = AV::Render::Underwater::SeenThroughVisor(O, Balance);
 	M->SetVectorParameterValue(TEXT("Absorption"), ToLinear(Seen.Absorption));
 	M->SetVectorParameterValue(TEXT("Scattering"), ToLinear(Seen.Scattering));
@@ -1855,7 +1857,8 @@ void UAVWaterSubsystem::UpdateUnderwater(float DeltaTime)
 	const UAVSkySubsystem* SkyForExposure = World->GetSubsystem<UAVSkySubsystem>();
 	UnderwaterVolume->Settings.bOverride_AutoExposureBias = SkyForExposure && SkyForExposure->ControlsExposure();
 	UnderwaterVolume->Settings.AutoExposureBias = (SkyForExposure ? SkyForExposure->GetExposureBias() : 0.0f)
-		+ float(AV::Render::Underwater::DarkenEv(O, MeanDepth, CVarDepthDarkening.GetValueOnGameThread()));
+		+ float(AV::Render::Underwater::DarkenEv(O, MeanDepth, CVarDepthDarkening.GetValueOnGameThread()))
+		+ float(AV::Render::Underwater::LakeDarkenEv(InLake) * FMath::Clamp(MeanDepth / 0.5, 0.0, 1.0)); // from the surface down, not at once
 	M->SetScalarParameterValue(TEXT("WetVisor"), WetVisor * FMath::Clamp(CVarWetVisorDraw.GetValueOnGameThread(), 0.0f, 1.0f));
 	M->SetScalarParameterValue(TEXT("MeniscusAbove"), FMath::Clamp(CVarMeniscusAbove.GetValueOnGameThread(), 0.0f, 1.0f));
 	M->SetScalarParameterValue(TEXT("ViewEdgeClamp"), CVarViewEdgeClamp.GetValueOnGameThread() > 0.5f ? 1.0f : 0.0f);
