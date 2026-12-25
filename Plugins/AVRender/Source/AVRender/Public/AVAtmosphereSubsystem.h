@@ -61,6 +61,7 @@ private:
 	void Bind();
 	void ApplyBody();
 	void ApplyHaze(float DeltaTime);
+	void UpdateLocalSunColour();
 	void UpdateDeepHaze();
 	void ApplySunUnderDeck(float Blend, const AV::GasGiant::DepthLook& D, float Mu0);
 	void CollectOverlay(TArray<FString>& Lines) const;

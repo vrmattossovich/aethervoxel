@@ -207,6 +207,10 @@ The ocean grid is flat between its vertices, so far facets cut below the true sp
 level that made every sea bed black from the waterline on. `AV.Atmosphere.BelowSea` (100 m) puts that ground under the sea; the
 cloud layer's altitudes are corrected by the same amount.
 
+**The sun's colour on water.** Water gets one sun colour for the whole scene, and the engine works it out as if up were world +Z.
+`AV.Atmosphere.LocalSunColour` raises that height to the sun's real one over the camera's ground, so glint and lit water are white
+at noon at any latitude. It can't lower it: at sunset the glint may stay a little lighter than the sky.
+
 **Lakes** use `LakeSurfaceOptics` from above and `LakeOptics` under water. Sand fades into the bed material over about
 half the radius (`AssignMaterial`), because a hard border drew a ring. The terrain material's height blend
 turns into a plain mix from 40 to 350 m away (`SoftK`), for the same reason: from the air it cut sand and silt apart along a line.
