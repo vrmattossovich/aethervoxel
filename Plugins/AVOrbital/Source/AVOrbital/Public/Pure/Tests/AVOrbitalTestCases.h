@@ -264,6 +264,18 @@ namespace AV::Tests::Orbital
 		const std::vector<ConicPatch> Pl = PredictTrajectory(S, Home, Leo, 0.0, Day);
 		R.True("LEO: one patch to the horizon", Pl.size() == 1 && Pl[0].EndReason == PatchEnd::Horizon);
 
+		// Skimming 2 km above the air for 30 days: nothing to search. With the far end at the moon's distance the search
+		// runs, but the air below doesn't shorten its steps (it took 100,000s of them, a freeze twice a second in game).
+		{
+			const double Low = H.Env.Radius + H.AtmosphereTop() + 2000.0;
+			const std::vector<ConicPatch> Skim = PredictTrajectory(S, Home, CircularOrbitState(H.Mu, Low + 1000.0, {1, 0, 0}, {0, 1, 0}), 0.0);
+			R.True("skimming orbit: no event, no search", Skim.size() == 1 && Skim[0].EndReason == PatchEnd::Horizon && Skim[0].Steps == 0);
+			const double Far = S.Body(Moon).Orbit.SemiMajorAxis;
+			const KinematicState Long{{Low, 0, 0}, {0, 0, std::sqrt(2.0 * H.Mu * Far / (Low * (Low + Far)))}}; // over the poles: passes the moon's distance off its plane
+			const std::vector<ConicPatch> Pf = PredictTrajectory(S, Home, Long, 0.0);
+			R.True("long ellipse past the moon: a short search", !Pf.empty() && Pf[0].Steps < 5000);
+		}
+
 		// Moon transfer: the predictor's SOI entry matches the rails geometry.
 		const TransferPlan Plan = PlanTransferToChild(S, Home, Leo, 0.0, Moon, S.Body(Moon).Env.Radius + 50000.0);
 		R.True("transfer to Moon planned", Plan.bValid);
