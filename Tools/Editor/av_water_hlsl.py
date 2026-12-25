@@ -139,12 +139,17 @@ VALUE_NOISE_HLSL = r"""    float Hash(int3 C)
 LAKE_SHARE_HLSL = r"""// How much this is lake water: 1 on lakes, and on the sea's own sheet wherever the inland map (AVInlandWater.h)
 // says it only fills a hollow or a cave on land. Those ponds are most of the "lakes" seen from the air.
 float LakeT = saturate(Lake);
+// Small ponds on land are murky: as clear as a lake, a hand's depth of water was a green stain on the sand without an
+// edge (Kanpeki, 2026-12-25). Denser at the same colour; the map gives large, clear waters 0.35.
+float Murk = 1.0;
 if (InlOn > 0.5)
 {
     float3 Ri = WP - InlC;
     float2 Iuv = float2(dot(Ri, InlAX), dot(Ri, InlAY)) * InlInv + 0.5;
     float InlEdge = saturate(min(min(Iuv.x, 1.0 - Iuv.x), min(Iuv.y, 1.0 - Iuv.y)) * 20.0);
-    LakeT = max(LakeT, Texture2DSampleLevel(InlTex, InlTexSampler, saturate(Iuv), 0).r * InlEdge);
+    float Pond = Texture2DSampleLevel(InlTex, InlTexSampler, saturate(Iuv), 0).r * InlEdge;
+    LakeT = max(LakeT, Pond);
+    Murk = lerp(1.0, 4.0, smoothstep(0.5, 1.0, Pond));
 }
 """
 
@@ -165,8 +170,8 @@ AVBodyFns AVBody;
 float Tone = AVBody.Noise(LocalCm * 0.01 + OrgWide, 8192.0, 0.0);
 // Everything counts per metre; the engine takes these two per centimetre. Unscaled (CoefScale 1, until 2026-12-25)
 // the sea was a hundred times too dense: it hid its bed from the first centimetres and every coast was a cut-out.
-AbsOut = lerp(AbsC, LakeAbs, LakeT) * lerp(0.88, 1.14, Tone) * CoefScale;
-return lerp(ScatBase, LakeScat, LakeT) * lerp(1.12, 0.88, Tone) * CoefScale;
+AbsOut = lerp(AbsC, LakeAbs, LakeT) * lerp(0.88, 1.14, Tone) * Murk * CoefScale;
+return lerp(ScatBase, LakeScat, LakeT) * lerp(1.12, 0.88, Tone) * Murk * CoefScale;
 """
 
 
@@ -288,7 +293,7 @@ float3 Warp = float3(Tone, 1.0 - Tone, Tone) * 900.0;
 float3 Wide = AVFoam.Noise3(Pw + Warp + 0.6 * T, 512.0, PrintA), Close = AVFoam.Noise3(Pw - 1.1 * T, 128.0, PrintA);
 float Patch = 0.45 * AVFoam.Noise(Pw + Warp, 2048.0, PrintA) + 0.33 * Wide.x + 0.22 * Close.x;
 float Rv = lerp(0.35, 1.65, smoothstep(0.3, 0.7, Patch)); // share of the mean slope variance here
-AbsMix *= lerp(0.88, 1.14, Tone);
+AbsMix *= lerp(0.88, 1.14, Tone) * Murk;
 // Six waves seen from the air are a regular grid. Away from the eye their crests bend over ~200-500 m and each wave
 // comes and goes in groups, as real swell does.
 float3 Slow = Pw * (6.2831853 / 65536.0);

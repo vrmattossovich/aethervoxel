@@ -211,7 +211,8 @@ cloud layer's altitudes are corrected by the same amount.
 `AV.Atmosphere.LocalSunColour` raises that height to the sun's real one over the camera's ground, so glint and lit water are white
 at noon at any latitude. It can't lower it: at sunset the glint may stay a little lighter than the sky.
 
-**Lakes** use `LakeSurfaceOptics` from above and `LakeOptics` under water. Sand fades into the bed material over about
+**Lakes** use `LakeSurfaceOptics` from above and `LakeOptics` under water. Small ponds (the sea's sheet in hollows on land) are four
+times as dense at the same colour, so that shallow ones keep an edge. Sand fades into the bed material over about
 half the radius (`AssignMaterial`), because a hard border drew a ring. The terrain material's height blend
 turns into a plain mix from 40 to 350 m away (`SoftK`), for the same reason: from the air it cut sand and silt apart along a line.
 
