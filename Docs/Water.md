@@ -240,6 +240,8 @@ shot, and in one cycle glowing red-orange blobs sat along the frame's bottom edg
   drifting bubble-cell pattern (~0.15-0.6 m): foam under ~0.1 leaves clear water, ~0.3 covers a
   third of the area in white patches, 0.6 and up is solid white, all with sharp edges.
   `AV.Water.FoamCrisp 0` gives the old smooth field back.
+- **Nothing at all below 0.002.** That thin foam skips the froth pattern, so it has to be cleared too. Left in, it
+  was a faint haze around the trail that ended in a thin curved line with a dark inner side.
 - **Narrow trail.** A body's froth is laid under a narrower Gaussian than its push
   (`AV.Water.WakeFoamWidth`, 0.45 of the push radius), with the same foam per metre of track,
   so the strip is as white but narrower; the rings still spread from the full push.
