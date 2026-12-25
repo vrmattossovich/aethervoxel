@@ -428,6 +428,7 @@ static const float3 FB[6] = {float3(0, 0, 1), float3(0, 0, 1), float3(0, 0, 1), 
 // (UAVGasGiantLookSubsystem), so the hand-off from orbit keeps its belts and storms.
 // GasLook: x = amount (0 on rocky worlds), y = 1 / brightest zone albedo (zones read white),
 // z = saturation kept.
+// w = deep-haze blend (UAVAtmosphereSubsystem): inside the decks the haze replaces the deck near the camera.
 float4 TintG = Tint;
 if (GasLook.x > 0.0)
 {
@@ -510,8 +511,13 @@ Emissive = 0;
         float Shape = Fn.Pv(ShapeTex, ShapeTexSampler, Q / 12800.0, 128.0, 16.0, 8.0).r;
         float ShapeFar = Fn.Pv(ShapeTex, ShapeTexSampler, Q / 51200.0 + 0.37, 128.0, 16.0, 8.0).r;
         Shape = lerp(Shape, ShapeFar * 0.7 + Shape * 0.3, Far);
-        float Profile = saturate((H - 0.02 * Conv) / 0.07) * saturate((Top - H) / (0.35 * Top));
+        // No base to see: the deck thins into the haze below over its lowest ~6 km (0.3 of the layer),
+        // where UAVAtmosphereSubsystem's deep haze takes over, instead of a cloud wall at the datum.
+        float Profile = smoothstep(0.0, 0.3, H - 0.02 * Conv) * saturate((Top - H) / (0.35 * Top));
         Base = saturate((Shape * Profile - (1.0 - Cover)) / max(Cover * lerp(1.0, 1.6, Far), 0.05));
+        // Inside the deck (GasLook.w, the deep-haze blend) the march near the camera is dark and grainy
+        // (Kanpeki, 5 km up): the haze fog is the medium there, the deck's structure shows from ~12 km out.
+        Base *= lerp(1.0, smoothstep(1500.0, 12000.0, Dist), GasLook.w);
     }
     else
     {

@@ -18,6 +18,8 @@
 #include "Engine/ExponentialHeightFog.h"
 #include "Engine/SkyLight.h"
 #include "Engine/World.h"
+#include "GameFramework/PlayerController.h"
+#include "Camera/PlayerCameraManager.h"
 #include "EngineUtils.h"
 #include "HAL/IConsoleManager.h"
 #include "HAL/PlatformTime.h"
@@ -30,6 +32,13 @@ static TAutoConsoleVariable<bool> CVarAtmoEnable(TEXT("AV.Atmosphere.Enable"), t
 	TEXT("Fit SkyAtmosphere to the active body (planet-centred) and hide flat height fog."));
 static TAutoConsoleVariable<bool> CVarKeepFog(TEXT("AV.Atmosphere.KeepHeightFog"), false,
 	TEXT("Keep ExponentialHeightFog visible on bodies (it assumes +Z up and walls off tilted views)."));
+static TAutoConsoleVariable<bool> CVarDeepHaze(TEXT("AV.Atmosphere.DeepHaze"), true,
+	TEXT("Inside a gas giant below its cloud deck, fill the view with the deep haze (Pure/AVGasGiantDepth.h): fog with the\n")
+	TEXT("depth's visibility and diffuse light, the sun dimmed and softened to what gets through the decks, stars hidden."));
+static TAutoConsoleVariable<float> CVarDeepFogScale(TEXT("AV.Atmosphere.DeepFogScale"), 1.0f,
+	TEXT("Multiplies the deep haze's fog density (1 = the visibility the saucer's VIS instrument shows)."));
+static TAutoConsoleVariable<float> CVarDeepHazeGain(TEXT("AV.Atmosphere.DeepHazeGain"), 1.0f,
+	TEXT("Multiplies the deep haze's brightness (1 = physical: diffuse daylight through the decks above)."));
 static TAutoConsoleVariable<float> CVarHeightScales(TEXT("AV.Atmosphere.HeightScaleHeights"), 12.0f,
 	TEXT("Atmosphere top, in scale heights above the bottom radius."));
 
@@ -130,6 +139,7 @@ void UAVAtmosphereSubsystem::Bind()
 			{
 				L->SetAtmosphereSunLight(true);
 			}
+			SunLight = L;
 			break;
 		}
 	}
@@ -178,6 +188,7 @@ void UAVAtmosphereSubsystem::Bind()
 void UAVAtmosphereSubsystem::ApplyBody()
 {
 	bRebind = false;
+	bDeepBody = false;
 	Bind(); // finds or spawns the SkyAtmosphere; sky light capture mode is refreshed below
 	const UAVFrameSubsystem* Frames = UAVFrameSubsystem::Get(this);
 	const UAVServiceRegistry* Registry = UAVServiceRegistry::Get(this);
@@ -192,6 +203,11 @@ void UAVAtmosphereSubsystem::ApplyBody()
 
 	FAVAtmosphereInfo Info;
 	bHasAtmosphere = Surface->GetAtmosphere(Info);
+	bDeepBody = bHasAtmosphere && !Surface->HasSolidSurface();
+	if (bDeepBody)
+	{
+		GasParams = AV::GasGiant::MakeParams(Info, ActiveBody);
+	}
 	double SeaRadius = 0.0;
 	const double Bottom = Surface->GetSeaLevelRadius(SeaRadius) ? SeaRadius : Surface->GetMeanRadius();
 	BottomRadiusKm = Bottom / 1000.0;
@@ -261,6 +277,8 @@ void UAVAtmosphereSubsystem::Tick(float DeltaTime)
 
 	// Weather haze: rain and dust thicken the Mie layer (aerial perspective) and tint it.
 	ApplyHaze(DeltaTime);
+	// Inside a gas giant below the cloud deck: the deep haze.
+	UpdateDeepHaze();
 
 	// Flat height fog cannot follow a sphere: hide it while a body is active.
 	HiddenFogs = 0;
@@ -312,8 +330,146 @@ void UAVAtmosphereSubsystem::ApplyHaze(float DeltaTime)
 	S->SetMieAbsorption(FMath::Lerp(FLinearColor::White, FLinearColor::White - DustTint * 0.6f, DustShare));
 }
 
+// --- Deep haze (inside a gas giant) --------------------------------------------------------------------
+//
+// The volumetric cloud layer spans a gas giant's datum to its cloud tops, and the SkyAtmosphere's
+// ground is the datum: below it nothing in the scene stands for the air, so a saucer at 4 bar saw
+// a black starfield under the cloud base (full playtest, PR 50). Inside the deck itself the
+// volumetric march is dark and grainy (Kanpeki, 5 km up). Physically both are an optically thick
+// haze lit only by daylight diffused down through the decks (Pure/AVGasGiantDepth.h): it is drawn
+// from the top of the deck down, and the cloud material clears its density near the camera by
+// the same blend (MPC GasLook.w, set by the sky subsystem).
+//
+// Drawn with an exponential height fog of our own (on a plain actor, so the flat-fog hiding in Tick
+// leaves it alone). Height fog is flat along world Z, but here its density is set from the camera's
+// depth each frame, its height follows the camera and its falloff is the engine minimum, so it is a
+// uniform medium round the camera whatever way is up. Its inscattering is the haze luminance; the
+// sun's remaining beam glows through it as directional inscattering. The sun light itself is dimmed
+// and tinted to what reaches the camera (beam + downwelling diffuse) and its disc widened, so the
+// saucer is lit softly from above instead of by a hard sun. Restored as soon as the camera rises back
+// above the datum.
+
+void UAVAtmosphereSubsystem::UpdateDeepHaze()
+{
+	UWorld* World = GetWorld();
+	const UAVFrameSubsystem* Frames = UAVFrameSubsystem::Get(this);
+	const APlayerController* PC = World ? World->GetFirstPlayerController() : nullptr;
+	const AV::BodyEnvironmentModel* Model = Frames ? Frames->GetActiveEnvironmentModel() : nullptr;
+	UDirectionalLightComponent* Sun = SunLight.Get();
+	float Blend = 0.0f;
+	float Mu0 = 1.0f;
+	FVector Cam = FVector::ZeroVector;
+	AV::GasGiant::DepthLook D;
+	if (bDeepBody && Model && Model->bDeepAtmosphere && PC && PC->PlayerCameraManager && CVarDeepHaze.GetValueOnGameThread())
+	{
+		Cam = PC->PlayerCameraManager->GetCameraLocation();
+		const AV::DVec3 P = Frames->EngineToFrameLocal(Cam);
+		const double Alt = Model->Altitude(P);
+		if (Alt < GasParams.CloudTop + 500.0)
+		{
+			const FVector Centre = Frames->FrameLocalToEngine(AV::DVec3{0.0, 0.0, 0.0});
+			const FVector Up = (Cam - Centre).GetSafeNormal();
+			Mu0 = Sun ? float(FVector::DotProduct(-Sun->GetForwardVector(), Up)) : 1.0f;
+			D = AV::GasGiant::EvaluateDepth(GasParams, *Model, Alt, double(Mu0));
+			Blend = float(D.Blend);
+		}
+	}
+	DeepBlend = Blend;
+	LastDepth = D;
+
+	UExponentialHeightFogComponent* Fog = DeepFog.Get();
+	if (Blend > 0.0f && !Fog && World)
+	{
+		FActorSpawnParameters SP;
+		SP.Name = TEXT("AV_DeepHaze");
+		SP.ObjectFlags |= RF_Transient;
+		if (AActor* A = World->SpawnActor<AActor>(AActor::StaticClass(), FTransform::Identity, SP))
+		{
+			Fog = NewObject<UExponentialHeightFogComponent>(A, TEXT("DeepHazeFog"));
+			Fog->SetMobility(EComponentMobility::Movable);
+			A->SetRootComponent(Fog);
+			Fog->RegisterComponent();
+			Fog->SetFogHeightFalloff(0.001f);              // the engine minimum: as uniform as height fog gets
+			Fog->SetFogMaxOpacity(1.0f);
+			Fog->SetStartDistance(0.0f);
+			Fog->SetDirectionalInscatteringExponent(6.0f);
+			Fog->SetDirectionalInscatteringStartDistance(0.0f);
+			Fog->SetVolumetricFog(false);
+			Fog->SetSkyAtmosphereAmbientContributionColorScale(FLinearColor::Black); // the haze is its own sky
+			DeepFog = Fog;
+			DeepFogActor = A;
+		}
+	}
+	if (Fog)
+	{
+		const bool bShow = Blend > 0.0f;
+		if (Fog->IsVisible() != bShow)
+		{
+			Fog->SetVisibility(bShow);
+		}
+		if (bShow)
+		{
+			// Density at the fog's height = FogDensity / 1000 per UU (cm): sigma [1/m] = FogDensity / 10.
+			Fog->SetWorldLocation(Cam);
+			Fog->SetFogDensity(float(D.Extinction * 10.0) * CVarDeepFogScale.GetValueOnGameThread() * Blend);
+			const float E = (Sun ? Sun->Intensity : 10.0f) * CVarDeepHazeGain.GetValueOnGameThread();
+			Fog->SetFogInscatteringColor(FLinearColor(float(D.Luminance.R), float(D.Luminance.G), float(D.Luminance.B)) * E);
+			const AV::GasGiant::Rgb Glow = D.Direct * D.Tint * (1.0 / PI);
+			Fog->SetDirectionalInscatteringColor(FLinearColor(float(Glow.R), float(Glow.G), float(Glow.B)) * E);
+		}
+	}
+	ApplySunUnderDeck(Blend, D, Mu0);
+}
+
+void UAVAtmosphereSubsystem::ApplySunUnderDeck(float Blend, const AV::GasGiant::DepthLook& D, float Mu0)
+{
+	UDirectionalLightComponent* Sun = SunLight.Get();
+	if (!Sun)
+	{
+		bSunTouched = false;
+		return;
+	}
+	if (Blend <= 0.0f)
+	{
+		if (bSunTouched)
+		{
+			Sun->SetLightColor(SunBaseColour);
+			Sun->SetLightSourceAngle(SunBaseAngle);
+			bSunTouched = false;
+		}
+		return;
+	}
+	if (!bSunTouched)
+	{
+		SunBaseColour = Sun->GetLightColor();
+		SunBaseAngle = Sun->LightSourceAngle;
+		bSunTouched = true;
+	}
+	// What lights a horizontal surface down here: the beam (E mu0 Direct) plus the diffuse field
+	// (E Diffuse). The directional light delivers E colour mu0, so colour = Direct + Diffuse / mu0.
+	const double Mu = FMath::Max(double(Mu0), 0.15);
+	const AV::GasGiant::Rgb Down = D.Direct + D.Diffuse * (1.0 / Mu);
+	const FLinearColor Under(float(FMath::Min(Down.R, 1.0)), float(FMath::Min(Down.G, 1.0)), float(FMath::Min(Down.B, 1.0)));
+	const FLinearColor Want = FMath::Lerp(SunBaseColour, SunBaseColour * Under, Blend);
+	if (!Sun->GetLightColor().Equals(Want, 0.004f))
+	{
+		Sun->SetLightColor(Want);
+	}
+	// The diffuse field has no sharp sun: widen the disc (soft shadows) as the beam fades.
+	const float Angle = FMath::Lerp(SunBaseAngle, 20.0f, Blend * float(1.0 - D.Direct.G));
+	if (FMath::Abs(Sun->LightSourceAngle - Angle) > 0.25f)
+	{
+		Sun->SetLightSourceAngle(Angle);
+	}
+}
+
 void UAVAtmosphereSubsystem::CollectOverlay(TArray<FString>& Lines) const
 {
 	Lines.Add(FString::Printf(TEXT("atmo      %s  bottom %.1f km  height fog hidden %d  haze x%.1f"),
 		!Sky.IsValid() ? TEXT("no SkyAtmosphere") : (bHasAtmosphere ? TEXT("planet-centred") : TEXT("airless")), BottomRadiusKm, HiddenFogs, 1.0f + AppliedHaze));
+	if (DeepBlend > 0.0f)
+	{
+		Lines.Add(FString::Printf(TEXT("deep haze blend %.2f  visibility %.1f km  tau above %.1f  beam %.3f  diffuse %.3f %.3f %.3f"),
+			DeepBlend, LastDepth.Visibility / 1000.0, LastDepth.TauAbove, LastDepth.Direct.G, LastDepth.Diffuse.R, LastDepth.Diffuse.G, LastDepth.Diffuse.B));
+	}
 }

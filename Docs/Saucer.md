@@ -241,6 +241,35 @@ checks both wait at home, comes back and checks they stand where they did, then 
 Body and home again, and checks the ridden saucer travelled while the aircraft stayed. It logs
 `Park test: PASS/FAIL ...` per check and `Park test: PASSED|FAILED` at the end.
 
+## 2e. Inside the giant, below the cloud deck
+
+The volumetric cloud layer spans the datum to the cloud tops and the SkyAtmosphere's ground is the
+datum, so below it nothing stood for the air: a saucer at 4 bar saw a black starfield under the cloud
+base (full playtest, PR 50). Physically it is inside an optically thick haze lit only by daylight
+diffused down through the decks.
+
+`Pure/AVGasGiantDepth.h` (AVCore, tested) gives the medium at the camera's depth: haze extinction
+(the same terms as the saucer's VIS instrument, smooth across layer boundaries), the optical depth of
+the decks above, the sun's remaining beam `exp(-tau/mu0)`, and the diffuse light by two-stream
+diffusion with each layer's absorption (the hydrosulfide haze absorbs blue, so the light browns with
+depth; the deep layers fade to a dim red murk). On the CloudGiant at 10 km down (4 bar): visibility
+about 12 km, tau about 9.6, no direct sun, diffuse daylight about 12 % and brown. At night it is black
+apart from lightning.
+
+`UAVAtmosphereSubsystem` draws it from the top of the deck down (easing in over its top 3 km). Seen from
+inside, the volumetric march is dark and grainy, so the cloud material clears the deck within ~12 km of
+the camera by the same blend (MPC `GasLook.w`) and its base thins into the haze below (`av_setup_sky.py`),
+so there is no cloud wall at the datum: its own
+exponential height fog, made uniform round the camera (density from the depth, height at the camera,
+minimum falloff), lit with the haze luminance, with the remaining beam as a forward glow. The sun
+light is dimmed and tinted to beam plus downwelling diffuse light and its disc widened, so the saucer
+is lit softly from above. Stars are hidden. Precipitation follows the layers (`PrecipitationAtDepth`): ammonia snow in the decks,
+thin through the hydrosulfide haze, rain in the warm water clouds, nothing in the deep atmosphere; the
+streaks are shaded to the dim light. Everything is restored above the deck. Auto exposure adapts to the
+haze, so `DeepHazeGain` barely changes a uniform view: brightness differences show at the hand-offs. CVars:
+`AV.Atmosphere.DeepHaze` (on/off), `AV.Atmosphere.DeepFogScale`, `AV.Atmosphere.DeepHazeGain`.
+The debug overlay shows a `deep haze` line.
+
 ## 3. Unreal side
 
 * `AAVSaucer` (pawn): hull generated from `Pure/AVSaucerHullMesh.h` — the same profile the flight

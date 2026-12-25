@@ -20,6 +20,7 @@
 #include "../AVGeographic.h"
 #include "../AVGasGiantAtmosphere.h"
 #include "../AVGasGiantLook.h"
+#include "../AVGasGiantDepth.h"
 
 #include <cmath>
 #include <cstdint>
@@ -698,6 +699,62 @@ namespace AV::Tests
 	 * -Z pole, and east is the right hand of someone facing north in Unreal's axes, so a compass
 	 * reads clockwise on screen. Kanpeki water tests (2026-12) caught the HUD reading 360 - heading.
 	 */
+	/** Inside the giant below its cloud tops (Pure/AVGasGiantDepth.h): haze, light, colour. */
+	inline void GasGiantDepth(Reporter& R)
+	{
+		using namespace GasGiant;
+		const Params G;
+		const BodyEnvironmentModel E = MakeCloudGiantEnvironment();
+
+		// Blend: the haze owns the inside of the decks and everything below; above the tops, nothing.
+		R.True("GasGiantDepth: no haze above the cloud tops", EvaluateDepth(G, E, G.CloudTop, 1.0).Blend == 0.0 && EvaluateDepth(G, E, G.CloudTop + 5000.0, 1.0).Blend == 0.0);
+		R.True("GasGiantDepth: full haze inside the deck and below", EvaluateDepth(G, E, 5000.0, 1.0).Blend == 1.0 && EvaluateDepth(G, E, 0.0, 1.0).Blend == 1.0
+			&& EvaluateDepth(G, E, -2000.0, 1.0).Blend == 1.0);
+		R.True("GasGiantDepth: haze eases out through the top of the deck", EvaluateDepth(G, E, G.CloudTop - 1500.0, 1.0).Blend > 0.3 && EvaluateDepth(G, E, G.CloudTop - 1500.0, 1.0).Blend < 0.7);
+		const DepthLook InDeck = EvaluateDepth(G, E, 5000.0, 1.0);
+		R.True("GasGiantDepth: inside the deck it is bright diffuse haze, little beam", InDeck.Diffuse.G > 0.2 && InDeck.Direct.G < 0.1);
+
+		// The playtest depth (10 km down, 4 bar, hydrosulfide haze): visibility as the saucer's VIS
+		// (13 km), the sun's beam gone, diffuse light dim and brown.
+		const DepthLook D = EvaluateDepth(G, E, -10000.0, 1.0);
+		const Sample S = Evaluate(G, E, DVec3{0.0, 0.0, E.Radius - 10000.0}, 0.0);
+		R.Near("GasGiantDepth: visibility matches the instruments inside a layer", std::fabs(D.Visibility - S.Visibility) / S.Visibility, 0.1);
+		R.True("GasGiantDepth: 10 km down the decks above are optically thick", D.TauAbove > 5.0 && D.TauAbove < 12.0);
+		R.True("GasGiantDepth: no direct sun 10 km down", D.Direct.R < 0.01);
+		R.True("GasGiantDepth: diffuse daylight 10 km down is dim, not black", D.Diffuse.G > 0.05 && D.Diffuse.G < 0.4);
+		R.True("GasGiantDepth: brown, not grey (blue absorbed most)", D.Diffuse.R > D.Diffuse.G && D.Diffuse.G > D.Diffuse.B && D.Luminance.B < 0.8 * D.Luminance.R);
+
+		// Monotonic with depth: darker, thicker, redder; no step at any layer boundary.
+		double LastTau = -1.0, LastLum = 1e9, WorstStep = 0.0, LastExt = HazeExtinction(G, E, 0.0);
+		bool bMonotonic = true;
+		for (double H = 0.0; H > -90000.0; H -= 250.0)
+		{
+			const DepthLook L = EvaluateDepth(G, E, H, 0.8);
+			const double Lum = L.Luminance.R * 0.2126 + L.Luminance.G * 0.7152 + L.Luminance.B * 0.0722;
+			bMonotonic = bMonotonic && L.TauAbove > LastTau && Lum < LastLum;
+			LastTau = L.TauAbove;
+			LastLum = Lum;
+			const double Ext = HazeExtinction(G, E, H - 250.0);
+			WorstStep = std::fmax(WorstStep, std::fabs(Ext - LastExt) / LastExt);
+			LastExt = Ext;
+		}
+		R.True("GasGiantDepth: darker and thicker all the way down", bMonotonic);
+		R.True("GasGiantDepth: haze changes smoothly across the layer boundaries (< 25% per 250 m)", WorstStep < 0.25);
+		const DepthLook Deep = EvaluateDepth(G, E, -60000.0, 1.0);
+		R.True("GasGiantDepth: the deep atmosphere is a dim red murk", Deep.Luminance.G < 0.1 * D.Luminance.G && Deep.Tint.R > 1.3 * Deep.Tint.B);
+
+		// Night: nothing but black (lightning is drawn elsewhere); dusk still glows faintly.
+		R.True("GasGiantDepth: black at night", EvaluateDepth(G, E, -10000.0, -0.3).Luminance.R == 0.0);
+		R.True("GasGiantDepth: the deck carries light just past the terminator", EvaluateDepth(G, E, -10000.0, 0.0).Luminance.R > 0.0);
+
+		// What falls: snow in the decks, rain in the warm water clouds, nothing in the deep layers.
+		R.True("GasGiantDepth: full precipitation in the decks", PrecipitationAtDepth(G, E, 5000.0) == 1.0 && PrecipitationAtDepth(G, E, -1000.0) > 0.9);
+		R.True("GasGiantDepth: ammonia falls as snow", PrecipitationIsSnow(G, E, -1000.0));
+		R.True("GasGiantDepth: thin through the hydrosulfide haze", PrecipitationAtDepth(G, E, -6000.0) < 0.6);
+		R.True("GasGiantDepth: rain in the water clouds 30 km down", PrecipitationAtDepth(G, E, -30000.0) > 0.4 && !PrecipitationIsSnow(G, E, -30000.0));
+		R.True("GasGiantDepth: nothing falls in the deep atmosphere (60 km down)", PrecipitationAtDepth(G, E, -60000.0) == 0.0);
+	}
+
 	inline void GeographicCompass(Reporter& R)
 	{
 		const double Rad = 6.0e5;
@@ -826,6 +883,7 @@ namespace AV::Tests
 		GasGiantWinds(R);
 		RunHazardTests(R);
 		GasGiantLook(R);
+		GasGiantDepth(R);
 		GeographicCompass(R);
 	}
 } // namespace AV::Tests

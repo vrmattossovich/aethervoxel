@@ -26,9 +26,12 @@
 #include "Subsystems/WorldSubsystem.h"
 #include "Events/AVEventBus.h"
 #include "Contracts/AVPlanetSurface.h"
+#include "Pure/AVGasGiantDepth.h"
 #include "AVAtmosphereSubsystem.generated.h"
 
 class USkyAtmosphereComponent;
+class UExponentialHeightFogComponent;
+class UDirectionalLightComponent;
 
 UCLASS()
 class AVRENDER_API UAVAtmosphereSubsystem final : public UTickableWorldSubsystem
@@ -42,6 +45,12 @@ public:
 	virtual void Tick(float DeltaTime) override;
 	virtual TStatId GetStatId() const override;
 
+	/**
+	 * Inside a gas giant below its cloud deck: 0 above the datum, 1 once the camera is inside the deep
+	 * haze (stars are hidden by it, the sky subsystem reads this).
+	 */
+	float GetDeepHazeBlend() const { return DeepBlend; }
+
 protected:
 	virtual bool DoesSupportWorldType(const EWorldType::Type WorldType) const override;
 
@@ -49,6 +58,8 @@ private:
 	void Bind();
 	void ApplyBody();
 	void ApplyHaze(float DeltaTime);
+	void UpdateDeepHaze();
+	void ApplySunUnderDeck(float Blend, const AV::GasGiant::DepthLook& D, float Mu0);
 	void CollectOverlay(TArray<FString>& Lines) const;
 
 	TWeakObjectPtr<USkyAtmosphereComponent> Sky;
@@ -65,6 +76,18 @@ private:
 	float AppliedHaze = 0.0f;
 	float SmoothedAbsorb = 0.0f;
 	float AppliedAbsorb = 0.0f;
+
+	// Deep haze inside a gas giant (Pure/AVGasGiantDepth.h).
+	bool bDeepBody = false;
+	AV::GasGiant::Params GasParams;
+	TWeakObjectPtr<UDirectionalLightComponent> SunLight;
+	TWeakObjectPtr<UExponentialHeightFogComponent> DeepFog;
+	TWeakObjectPtr<AActor> DeepFogActor;
+	float DeepBlend = 0.0f;
+	AV::GasGiant::DepthLook LastDepth;
+	bool bSunTouched = false;          // the sun's colour and angle are ours to restore
+	FLinearColor SunBaseColour = FLinearColor::White;
+	float SunBaseAngle = 0.5357f;
 
 	FDelegateHandle OverlayHandle;
 	FAVEventHandle HandoffHandle;
