@@ -39,6 +39,8 @@ namespace AV::Water
 
 		bool IsValid() const { return N > 1 && Inland.size() == static_cast<size_t>(N) * static_cast<size_t>(N); }
 
+		size_t CellIndex(int32_t I, int32_t J) const { return static_cast<size_t>(J) * static_cast<size_t>(N) + static_cast<size_t>(I); }
+
 		/** Unit direction of a cell's centre: the point of the sphere straight below it on the plane. */
 		DVec3 Direction(int32_t I, int32_t J) const
 		{
@@ -63,7 +65,7 @@ namespace AV::Water
 			const double X = std::clamp(U * N - 0.5, 0.0, N - 1.0), Y = std::clamp(V * N - 0.5, 0.0, N - 1.0);
 			const int32_t I = std::min(static_cast<int32_t>(X), N - 2), J = std::min(static_cast<int32_t>(Y), N - 2);
 			const double Fx = X - I, Fy = Y - J;
-			auto At = [&](int32_t A, int32_t B) { return Inland[static_cast<size_t>(B) * N + A] / 255.0; };
+			auto At = [&](int32_t A, int32_t B) { return Inland[CellIndex(A, B)] / 255.0; };
 			const double Value = (At(I, J) * (1 - Fx) + At(I + 1, J) * Fx) * (1 - Fy) + (At(I, J + 1) * (1 - Fx) + At(I + 1, J + 1) * Fx) * Fy;
 			return Value * EdgeFade(U, V);
 		}
@@ -95,7 +97,7 @@ namespace AV::Water
 		{
 			for (int32_t I = 0; I < N; ++I)
 			{
-				Sea[static_cast<size_t>(J) * N + I] = SeaAt(M.Direction(I, J)) ? 1 : 0;
+				Sea[M.CellIndex(I, J)] = SeaAt(M.Direction(I, J)) ? 1 : 0;
 			}
 		}
 
@@ -145,8 +147,8 @@ namespace AV::Water
 			const int32_t A = I + Di, B = J + Dj;
 			if (A >= 0 && B >= 0 && A < N && B < N)
 			{
-				float& Here = Dist[static_cast<size_t>(J) * N + I];
-				Here = std::min(Here, Dist[static_cast<size_t>(B) * N + A] + Add);
+				float& Here = Dist[M.CellIndex(I, J)];
+				Here = std::min(Here, Dist[M.CellIndex(A, B)] + Add);
 			}
 		};
 		for (int32_t J = 0; J < N; ++J)
