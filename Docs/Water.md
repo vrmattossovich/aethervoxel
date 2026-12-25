@@ -208,7 +208,8 @@ level that made every sea bed black from the waterline on. `AV.Atmosphere.BelowS
 cloud layer's altitudes are corrected by the same amount.
 
 **Lakes** use `LakeSurfaceOptics` from above and `LakeOptics` under water. Sand fades into the bed material over about
-half the radius (`AssignMaterial`), because a hard border drew a ring.
+half the radius (`AssignMaterial`), because a hard border drew a ring. The terrain material's height blend
+turns into a plain mix from 40 to 350 m away (`SoftK`), for the same reason: from the air it cut sand and silt apart along a line.
 
 Unreal's Lumen reflections on Single Layer Water are a mirror at any roughness. `AV.Water.SkyReflectionAbove <m>` switches to
 the sky light's blurred reflection from that height up (0 = never).

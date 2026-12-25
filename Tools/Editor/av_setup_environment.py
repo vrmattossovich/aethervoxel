@@ -417,7 +417,7 @@ float Hmax = -1.0;
     }
 }
 // Height blend: gravel stands out of sand, snow fills the hollows of rock.
-float Win = lerp(0.12, 0.9, FarK);
+float Win = lerp(0.12, 0.9, SoftK);
 float Wsum = 0.0;
 float3 Alb = 0, FarAlb = 0, Nsum = 0;
 float Can = 0;
@@ -508,7 +508,7 @@ float Hmax = -1.0;
     H[k] = W[k] > 0.001 ? W[k] + (v - 0.5) * 0.5 * Bump[id] * (1.0 - FarK) + (vf - 0.5) * 0.8 * FarK : -1.0;
     Hmax = max(Hmax, H[k]);
 }
-float Win = lerp(0.2, 0.9, FarK);
+float Win = lerp(0.2, 0.9, SoftK);
 float Wsum = 0.0;
 float3 Alb = 0;
 float3 FarAlb = 0;
@@ -582,6 +582,9 @@ float Mid = Nz.At(Pm, 0.25);
 //    at kilometre scales and it is stable under origin rebasing) varies brightness and dryness,
 //  * layer edges blend wider and meander with that noise instead of following triangles.
 float FarK = saturate((Depth * 0.01 - 1500.0) / 12000.0);
+// The grain that decides which layer lies on top is far smaller than a pixel from a few hundred metres up: there its average
+// counts, a soft mix. Blended by grain all the way out, sand met silt in a line across the sea bed and a ring in every lake.
+float SoftK = max(FarK, smoothstep(40.0, 350.0, Depth * 0.01));
 float3 Pk = Pp * 0.01;
 float F1 = Nz.Value(Pk / 1700.0, 4096.0);
 float F2 = Nz.Value(Pk / 6100.0 + 17.0, 4096.0);
