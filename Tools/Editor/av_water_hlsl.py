@@ -282,7 +282,14 @@ Foam = saturate(Foam + smoothstep(0.55, 0.95, H / max(Hmax, 1e-3)) * saturate(Ch
 // the bubbles are under a pixel, so it fades to an even, sparser coverage. FoamCrisp
 // (AV.Water.FoamCrisp) blends back to the smooth field for A/B.
 float RawFoam = Foam;
-if (FoamCrisp > 0.0 && Foam > 0.002)
+// Foam under 0.002 is not worth the froth pattern, and must then draw nothing either: left as it was, it lay on the
+// water as a faint haze that ended where the froth took over (which is empty until 0.04), a thin curved line with a
+// dark inner side around a wader's trail (Kanpeki, PR 50).
+if (Foam <= 0.002)
+{
+    Foam *= 1.0 - saturate(FoamCrisp);
+}
+else if (FoamCrisp > 0.0)
 {
     float2 Fuv = float2(dot(Pm, RipAX), dot(Pm, RipAY)) + float2(0.013, 0.007) * T;
     // Bent cells: straight Voronoi sides read as beige paper scraps from a swimmer's eye (Kanpeki, PR 50).
@@ -310,7 +317,7 @@ if (FoamCrisp > 0.0 && Foam > 0.002)
     // only with foam off). Same fullness as before from 0.2 up.
     float Froth = max(Sheet, Fleck) * saturate((Foam - 0.04) * 6.25) * (0.85 + 0.15 * saturate((B.y - B.x) * 3.0));
     Froth *= 1.0 - Micro * 0.7 * saturate((C.y - C.x) * 1.8 - 0.15);
-    Froth = lerp(Froth, saturate(Foam * 0.5), saturate((Dist - 8.0) / 20.0));
+    Froth = lerp(Froth, saturate(Foam * 0.5) * saturate((Foam - 0.002) * 50.0), saturate((Dist - 8.0) / 20.0)); // from 0, so no line at 0.002
     Foam = lerp(Foam, Froth, saturate(FoamCrisp));
 }
 BaseOut = Foam * float3(0.82, 0.86, 0.88);

@@ -505,6 +505,7 @@ Emissive = 0;
     float Far = saturate((Dist - 30000.0) / 150000.0);
     float Top = lerp(0.18, 1.0, Conv * lerp(Conv, 1.0, GasLook.x)); // low stratus (Conv 0) to full-height cumulonimbus (Conv 1)
     float Base;
+    float3 Dn = 0.5; // the 1.6 km detail tile: bends the outline below, then erodes the rim
     [branch] if (GasLook.x > 0.5)
     {
         // Gas giant: an unbroken deck of broad billows.
@@ -534,15 +535,25 @@ Emissive = 0;
         float Place = lerp(P1 * 0.72 + P0 * 0.28, P0 * 0.7 + P1 * 0.3, Far);
         // Divided by at least 0.5, or a small cover makes every rim a cliff: tall blocks in fair weather.
         float M = (Place - (1.0 - Cover)) / max(Cover, 0.5);
-        if (M <= 0.0)
+        // Only a first sieve: the bent lookup below can reach into a neighbouring column's cloud, and cutting at 0
+        // here would slice those parts off along straight upright walls.
+        if (M <= -0.12 * (1.0 - Far))
         {
             break;
         }
         // The strength read a little aside, by an amount that changes with height, so that sides lean, bulge
         // and overhang. One value for the whole column gave clouds with walls, like blocks (Kanpeki).
-        float3 Lean = Fn.Pv(DetailTex, DetailTexSampler, Q / 6400.0 + 0.41, 64.0, 8.0, 8.0).rgb - 0.5;
-        float P2 = Fn.Pv(ShapeTex, ShapeTexSampler, (Qb + Lean * 2600.0 * saturate(Hr / 600.0)) / 12800.0, 128.0, 16.0, 8.0).r;
-        M = lerp(M, (P2 * 0.72 + P0 * 0.28 - (1.0 - Cover)) / max(Cover, 0.5), 1.0 - Far);
+        // (Hr is a share of the layer, not metres: read as metres, the lean stayed under 5 m and never showed. A small
+        // cloud at spawn was a rounded square, taken for a square sun.) The finer bend, up to 125 m each way at any
+        // height, breaks up small clouds, only a few 100 m cells of the shape noise across.
+        [branch] if (Far < 1.0)
+        {
+            float3 Lean = Fn.Pv(DetailTex, DetailTexSampler, Q / 6400.0 + 0.41, 64.0, 8.0, 8.0).rgb - 0.5;
+            Dn = Fn.Pv(DetailTex, DetailTexSampler, Q / 1600.0, 64.0, 8.0, 8.0).rgb;
+            float3 Bend = Lean * 800.0 * saturate(Hr * Layer.y / 600.0) + (Dn - 0.5) * 250.0;
+            float P2 = Fn.Pv(ShapeTex, ShapeTexSampler, (Qb + Bend) / 12800.0, 128.0, 16.0, 8.0).r;
+            M = lerp(M, (P2 * 0.72 + P0 * 0.28 - (1.0 - Cover)) / max(Cover, 0.5), 1.0 - Far);
+        }
         if (M <= 0.0)
         {
             break;
@@ -572,7 +583,10 @@ Emissive = 0;
     float Fine = saturate(1.5 - Dist / 4000.0);
     [branch] if (Far < 1.0)
     {
-        float3 Dn = Fn.Pv(DetailTex, DetailTexSampler, Q / 1600.0, 64.0, 8.0, 8.0).rgb;
+        [branch] if (GasLook.x > 0.5)
+        {
+            Dn = Fn.Pv(DetailTex, DetailTexSampler, Q / 1600.0, 64.0, 8.0, 8.0).rgb; // rocky worlds read it above
+        }
         float Fbm = Dn.r * 0.55 + Dn.g * 0.29 + Dn.b * 0.16;
         [branch] if (Fine > 0.0)
         {

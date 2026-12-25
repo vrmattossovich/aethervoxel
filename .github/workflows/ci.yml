@@ -272,6 +272,8 @@ jobs:
           python Tools/check_vehicle_hlsl.py
       - name: Water material HLSL (wave table, wiring, compiled with glslang)
         run: python Tools/check_water_hlsl.py
+      - name: Cloud material HLSL (compiled with glslang)
+        run: python Tools/check_cloud_hlsl.py
       - name: Terrain material HLSL (layer table, compiled with glslang)
         run: python Tools/check_terrain_hlsl.py
       - name: Plant and rock material HLSL (compiled with glslang)
