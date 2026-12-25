@@ -356,6 +356,19 @@ Round 5 (1433187): the walk flecks and the sprint wake were accepted. Round 6:
   in the debug view. The elimination frame checks `specular_old` (0.5) and `specular_off`.
 - The waist-deep walk (~1 m/s) leaves almost no foam, as expected, and no longer fails the check.
 
+### From a swimmer's eye (PR 50)
+
+Kanpeki, 8c74e74, looking down while swimming over 12 m of water: beige flakes with straight sides, and a white
+sheet two metres wide.
+
+- **Flakes.** The froth was made for a wader's eye at 1 m; from 0.3 m its 22 cm cells are flat polygons. The cells
+  are now bent, and within ~4 m bubbles of ~1 cm gnaw their edges and open their middles. The preview script has
+  this view. Beige: water's base colour gets sunlight but no sky light from the engine, so the sky's share is added
+  as emissive (`AV.Water.FoamSkyFill`, 1.5).
+- **White sheet.** Ripple caustics on the bed. Their depth was clamped to 3 m, so a wake ring over a 12 m bed was drawn
+  as over 3 m. They now fade out between 2.5 and 5 m (`AV::Water::RippleCausticShare`). Its hard facets were the
+  25 cm ripple cells: within 12 m the field is now read as a cubic B-spline.
+
 ## Rings and the waterline glows (PR 34 follow-up)
 
 **Waterline glows.** A row of red-orange glows sat along the frame's bottom edge whenever the eye

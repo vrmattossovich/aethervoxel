@@ -927,6 +927,9 @@ def build_water():
     inly = node(mat, unreal.MaterialExpressionVectorParameter, -1600, 4500, parameter_name="InlandAxisY",
                 default_value=unreal.LinearColor(0.0, 1.0, 0.0, 0.0))
     inltex = ripple_texture_param(mat, -1600, 4600, "InlandTex")
+    # The sky's part of it alone, for FoamMode 1 (AV.Water.FoamSkyFill).
+    foamsky = node(mat, unreal.MaterialExpressionVectorParameter, -1600, 4700, parameter_name="FoamSky",
+                   default_value=unreal.LinearColor(0.0, 0.0, 0.0, 0.0))
     foamlight_rgb = node(mat, unreal.MaterialExpressionComponentMask, -1400, 2500, r=True, g=True, b=True, a=False)
     link_any(foamlight, "", foamlight_rgb, ["", "Input"])
     # Eye-adaptation inverse: makes the foam debug view unlit and independent of exposure.
@@ -946,7 +949,7 @@ def build_water():
                ["LocalCm", "Org", "N", "T", "Depth", "Chop", "Rough", "WP", "RipC", "RipAX", "RipAY", "RipInv", "RipOn", "RipTex", "Vcam", "MinReflectUp",
                 "RipNrm", "RipFoamS", "FoamOpS", "DebugFlat", "ScatBase", "FoamCrisp", "FoamMode", "DebugFoam", "MinRough", "FoamLight", "ExpInv", "FoamAlbedo", "WaterSpec",
                 "RipCaus", "RipTexel", "BedDepth", "CausticSun", "CausticCrisp", "CausticTint", "DebugCaus", "AbsC", "CausticFres", "Lake",
-                "LakeAbs", "LakeScat", "InlOn", "InlInv", "InlC", "InlAX", "InlAY", "InlTex"], F3,
+                "LakeAbs", "LakeScat", "InlOn", "InlInv", "InlC", "InlAX", "InlAY", "InlTex", "FoamSky"], F3,
                [("BaseOut", F3), ("RoughOut", F1), ("OpacityOut", F1), ("EmissiveOut", F3), ("ScatterOut", F3), ("SpecOut", F1), ("AbsOut", F3)])
     for n, src in (("LocalCm", local), ("Org", org), ("N", nrm), ("T", t), ("Depth", depth), ("Chop", chop),
                    ("Rough", rough), ("WP", wp), ("RipC", ripc), ("RipAX", ripx), ("RipAY", ripy),
@@ -959,7 +962,7 @@ def build_water():
                    ("CausticCrisp", causcrisp), ("CausticTint", caustint), ("DebugCaus", dbgcaus), ("AbsC", absc_rgb),
                    ("CausticFres", causfres), ("Lake", lake),
                    ("LakeAbs", lakeabs), ("LakeScat", lakescat), ("InlOn", inlon), ("InlInv", inlinv), ("InlC", inlc),
-                   ("InlAX", inlx), ("InlAY", inly), ("InlTex", inltex)):
+                   ("InlAX", inlx), ("InlAY", inly), ("InlTex", inltex), ("FoamSky", foamsky)):
         link(src, "", c, n)
     to_prop(c, "", unreal.MaterialProperty.MP_NORMAL)
     to_prop(c, "BaseOut", unreal.MaterialProperty.MP_BASE_COLOR)

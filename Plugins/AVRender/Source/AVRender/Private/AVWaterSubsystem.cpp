@@ -108,6 +108,8 @@ static TAutoConsoleVariable<float> CVarWaterSpecular(TEXT("AV.Water.Specular"), 
 	TEXT("Water specular (UE Specular; 0.25 = F0 0.02, water's real reflectance at normal incidence). It was 0.5 (F0 0.04), which doubled the sun's glint under the eye."));
 static TAutoConsoleVariable<float> CVarFoamAlbedo(TEXT("AV.Water.FoamAlbedo"), 0.6f,
 	TEXT("Albedo of the froth in FoamMode 2 (lit by the sun and sky). Kanpeki, PR 34 round 4: 0.75 clipped to white near the eye."));
+static TAutoConsoleVariable<float> CVarFoamSkyFill(TEXT("AV.Water.FoamSkyFill"), 1.5f,
+	TEXT("Sky light on the froth in FoamMode 1, as a share of the estimate (the engine gives water's base colour none, so froth lit by the sun alone was beige). 0 = none."));
 static TAutoConsoleVariable<float> CVarDebugFoam(TEXT("AV.Water.DebugFoam"), 0.0f,
 	TEXT("Debug: draw the water as unlit, exposure-independent foam colours - red = the field's foam, green = the froth drawn, dark blue = none (1 = on)."));
 static TAutoConsoleVariable<float> CVarMinRoughness(TEXT("AV.Water.MinRoughness"), 0.08f,
@@ -1603,7 +1605,7 @@ void UAVWaterSubsystem::UpdateMaterialParameters()
 	}
 	// Light on froth (FoamMode 2): a white diffuse skin facing up, lit by the sun and the sky,
 	// as emissive radiance = irradiance / pi. Not shadowed: froth in a cliff's shadow glows a little.
-	FLinearColor FoamLight = FLinearColor::Black;
+	FLinearColor FoamLight = FLinearColor::Black, FoamSky = FLinearColor::Black;
 	float CausticSun = 0.0f; // the direct sun's share of the light on the water (caustics need it)
 	if (const UWorld* World = GetWorld())
 	{
@@ -1621,6 +1623,8 @@ void UAVWaterSubsystem::UpdateMaterialParameters()
 			CausticSun = Direct / FMath::Max(Direct + SkyE.GetLuminance(), 1e-3f);
 			LastCausticSun = CausticSun;
 			FoamLight.A = 0.0f;
+			FoamSky = SkyE * (FMath::Max(0.0f, CVarFoamSkyFill.GetValueOnGameThread()) / PI);
+			FoamSky.A = 0.0f;
 		}
 	}
 	const bool bRipples = bRippleAnchored && CVarRipples.GetValueOnGameThread();
@@ -1648,6 +1652,7 @@ void UAVWaterSubsystem::UpdateMaterialParameters()
 		M->SetScalarParameterValue(TEXT("DebugFoam"), FMath::Max(0.0f, CVarDebugFoam.GetValueOnGameThread()));
 		M->SetScalarParameterValue(TEXT("MinRoughness"), FMath::Clamp(CVarMinRoughness.GetValueOnGameThread(), 0.0f, 1.0f));
 		M->SetVectorParameterValue(TEXT("FoamLight"), FoamLight);
+		M->SetVectorParameterValue(TEXT("FoamSky"), FoamSky);
 		M->SetScalarParameterValue(TEXT("FoamAlbedo"), FMath::Clamp(CVarFoamAlbedo.GetValueOnGameThread(), 0.0f, 1.0f));
 		M->SetScalarParameterValue(TEXT("WaterSpecular"), FMath::Clamp(CVarWaterSpecular.GetValueOnGameThread(), 0.0f, 1.0f));
 		M->SetScalarParameterValue(TEXT("DebugFlat"), FMath::Max(0.0f, CVarDebugFlat.GetValueOnGameThread()));
@@ -1656,7 +1661,7 @@ void UAVWaterSubsystem::UpdateMaterialParameters()
 		M->SetVectorParameterValue(TEXT("RippleAxisY"), ToLinear(RippleAxisY));
 		M->SetScalarParameterValue(TEXT("RippleInvSize"), InvSize);
 		M->SetScalarParameterValue(TEXT("RippleTexel"), 1.0f / float(FMath::Max(Ripples.N, 1)));
-		M->SetScalarParameterValue(TEXT("RippleCaustics"), bRipples ? FMath::Clamp(CVarRippleCaustics.GetValueOnGameThread(), 0.0f, 10.0f) : 0.0f);
+		M->SetScalarParameterValue(TEXT("RippleCaustics"), bRipples ? FMath::Clamp(CVarRippleCaustics.GetValueOnGameThread(), 0.0f, 10.0f) * float(AV::Water::RippleCausticShare(RippleBedDepth)) : 0.0f);
 		// Depth of the bed: the column under the eye stands in for the shallows around it (the rings
 		// fade by 30 m); clamped so a deep column does not turn the estimate into a focus.
 		M->SetScalarParameterValue(TEXT("BedDepth"), float(FMath::Clamp(RippleBedDepth, 0.05, 3.0)));

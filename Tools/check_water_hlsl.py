@@ -24,7 +24,7 @@ sys.path.insert(0, str(ROOT / "Tools"))
 import av_water_hlsl  # noqa: E402
 import check_terrain_hlsl  # noqa: E402
 
-VECTORS = {"LocalCm", "Org", "N", "WP", "RipC", "RipAX", "RipAY", "Vcam", "ScatBase", "FoamLight", "AbsC", "LakeAbs", "LakeScat", "InlC", "InlAX", "InlAY"}
+VECTORS = {"LocalCm", "Org", "N", "WP", "RipC", "RipAX", "RipAY", "Vcam", "ScatBase", "FoamLight", "AbsC", "LakeAbs", "LakeScat", "InlC", "InlAX", "InlAY", "FoamSky"}
 
 
 def surface_node_errors(shade: str) -> list[str]:

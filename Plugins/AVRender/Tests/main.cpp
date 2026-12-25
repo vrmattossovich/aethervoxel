@@ -1066,6 +1066,7 @@ namespace
 		const auto Bed = [&](double A, double S, double K) { return std::exp(-K * 3.8 - (A + S) * 2.4); };
 		const double BedRed = Bed(Seen.Absorption.X, Seen.Scattering.X, Kd.X), BedGreen = Bed(Seen.Absorption.Y, Seen.Scattering.Y, Kd.Y);
 		Check(BedRed > 0.85 * BedGreen && BedRed < 1.2 * BedGreen, "a pond's bed from above looks brown, not green");
+		Check(AV::Water::RippleCausticShare(1.0) == 1.0 && AV::Water::RippleCausticShare(12.0) == 0.0, "no ripple caustics on a deep bed");
 		Check(UW::LakeBalance(0.0) == 1.0 && UW::LakeDarkenEv(0.0) == 0.0, "the sea keeps its look");
 	}
 

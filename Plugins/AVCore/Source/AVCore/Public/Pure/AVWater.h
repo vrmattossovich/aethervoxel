@@ -233,6 +233,13 @@ namespace AV::Water
 		return O;
 	}
 
+	/**
+	 * How much of the ripple caustics' bands (the thin-lens estimate on the bed) to draw at a bed depth: all of it in the
+	 * shallows, none from 5 m down. Further down many waves' focus overlaps and evens out; drawn anyway, one wake ring
+	 * over a 12 m bed was a white sheet two metres wide.
+	 */
+	inline double RippleCausticShare(double BedDepthM) { return std::clamp((5.0 - BedDepthM) / 2.5, 0.0, 1.0); }
+
 	/** Half-angle of Snell's window (radians): the whole sky squeezed into a ~97 degree cone. */
 	inline double SnellWindowHalfAngle(double N = RefractiveIndex) { return std::asin(1.0 / N); }
 

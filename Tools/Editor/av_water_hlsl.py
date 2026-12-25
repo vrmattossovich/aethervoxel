@@ -110,6 +110,22 @@ struct AVFoamFns
         }
         return float2(F1, F2);
     }
+    // The ripple field at uv: bilinear, or as a cubic B-spline (smooth slopes and curvature) from four bilinear taps.
+    float4 Ripple(Texture2D Tex, SamplerState Smp, float2 uv, float Texel, bool bCubic)
+    {
+        [branch] if (!bCubic)
+        {
+            return Tex.SampleLevel(Smp, saturate(uv), 0);
+        }
+        float2 P = uv / Texel - 0.5;
+        float2 I = floor(P), f = P - I, g = 1.0 - f;
+        float2 W0 = g * g * g / 6.0, W3 = f * f * f / 6.0;
+        float2 W1 = 2.0 / 3.0 - 0.5 * f * f * (2.0 - f);
+        float2 S0 = W0 + W1, S1 = 1.0 - S0;
+        float2 T0 = (I - 0.5 + W1 / S0) * Texel, T1 = (I + 1.5 + W3 / S1) * Texel;
+        return (Tex.SampleLevel(Smp, saturate(float2(T0.x, T0.y)), 0) * S0.x + Tex.SampleLevel(Smp, saturate(float2(T1.x, T0.y)), 0) * S1.x) * S0.y
+             + (Tex.SampleLevel(Smp, saturate(float2(T0.x, T1.y)), 0) * S0.x + Tex.SampleLevel(Smp, saturate(float2(T1.x, T1.y)), 0) * S1.x) * S1.y;
+    }
 };
 AVFoamFns AVFoam;
 float3 Pm = LocalCm * 0.01 + Org;
@@ -196,7 +212,9 @@ if (RipOn > 0.5)
     float3 R = WP - RipC;
     float2 uv = float2(dot(R, RipAX), dot(R, RipAY)) * RipInv + 0.5;
     float Edge = saturate(min(min(uv.x, 1.0 - uv.x), min(uv.y, 1.0 - uv.y)) * 12.0);
-    float4 Rp = Texture2DSampleLevel(RipTex, RipTexSampler, saturate(uv), 0) * Edge;
+    // Near the eye the 25 cm cells are magnified: a cubic B-spline, because plain filtering creases at every cell.
+    bool bSmooth = Dist < 12.0;
+    float4 Rp = AVFoam.Ripple(RipTex, RipTexSampler, uv, RipTexel, bSmooth) * Edge;
     float3 Gr = (RipAX * Rp.g + RipAY * Rp.b) * RipNrm;
     Gr -= dot(Gr, Nw) * Nw;
     Nw = normalize(Nw - Gr);
@@ -217,8 +235,8 @@ if (RipOn > 0.5)
     if (RipCaus > 0.0)
     {
         float2 Dt = float2(RipTexel, 0);
-        float Lap = (Texture2DSampleLevel(RipTex, RipTexSampler, saturate(uv + Dt.xy), 0).g - Texture2DSampleLevel(RipTex, RipTexSampler, saturate(uv - Dt.xy), 0).g
-                   + Texture2DSampleLevel(RipTex, RipTexSampler, saturate(uv + Dt.yx), 0).b - Texture2DSampleLevel(RipTex, RipTexSampler, saturate(uv - Dt.yx), 0).b)
+        float Lap = (AVFoam.Ripple(RipTex, RipTexSampler, uv + Dt.xy, RipTexel, bSmooth).g - AVFoam.Ripple(RipTex, RipTexSampler, uv - Dt.xy, RipTexel, bSmooth).g
+                   + AVFoam.Ripple(RipTex, RipTexSampler, uv + Dt.yx, RipTexel, bSmooth).b - AVFoam.Ripple(RipTex, RipTexSampler, uv - Dt.yx, RipTexel, bSmooth).b)
                   / max(2.0 * RipTexel / max(RipInv * 100.0, 1e-6), 1e-3);
         float Focus = 1.0 / max(0.35, 1.0 + BedDepth * 0.25 * Lap * RipCaus);
         float Fade = Edge * saturate(1.0 - Dist / 30.0) * saturate(CausticSun);
@@ -255,18 +273,31 @@ float RawFoam = Foam;
 if (FoamCrisp > 0.0 && Foam > 0.002)
 {
     float2 Fuv = float2(dot(Pm, RipAX), dot(Pm, RipAY)) + float2(0.013, 0.007) * T;
+    // Bent cells: straight Voronoi sides read as beige paper scraps from a swimmer's eye (Kanpeki, PR 50).
+    float2 Fine = Fuv; // the small bubbles stay round
+    Fuv += 0.022 * sin(Fuv.yx * float2(31.0, 29.0) + 2.0 * sin(Fuv * float2(17.0, 19.0)))
+         + 0.009 * sin(Fuv.yx * float2(83.0, 79.0) + Fuv * float2(41.0, -47.0));
+    // Bubbles of ~1 cm gnaw the patches' edges and leave dark water in their middles. Under a pixel past ~4 m.
+    float Micro = saturate((4.0 - Dist) / 2.5);
+    float2 C = float2(0.45, 0.45);
+    [branch] if (Micro > 0.0)
+    {
+        C = AVFoam.Vor(Fine / 0.011 + float2(7.9, 5.1));
+    }
+    float Gnaw = Micro * (C.x - 0.45);
     float2 A = AVFoam.Vor(Fuv / 0.22);
     float2 B = AVFoam.Vor(Fuv / 0.045 + float2(3.7, 1.3));
     float E = A.y - A.x;
-    float Lacy = E + 0.35 * (B.x - 0.4);
+    float Lacy = E + 0.35 * (B.x - 0.4) + 0.3 * Gnaw;
     // Sheets close the cells as foam thickens, but never all of them: foam is capped at 0.75 here
     // so merged patches keep holes (round 4: near the eye thick foam merged into one white mass).
     float Sheet = saturate((-0.15 + 0.85 * min(Foam, 0.75) - Lacy) / 0.06);
-    float Fleck = saturate((0.12 + 0.35 * Foam - B.x) / 0.08) * saturate((0.15 + 0.6 * Foam - E) / 0.2);
+    float Fleck = saturate((0.12 + 0.35 * Foam - B.x - 0.35 * Gnaw) / 0.08) * saturate((0.15 + 0.6 * Foam - E) / 0.2);
     // Dying foam (under ~0.04, the ripple field's long tail) draws nothing: it left lone flecks,
     // pale crisp ovals scattered over clear water for tens of seconds (Kanpeki PR 43: they went
     // only with foam off). Same fullness as before from 0.2 up.
     float Froth = max(Sheet, Fleck) * saturate((Foam - 0.04) * 6.25) * (0.85 + 0.15 * saturate((B.y - B.x) * 3.0));
+    Froth *= 1.0 - Micro * 0.7 * saturate((C.y - C.x) * 1.8 - 0.15);
     Froth = lerp(Froth, saturate(Foam * 0.5), saturate((Dist - 8.0) / 20.0));
     Foam = lerp(Foam, Froth, saturate(FoamCrisp));
 }
@@ -345,6 +376,9 @@ if (!all(isfinite(CausticEmissive)) || DebugFoam > 0.0 || DebugFlat > 0.0)
     CausticEmissive = 0;
 }
 EmissiveOut = saturate(Foam) * FoamAlbedo * FoamLight * (FoamMode > 1.5 ? 1.0 : 0.0);
+// FoamMode 1: the engine lights the froth by the sun alone (Single Layer Water gets no sky light on its base colour),
+// which made it beige. The sky's share, irradiance / pi (AV.Water.FoamSkyFill), is added here.
+EmissiveOut += saturate(Foam) * FoamAlbedo * FoamSky * (FoamMode > 0.5 && FoamMode < 1.5 ? 1.0 : 0.0);
 // Ripple caustics' bright bands, under any froth covering them.
 EmissiveOut += CausticEmissive * (1.0 - saturate(Foam));
 if (!all(isfinite(BaseOut)) || !all(isfinite(EmissiveOut)))
