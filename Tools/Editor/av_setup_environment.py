@@ -176,6 +176,14 @@ def texture_space_inputs(mat, x, y):
     return local, org
 
 
+def wide_origin(mat, x, y):
+    """The same origin mod 65536 m (CPD 11-13), for patterns that must not repeat every kilometre."""
+    ox = cpd_scalar(mat, "WideX", 11, 0.0, x, y)
+    oy = cpd_scalar(mat, "WideY", 12, 0.0, x, y + 80)
+    oz = cpd_scalar(mat, "WideZ", 13, 0.0, x, y + 160)
+    return append(mat, append(mat, ox, "", oy, "", x + 200, y + 40), "", oz, "", x + 340, y + 80)
+
+
 def finish(mat):
     MEL.layout_material_expressions(mat)
     MEL.recompile_material(mat)
@@ -409,7 +417,7 @@ float Hmax = -1.0;
     }
 }
 // Height blend: gravel stands out of sand, snow fills the hollows of rock.
-float Win = lerp(0.12, 0.9, FarK);
+float Win = lerp(0.12, 0.9, SoftK);
 float Wsum = 0.0;
 float3 Alb = 0, FarAlb = 0, Nsum = 0;
 float Can = 0;
@@ -500,7 +508,7 @@ float Hmax = -1.0;
     H[k] = W[k] > 0.001 ? W[k] + (v - 0.5) * 0.5 * Bump[id] * (1.0 - FarK) + (vf - 0.5) * 0.8 * FarK : -1.0;
     Hmax = max(Hmax, H[k]);
 }
-float Win = lerp(0.2, 0.9, FarK);
+float Win = lerp(0.2, 0.9, SoftK);
 float Wsum = 0.0;
 float3 Alb = 0;
 float3 FarAlb = 0;
@@ -574,6 +582,9 @@ float Mid = Nz.At(Pm, 0.25);
 //    at kilometre scales and it is stable under origin rebasing) varies brightness and dryness,
 //  * layer edges blend wider and meander with that noise instead of following triangles.
 float FarK = saturate((Depth * 0.01 - 1500.0) / 12000.0);
+// The grain that decides which layer lies on top is far smaller than a pixel from a few hundred metres up: there its average
+// counts, a soft mix. Blended by grain all the way out, sand met silt in a line across the sea bed and a ring in every lake.
+float SoftK = max(FarK, smoothstep(40.0, 350.0, Depth * 0.01));
 float3 Pk = Pp * 0.01;
 float F1 = Nz.Value(Pk / 1700.0, 4096.0);
 float F2 = Nz.Value(Pk / 6100.0 + 17.0, 4096.0);
@@ -915,9 +926,9 @@ def build_water():
     lake = node(mat, unreal.MaterialExpressionScalarParameter, -1600, 3800, parameter_name="Lake", default_value=0.0)
     # Lake water's own colour, and the map of where the sea's sheet is only a pond (Pure/AVInlandWater.h).
     lakeabs = node(mat, unreal.MaterialExpressionVectorParameter, -1600, 3900, parameter_name="LakeAbsorption",
-                   default_value=unreal.LinearColor(0.185, 0.165, 0.38, 1.0))
+                   default_value=unreal.LinearColor(0.23, 0.145, 0.185, 1.0))
     lakescat = node(mat, unreal.MaterialExpressionVectorParameter, -1600, 4000, parameter_name="LakeScattering",
-                    default_value=unreal.LinearColor(0.002835, 0.00315, 0.00189, 1.0))
+                    default_value=unreal.LinearColor(0.008, 0.013, 0.0135, 1.0))
     inlon = node(mat, unreal.MaterialExpressionScalarParameter, -1600, 4100, parameter_name="InlandOn", default_value=0.0)
     inlinv = node(mat, unreal.MaterialExpressionScalarParameter, -1600, 4200, parameter_name="InlandInvSize", default_value=1.0 / 4800000.0)
     inlc = node(mat, unreal.MaterialExpressionVectorParameter, -1600, 4300, parameter_name="InlandCentre",
@@ -930,6 +941,14 @@ def build_water():
     # The sky's part of it alone, for FoamMode 1 (AV.Water.FoamSkyFill).
     foamsky = node(mat, unreal.MaterialExpressionVectorParameter, -1600, 4700, parameter_name="FoamSky",
                    default_value=unreal.LinearColor(0.0, 0.0, 0.0, 0.0))
+    # The far look: wind (m/s, and the way it blows), the wide origin, the highest roughness (AV.Water.MaxRoughness).
+    windms = node(mat, unreal.MaterialExpressionScalarParameter, -1600, 4800, parameter_name="WindMs", default_value=5.0)
+    windway = node(mat, unreal.MaterialExpressionVectorParameter, -1600, 4900, parameter_name="WindWay",
+                   default_value=unreal.LinearColor(1.0, 0.0, 0.0, 0.0))
+    maxrough = node(mat, unreal.MaterialExpressionScalarParameter, -1600, 5000, parameter_name="MaxRoughness", default_value=0.45)
+    wide = wide_origin(mat, -1600, 5100)
+    # Metres to the engine's centimetres for absorption and scattering (AV.Water.CoefficientScale).
+    coefscale = node(mat, unreal.MaterialExpressionScalarParameter, -1600, 5500, parameter_name="CoefficientScale", default_value=0.01)
     foamlight_rgb = node(mat, unreal.MaterialExpressionComponentMask, -1400, 2500, r=True, g=True, b=True, a=False)
     link_any(foamlight, "", foamlight_rgb, ["", "Input"])
     # Eye-adaptation inverse: makes the foam debug view unlit and independent of exposure.
@@ -947,22 +966,23 @@ def build_water():
     link_any(absn, "", absc_rgb, ["", "Input"])
     c = custom(mat, -900, 200, "AV water waves, ripples and foam (world-space normal)", av_water_hlsl.water_shade_hlsl(),
                ["LocalCm", "Org", "N", "T", "Depth", "Chop", "Rough", "WP", "RipC", "RipAX", "RipAY", "RipInv", "RipOn", "RipTex", "Vcam", "MinReflectUp",
-                "RipNrm", "RipFoamS", "FoamOpS", "DebugFlat", "ScatBase", "FoamCrisp", "FoamMode", "DebugFoam", "MinRough", "FoamLight", "ExpInv", "FoamAlbedo", "WaterSpec",
+                "RipNrm", "RipFoamS", "FoamOpS", "DebugFlat", "FoamCrisp", "FoamMode", "DebugFoam", "MinRough", "FoamLight", "ExpInv", "FoamAlbedo", "WaterSpec",
                 "RipCaus", "RipTexel", "BedDepth", "CausticSun", "CausticCrisp", "CausticTint", "DebugCaus", "AbsC", "CausticFres", "Lake",
-                "LakeAbs", "LakeScat", "InlOn", "InlInv", "InlC", "InlAX", "InlAY", "InlTex", "FoamSky"], F3,
-               [("BaseOut", F3), ("RoughOut", F1), ("OpacityOut", F1), ("EmissiveOut", F3), ("ScatterOut", F3), ("SpecOut", F1), ("AbsOut", F3)])
+                "LakeAbs", "InlOn", "InlInv", "InlC", "InlAX", "InlAY", "InlTex", "FoamSky", "OrgWide", "WindMs", "WindWay", "MaxRough"], F3,
+               [("BaseOut", F3), ("RoughOut", F1), ("OpacityOut", F1), ("EmissiveOut", F3), ("SpecOut", F1)])
     for n, src in (("LocalCm", local), ("Org", org), ("N", nrm), ("T", t), ("Depth", depth), ("Chop", chop),
                    ("Rough", rough), ("WP", wp), ("RipC", ripc), ("RipAX", ripx), ("RipAY", ripy),
                    ("RipInv", ripinv), ("RipOn", ripon), ("RipTex", riptex), ("Vcam", camv), ("MinReflectUp", minup),
-                   ("RipNrm", ripnrm), ("RipFoamS", ripfoam), ("FoamOpS", foamop), ("DebugFlat", dbgflat), ("ScatBase", scat),
+                   ("RipNrm", ripnrm), ("RipFoamS", ripfoam), ("FoamOpS", foamop), ("DebugFlat", dbgflat),
                    ("FoamCrisp", crisp), ("FoamMode", foammode), ("DebugFoam", dbgfoam), ("MinRough", minrough),
                    ("FoamLight", foamlight_rgb), ("ExpInv", expinv),
                    ("FoamAlbedo", foamalb), ("WaterSpec", wspec),
                    ("RipCaus", ripcaus), ("RipTexel", riptexel), ("BedDepth", beddepth), ("CausticSun", caussun),
                    ("CausticCrisp", causcrisp), ("CausticTint", caustint), ("DebugCaus", dbgcaus), ("AbsC", absc_rgb),
                    ("CausticFres", causfres), ("Lake", lake),
-                   ("LakeAbs", lakeabs), ("LakeScat", lakescat), ("InlOn", inlon), ("InlInv", inlinv), ("InlC", inlc),
-                   ("InlAX", inlx), ("InlAY", inly), ("InlTex", inltex), ("FoamSky", foamsky)):
+                   ("LakeAbs", lakeabs), ("InlOn", inlon), ("InlInv", inlinv), ("InlC", inlc),
+                   ("InlAX", inlx), ("InlAY", inly), ("InlTex", inltex), ("FoamSky", foamsky),
+                   ("OrgWide", wide), ("WindMs", windms), ("WindWay", windway), ("MaxRough", maxrough)):
         link(src, "", c, n)
     to_prop(c, "", unreal.MaterialProperty.MP_NORMAL)
     to_prop(c, "BaseOut", unreal.MaterialProperty.MP_BASE_COLOR)
@@ -974,9 +994,17 @@ def build_water():
 
     out = node(mat, unreal.MaterialExpressionSingleLayerWaterMaterialOutput, -200, 300)
     phase = node(mat, unreal.MaterialExpressionConstant, -500, 550, r=0.1)
-    # Per pixel: foam (aerated water) scatters far more (av_water_hlsl.py ScatterOut).
-    link_any(c, "ScatterOut", out, ["Scattering Coefficients", "ScatteringCoefficients"])
-    link_any(c, "AbsOut", out, ["Absorption Coefficients", "AbsorptionCoefficients"])
+    # Each of these inputs becomes a shader function of its own and runs whatever feeds it once more, so they get a small
+    # node of their own. Never wire the surface node (c) to them: it ran three times per pixel.
+    body = custom(mat, -900, 700, "AV water body (scattering, absorption)", av_water_hlsl.water_body_hlsl(),
+                  ["LocalCm", "OrgWide", "WP", "ScatBase", "AbsC", "Lake", "LakeAbs", "LakeScat",
+                   "InlOn", "InlInv", "InlC", "InlAX", "InlAY", "InlTex", "CoefScale"], F3, [("AbsOut", F3)])
+    for n, src in (("LocalCm", local), ("OrgWide", wide), ("WP", wp), ("ScatBase", scat), ("AbsC", absc_rgb), ("Lake", lake),
+                   ("LakeAbs", lakeabs), ("LakeScat", lakescat), ("InlOn", inlon), ("InlInv", inlinv), ("InlC", inlc),
+                   ("InlAX", inlx), ("InlAY", inly), ("InlTex", inltex), ("CoefScale", coefscale)):
+        link(src, "", body, n)
+    link_any(body, "", out, ["Scattering Coefficients", "ScatteringCoefficients"])
+    link_any(body, "AbsOut", out, ["Absorption Coefficients", "AbsorptionCoefficients"])
     link_any(phase, "", out, ["Phase G", "PhaseG"])
     # Last: every edit recompiles, and this shading model fails until its output node is wired
     # (75 "Failed to compile M_AVWater" warnings per run, though the finished material was fine).

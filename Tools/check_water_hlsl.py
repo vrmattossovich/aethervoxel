@@ -24,7 +24,37 @@ sys.path.insert(0, str(ROOT / "Tools"))
 import av_water_hlsl  # noqa: E402
 import check_terrain_hlsl  # noqa: E402
 
-VECTORS = {"LocalCm", "Org", "N", "WP", "RipC", "RipAX", "RipAY", "Vcam", "ScatBase", "FoamLight", "AbsC", "LakeAbs", "LakeScat", "InlC", "InlAX", "InlAY", "FoamSky"}
+VECTORS = {"LocalCm", "Org", "N", "WP", "RipC", "RipAX", "RipAY", "Vcam", "ScatBase", "FoamLight", "AbsC", "LakeAbs", "LakeScat", "InlC", "InlAX", "InlAY", "FoamSky", "OrgWide", "WindWay"}
+
+
+def body_node_errors() -> list[str]:
+    """The node behind the Single Layer Water output: compiles, is wired in full, and is the only one there."""
+    setup = (ROOT / "Tools/Editor/av_setup_environment.py").read_text(encoding="utf-8")
+    call = re.search(r"av_water_hlsl\.water_body_hlsl\(\),\s*\[(.*?)\], F3, \[\(\"AbsOut\", F3\)\]\)\n    for n, src in (.*?):\n", setup, re.S)
+    if not call:
+        return ["the water body node is no longer where this check looks for it"]
+    names = re.findall(r'"(\w+)"', call.group(1))
+    errors = [] if re.findall(r'\("(\w+)", ', call.group(2)) == names else ["the water body node's inputs and its wires differ"]
+    # Each input of that output runs what feeds it once more: the surface node there tripled the water's cost.
+    if re.search(r"link(_any)?\(c, [^\n]*, out, ", setup):
+        errors.append("the surface node must not feed the Single Layer Water output")
+    return errors + compile_errors("body", av_water_hlsl.water_body_hlsl(), names, [("float3", "AbsOut")])
+
+
+def compile_errors(what: str, code: str, names: list[str], outputs: list) -> list[str]:
+    glslang = shutil.which("glslangValidator")
+    if not glslang:
+        print("glslangValidator not found: compile check skipped")
+        return []
+    textures = [("Texture2D", n, True) for n in names if n.endswith("Tex")]
+    args = [("float3" if n in VECTORS else "float", n) for n in names if not n.endswith("Tex")]
+    with tempfile.TemporaryDirectory() as tmp:
+        src = Path(tmp) / "water.frag"
+        unreal = "struct ViewShim { float4x4 ViewToClip; float4 ViewSizeAndInvSize; };\ncbuffer ViewParams { ViewShim View; };\n"
+        unreal += "float4 Texture2DSampleLevel(Texture2D Tx, SamplerState Sm, float2 Uv, float Mip) { return Tx.SampleLevel(Sm, Uv, Mip); }\n"
+        src.write_text(unreal + check_terrain_hlsl.wrap_node(code, args, textures, outputs, "float3", "frag"))
+        r = subprocess.run([glslang, "-D", "-V", "-S", "frag", "-e", "main", "-o", str(Path(tmp) / "o.spv"), str(src)], capture_output=True, text=True)
+    return [] if r.returncode == 0 else ["the water %s does not compile:\n" % what + r.stdout[-3000:]]
 
 
 def surface_node_errors(shade: str) -> list[str]:
@@ -37,19 +67,8 @@ def surface_node_errors(shade: str) -> list[str]:
     wired = re.search(r'for n, src in \(\("LocalCm", local\), \("Org", org\), \("N", nrm\), \("T", t\), \("Depth", depth\)(.*?)\):\n', setup, re.S)
     if not wired or set(re.findall(r'\("(\w+)", ', wired.group(1))) | {"LocalCm", "Org", "N", "T", "Depth"} != set(names):
         return ["the water surface node's inputs and its wires differ"]
-    glslang = shutil.which("glslangValidator")
-    if not glslang:
-        print("glslangValidator not found: compile check skipped")
-        return []
-    textures = [("Texture2D", n, True) for n in names if n.endswith("Tex")]
-    args = [("float3" if n in VECTORS else "float", n) for n in names if not n.endswith("Tex")]
     outputs = [("float3" if kind == "F3" else "float", n) for n, kind in re.findall(r'\("(\w+)", (F\d)\)', call.group(2))]
-    with tempfile.TemporaryDirectory() as tmp:
-        src = Path(tmp) / "water.frag"
-        unreal = "float4 Texture2DSampleLevel(Texture2D Tx, SamplerState Sm, float2 Uv, float Mip) { return Tx.SampleLevel(Sm, Uv, Mip); }\n"
-        src.write_text(unreal + check_terrain_hlsl.wrap_node(shade, args, textures, outputs, "float3", "frag"))
-        r = subprocess.run([glslang, "-D", "-V", "-S", "frag", "-e", "main", "-o", str(Path(tmp) / "o.spv"), str(src)], capture_output=True, text=True)
-    return [] if r.returncode == 0 else ["the water surface does not compile:\n" + r.stdout[-3000:]]
+    return compile_errors("surface", shade, names, outputs)
 
 
 def main() -> int:
@@ -65,11 +84,11 @@ def main() -> int:
                 errors.append(f"wave {c} missing from generated HLSL")
         if src.count("{") != src.count("}"):
             errors.append("unbalanced braces in generated HLSL")
-    # Foam must whiten through scattering, never by default through Single Layer Water opacity
-    # (opacity shuts the water volume off: the PR 28 dark beach sea).
+    # Foam must never whiten by default through Single Layer Water opacity alone (opacity shuts the water volume off: the
+    # PR 28 dark beach sea).
     shade = av_water_hlsl.water_shade_hlsl()
-    for needle in ("ScatterOut = lerp(ScatMix", "OpacityOut = saturate(Foam * 0.9) * FoamOpS;", "Foam = lerp(Foam, Froth, saturate(FoamCrisp));",
-                   "a *= 1.0 - saturate(LakeT * 3.0) * Away", "AbsOut = AbsMix;"):
+    for needle in ("OpacityOut = saturate(Foam * 0.9) * FoamOpS;", "Foam = lerp(Foam, Froth, saturate(FoamCrisp));",
+                   "a *= 1.0 - saturate(LakeT * 3.0) * Away"):
         if needle not in shade:
             errors.append(f"foam step '{needle}' missing from the water HLSL")
     # The shading ripples repeat every 1024 m (whole cycles) and get no shorter than about 9 cm.
@@ -86,7 +105,7 @@ def main() -> int:
         errors.append("underwater view: in-scatter must be integrated along the ray (AVUnderwaterLook.h)")
     if "CausticEmissive = Excess * Tr * FoamLight" not in shade:
         errors.append("ripple caustics step missing from the water HLSL")
-    errors += surface_node_errors(shade)
+    errors += surface_node_errors(shade) + body_node_errors()
     for e in errors:
         print("ERROR:", e)
     print(f"water HLSL: {n} waves, {'OK' if not errors else 'FAILED'}")

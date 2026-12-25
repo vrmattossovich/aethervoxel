@@ -60,6 +60,26 @@ def ripples_hlsl_array():
             + "static const float4 Rc[%d] = {%s};\n" % (len(rip), ", ".join("float4(%d, %d, %d, %.4f)" % r for r in rip)))
 
 
+def swell():
+    """The far sea: (cycles x, y, z per 65536 m, phase), 220 to 7 m long. Directions even over the sphere."""
+    out = []
+    n = 32
+    for i in range(n):
+        wavelength = 220.0 * (7.0 / 220.0) ** (i / (n - 1.0))
+        z = 1.0 - 2.0 * ((i * 0.7548776662 + 0.43) % 1.0)
+        a = 2.0 * math.pi * ((i * 0.5698402910 + 0.17) % 1.0)
+        r = math.sqrt(1.0 - z * z)
+        k = 65536.0 / wavelength
+        out.append((int(round(r * math.cos(a) * k)), int(round(r * math.sin(a) * k)), int(round(z * k)), (i * 2.399963 + 1.0) % (2.0 * math.pi)))
+    return out
+
+
+def swell_hlsl_array():
+    sw = swell()
+    return ("static const int AVNumSwell = %d;\n" % len(sw)
+            + "static const float4 Sc[%d] = {%s};\n" % (len(sw), ", ".join("float4(%d, %d, %d, %.4f)" % r for r in sw)))
+
+
 def water_wpo_hlsl():
     # Vertex displacement along the normal: h = sum a sin(K.P - w t). Physics samples the same h
     # (fade 1). The grid's cells are about a tenth of the distance wide, so each wave fades out
@@ -81,12 +101,122 @@ return normalize(N) * (H * 100.0);
 """
 
 
+# Members of a struct: a hash and value noise, for the surface and the water body.
+VALUE_NOISE_HLSL = r"""    float Hash(int3 C)
+    {
+        uint3 v = uint3(C) * 1664525u + 1013904223u; // pcg3d
+        v.x += v.y * v.z;
+        v.y += v.z * v.x;
+        v.z += v.x * v.y;
+        v ^= v >> 16u;
+        v.x += v.y * v.z;
+        return float(v.x >> 8u) / 16777216.0;
+    }
+    // Value noise, 0..1, on cells of Cell metres (a power of two, so the pattern meets itself where P wraps at 65536 m).
+    // Cells smaller than the pixel's footprint fade to the mean.
+    float Noise(float3 P, float Cell, float Print)
+    {
+        float Seen = saturate(1.6 - 2.0 * Print / Cell);
+        [branch] if (Seen <= 0.0)
+        {
+            return 0.5;
+        }
+        float3 Q = P / Cell;
+        float3 I = floor(Q), f = Q - I;
+        f = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
+        int3 A = int3(I);
+        int Mask = int(65536.0 / Cell + 0.5) - 1;
+        float4 X;
+        [unroll] for (int k = 0; k < 4; ++k)
+        {
+            int2 Yz = int2(k & 1, k >> 1);
+            X[k] = lerp(Hash((A + int3(0, Yz)) & Mask), Hash((A + int3(1, Yz)) & Mask), f.x);
+        }
+        return lerp(0.5, lerp(lerp(X.x, X.y, f.y), lerp(X.z, X.w, f.y), f.z), Seen);
+    }
+"""
+
+LAKE_SHARE_HLSL = r"""// How much this is lake water: 1 on lakes, and on the sea's own sheet wherever the inland map (AVInlandWater.h)
+// says it only fills a hollow or a cave on land. Those ponds are most of the "lakes" seen from the air.
+float LakeT = saturate(Lake);
+// Small ponds on land are murky: as clear as a lake, a hand's depth of water was a green stain on the sand without an
+// edge (Kanpeki, 2026-12-25). Denser at the same colour; the map gives large, clear waters 0.35.
+float Murk = 1.0;
+if (InlOn > 0.5)
+{
+    float3 Ri = WP - InlC;
+    float2 Iuv = float2(dot(Ri, InlAX), dot(Ri, InlAY)) * InlInv + 0.5;
+    float InlEdge = saturate(min(min(Iuv.x, 1.0 - Iuv.x), min(Iuv.y, 1.0 - Iuv.y)) * 20.0);
+    float Pond = Texture2DSampleLevel(InlTex, InlTexSampler, saturate(Iuv), 0).r * InlEdge;
+    LakeT = max(LakeT, Pond);
+    Murk = lerp(1.0, 4.0, smoothstep(0.5, 1.0, Pond));
+}
+"""
+
+
+def water_body_hlsl():
+    """What light does inside the water: scattering (returned) and absorption (AbsOut), per centimetre.
+
+    A node of its own on purpose. The Single Layer Water output compiles each of its inputs into a function of its own, so
+    whatever feeds two of them runs once more for each: wired to the surface node, all its waves and noises ran three times
+    per pixel (Kanpeki 2026-12-25: 5 ms from 600 m up). Keep it small, and never wire the surface node to that output.
+    """
+    return r"""
+struct AVBodyFns
+{
+""" + VALUE_NOISE_HLSL + r"""};
+AVBodyFns AVBody;
+""" + LAKE_SHARE_HLSL + r"""// The water's own colour drifts over kilometres. A pixel of the sea is never wide enough to need this noise filtered.
+float Tone = AVBody.Noise(LocalCm * 0.01 + OrgWide, 8192.0, 0.0);
+// Everything counts per metre; the engine takes these two per centimetre. Unscaled (CoefScale 1, until 2026-12-25)
+// the sea was a hundred times too dense: it hid its bed from the first centimetres and every coast was a cut-out.
+AbsOut = lerp(AbsC, LakeAbs, LakeT) * lerp(0.88, 1.14, Tone) * Murk * CoefScale;
+return lerp(ScatBase, LakeScat, LakeT) * lerp(1.12, 0.88, Tone) * Murk * CoefScale;
+"""
+
+
 def water_shade_hlsl():
     # Normal from the analytic wave gradient plus the interactive ripple texture (height, slope,
     # foam from AVRender's ripple field), and foam: churned water plus whitecaps in high seas.
-    return waves_hlsl_arrays() + ripples_hlsl_array() + r"""
+    return waves_hlsl_arrays() + ripples_hlsl_array() + swell_hlsl_array() + r"""
 struct AVFoamFns
 {
+""" + VALUE_NOISE_HLSL + r"""    // How much of a wave survives in a pixel. Step is its phase from one pixel to the next, along the view
+    // and across it. A third gone at 6 pixels a wave, nothing left at two (where it would shimmer).
+    float Keep(float2 Step)
+    {
+        return exp(-0.4 * dot(Step, Step));
+    }
+    // Three such noises for the price of one: the same cells, and one hash gives all three.
+    float3 Noise3(float3 P, float Cell, float Print)
+    {
+        float Seen = saturate(1.6 - 2.0 * Print / Cell);
+        [branch] if (Seen <= 0.0)
+        {
+            return 0.5;
+        }
+        float3 Q = P / Cell;
+        float3 I = floor(Q), f = Q - I;
+        f = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
+        int3 A = int3(I);
+        int Mask = int(65536.0 / Cell + 0.5) - 1;
+        float3 Sum = 0;
+        [unroll] for (int k = 0; k < 8; ++k)
+        {
+            int3 C = int3(k & 1, (k >> 1) & 1, k >> 2);
+            uint3 v = uint3((A + C) & Mask) * 1664525u + 1013904223u; // pcg3d
+            v.x += v.y * v.z;
+            v.y += v.z * v.x;
+            v.z += v.x * v.y;
+            v ^= v >> 16u;
+            v.x += v.y * v.z;
+            v.y += v.z * v.x;
+            v.z += v.x * v.y;
+            float3 W = lerp(1.0 - f, f, float3(C));
+            Sum += float3(v >> 8u) * (W.x * W.y * W.z);
+        }
+        return lerp(0.5, Sum / 16777216.0, Seen);
+    }
     float2 Hash2(float2 p)
     {
         // Whole numbers in, integer arithmetic (pcg2d): a cell gets the same point whichever neighbour asks. The sine hash
@@ -138,82 +268,180 @@ struct AVFoamFns
 };
 AVFoamFns AVFoam;
 float3 Pm = LocalCm * 0.01 + Org;
+float3 Pw = LocalCm * 0.01 + OrgWide; // the same place in a space that repeats after 65 km instead of 1
 float3 Nv = normalize(N);
 float Dist = Depth * 0.01;
-// How much this is lake water: 1 on lakes, and on the sea's own sheet wherever the inland map (AVInlandWater.h)
-// says it only fills a hollow or a cave on land. Those ponds are most of the "lakes" seen from the air.
-float LakeT = saturate(Lake);
-if (InlOn > 0.5)
-{
-    float3 Ri = WP - InlC;
-    float2 Iuv = float2(dot(Ri, InlAX), dot(Ri, InlAY)) * InlInv + 0.5;
-    float InlEdge = saturate(min(min(Iuv.x, 1.0 - Iuv.x), min(Iuv.y, 1.0 - Iuv.y)) * 20.0);
-    LakeT = max(LakeT, Texture2DSampleLevel(InlTex, InlTexSampler, saturate(Iuv), 0).r * InlEdge);
-}
-float3 AbsMix = lerp(AbsC, LakeAbs, LakeT);
-float3 ScatMix = lerp(ScatBase, LakeScat, LakeT);
-AbsOut = AbsMix;
+// The pixel on the water, in metres: across the view, and along it, where a slanting view stretches it many times.
+float3 Vn = normalize(Vcam);
+float CosV0 = saturate(dot(Vn, Nv));
+float3 ToEye = Vn - Nv * dot(Vn, Nv);
+ToEye /= max(length(ToEye), 1e-4);
+float3 Across = cross(Nv, ToEye);
+float PrintB = Dist * 2.0 / max(abs(View.ViewToClip[0][0]) * View.ViewSizeAndInvSize.x, 1.0);
+float PrintA = PrintB / max(CosV0, 0.02);
+""" + LAKE_SHARE_HLSL + r"""float3 AbsMix = lerp(AbsC, LakeAbs, LakeT);
 float3 G = 0;
 float H = 0, Hmax = 0, LostWaves = 0;
-// Six waves seen from the air are a regular grid. Away from the eye (where nobody can compare the
-// shading with the surface they swim in) their crests bend over ~100-300 m and each wave comes and
-// goes in groups, as real swell does. Under the eye the sum stays exactly the physics' waves.
+// Away: past 40 m from the eye nobody can compare the shading with the surface they swim in, and it may add what the
+// six physics waves lack. Under the eye the sum stays exactly the physics' waves.
 float Away = saturate((Dist - 40.0) / 160.0);
-float3 Slow = Pm * (6.2831853 / 1024.0);
-float3 Bend = float3(sin(dot(Slow, float3(5, -3, 4)) + 0.4) + 0.6 * sin(dot(Slow, float3(-7, 9, 6)) + 2.1),
-                     sin(dot(Slow, float3(-4, 6, 5)) + 1.7) + 0.6 * sin(dot(Slow, float3(10, 5, -8)) + 0.3),
-                     sin(dot(Slow, float3(6, 4, -5)) + 2.9) + 0.6 * sin(dot(Slow, float3(-6, -8, 9)) + 1.2)) * (9.0 * Away);
+// Gusts and calms, from 250 m to several km wide: they roughen or smooth the short waves in patches, the first thing one
+// sees of a sea from a height. Tone: the water's own colour drifts over kilometres (as in water_body_hlsl).
+float Tone = AVFoam.Noise(Pw, 8192.0, PrintA);
+float3 Warp = float3(Tone, 1.0 - Tone, Tone) * 900.0;
+// The two finer noises serve three times: here, and below as the far sea's wave groups and the wandering of its crests.
+float3 Wide = AVFoam.Noise3(Pw + Warp + 0.6 * T, 512.0, PrintA), Close = AVFoam.Noise3(Pw - 1.1 * T, 128.0, PrintA);
+float Patch = 0.45 * AVFoam.Noise(Pw + Warp, 2048.0, PrintA) + 0.33 * Wide.x + 0.22 * Close.x;
+float Rv = lerp(0.35, 1.65, smoothstep(0.3, 0.7, Patch)); // share of the mean slope variance here
+AbsMix *= lerp(0.88, 1.14, Tone) * Murk;
+// Six waves seen from the air are a regular grid. Away from the eye their crests bend over ~200-500 m and each wave
+// comes and goes in groups, as real swell does.
+float3 Slow = Pw * (6.2831853 / 65536.0);
+float3 Bend = float3(sin(dot(Slow, float3(131, -93, 117)) + 0.4) + 0.6 * sin(dot(Slow, float3(-189, 157, 223)) + 2.1),
+                     sin(dot(Slow, float3(-103, 139, 97)) + 1.7) + 0.6 * sin(dot(Slow, float3(241, 131, -179)) + 0.3),
+                     sin(dot(Slow, float3(149, 91, -113)) + 2.9) + 0.6 * sin(dot(Slow, float3(-139, -211, 199)) + 1.2)) * (14.0 * Away);
+// Few waves with straight crests weave a cloth. Two noises shift their phases, each wave's by its own mix, so crests
+// break off after a few lengths, as in a real short-crested sea.
+// The ripples are shading only, so theirs may start sooner: at 50 m two of them drew a cross-hatch.
+float4 Torn4 = 0;
+float AwayRipple = saturate((Dist - 10.0) / 25.0);
+[branch] if (AwayRipple > 0.0)
+{
+    float3 Coarse = AVFoam.Noise3(Pw, 32.0, PrintA), Small = AVFoam.Noise3(Pw, 8.0, PrintA);
+    Torn4 = float4(Coarse.xy, Small.xy) * 2.0 - 1.0;
+    Torn4 *= float4(Away, Away, AwayRipple, AwayRipple);
+}
+float AllWaves = 0; // slope variance of everything that could be drawn from close by
 [unroll] for (int i = 0; i < AVNumWaves; ++i)
 {
     float3 K = Kc[i] * (6.2831853 / 1024.0);
     float k = length(K);
     float w = sqrt(9.81 * k);
-    float a = Am[i] * Chop * exp(-Dist * k / 250.0);
+    // The bent crests run up to 1.5 times as dense as the straight ones.
+    float a = Am[i] * Chop * AVFoam.Keep(float2(dot(K, ToEye) * PrintA, dot(K, Across) * PrintB) * (1.0 + 0.5 * Away));
     // The wind has too little room on a lake to raise the sea's swell: only waves up to a few metres
     // long live there. From the air the long ones drew rows of white dashes across every lake (each
     // crest mirrored a cloud). Near the eye they stay: there they are the waves the swimmer feels.
     // A large, clear lake (LakeT 0.35) is still far too small for swell.
+    float Short = 1.0 - saturate(LakeT * 3.0) * Away * saturate((6.2831853 / k - 4.0) / 6.0);
     a *= 1.0 - saturate(LakeT * 3.0) * Away * saturate((6.2831853 / k - 4.0) / 6.0);
-    float Group = sin(dot(Slow, float3(8 + 3 * i, 5 - 4 * i, 3 * i - 7)) - 0.03 * T + 1.9 * i) * sin(dot(Slow, float3(4 * i - 9, 7 + 2 * i, 6 - 5 * i)) + 2.7 * i);
+    float Group = sin(dot(Slow, float3(521 + 193 * i, 331 - 257 * i, 199 * i - 443)) - 0.03 * T + 1.9 * i) * sin(dot(Slow, float3(251 * i - 577, 449 + 131 * i, 383 - 317 * i)) + 2.7 * i);
     a *= 1.0 + 0.9 * Away * Group;
-    float ph = dot(K, Pm + Bend) - w * T;
+    a *= 1.0 - 0.5 * Away; // six waves draw a lattice; from afar the many of the far sea below take over
+    float ph = dot(K, Pm + Bend * float3(sin(2.4 * i + 0.9), sin(1.7 * i + 2.2), sin(3.1 * i + 4.2))) - w * T
+             + dot(Torn4.xy, float2(sin(2.0 * i + 0.3), cos(2.0 * i + 0.3))) * 2.5;
     G += a * cos(ph) * K;
     H += a * sin(ph);
     Hmax += a;
-    LostWaves += 0.5 * k * k * max(Am[i] * Am[i] * Chop * Chop - a * a, 0.0);
+    float Full = Am[i] * Chop * Short;
+    AllWaves += 0.5 * k * k * Full * Full;
+    LostWaves += 0.5 * k * k * max(Full * Full - a * a, 0.0);
+}
+// The far sea: 9 to 300 m long, in the shading only and only from afar. The physics' six waves end at 26 m, so from 1 km up
+// the sea was a blank sheet, and six are too few: lit by the sun they drew the lines of a fingerprint. Each wave runs
+// with the wind (turned round if its own direction is against it; one square to the wind has no height, so nothing
+// jumps as the wind turns), bends over kilometres and comes in groups.
+float Open = Away * (1.0 - saturate(LakeT * 3.0));
+[branch] if (Open > 0.0)
+{
+    float3 Bend2 = float3(sin(dot(Slow, float3(41, -29, 37)) + 1.1) + 0.45 * sin(dot(Slow, float3(-83, 71, 97)) + 0.2),
+                          sin(dot(Slow, float3(-31, 47, 23)) + 2.6) + 0.45 * sin(dot(Slow, float3(103, -61, 79)) + 1.9),
+                          sin(dot(Slow, float3(53, 19, -43)) + 0.7) + 0.45 * sin(dot(Slow, float3(-67, 89, 73)) + 2.8)) * 45.0;
+    float Sea = 0.35 + 0.65 * min(Chop, 1.6);
+    // From high up only a few of these are longer than a pixel, and few straight wave trains weave a cloth. Two noises a few
+    // wave lengths wide shift each wave's phase by its own mix, so its crests are short and wander.
+    float4 Tear = float4(Wide.xy, Close.xy) * 2.0 - 1.0;
+    float2 Pack = float2(Wide.z, Close.z) * 2.0 - 1.0; // the groups they come in
+    [unroll] for (int s = 0; s < AVNumSwell; ++s)
+    {
+        float3 Ks = Sc[s].xyz * (6.2831853 / 65536.0);
+        float ks = length(Ks);
+        float Down = dot(Ks - Nv * dot(Ks, Nv), WindWay) / ks;
+        float Trains = clamp(1.0 + 1.4 * dot(Pack, float2(sin(1.3 * s + 0.4), cos(1.3 * s + 0.4))), 0.1, 2.0);
+        float S0 = 0.045 * Sea * max(Down * Down - 0.05, 0.0) * Trains * Open;
+        float Ss = 0.0;
+        [branch] if (S0 > 0.001) // about a third run across the wind and are left out
+        {
+            Ss = max(S0 * AVFoam.Keep(float2(dot(Ks, ToEye) * PrintA, dot(Ks, Across) * PrintB) * 1.25) - 0.001, 0.0);
+        }
+        [branch] if (Ss > 0.0)
+        {
+            float3 Own = float3(sin(2.4 * s + 0.5), sin(1.7 * s + 2.0), sin(3.1 * s + 4.0)); // bends its own way, or all crests would wind together
+            float phs = dot(Ks, Pw + Bend2 * Own) - (Down < 0.0 ? -1.0 : 1.0) * sqrt(9.81 * ks) * T + Sc[s].w;
+            float Long = saturate(1.6 - 0.032 * 6.2831853 / ks); // 1 for waves up to 20 m, 0 from 50 m
+            phs += dot(lerp(Tear.xy, Tear.zw, Long), float2(sin(2.0 * s + 0.7), cos(2.0 * s + 0.7))) * 7.0;
+            phs += dot(Torn4.xy, float2(sin(2.9 * s + 1.1), cos(2.9 * s + 1.1))) * 2.5 * saturate(2.0 - 0.0625 * 6.2831853 / ks); // under 16-32 m
+            G += Ks / ks * (Ss * cos(phs));
+            H += 0.5 * Ss / ks * sin(phs);
+            Hmax += 0.5 * Ss / ks;
+        }
+        AllWaves += 0.5 * S0 * S0;
+        LostWaves += 0.5 * (S0 * S0 - Ss * Ss);
+    }
 }
 // Short gravity and capillary ripples below the wave table (1.9 m down to 9 cm): shading-side
 // slope only. 22 plane waves with whole cycles per 1024 m per axis, so the pattern runs on across
 // chunk seams and the texture-space wrap. Each one is a pointed crest (the slope of exp(sin - 1))
 // and shifts the place the next, shorter one is read, which breaks the lattice a plain sum of
 // sines draws. Gusts tens of metres wide roughen and smooth the water in patches (cat's paws).
-// A ripple fades out as it nears the size of a pixel (footprint along the view, from the
-// distance: ddx is not available when a ray hits the water), and the slope it no longer draws is
-// kept as roughness below, so the far sea blurs and stretches reflections instead of mirroring.
+// A ripple fades out as it nears the size of a pixel, and the slope it no longer draws is kept as
+// variance below.
 float Gust = 0.75 + 0.25 * sin(dot(float3(19, -7, 13) * (6.2831853 / 1024.0), Pm) + 0.11 * T)
                   * sin(dot(float3(-11, 23, 17) * (6.2831853 / 1024.0), Pm) - 0.07 * T + 1.3)
            + 0.2 * sin(dot(float3(47, 31, -39) * (6.2831853 / 1024.0), Pm) - 0.23 * T);
+Gust = lerp(Gust, sqrt(Rv) * 0.8, Away); // from afar the wide patches; these repeat every kilometre
 float Cap = (0.3 + 0.7 * saturate(Chop)) * max(Gust, 0.25);
-float CosView = saturate(dot(normalize(Vcam), Nv));
-float Footprint = Dist * 0.0011 / max(sqrt(CosView), 0.12); // metres per pixel, between across and along the view
 float Lost = 0; // slope variance too small to draw
-float3 Pr = Pm;
-[unroll] for (int j = 0; j < AVNumRipples; ++j)
+float AllRipples = 0;
+[branch] if (PrintB * (1.0 + AwayRipple) < 0.9) // the longest is 1.9 m
 {
-    float3 Kj = Rc[j].xyz * (6.2831853 / 1024.0);
-    float kj = length(Kj);
-    float wj = sqrt(9.81 * kj + 0.074 / 1025.0 * kj * kj * kj); // gravity-capillary dispersion
-    float phj = dot(Kj, Pr) - wj * T + Rc[j].w;
-    float Sj = exp(sin(phj) - 1.0) * cos(phj);
-    float Seen = saturate(1.35 - Footprint * kj * 0.45);
-    float Aj = 0.075 * Cap;
-    float3 Dj = Kj / kj;
-    G += Dj * (Sj * Aj * Seen);
-    Pr += Dj * (Sj * 0.16 / kj);
-    Lost += Aj * Aj * 0.13 * (1.0 - Seen * Seen); // 0.13: mean square of Sj, times 2/3 for the tangent part
+    float3 Pr = Pm;
+    // Lumen mirrors the sky sharply in every facet: ripples a few pixels long cut the clouds' mirror image into a hatch
+    // (Kanpeki, 60 m up). Away from the eye they fade at twice the length.
+    float Coarser = 1.0 + AwayRipple;
+    [unroll] for (int j = 0; j < AVNumRipples; ++j)
+    {
+        float3 Kj = Rc[j].xyz * (6.2831853 / 1024.0);
+        float kj = length(Kj);
+        float wj = sqrt(9.81 * kj + 0.074 / 1025.0 * kj * kj * kj); // gravity-capillary dispersion
+        float Aj = 0.075 * Cap;
+        AllRipples += Aj * Aj * 0.13; // 0.13: mean square of Sj, times 2/3 for the tangent part
+        // Too short for a pixel: Keep would leave under 3 % of it.
+        float Seen = 0.0;
+        [branch] if (kj * PrintB * Coarser < 3.0)
+        {
+            float phj = dot(Kj, Pr) - wj * T + Rc[j].w + dot(Torn4.zw, float2(sin(2.0 * j + 0.3), cos(2.0 * j + 0.3))) * 6.0;
+            float Sj = exp(sin(phj) - 1.0) * cos(phj);
+            Seen = max(AVFoam.Keep(float2(dot(Kj, ToEye) * PrintA, dot(Kj, Across) * PrintB) * Coarser) - 0.03, 0.0) / 0.97;
+            float3 Dj = Kj / kj;
+            G += Dj * (Sj * Aj * Seen);
+            Pr += Dj * (Sj * 0.16 / kj);
+        }
+        Lost += Aj * Aj * 0.13 * (1.0 - Seen * Seen);
+    }
 }
+else
+{
+    AllRipples = AVNumRipples * 0.13 * 0.075 * 0.075 * Cap * Cap;
+    Lost = AllRipples;
+}
+// What the wind makes and nobody draws: waves shorter than 9 cm. Measured seas have a slope variance of
+// 0.003 + 0.00512 U (Cox and Munk 1954, U the wind in m/s); what the waves above fall short of it is added once a pixel
+// is wide enough to hide such waves.
+float Wind = max(WindMs, 2.5) * (1.0 - 0.3 * LakeT);
+Lost += max((0.003 + 0.00512 * Wind) * Rv - AllWaves - AllRipples, 0.0) * saturate((PrintB - 0.01) / 0.06);
+Lost += LostWaves;
 G -= dot(G, Nv) * Nv;
-float3 Nw = normalize(Nv - G);
+// Of the slopes too small to draw, the eye sees more of those that face it, and at a low angle hardly any other: the sea
+// toward the horizon mirrors the sky well above it and is darker than a flat mirror would be. This is the mean slope
+// toward the eye over all facets in view, for Gaussian slopes of deviation Sg per axis: Sg^2 F / (c F + Sg f) with
+// c = cot of the view angle, F and f the normal distribution and density at c / Sg.
+float Sg = sqrt(max(0.5 * Lost, 1e-8));
+float Cot = CosV0 / max(sqrt(1.0 - CosV0 * CosV0), 1e-3);
+float Zc = min(Cot / Sg, 8.0);
+float Fz = 1.0 / (1.0 + exp(-1.702 * Zc));
+float Facing = Sg * Fz / (Zc * Fz + 0.39894 * exp(-0.5 * Zc * Zc));
+float3 Nw = normalize(Nv - G + ToEye * Facing);
 float Foam = 0;
 float3 CausticEmissive = 0;
 float CausticDebug = 0;
@@ -271,7 +499,7 @@ if (RipOn > 0.5)
         CausticDebug = Cs - 1.0;
     }
 }
-Foam = saturate(Foam + smoothstep(0.55, 0.95, H / max(Hmax, 1e-3)) * saturate(Chop - 0.9) * 0.7);
+Foam = saturate(Foam + smoothstep(0.55, 0.95, H / max(Hmax, 1e-3)) * saturate(Chop - 0.9) * 0.7 * (1.0 - Away));
 // Foam is froth: white bubble patches with clear water between them, not a haze. Fed straight to
 // the scattering, thin foam spread over a wake tinted metres of water a milky pale green (Kanpeki,
 // PR 34 round 1); a sine pattern of ~0.5 m cells drew soft white blobs (round 3). The froth is now
@@ -320,23 +548,49 @@ else if (FoamCrisp > 0.0)
     Froth = lerp(Froth, saturate(Foam * 0.5) * saturate((Foam - 0.002) * 50.0), saturate((Dist - 8.0) / 20.0)); // from 0, so no line at 0.002
     Foam = lerp(Foam, Froth, saturate(FoamCrisp));
 }
+// Whitecaps from afar, where the froth above is under a pixel: patches a few metres wide on the crests that come and go in
+// ~10 s (the noise is cut at a height that climbs with time). They cover 3.84e-6 U^3.41 of the sea (Monahan and
+// O'Muircheartaigh 1980), taken twice for the fading foam they leave; smaller than a pixel, that share is an even veil.
+float CapShare = min(7.7e-6 * pow(max(WindMs, 0.0), 3.41) * Rv, 0.2) * saturate((Dist - 30.0) / 60.0) * (1.0 - saturate(LakeT * 3.0));
+[branch] if (CapShare > 1e-5)
+{
+    float3 Pf = Pw + Nv * (0.8 * T) + Torn4.zwz * float3(2.2, -1.9, 1.7) + Torn4.wzw * float3(-0.8, 1.1, 2.0); // bent, or the noise's square cells show
+    float Crest = H / max(Hmax, 0.05);
+    float Fo = 0.62 * AVFoam.Noise(Pf, 8.0, 0.0) + 0.25 * Crest;
+    float Lc = log(CapShare) + 4.605;
+    float Cut = 0.8066 - 0.0509 * Lc - 0.0056 * Lc * Lc; // the height above which that share of the noise lies
+    float SeenCap = saturate(1.5 - 0.35 * PrintA) * saturate(1.5 - 0.5 * PrintB);
+    float Cap = 0.0;
+    // Most of the sea can't reach that height whatever the finer noises add (0.38 + 0.085): they are left out there.
+    [branch] if (SeenCap > 0.0 && Fo + 0.535 > Cut)
+    {
+        Fo += 0.38 * AVFoam.Noise(Pf + 3.7, 2.0, 0.0);
+        float Torn = 1.0;
+        float Nigh = saturate(1.5 - 2.0 * PrintB);
+        [branch] if (Nigh > 0.0 && Fo + 0.155 > Cut)
+        {
+            float3 Fray = AVFoam.Noise3(Pf + 1.9, 0.5, PrintA);
+            Fo += (0.10 * (Fray.x - 0.5) + 0.07 * (AVFoam.Noise(Pf - 2.3, 0.125, PrintA) - 0.5)) * Nigh; // frayed edges, seen from up close
+            Torn = lerp(1.0, 0.45 + 1.1 * Fray.y, Nigh);
+        }
+        // A ragged white core and, round it, the thin foam it leaves behind.
+        float Core = saturate((Fo - Cut) / 0.26);
+        float Skirt = saturate((Fo - Cut + 0.07) / 0.2);
+        Cap = saturate((Core * 0.8 + 0.1 * Skirt * Skirt) * Torn);
+    }
+    Foam = max(Foam, lerp(CapShare * 0.5, Cap, SeenCap));
+}
 BaseOut = Foam * float3(0.82, 0.86, 0.88);
 // Single Layer Water Opacity is not a foam mask: it sets how much light enters the water volume
 // (Epic: "at Opacity = 1 the water looks dark because no light gets through the surface"). Left
 // unconnected it is 1 and the sea was black (Kanpeki rounds 3-9); driven by wake foam (0.8-0.9
 // over a beach after wading out) it shut the volume off, so the bed showed with no water over it
-// and the deeper water went black for ~10 s (Kanpeki, PR 28 dark sea, split run e22f165). Foam is
-// aerated water: it scatters strongly, so it whitens the volume through the scattering
-// coefficients (ScatterOut) instead. FoamOpS (AV.Water.FoamOpacity, default 0) keeps the old term
-// for A/B only.
+// and the deeper water went black for ~10 s (Kanpeki, PR 28 dark sea, split run e22f165). FoamOpS
+// (AV.Water.FoamOpacity, default 0) keeps the old term for A/B only.
 OpacityOut = saturate(Foam * 0.9) * FoamOpS;
-// Bubbles scatter light hard and nearly white: blend the water's scattering toward that with foam.
-// Only where scattering alone draws the froth (FoamMode 0): with a covering skin, thin froth would fill the water under
-// it with haze lit by the sun alone, beige patches with hard edges beside the white (Kanpeki, PR 50).
-ScatterOut = lerp(ScatMix, float3(1.6, 1.7, 1.8), saturate(Foam) * (FoamMode > 0.5 ? 0.0 : 1.0));
 // Froth is an opaque white skin on the surface, which scattering alone cannot draw: over a pale
 // sandy bed it barely changed anything (Kanpeki, PR 34 round 2: foam 0.9 in the field, no white).
-// FoamMode (AV.Water.FoamMode): 0 = scattering only; 1 = also the surface's base colour through
+// FoamMode (AV.Water.FoamMode): 0 = no froth drawn; 1 = also the surface's base colour through
 // opacity (Epic's way; cream and dim here); 2 (default) = the froth covers the water (opacity) and
 // is drawn as a white diffuse skin, albedo FoamAlbedo (AV.Water.FoamAlbedo), lit by the sun and sky passed in FoamLight
 // (irradiance / pi, unshadowed) as emissive with no base colour, so it is exactly as bright as a
@@ -357,7 +611,7 @@ if (FoamMode > 1.5)
 // Tilting the normal toward up until the reflected ray is MinReflectUp (sine, ~5 degrees) above
 // the horizon trades the (dark) shore reflection for sky. Real waves do much the same: at
 // grazing angles you see mostly their sky-facing front slopes.
-float3 Vc = normalize(Vcam);
+float3 Vc = Vn;
 [unroll] for (int r = 0; r < 4; ++r)
 {
     float3 Rf = reflect(-Vc, Nw);
@@ -367,10 +621,10 @@ float3 Vc = normalize(Vcam);
         Nw = normalize(Nw + Nv * (MinReflectUp - Up + 0.01));
     }
 }
-// GGX: alpha = roughness^2 and alpha^2 grows by twice the slope variance that is no longer drawn.
-// Held under 0.3: Lumen stops tracing sharp reflections at 0.4, and at grazing angles waves hide
-// each other's far sides, so less of the slope is seen than exists.
-RoughOut = min(sqrt(sqrt(pow(Rough, 4.0) + 2.0 * 0.5 * (Lost + LostWaves))), max(Rough, 0.3));
+// GGX: alpha = roughness^2 and alpha^2 grows by the slope variance that is no longer drawn (both axes together).
+// MaxRough (AV.Water.MaxRoughness): Lumen draws water as a mirror whatever this says; the sun's glint and the sky
+// light's own reflection follow it.
+RoughOut = min(sqrt(sqrt(pow(Rough, 4.0) + Lost)), max(Rough, MaxRough));
 RoughOut = lerp(RoughOut, 0.55, Foam);
 // The sun's glint off tilted ripples right under the eye drew a few pixels at the sun's radiance
 // (half-float range), which bloom turned into red-orange half-discs along the frame's bottom edge
@@ -387,10 +641,6 @@ if (!all(isfinite(Nw)) || !isfinite(RoughOut) || !isfinite(OpacityOut))
     RoughOut = Rough;
     BaseOut = 0;
     OpacityOut = 0;
-}
-if (!all(isfinite(ScatterOut)))
-{
-    ScatterOut = ScatMix;
 }
 if (!all(isfinite(CausticEmissive)) || DebugFoam > 0.0 || DebugFlat > 0.0)
 {

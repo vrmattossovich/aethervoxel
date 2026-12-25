@@ -103,7 +103,7 @@ static TAutoConsoleVariable<float> CVarWakeFoamWidth(TEXT("AV.Water.WakeFoamWidt
 static TAutoConsoleVariable<float> CVarWakePush(TEXT("AV.Water.WakePush"), 1.6f,
 	TEXT("Scale of the push a body cutting the surface gives the ripples (ring height). Kanpeki, PR 34 round 2: 1 left rings too faint to see (slope ~0.05), 3 broke the reflections up into dark blotches (slope ~0.15)."));
 static TAutoConsoleVariable<int32> CVarFoamMode(TEXT("AV.Water.FoamMode"), 1,
-	TEXT("How froth whitens the water: 0 = scattering only (beige over sand), 1 = the froth covers the water (opacity) as base colour lit by the engine (default: ")
+	TEXT("How froth whitens the water: 0 = not drawn, 1 = the froth covers the water (opacity) as base colour lit by the engine (default: ")
 	TEXT("no clipping, holes kept; Kanpeki PR 34 round 5), 2 = covered and drawn as emissive lit by an estimate of sun + sky (clipped near the eye: the estimate ran brighter than the engine's lighting)."));
 static TAutoConsoleVariable<float> CVarWaterSpecular(TEXT("AV.Water.Specular"), 0.25f,
 	TEXT("Water specular (UE Specular; 0.25 = F0 0.02, water's real reflectance at normal incidence). It was 0.5 (F0 0.04), which doubled the sun's glint under the eye."));
@@ -115,6 +115,12 @@ static TAutoConsoleVariable<float> CVarDebugFoam(TEXT("AV.Water.DebugFoam"), 0.0
 	TEXT("Debug: draw the water as unlit, exposure-independent foam colours - red = the field's foam, green = the froth drawn, dark blue = none (1 = on)."));
 static TAutoConsoleVariable<float> CVarMinRoughness(TEXT("AV.Water.MinRoughness"), 0.08f,
 	TEXT("Roughness floor on the water: below it the sun's glint off ripples under the eye drew a few pixels at the sun's radiance, which bloom smeared into red-orange half-discs (PR 34)."));
+static TAutoConsoleVariable<float> CVarSkyReflectionAbove(TEXT("AV.Water.SkyReflectionAbove"), 0.0f,
+	TEXT("Metres above the water or ground from which water reflects the sky light, blurred by its waves, instead of Lumen's sharp mirror (r.Water.SingleLayer.Reflection 2). 0 = never (default): the two look so different that the whole sea changes at the switch."));
+static TAutoConsoleVariable<float> CVarCoefficientScale(TEXT("AV.Water.CoefficientScale"), 0.01f,
+	TEXT("Turns the water's absorption and scattering, given per metre, into what the engine's Single Layer Water takes (per centimetre). 1 = the old, a hundred times too dense water."));
+static TAutoConsoleVariable<float> CVarMaxRoughness(TEXT("AV.Water.MaxRoughness"), 0.45f,
+	TEXT("Highest roughness of the water, for waves too small to draw: the sun's glint and the sky light's reflection spread by it. Lumen's reflections stay a mirror (engine)."));
 static TAutoConsoleVariable<float> CVarSprayNearFade(TEXT("AV.Water.SprayNearFade"), 0.6f,
 	TEXT("Spray clumps closer to the eye than this (m) are not drawn, and nearer ones are kept small on screen: a 10x clump a hand's width from the lens filled the frame's edge."));
 static TAutoConsoleVariable<float> CVarWetVisorDraw(TEXT("AV.Water.WetVisorDraw"), 1.0f,
@@ -179,18 +185,15 @@ namespace
 		}
 	}
 
-	float WrapMetres(double V)
+	/** Period: 1024 m is the terrain material's (AVVoxel). */
+	float WrapMetres(double V, double P = 1024.0)
 	{
-		constexpr double P = 1024.0; // same period as the terrain material (AVVoxel)
 		const double M = FMath::Fmod(V, P);
 		return float(M < 0.0 ? M + P : M);
 	}
 
 	FLinearColor ToLinear(const AV::DVec3& V) { return FLinearColor(float(V.X), float(V.Y), float(V.Z), 0.0f); }
 	FLinearColor ToLinear(const FVector& V) { return FLinearColor(float(V.X), float(V.Y), float(V.Z), 0.0f); }
-
-	/** M_AVWater's scattering as a share of the water's own (AV::Water::Optics), for the sea and lakes alike. */
-	constexpr double SurfaceScatter = 0.63;
 
 	/** Cells per side of the inland map. */
 	constexpr int32 InlandCells = 192;
@@ -304,6 +307,7 @@ void UAVWaterSubsystem::Deinitialize()
 {
 	FWorldDelegates::OnWorldPostActorTick.Remove(PostActorTickHandle);
 	RestoreReflectionLighting();
+	RestoreReflectionMode();
 	if (bLakeQueryInFlight)
 	{
 		LakeQuery.Wait();
@@ -464,6 +468,10 @@ void UAVWaterSubsystem::SetTexOrigin(UPrimitiveComponent* C, const AV::DVec3& Fr
 	C->SetCustomPrimitiveDataFloat(8, WrapMetres(FrameLocalM.X));
 	C->SetCustomPrimitiveDataFloat(9, WrapMetres(FrameLocalM.Y));
 	C->SetCustomPrimitiveDataFloat(10, WrapMetres(FrameLocalM.Z));
+	// The far sea's patterns repeat after 65 km only: from a height one sees dozens of kilometres at once.
+	C->SetCustomPrimitiveDataFloat(11, WrapMetres(FrameLocalM.X, 65536.0));
+	C->SetCustomPrimitiveDataFloat(12, WrapMetres(FrameLocalM.Y, 65536.0));
+	C->SetCustomPrimitiveDataFloat(13, WrapMetres(FrameLocalM.Z, 65536.0));
 }
 
 void UAVWaterSubsystem::UploadCap(UProceduralMeshComponent* C, const FAVCapUpload& Mesh, UMaterialInterface* Material, bool bCollision, const AV::DVec3& Place)
@@ -576,6 +584,7 @@ void UAVWaterSubsystem::Tick(float DeltaTime)
 		UpdateUnderwater(DeltaTime);
 	}
 	UpdateReflectionLighting();
+	UpdateReflectionMode(Cam);
 }
 
 void UAVWaterSubsystem::OnPostActorTick(UWorld* InWorld, ELevelTick TickType, float DeltaTime)
@@ -750,7 +759,21 @@ void UAVWaterSubsystem::UpdateSeaState(float DeltaTime)
 	const IAVEnvironmentQuery* Env = Registry ? Registry->Get<IAVEnvironmentQuery>() : nullptr;
 	if (Env && PC && PC->PlayerCameraManager)
 	{
-		WindAtCamera = Env->QueryEnvironment(PC->PlayerCameraManager->GetCameraLocation()).Wind.Size() * 0.01;
+		// On the water under the camera: up where aircraft fly it blows harder, and the sea must not grow as one climbs.
+		FVector At = PC->PlayerCameraManager->GetCameraLocation();
+		const UAVFrameSubsystem* Frames = UAVFrameSubsystem::Get(this);
+		const AV::DVec3 Cam = Frames ? Frames->EngineToFrameLocal(At) : AV::DVec3{};
+		if (bHasOcean && Cam.Length() > SeaRadius + 10.0)
+		{
+			At = Frames->FrameLocalToEngine(Cam.Normalized() * (SeaRadius + 10.0));
+		}
+		const FVector Wind = Env->QueryEnvironment(At).Wind;
+		WindAtCamera = Wind.Size() * 0.01;
+		if (WindAtCamera > 0.5)
+		{
+			const FVector Way = Wind.GetSafeNormal();
+			WindWay = WindWay + (AV::DVec3{Way.X, Way.Y, Way.Z} - WindWay) * (1.0 - FMath::Exp(-double(DeltaTime) / 60.0));
+		}
 	}
 	const float Forced = CVarForceChop.GetValueOnGameThread();
 	const double OceanTarget = Forced >= 0.0f ? Forced : AV::Water::ChopFromWind(WindAtCamera);
@@ -765,11 +788,10 @@ void UAVWaterSubsystem::UpdateOcean(const AV::DVec3& Cam)
 	const AV::Render::SphereCapParams P = AV::Render::OceanParams(Cam, SeaRadius);
 	if (bOceanBuilt)
 	{
-		// Rebuild when the camera slid some inner spacings or the altitude changed by 30%. Ten spacings out the
+		// Rebuild when the camera slid some inner spacings or the altitude changed by 30%. That far out the
 		// rings are still about one spacing apart, so the waves around the camera lose nothing.
 		const double Moved = (P.Centre * SeaRadius - OceanBuiltAt).Length();
-		const double Ratio = P.InnerSpacing / FMath::Max(OceanBuiltSpacing, 1e-6);
-		if (Moved < 10.0 * OceanBuiltSpacing && Ratio > 0.77 && Ratio < 1.3)
+		if (!AV::Render::OceanStale(Moved, OceanBuiltSpacing, P, OceanBuiltRings))
 		{
 			return;
 		}
@@ -808,6 +830,7 @@ void UAVWaterSubsystem::UpdateOcean(const AV::DVec3& Cam)
 	}
 	OceanBuiltAt = P.Centre * SeaRadius;
 	OceanBuiltSpacing = P.InnerSpacing;
+	OceanBuiltRings = P.Rings;
 	bOceanBuilt = true;
 	++OceanBuilds;
 	LastOceanBuildMs = (FPlatformTime::Seconds() - T0) * 1000.0;
@@ -1582,6 +1605,48 @@ void UAVWaterSubsystem::UpdateReflectionLighting()
 	}
 }
 
+void UAVWaterSubsystem::UpdateReflectionMode(const AV::DVec3& Cam)
+{
+	const double Above = CVarSkyReflectionAbove.GetValueOnGameThread();
+	const double CamR = Cam.Length();
+	if (Above <= 0.0 || CamR < 1.0)
+	{
+		RestoreReflectionMode();
+		return;
+	}
+	const FAVSurfacePoint& Col = Column(Cam / CamR);
+	const double Height = CamR - Surface->GetMeanRadius() - (Col.bUnderwater ? Col.WaterSurfaceHeight : Col.Height);
+	// A quarter lower on the way down, so that flying level near the limit doesn't switch back and forth.
+	const bool bOn = SavedWaterReflection >= 0;
+	if (Height < (bOn ? 0.75 : 1.0) * Above)
+	{
+		RestoreReflectionMode();
+		return;
+	}
+	if (!bOn)
+	{
+		IConsoleVariable* Mode = IConsoleManager::Get().FindConsoleVariable(TEXT("r.Water.SingleLayer.Reflection"));
+		if (Mode && Mode->GetInt() == 1) // 0 or 2 is somebody's choice: leave it
+		{
+			SavedWaterReflection = 1;
+			Mode->Set(2, ECVF_SetByCode);
+		}
+	}
+}
+
+void UAVWaterSubsystem::RestoreReflectionMode()
+{
+	if (SavedWaterReflection < 0)
+	{
+		return;
+	}
+	if (IConsoleVariable* Mode = IConsoleManager::Get().FindConsoleVariable(TEXT("r.Water.SingleLayer.Reflection")))
+	{
+		Mode->Set(SavedWaterReflection, ECVF_SetByCode);
+	}
+	SavedWaterReflection = -1;
+}
+
 void UAVWaterSubsystem::RestoreReflectionLighting()
 {
 	if (SavedLumenLightingMode < 0)
@@ -1652,6 +1717,10 @@ void UAVWaterSubsystem::UpdateMaterialParameters()
 		M->SetScalarParameterValue(TEXT("FoamMode"), float(FMath::Clamp(CVarFoamMode.GetValueOnGameThread(), 0, 2)));
 		M->SetScalarParameterValue(TEXT("DebugFoam"), FMath::Max(0.0f, CVarDebugFoam.GetValueOnGameThread()));
 		M->SetScalarParameterValue(TEXT("MinRoughness"), FMath::Clamp(CVarMinRoughness.GetValueOnGameThread(), 0.0f, 1.0f));
+		M->SetScalarParameterValue(TEXT("CoefficientScale"), FMath::Max(CVarCoefficientScale.GetValueOnGameThread(), 0.0f));
+		M->SetScalarParameterValue(TEXT("MaxRoughness"), FMath::Clamp(CVarMaxRoughness.GetValueOnGameThread(), 0.0f, 1.0f));
+		M->SetScalarParameterValue(TEXT("WindMs"), float(AV::Water::WindFromChop(OceanChop))); // the sea's wind, which follows the weather's slowly
+		M->SetVectorParameterValue(TEXT("WindWay"), ToLinear(WindWay));
 		M->SetVectorParameterValue(TEXT("FoamLight"), FoamLight);
 		M->SetVectorParameterValue(TEXT("FoamSky"), FoamSky);
 		M->SetScalarParameterValue(TEXT("FoamAlbedo"), FMath::Clamp(CVarFoamAlbedo.GetValueOnGameThread(), 0.0f, 1.0f));
@@ -1693,15 +1762,13 @@ void UAVWaterSubsystem::UpdateMaterialParameters()
 			OceanMID->SetScalarParameterValue(TEXT("InlandInvSize"), float(1.0 / (2.0 * Inland.HalfExtent * AV::MetresToUU)));
 		}
 	}
-	const AV::Water::Optics Lake = AV::Water::LakeOptics();
+	const AV::Water::Optics Lake = AV::Water::LakeSurfaceOptics();
 	for (UMaterialInstanceDynamic* M : {OceanMID.Get(), LakeMID.Get()})
 	{
 		if (M)
 		{
 			M->SetVectorParameterValue(TEXT("LakeAbsorption"), ToLinear(Lake.Absorption));
-			// The surface material scatters less than the view under water: Single Layer Water counts light
-			// from every side and glowed with the full amount.
-			M->SetVectorParameterValue(TEXT("LakeScattering"), ToLinear(Lake.Scattering * SurfaceScatter));
+			M->SetVectorParameterValue(TEXT("LakeScattering"), ToLinear(Lake.Scattering));
 		}
 	}
 }

@@ -114,6 +114,9 @@ private:
 	void UpdateSpray(float DeltaTime);
 	void UpdateUnderwater(float DeltaTime);
 	void UpdateReflectionLighting();
+	/** From a height: the sky light's blurred reflection instead of Lumen's mirror (AV.Water.SkyReflectionAbove). */
+	void UpdateReflectionMode(const AV::DVec3& Cam);
+	void RestoreReflectionMode();
 	/** AV.Water.Enable: hide or show the ocean, lakes and spray (idempotent, cheap every tick). */
 	void SetWaterVisible(bool bVisible);
 	void EnsureSprayMesh();
@@ -165,9 +168,11 @@ private:
 	double SeaRadius = 0.0;
 	/** r.Lumen.HardwareRayTracing.LightingMode before this subsystem changed it; -1 = untouched. */
 	int32 SavedLumenLightingMode = -1;
+	int32 SavedWaterReflection = -1; // r.Water.SingleLayer.Reflection before we changed it; -1 = untouched
 	bool bHasOcean = false;
 	AV::DVec3 OceanBuiltAt;
 	double OceanBuiltSpacing = 0.0;
+	int32 OceanBuiltRings = 0;
 	AV::DVec3 OceanOrigin; // where the component stands; the grid moves within it
 	AV::DVec3 OceanPole;   // the grid's centre
 	bool bOceanBuilt = false;
@@ -193,7 +198,8 @@ private:
 	// Sea state (smoothed: seas build and fall over tens of seconds).
 	double OceanChop = 0.25;
 	double LakeChop = 0.25 * AV::Water::LakeChopScale;
-	double WindAtCamera = 0.0;
+	double WindAtCamera = 0.0;                 // m/s, on the water under the camera
+	AV::DVec3 WindWay{1, 0, 0};                // the way it blows, frame-local, smoothed; not a unit while it turns
 
 	mutable FColumn Columns[16];
 	mutable int32 NextColumn = 0;

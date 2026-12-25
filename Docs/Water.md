@@ -177,6 +177,60 @@ slosh while swimming at the surface, and splashes: a crack and falling spray abo
 and a roar of entrained air below. Bubbles ring at their Minnaert frequency,
 `f = sqrt(3 gamma p / rho) / (2 pi r)` (1 mm is about 3.3 kHz), which rises with depth.
 
+## From the air
+
+A camera at height sees each wave smaller than a pixel. What a pixel can't show must still be in its average, or the sea
+turns to glass and shimmers. `water_shade_hlsl()` (`Tools/Editor/av_water_hlsl.py`) handles it in this order:
+
+* **Footprint.** A pixel covers `PrintB` metres across the view and `PrintA = PrintB / cos` along it. Each wave fades by
+  `Keep(step) = exp(-0.4 |step|^2)`, where `step` is its phase change over one pixel in both directions. One number for both
+  directions left the ripples aliasing at slanted views, which shimmers in motion.
+* **Lost waves become roughness.** Their slope variance goes into the roughness, plus the wind's share after Cox and Munk
+  (1954), `0.003 + 0.00512 U`. `AV.Water.MaxRoughness` (0.45) caps it. The normal also tilts toward the eye by the mean slope of
+  the facets one can see, so grazing views don't glare.
+* **Shading-only swell** (32 waves, 220 to 7 m; those across the wind are skipped) and wind gust patches give the far sea its structure. They don't move the
+  surface, so buoyancy is unchanged. Their positions wrap after 65,536 m (custom primitive data 11 to 13); the near waves keep
+  the 1024 m origin in 8 to 10.
+* **Short crests.** Two noises shift the phase of each wave by its own mix, so the few waves don't weave a regular cloth. From afar
+  the six physics waves draw at half height: with only six, the sun's glint showed the lines of a fingerprint.
+* **Whitecaps from afar** cover the share of sea that Monahan and O'Muircheartaigh (1980) give, `3.84e-6 U^3.41`.
+  They sit on crests and rise softly from thin foam to white: hard-edged ones looked like rice grains and flickered.
+* `WindMs` is the wind that fits the current sea (`WindFromChop`) and `WindWay` its smoothed direction.
+
+The ocean grid is flat between its vertices, so far facets cut below the true sphere and coasts shifted at each rebuild. Above
+400 m the grid is finer (160 x 256), and vertices are raised by half of the sag (`RingSag`).
+
+**See-through shallows.** The material's absorption and scattering are per metre, the engine's inputs per centimetre.
+`AV.Water.CoefficientScale` (0.01) converts them; 1 is the old water, which hid its bed from the first centimetres.
+
+**Sunlight under the sea.** With per-pixel transmittance no sun reaches a point below the atmosphere's ground radius. At sea
+level that made every sea bed black from the waterline on. `AV.Atmosphere.BelowSea` (100 m) puts that ground under the sea; the
+cloud layer's altitudes are corrected by the same amount.
+
+**The sun's colour on water.** Water gets one sun colour for the whole scene, and the engine works it out as if up were world +Z.
+`AV.Atmosphere.LocalSunColour` raises that height to the sun's real one over the camera's ground, so glint and lit water are white
+at noon at any latitude. It can't lower it: at sunset the glint may stay a little lighter than the sky.
+
+**Lakes** use `LakeSurfaceOptics` from above and `LakeOptics` under water. Small ponds (the sea's sheet in hollows on land) are four
+times as dense at the same colour, so that shallow ones keep an edge. Sand fades into the bed material over about
+half the radius (`AssignMaterial`), because a hard border drew a ring. The terrain material's height blend
+turns into a plain mix from 40 to 350 m away (`SoftK`), for the same reason: from the air it cut sand and silt apart along a line.
+
+Unreal's Lumen reflections on Single Layer Water are a mirror at any roughness. `AV.Water.SkyReflectionAbove <m>` switches to
+the sky light's blurred reflection from that height up (0 = never, the default). It is cheaper, but the clouds' mirror images
+and the tint change at once over the whole sea (Kanpeki, climb over a coast), and the engine can't blend the two.
+
+The shader's cost is mostly noise look-ups: `Noise3` gives three noises for one, and the whitecaps' finer noises are only
+read where foam can appear. The Single Layer Water output compiles each of its inputs into a function of its own and runs what
+feeds it again for each, so scattering and absorption come from a small node of their own (`water_body_hlsl`); wired to the
+surface node, all waves and noises ran three times per pixel. `check_water_hlsl.py` fails if that wire comes back.
+
+Checks:
+
+* `python Tools/water_air_preview.py OUT [--burst]` renders the real shader node without Unreal.
+* `AV.Player.AirTest [scenes=all] [Frames=20] [Chop=0.6]` records sea, coast and lake from 60 m to 10 km, still and moving, one
+  picture a frame. `python Tools/water_flicker.py <folder>` lines the frames up on the water and lists what changes.
+
 ## Testing
 
 * Pure: `AV::Tests::Water::RunAll` (Tools/CoreMathTests, editor `AetherVoxel.Core.Water`),
@@ -291,7 +345,7 @@ Round 2 (ccf8273) results and round 3 changes:
   (`AV.Water.MinRoughness`). The finite-value guard also covers base colour and emissive now.
 - **No white froth**, although the field held foam 0.9-1.0 near the wader. Scattering alone
   barely shows over a pale sandy bed. `AV.Water.FoamMode` makes froth a white surface skin:
-  0 = scattering only, 1 = also base colour through opacity (Epic's way), 2 = also emissive lit by
+  0 = not drawn, 1 = also base colour through opacity (Epic's way), 2 = also emissive lit by
   the sun and sky (`FoamLight` = irradiance / pi, not shadowed; the default). `AV.Water.DebugFoam`
   draws the field's foam red and the froth green over the same frame.
 - **Rings**: slope ~0.05 at push 1 was too faint, and push 3 (slope 0.15) broke the reflections

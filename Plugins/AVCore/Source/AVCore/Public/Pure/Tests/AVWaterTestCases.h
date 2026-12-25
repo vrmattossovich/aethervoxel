@@ -75,6 +75,7 @@ namespace AV::Tests::Water
 		R.Near("10 m/s wind = reference sea (chop 1)", std::fabs(ChopFromWind(10.0) - 1.0), 1e-12);
 		R.True("Chop saturates in a gale", ChopFromWind(60.0) <= 2.2 + 1e-12);
 		R.True("Lakes are calmer than the ocean at the same wind", ChopFromWind(10.0, true) < 0.5 * ChopFromWind(10.0));
+		R.Near("Wind read back from the sea it raises", std::fabs(WindFromChop(ChopFromWind(7.0)) - 7.0), 1e-9);
 		R.Near("Frozen water has no waves", ChopFromWind(30.0, false, true), 0.0);
 	}
 

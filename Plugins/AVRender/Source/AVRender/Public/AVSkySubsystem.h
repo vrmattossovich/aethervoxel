@@ -148,6 +148,7 @@ private:
 	float CloudQuality = 0.0f;
 	double AppliedHazardTopKm = 0.0;
 	double CloudBottomKm = 0.0;
+	double AppliedGroundKm = 0.0; // the atmosphere ground under the sea, as last given to the cloud layer
 	double CloudHeightKm = 0.0;
 
 	// Benchmark

@@ -429,6 +429,51 @@ namespace AV::PlanetGen::Tests
 		R.True("Noise: FastFloor == std::floor bit for bit (signed zero, huge values)", bOk);
 	}
 
+	/**
+	 * Two lakes whose cells share a CornerHash must not stand in for each other in a thread's memo: chunks made on such a
+	 * thread kept their dry ground, square pieces of it standing in the lake (Kanpeki, 2026-12-25).
+	 */
+	inline void LakesNeverSwapInMemos(Reporter& R)
+	{
+		const PlanetGenerator G = MakePlanet(Presets::Id::TemperateHome, Presets::HomePlanetSeed);
+		std::vector<LakeSite> Lakes;
+		G.LakesNear(DVec3{-482693.80, -15311.64, 130531.71}, 30000.0, Lakes);
+		int32_t Twins = 0;
+		bool bOk = true, bIds = true;
+		for (const LakeSite& A : Lakes)
+		{
+			// The mirrored cells: two indices with their signs turned (cell -1 - i holds the mirrored place, -i shares the hash).
+			const double Cell = G.Archetype().Lakes.CellSize;
+			for (const DVec3& M : {DVec3{1, -1, -1}, DVec3{-1, 1, -1}, DVec3{-1, -1, 1}})
+			{
+				const DVec3 C{std::floor(A.Centre.X / Cell), std::floor(A.Centre.Y / Cell), std::floor(A.Centre.Z / Cell)};
+				const DVec3 Mid{(C.X * M.X + 0.5) * Cell, (C.Y * M.Y + 0.5) * Cell, (C.Z * M.Z + 0.5) * Cell};
+				std::vector<LakeSite> There;
+				G.LakesNear(Mid, Cell, There);
+				for (const LakeSite& B : There)
+				{
+					bIds &= B.Id != A.Id;
+				}
+				// Whatever that cell holds, a lake or none: ask along its sphere patch first, then at the lake.
+				const ThreadContextLease Lease(G.CacheId());
+				LakeSite Out;
+				for (double U = -0.5; U <= 0.5; U += 0.05)
+				{
+					for (double V = -0.5; V <= 0.5; V += 0.05)
+					{
+						const DVec3 N = Mid.Normalized();
+						const DVec3 T1 = Cross(N, DVec3{0.3, 0.9, 0.31}).Normalized(), T2 = Cross(N, T1);
+						G.FindLakeSite((Mid + (T1 * U + T2 * V) * Cell).Normalized() * G.GetRadius(), Lease.Get(), Out);
+					}
+				}
+				Twins += There.empty() ? 0 : 1;
+				bOk &= G.FindLakeSite(A.Centre, Lease.Get(), Out) && Out.Centre.X == A.Centre.X && Out.Level == A.Level;
+			}
+		}
+		R.True("Lakes: a cell's lake never answers for its mirrored cell", bOk && Lakes.size() > 3 && Twins > 0);
+		R.True("Lakes: ids differ between mirrored cells", bIds);
+	}
+
 	/** GradientNoise2 lanes must equal two scalar GradientNoise calls bit for bit. */
 	inline void NoisePairIsExact(Reporter& R)
 	{
@@ -1597,6 +1642,7 @@ namespace AV::PlanetGen::Tests
 		NoiseGolden(R);
 		FastFloorIsExact(R);
 		NoisePairIsExact(R);
+		LakesNeverSwapInMemos(R);
 		PresetsValidate(R);
 		WorldsAreDistinct(R);
 		GoldenPlanets(R);

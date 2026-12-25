@@ -106,6 +106,9 @@ namespace AV::Water
 		return bLake ? C * LakeChopScale : C;
 	}
 
+	/** The wind (m/s) that raises this open sea: ChopFromWind the other way round. */
+	inline double WindFromChop(double Chop) { return 10.0 * std::sqrt(std::max(Chop - 0.25, 0.0) / 0.75); }
+
 	/**
 	 * Distance fade of each wave (as in the material: waves smaller than a few pixels fade).
 	 * Physics near the player passes DistanceM = 0 (no fade).
@@ -230,6 +233,19 @@ namespace AV::Water
 		Optics O;
 		O.Absorption = DVec3{0.185, 0.165, 0.38};
 		O.Scattering = DVec3{0.0045, 0.005, 0.003};
+		return O;
+	}
+
+	/**
+	 * The same lake seen from above, for the surface material. The view under water has its own balance for LakeOptics; through
+	 * the surface those numbers turned every shallow yellow-green and left the middle a black hole. Less blue is lost, and
+	 * fine mud and algae send a little light back: shallows show their sand, the middle is a dark blue-green.
+	 */
+	inline Optics LakeSurfaceOptics()
+	{
+		Optics O;
+		O.Absorption = DVec3{0.23, 0.145, 0.185};
+		O.Scattering = DVec3{0.008, 0.013, 0.0135};
 		return O;
 	}
 
