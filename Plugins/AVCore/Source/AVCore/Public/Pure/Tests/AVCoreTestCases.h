@@ -693,11 +693,13 @@ namespace AV::Tests
 		const Params G;
 		const BodyEnvironmentModel E = MakeCloudGiantEnvironment();
 
-		// Blend: the volumetric deck owns 3 km above the datum and up, the haze the datum and below,
-		// overlapping across the deck's thinning base.
-		R.True("GasGiantDepth: no haze 3 km above the datum and up", EvaluateDepth(G, E, 3000.0, 1.0).Blend == 0.0 && EvaluateDepth(G, E, 8000.0, 1.0).Blend == 0.0);
-		R.True("GasGiantDepth: full haze at the datum and below", EvaluateDepth(G, E, 0.0, 1.0).Blend == 1.0 && EvaluateDepth(G, E, -2000.0, 1.0).Blend == 1.0);
-		R.True("GasGiantDepth: haze blends in through the deck's base", EvaluateDepth(G, E, 1500.0, 1.0).Blend > 0.3 && EvaluateDepth(G, E, 1500.0, 1.0).Blend < 0.7);
+		// Blend: the haze owns the inside of the decks and everything below; above the tops, nothing.
+		R.True("GasGiantDepth: no haze above the cloud tops", EvaluateDepth(G, E, G.CloudTop, 1.0).Blend == 0.0 && EvaluateDepth(G, E, G.CloudTop + 5000.0, 1.0).Blend == 0.0);
+		R.True("GasGiantDepth: full haze inside the deck and below", EvaluateDepth(G, E, 5000.0, 1.0).Blend == 1.0 && EvaluateDepth(G, E, 0.0, 1.0).Blend == 1.0
+			&& EvaluateDepth(G, E, -2000.0, 1.0).Blend == 1.0);
+		R.True("GasGiantDepth: haze eases out through the top of the deck", EvaluateDepth(G, E, G.CloudTop - 1500.0, 1.0).Blend > 0.3 && EvaluateDepth(G, E, G.CloudTop - 1500.0, 1.0).Blend < 0.7);
+		const DepthLook InDeck = EvaluateDepth(G, E, 5000.0, 1.0);
+		R.True("GasGiantDepth: inside the deck it is bright diffuse haze, little beam", InDeck.Diffuse.G > 0.2 && InDeck.Direct.G < 0.1);
 
 		// The playtest depth (10 km down, 4 bar, hydrosulfide haze): visibility as the saucer's VIS
 		// (13 km), the sun's beam gone, diffuse light dim and brown.

@@ -929,7 +929,10 @@ void UAVSkySubsystem::UpdateParameters(const FVector& CamEngine, double BottomRa
 	const float Gust = L ? float(FMath::Clamp(0.15 + L->Cell.Storm * 0.7 + L->Cell.Dust * 0.5, 0.0, 1.0)) : 0.0f;
 	I->SetVectorParameterValue(TEXT("Wind"), FLinearColor(float(SurfaceWind.X), float(SurfaceWind.Y), float(SurfaceWind.Z), Gust));
 	I->SetVectorParameterValue(TEXT("CloudTint"), Info.CloudTint);
-	I->SetVectorParameterValue(TEXT("GasLook"), FLinearColor(GasLookAmount, GasZoneInv, CVarGasDeckSaturation.GetValueOnGameThread(), 0.0f));
+	// w: inside a gas giant's decks the deep haze is the medium near the camera (AVAtmosphereSubsystem).
+	const UAVAtmosphereSubsystem* DeepAtmo = GetWorld()->GetSubsystem<UAVAtmosphereSubsystem>();
+	I->SetVectorParameterValue(TEXT("GasLook"), FLinearColor(GasLookAmount, GasZoneInv, CVarGasDeckSaturation.GetValueOnGameThread(),
+		DeepAtmo ? DeepAtmo->GetDeepHazeBlend() : 0.0f));
 	// Columns of the frame-local -> System rotation, so stars stay fixed while the planet turns.
 	const AV::DVec3 CX = State.DirectionToParent({1, 0, 0}), CY = State.DirectionToParent({0, 1, 0}), CZ = State.DirectionToParent({0, 0, 1});
 	I->SetVectorParameterValue(TEXT("FrameToSystemX"), FLinearColor(float(CX.X), float(CX.Y), float(CX.Z), 0.0f));

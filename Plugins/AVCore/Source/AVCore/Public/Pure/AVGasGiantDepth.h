@@ -25,9 +25,12 @@
 //                  fades to a dim red murk.
 //   Luminance      luminance of the haze in every direction, per unit sun illuminance: the
 //                  diffuse field Diffuse / pi tinted by the local haze colour.
-//   Blend          0 from 3 km above the datum up (the volumetric deck draws the medium there),
-//                  1 at the datum and below. It overlaps the bottom of the deck, whose base thins
-//                  out over its lowest kilometres, so there is no visible cloud base to cross.
+//   Blend          1 everywhere inside the decks and below them, easing to 0 over the top 3 km
+//                  of the deck. Seen from inside, the volumetric clouds are a dark, grainy, self-
+//                  shadowed march (Kanpeki, 5 km up in the deck), so near the camera the deck is
+//                  this haze instead: the cloud material fades its density out within ~12 km of the
+//                  camera by the same blend, and the deck's structure shows only farther away.
+//                  Its base also thins into the haze below, so there is no cloud wall to cross.
 //   PrecipitationAtDepth  how much falls here: ammonia snow in the decks, thin through the
 //                  hydrosulfide haze, water rain (or snow where it is still below 273 K) in the
 //                  water clouds, and nothing below their base, where it has evaporated.
@@ -111,7 +114,7 @@ namespace AV::GasGiant
 
 	struct DepthLook
 	{
-		double Blend = 0.0;                 // 0 from 3 km above the datum up (volumetric deck), 1 at/below it
+		double Blend = 0.0;                 // 1 inside and below the decks, 0 above their tops
 		double Extinction = 0.0;            // 1/m at the camera
 		double Visibility = 0.0;            // m, 3 / Extinction (Koschmieder, as the saucer's VIS)
 		double TauAbove = 0.0;              // optical depth to space, vertical
@@ -132,7 +135,7 @@ namespace AV::GasGiant
 	inline DepthLook EvaluateDepth(const Params& G, const BodyEnvironmentModel& E, double Altitude, double Mu0)
 	{
 		DepthLook D;
-		D.Blend = Smooth01((3000.0 - Altitude) / 3000.0);
+		D.Blend = Smooth01((G.CloudTop - Altitude) / 3000.0);
 		D.Extinction = HazeExtinction(G, E, Altitude);
 		D.Visibility = 3.0 / D.Extinction;
 		const DVec3 Here{0.0, 0.0, E.Radius + Altitude};

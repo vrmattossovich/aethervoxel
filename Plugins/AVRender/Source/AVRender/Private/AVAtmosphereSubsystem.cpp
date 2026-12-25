@@ -334,8 +334,11 @@ void UAVAtmosphereSubsystem::ApplyHaze(float DeltaTime)
 //
 // The volumetric cloud layer spans a gas giant's datum to its cloud tops, and the SkyAtmosphere's
 // ground is the datum: below it nothing in the scene stands for the air, so a saucer at 4 bar saw
-// a black starfield under the cloud base (full playtest, PR 50). Physically it is inside an
-// optically thick haze lit only by daylight diffused down through the decks (Pure/AVGasGiantDepth.h).
+// a black starfield under the cloud base (full playtest, PR 50). Inside the deck itself the
+// volumetric march is dark and grainy (Kanpeki, 5 km up). Physically both are an optically thick
+// haze lit only by daylight diffused down through the decks (Pure/AVGasGiantDepth.h): it is drawn
+// from the top of the deck down, and the cloud material clears its density near the camera by
+// the same blend (MPC GasLook.w, set by the sky subsystem).
 //
 // Drawn with an exponential height fog of our own (on a plain actor, so the flat-fog hiding in Tick
 // leaves it alone). Height fog is flat along world Z, but here its density is set from the camera's
@@ -362,7 +365,7 @@ void UAVAtmosphereSubsystem::UpdateDeepHaze()
 		Cam = PC->PlayerCameraManager->GetCameraLocation();
 		const AV::DVec3 P = Frames->EngineToFrameLocal(Cam);
 		const double Alt = Model->Altitude(P);
-		if (Alt < 2000.0)
+		if (Alt < GasParams.CloudTop + 500.0)
 		{
 			const FVector Centre = Frames->FrameLocalToEngine(AV::DVec3{0.0, 0.0, 0.0});
 			const FVector Up = (Cam - Centre).GetSafeNormal();

@@ -256,8 +256,10 @@ depth; the deep layers fade to a dim red murk). On the CloudGiant at 10 km down 
 about 12 km, tau about 9.6, no direct sun, diffuse daylight about 12 % and brown. At night it is black
 apart from lightning.
 
-`UAVAtmosphereSubsystem` draws it from the datum down, blending in over the 3 km above it, where the
-volumetric deck now thins out into the haze instead of ending in a cloud base (`av_setup_sky.py`): its own
+`UAVAtmosphereSubsystem` draws it from the top of the deck down (easing in over its top 3 km). Seen from
+inside, the volumetric march is dark and grainy, so the cloud material clears the deck within ~12 km of
+the camera by the same blend (MPC `GasLook.w`) and its base thins into the haze below (`av_setup_sky.py`),
+so there is no cloud wall at the datum: its own
 exponential height fog, made uniform round the camera (density from the depth, height at the camera,
 minimum falloff), lit with the haze luminance, with the remaining beam as a forward glow. The sun
 light is dimmed and tinted to beam plus downwelling diffuse light and its disc widened, so the saucer
