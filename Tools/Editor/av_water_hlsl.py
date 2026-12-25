@@ -118,10 +118,10 @@ struct AVFoamFns
         return float(v.x >> 8u) / 16777216.0;
     }
     // How much of a wave survives in a pixel. Step is its phase from one pixel to the next, along the view
-    // and across it. Half gone at 7 pixels a wave, nothing left at two (where it would shimmer).
+    // and across it. A third gone at 6 pixels a wave, nothing left at two (where it would shimmer).
     float Keep(float2 Step)
     {
-        return exp(-0.22 * dot(Step, Step));
+        return exp(-0.4 * dot(Step, Step));
     }
     // Value noise, 0..1, on cells of Cell metres (a power of two, so the pattern meets itself where P wraps at 65536 m).
     // Cells smaller than the pixel's footprint fade to the mean.
@@ -240,6 +240,14 @@ float3 Slow = Pw * (6.2831853 / 65536.0);
 float3 Bend = float3(sin(dot(Slow, float3(131, -93, 117)) + 0.4) + 0.6 * sin(dot(Slow, float3(-189, 157, 223)) + 2.1),
                      sin(dot(Slow, float3(-103, 139, 97)) + 1.7) + 0.6 * sin(dot(Slow, float3(241, 131, -179)) + 0.3),
                      sin(dot(Slow, float3(149, 91, -113)) + 2.9) + 0.6 * sin(dot(Slow, float3(-139, -211, 199)) + 1.2)) * (14.0 * Away);
+// Few waves with straight crests weave a cloth. Two noises shift their phases, each wave's by its own mix, so crests
+// break off after a few lengths, as in a real short-crested sea.
+float4 Torn4 = 0;
+[branch] if (Away > 0.0)
+{
+    Torn4 = float4(AVFoam.Noise(Pw, 32.0, PrintA), AVFoam.Noise(Pw + 911.3, 32.0, PrintA), AVFoam.Noise(Pw, 8.0, PrintA), AVFoam.Noise(Pw + 407.9, 8.0, PrintA)) * 2.0 - 1.0;
+    Torn4 *= Away;
+}
 float AllWaves = 0; // slope variance of everything that could be drawn from close by
 [unroll] for (int i = 0; i < AVNumWaves; ++i)
 {
@@ -256,7 +264,8 @@ float AllWaves = 0; // slope variance of everything that could be drawn from clo
     a *= 1.0 - saturate(LakeT * 3.0) * Away * saturate((6.2831853 / k - 4.0) / 6.0);
     float Group = sin(dot(Slow, float3(521 + 193 * i, 331 - 257 * i, 199 * i - 443)) - 0.03 * T + 1.9 * i) * sin(dot(Slow, float3(251 * i - 577, 449 + 131 * i, 383 - 317 * i)) + 2.7 * i);
     a *= 1.0 + 0.9 * Away * Group;
-    float ph = dot(K, Pm + Bend * float3(sin(2.4 * i + 0.9), sin(1.7 * i + 2.2), sin(3.1 * i + 4.2))) - w * T;
+    float ph = dot(K, Pm + Bend * float3(sin(2.4 * i + 0.9), sin(1.7 * i + 2.2), sin(3.1 * i + 4.2))) - w * T
+             + dot(Torn4.xy, float2(sin(2.0 * i + 0.3), cos(2.0 * i + 0.3))) * 5.0;
     G += a * cos(ph) * K;
     H += a * sin(ph);
     Hmax += a;
@@ -314,7 +323,7 @@ float AllRipples = 0;
         float3 Kj = Rc[j].xyz * (6.2831853 / 1024.0);
         float kj = length(Kj);
         float wj = sqrt(9.81 * kj + 0.074 / 1025.0 * kj * kj * kj); // gravity-capillary dispersion
-        float phj = dot(Kj, Pr) - wj * T + Rc[j].w;
+        float phj = dot(Kj, Pr) - wj * T + Rc[j].w + dot(Torn4.zw, float2(sin(2.0 * j + 0.3), cos(2.0 * j + 0.3))) * 6.0;
         float Sj = exp(sin(phj) - 1.0) * cos(phj);
         float Seen = AVFoam.Keep(float2(dot(Kj, ToEye) * PrintA, dot(Kj, Across) * PrintB));
         float Aj = 0.075 * Cap;
@@ -465,7 +474,10 @@ float CapShare = min(7.7e-6 * pow(max(WindMs, 0.0), 3.41) * Rv, 0.2) * saturate(
     float Lc = log(CapShare) + 4.605;
     float Cut = 0.8066 - 0.0509 * Lc - 0.0056 * Lc * Lc; // the height above which that share of the noise lies
     float SeenCap = saturate(1.5 - 0.35 * PrintA) * saturate(1.5 - 0.5 * PrintB);
-    Foam = max(Foam, lerp(CapShare, saturate((Fo - Cut) / 0.05) * 0.85, SeenCap));
+    // A ragged white core and, round it, the thin foam it leaves behind.
+    float Torn = lerp(1.0, 0.45 + 1.1 * AVFoam.Noise(Pf - 5.1, 0.6, PrintA), saturate(1.5 - 2.0 * PrintB));
+    float Skirt = saturate((Fo - Cut + 0.05) / 0.12);
+    Foam = max(Foam, lerp(CapShare, saturate(saturate((Fo - Cut) / 0.06) * 0.75 * Torn + 0.22 * Skirt * Skirt * Torn), SeenCap));
 }
 BaseOut = Foam * float3(0.82, 0.86, 0.88);
 // Single Layer Water Opacity is not a foam mask: it sets how much light enters the water volume

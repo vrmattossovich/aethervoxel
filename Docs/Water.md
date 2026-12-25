@@ -183,7 +183,7 @@ A camera at height sees each wave smaller than a pixel. What a pixel can't show 
 turns to glass and shimmers. `water_shade_hlsl()` (`Tools/Editor/av_water_hlsl.py`) handles it in this order:
 
 * **Footprint.** A pixel covers `PrintB` metres across the view and `PrintA = PrintB / cos` along it. Each wave fades by
-  `Keep(step) = exp(-0.22 |step|^2)`, where `step` is its phase change over one pixel in both directions. One number for both
+  `Keep(step) = exp(-0.4 |step|^2)`, where `step` is its phase change over one pixel in both directions. One number for both
   directions left the ripples aliasing at slanted views, which shimmers in motion.
 * **Lost waves become roughness.** Their slope variance goes into the roughness, plus the wind's share after Cox and Munk
   (1954), `0.003 + 0.00512 U`. `AV.Water.MaxRoughness` (0.45) caps it. The normal also tilts toward the eye by the mean slope of
@@ -191,6 +191,7 @@ turns to glass and shimmers. `water_shade_hlsl()` (`Tools/Editor/av_water_hlsl.p
 * **Shading-only swell** (24 waves, 300 to 9 m) and wind gust patches give the far sea its structure. They don't move the
   surface, so buoyancy is unchanged. Their positions wrap after 65,536 m (custom primitive data 11 to 13); the near waves keep
   the 1024 m origin in 8 to 10.
+* **Short crests.** Two noises shift the phase of each wave by its own mix, so the few waves don't weave a regular cloth.
 * **Whitecaps from afar** cover the share of sea that Monahan and O'Muircheartaigh (1980) give, `3.84e-6 U^3.41`.
 * `WindMs` is the wind that fits the current sea (`WindFromChop`) and `WindWay` its smoothed direction.
 
