@@ -314,7 +314,7 @@ namespace
 		double WorstRadial = 0.0;
 		for (size_t I = 0; I < NV; ++I)
 		{
-			const double Lift = P.bLift && I > 0 ? 0.5 * AV::Render::RingSag(P, static_cast<int32_t>((I - 1) / P.Segments) + 1) : 0.0;
+			const double Lift = P.bLift && I > 0 ? 0.5 * AV::Render::RingSag(P, static_cast<int32_t>(I - 1) / P.Segments + 1) : 0.0;
 			const double Err = std::fabs(Vertex(M, I).Length() - P.Radius - Lift);
 			WorstRadial = Err > WorstRadial ? Err : WorstRadial;
 			const DVec3 N{M.Normals[3 * I], M.Normals[3 * I + 1], M.Normals[3 * I + 2]};
