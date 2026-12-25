@@ -69,8 +69,9 @@ about the spin axis +Z), the solar day `2π / (ω_spin − n_orbit)` and the pha
 * **Cloud shadows from orbit**: the sun's cloud shadow map (`CloudShadowExtent`) grows with altitude
   to the horizon distance + 50 km (150 km on the ground, at most `AV.Clouds.ShadowExtentMaxKm`
   1,500 km) in 20% steps; at the fixed 150 km the shadowed ground ended in a straight-edged square.
-  More than `AV.Clouds.AirShadowsAboveKm` (15 km) above the cloud tops, clouds stop shadowing the
-  atmosphere: seen from orbit those shadows were dark streaks and jagged fins across the disc.
+  Clouds do not shadow the air (`AV.Clouds.AirShadows 0`): the engine keeps the clear sky in a small
+  picture, where those shadows were blurred patches and vertical edges. With 1, they stop more than
+  `AV.Clouds.AirShadowsAboveKm` (15 km) above the cloud tops: from orbit they were dark streaks and jagged fins across the disc.
 * **Tracing**: the start distance grows with altitude to the horizon distance
   `√(h² + 2Rh)` plus 200 km (350–4,000 km), so the clouds are seen across the disc from orbit.
 

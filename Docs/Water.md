@@ -113,7 +113,8 @@ Most "lakes" near the start are none of these. The sea is one sheet at sea level
 ground lies lower, so hollows and caves on land hold ponds of it: bright cyan spots in a forest.
 `Pure/AVInlandWater.h` maps the water within 24 km (up to 120 km from high up) on a 192 x 192 grid,
 floods the connected bodies and calls those over 30 km2 open sea. Everything further than 0.5 to 1 km from
-open sea counts as lake water. It is made on a worker (about 0.1 s) and again after a third of its width; the
+open sea counts as lake water: ponds up to 1 km2 in full, lakes from 5 km2 on with a third of the brown (clear and
+greenish; a big lake holds less humus for its volume). It is made on a worker (about 0.1 s) and again after a third of its width; the
 water material reads it as a small texture, and the view under water reads the same numbers.
 `AV.Player.GotoLake [pond] [shore]` and `AV.Player.GotoCave` go there; `AV.Player.GotoClearing` finds bare
 ground beside a tree (for tree shadows).
@@ -364,10 +365,12 @@ sheet two metres wide.
 - **Flakes.** The froth was made for a wader's eye at 1 m; from 0.3 m its 22 cm cells are flat polygons. The cells
   are now bent, and within ~4 m bubbles of ~1 cm gnaw their edges and open their middles. The preview script has
   this view. Beige: water's base colour gets sunlight but no sky light from the engine, so the sky's share is added
-  as emissive (`AV.Water.FoamSkyFill`, 1.5).
+  as emissive (`AV.Water.FoamSkyFill`, 1.5). Thin froth also filled the water below with scattering lit by the sun
+  alone, which drew beige patches beside the white; in FoamMode 1 and 2 froth no longer changes the scattering.
 - **White sheet.** Ripple caustics on the bed. Their depth was clamped to 3 m, so a wake ring over a 12 m bed was drawn
   as over 3 m. They now fade out between 2.5 and 5 m (`AV::Water::RippleCausticShare`). Its hard facets were the
-  25 cm ripple cells: within 12 m the field is now read as a cubic B-spline.
+  25 cm ripple cells: within 12 m the field is now read as a cubic B-spline. A second sheet, half a metre wide, came
+  from the bow wave of a sprint in 1 m of water: the bands now add at most half the bed's own light.
 
 ## Rings and the waterline glows (PR 34 follow-up)
 

@@ -5,7 +5,8 @@
 // The ocean is one sphere at sea level, drawn wherever the ground lies lower. Hollows and caves on
 // a continent dip under it too: ponds with no way to the sea. Only the shape of the coast tells them
 // apart, so this maps the water around a point on a grid, floods the connected bodies and calls the
-// large ones open sea. The result is a small picture of "how inland" the water is (0 sea, 1 pond)
+// large ones open sea. The result is a small picture of "how inland" the water is (0 sea, 1 pond,
+// a large lake in between: the bigger, the clearer)
 // that the water material and the underwater view both read.
 
 #pragma once
@@ -26,6 +27,9 @@ namespace AV::Water
 		double HalfExtent = 24000; // metres from the middle to an edge, in the tangent plane
 		int32_t N = 192;           // cells per side
 		double OpenAreaM2 = 30.0e6;// connected water from this size on is open sea
+		double PondAreaM2 = 1.0e6; // up to this size a pond is as brown as they get
+		double LakeAreaM2 = 5.0e6; // from this size on a lake has LargeLakeShare
+		double LargeLakeShare = 0.35; // less humus for its volume: clear green-blue
 		double CoastM = 500.0;     // sea water reaches this far past the open sea's last cell, then fades over as much again
 	};
 
@@ -35,7 +39,7 @@ namespace AV::Water
 		DVec3 Up{0, 0, 1}, AxisX{1, 0, 0}, AxisY{0, 1, 0};
 		double Radius = 1.0, HalfExtent = 0.0;
 		int32_t N = 0;
-		std::vector<uint8_t> Inland; // 0 = open sea, 255 = pond
+		std::vector<uint8_t> Inland; // 0 = open sea, 255 = pond, large lakes in between
 
 		bool IsValid() const { return N > 1 && Inland.size() == static_cast<size_t>(N) * static_cast<size_t>(N); }
 
@@ -77,6 +81,13 @@ namespace AV::Water
 		}
 	};
 
+	/** How much of the pond's brown a body of inland water this large holds (1 = all of it). */
+	inline double InlandShare(const InlandParams& P, double AreaM2)
+	{
+		const double T = std::clamp(std::log(std::max(AreaM2, 1.0) / P.PondAreaM2) / std::log(P.LakeAreaM2 / P.PondAreaM2), 0.0, 1.0);
+		return 1.0 + (P.LargeLakeShare - 1.0) * T * T * (3.0 - 2.0 * T);
+	}
+
 	/** SeaAt(unit direction) -> bool: the ground there lies under sea level (lakes at their own level don't count). */
 	template <typename SeaFn>
 	InlandMap BuildInlandMap(const InlandParams& P, SeaFn&& SeaAt)
@@ -104,6 +115,7 @@ namespace AV::Water
 		// Distance to the nearest open-sea cell (metres, 0 in it), from flooded bodies large enough.
 		std::vector<float> Dist(Cells, 1.0e9f);
 		std::vector<uint8_t> Seen(Cells, 0);
+		std::vector<float> Share(Cells, 1.0f); // of a cell's own body of water
 		std::vector<int32_t> Body;
 		for (size_t K = 0; K < Cells; ++K)
 		{
@@ -131,12 +143,12 @@ namespace AV::Water
 					}
 				}
 			}
-			if (static_cast<double>(Body.size()) * Cell * Cell >= P.OpenAreaM2)
+			const double Area = static_cast<double>(Body.size()) * Cell * Cell;
+			const bool bOpen = Area >= P.OpenAreaM2;
+			const float BodyShare = static_cast<float>(InlandShare(P, Area));
+			for (const int32_t L : Body)
 			{
-				for (const int32_t L : Body)
-				{
-					Dist[static_cast<size_t>(L)] = 0.0f;
-				}
+				(bOpen ? Dist : Share)[static_cast<size_t>(L)] = bOpen ? 0.0f : BodyShare;
 			}
 		}
 
@@ -166,12 +178,29 @@ namespace AV::Water
 			}
 		}
 
+		// A lake's banks lie in cells whose middle is dry: they take the clearest water beside them.
+		std::vector<float> Bank = Share;
+		for (int32_t J = 0; J < N; ++J)
+		{
+			for (int32_t I = 0; I < N; ++I)
+			{
+				const size_t K = M.CellIndex(I, J);
+				for (int32_t B = std::max(J - 1, 0); !Sea[K] && B <= std::min(J + 1, N - 1); ++B)
+				{
+					for (int32_t A = std::max(I - 1, 0); A <= std::min(I + 1, N - 1); ++A)
+					{
+						Bank[K] = std::min(Bank[K], Share[M.CellIndex(A, B)]);
+					}
+				}
+			}
+		}
+
 		const double Coast = std::max(P.CoastM, 1.5 * Cell); // never thinner than the grid can show
 		M.Inland.resize(Cells);
 		for (size_t K = 0; K < Cells; ++K)
 		{
 			const double T = std::clamp((Dist[K] - Coast) / Coast, 0.0, 1.0);
-			M.Inland[K] = static_cast<uint8_t>(std::lround(255.0 * T * T * (3.0 - 2.0 * T)));
+			M.Inland[K] = static_cast<uint8_t>(std::lround(255.0 * static_cast<double>(Bank[K]) * T * T * (3.0 - 2.0 * T)));
 		}
 		return M;
 	}

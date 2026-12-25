@@ -69,7 +69,7 @@ def main() -> int:
     # (opacity shuts the water volume off: the PR 28 dark beach sea).
     shade = av_water_hlsl.water_shade_hlsl()
     for needle in ("ScatterOut = lerp(ScatMix", "OpacityOut = saturate(Foam * 0.9) * FoamOpS;", "Foam = lerp(Foam, Froth, saturate(FoamCrisp));",
-                   "a *= 1.0 - LakeT * Away", "AbsOut = AbsMix;"):
+                   "a *= 1.0 - saturate(LakeT * 3.0) * Away", "AbsOut = AbsMix;"):
         if needle not in shade:
             errors.append(f"foam step '{needle}' missing from the water HLSL")
     # The shading ripples repeat every 1024 m (whole cycles) and get no shorter than about 9 cm.

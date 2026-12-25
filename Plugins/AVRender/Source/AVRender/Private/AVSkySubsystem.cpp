@@ -62,8 +62,11 @@ static TAutoConsoleVariable<float> CVarCloudExtinction(TEXT("AV.Clouds.Extinctio
 	TEXT("Cloud extinction per metre at full density (thicker, darker clouds when higher)."));
 static TAutoConsoleVariable<float> CVarCloudCover(TEXT("AV.Clouds.CoverOffset"), 0.0f,
 	TEXT("Added to the weather atlas cloud cover in the material (-1..1, debugging and tuning)."));
+static TAutoConsoleVariable<bool> CVarCloudAirShadows(TEXT("AV.Clouds.AirShadows"), false,
+	TEXT("Clouds shadow the air itself (light shafts). The engine draws the clear sky from a picture only 192 texels wide all round,\n")
+	TEXT("so these shadows show as blurred patches and hard vertical edges in the blue. 1 = on, as before."));
 static TAutoConsoleVariable<float> CVarCloudAirShadowsAboveKm(TEXT("AV.Clouds.AirShadowsAboveKm"), 15.0f,
-	TEXT("Above the cloud tops by this much (km), clouds stop shadowing the atmosphere. From orbit those shadows\n")
+	TEXT("With AV.Clouds.AirShadows 1: above the cloud tops by this much (km), clouds stop shadowing the atmosphere. From orbit those shadows\n")
 	TEXT("drew dark streaks and jagged fins through the air over the whole disc. Negative = always on."));
 static TAutoConsoleVariable<float> CVarCloudShadowMaxKm(TEXT("AV.Clouds.ShadowExtentMaxKm"), 1500.0f,
 	TEXT("Largest cloud shadow map extent (km). It grows with altitude to cover the ground out to the horizon;\n")
@@ -775,7 +778,7 @@ void UAVSkySubsystem::UpdateCloudShadowReach(double AltitudeM, double LayerTopM,
 	// Seen from far above, shadows on the atmosphere become streaks and fins through the whole
 	// disc (light shafts are a view from under the clouds). Off well above the tops.
 	const float AirAboveKm = CVarCloudAirShadowsAboveKm.GetValueOnGameThread();
-	const bool bAir = AirAboveKm < 0.0f || AltitudeM < LayerTopM + double(AirAboveKm) * 1000.0;
+	const bool bAir = CVarCloudAirShadows.GetValueOnGameThread() && (AirAboveKm < 0.0f || AltitudeM < LayerTopM + double(AirAboveKm) * 1000.0);
 	// Changing either re-creates the light's render state (and its cached shadow pages): only in
 	// 20% extent steps, so a climb to orbit does it a dozen times, not every frame.
 	const bool bExtentStep = AppliedCloudShadowExtentKm < 0.0f || ExtentKm > AppliedCloudShadowExtentKm * 1.2f || ExtentKm < AppliedCloudShadowExtentKm / 1.2f;

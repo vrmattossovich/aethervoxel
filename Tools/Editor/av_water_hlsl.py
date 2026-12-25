@@ -163,7 +163,8 @@ float3 Bend = float3(sin(dot(Slow, float3(5, -3, 4)) + 0.4) + 0.6 * sin(dot(Slow
     // The wind has too little room on a lake to raise the sea's swell: only waves up to a few metres
     // long live there. From the air the long ones drew rows of white dashes across every lake (each
     // crest mirrored a cloud). Near the eye they stay: there they are the waves the swimmer feels.
-    a *= 1.0 - LakeT * Away * saturate((6.2831853 / k - 4.0) / 6.0);
+    // A large, clear lake (LakeT 0.35) is still far too small for swell.
+    a *= 1.0 - saturate(LakeT * 3.0) * Away * saturate((6.2831853 / k - 4.0) / 6.0);
     float Group = sin(dot(Slow, float3(8 + 3 * i, 5 - 4 * i, 3 * i - 7)) - 0.03 * T + 1.9 * i) * sin(dot(Slow, float3(4 * i - 9, 7 + 2 * i, 6 - 5 * i)) + 2.7 * i);
     a *= 1.0 + 0.9 * Away * Group;
     float ph = dot(K, Pm + Bend) - w * T;
@@ -229,7 +230,7 @@ if (RipOn > 0.5)
     // The bright bands are drawn as emissive: the extra sunlight a focused band puts on the bed
     // (irradiance / pi x the sand's albedo, CausticTint 1; 0 = round 2's grey 0.45), dimmed by the
     // water it crosses down and back up. (Single Layer Water's Color Scale Behind Water did nothing
-    // here: Kanpeki PR 40 rounds 1-2.) CausticCrisp raises the excess to that power around 0.5,
+    // here: Kanpeki PR 40 rounds 1-2.) CausticCrisp raises the excess to that power around 0.5 (its limit),
     // which narrows the bands toward the crest lines the 25 cm field blurs (round 2: soft, wide,
     // milky bands; 1 = that look).
     if (RipCaus > 0.0)
@@ -243,7 +244,9 @@ if (RipOn > 0.5)
         float Cs = lerp(1.0, clamp(Focus, 0.5, 2.2), Fade);
         float Excess = max(Cs - 1.0, 0.0);
         float CrispP = max(CausticCrisp, 1.0);
-        Excess = pow(Excess, CrispP) * pow(0.5, 1.0 - CrispP);
+        // No more than half as much light again: the steep bow wave of a sprint in 1 m of water reached five times that over
+        // half a metre, a white sheet ahead of the swimmer. A real focus that strong is a hair-thin line, which the 25 cm field cannot hold.
+        Excess = pow(min(Excess, 0.5), CrispP) * pow(0.5, 1.0 - CrispP);
         float3 BedAlbedo = lerp(float3(0.45, 0.45, 0.45), float3(0.55, 0.47, 0.33), saturate(CausticTint));
         // Seen from above, the band reaches the eye only through the surface: times the
         // transmittance (1 - Fresnel, Schlick with water's F0 0.02) and dimmed along the refracted
@@ -312,7 +315,9 @@ BaseOut = Foam * float3(0.82, 0.86, 0.88);
 // for A/B only.
 OpacityOut = saturate(Foam * 0.9) * FoamOpS;
 // Bubbles scatter light hard and nearly white: blend the water's scattering toward that with foam.
-ScatterOut = lerp(ScatMix, float3(1.6, 1.7, 1.8), saturate(Foam) * (FoamMode > 1.5 ? 0.25 : 1.0));
+// Only where scattering alone draws the froth (FoamMode 0): with a covering skin, thin froth would fill the water under
+// it with haze lit by the sun alone, beige patches with hard edges beside the white (Kanpeki, PR 50).
+ScatterOut = lerp(ScatMix, float3(1.6, 1.7, 1.8), saturate(Foam) * (FoamMode > 0.5 ? 0.0 : 1.0));
 // Froth is an opaque white skin on the surface, which scattering alone cannot draw: over a pale
 // sandy bed it barely changed anything (Kanpeki, PR 34 round 2: foam 0.9 in the field, no white).
 // FoamMode (AV.Water.FoamMode): 0 = scattering only; 1 = also the surface's base colour through

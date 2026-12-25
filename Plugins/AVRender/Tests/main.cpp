@@ -1072,7 +1072,7 @@ namespace
 
 	void InlandWaterMap()
 	{
-		// A coast along X = 0 (sea to the west), a pond 2 km across 8 km inland, and an islet off the coast.
+		// A coast along X = 0 (sea to the west), a pond 1 km across 8 km inland, a lake 3 km across, and an islet off the coast.
 		AV::Water::InlandParams P;
 		P.Centre = DVec3{0.2, 0.3, 0.9}.Normalized();
 		P.Radius = 500000.0;
@@ -1082,14 +1082,16 @@ namespace
 		const auto M = AV::Water::BuildInlandMap(P, [&](const DVec3& D)
 		{
 			const double X = AV::Dot(D, Axes.AxisX) * P.Radius, Y = AV::Dot(D, Axes.AxisY) * P.Radius;
-			const bool bIslet = std::hypot(X + 6000.0, Y) < 700.0, bPond = std::hypot(X - 8000.0, Y) < 1000.0;
-			return (X < 0.0 && !bIslet) || bPond;
+			const bool bIslet = std::hypot(X + 6000.0, Y) < 700.0, bPond = std::hypot(X - 8000.0, Y) < 500.0;
+			return (X < 0.0 && !bIslet) || bPond || std::hypot(X - 12000.0, Y + 8000.0) < 1500.0;
 		});
 		Check(M.IsValid() && Axes.IsValid(), "inland map is built");
 		Check(M.Sample(At(-10000.0, 3000.0)) == 0.0, "the open sea is sea");
 		Check(M.Sample(At(-100.0, 0.0)) == 0.0, "the shallows of the coast are sea");
 		Check(M.Sample(At(-6000.0, 900.0)) == 0.0, "the water round an islet is sea");
-		Check(M.Sample(At(8000.0, 0.0)) > 0.99 && M.Sample(At(8900.0, 0.0)) > 0.99, "a pond is lake water from bank to bank");
+		Check(M.Sample(At(8000.0, 0.0)) > 0.99 && M.Sample(At(8480.0, 0.0)) > 0.99, "a pond is lake water from bank to bank");
+		Check(std::fabs(M.Sample(At(12000.0, -8000.0)) - P.LargeLakeShare) < 0.01 && std::fabs(M.Sample(At(13480.0, -8000.0)) - P.LargeLakeShare) < 0.01,
+			"a large lake is clearer than a pond, up to its bank");
 		Check(M.Sample(At(5000.0, 5000.0)) > 0.99, "water in a cave far from the coast is lake water");
 		Check(M.Sample(At(23900.0, 0.0)) < 0.2 && M.Sample(At(40000.0, 0.0)) == 0.0, "the map fades out at its edge");
 		Check(M.Sample(At(8000.0, 0.0) * -1.0) == 0.0, "the far side of the body reads as sea");
@@ -1102,7 +1104,7 @@ namespace
 		// A pond and a sea both smaller than the open-sea limit are ponds, wherever they lie.
 		P.OpenAreaM2 = 1.0e12;
 		const auto None = AV::Water::BuildInlandMap(P, [&](const DVec3& D) { return AV::Dot(D, Axes.AxisX) < 0.0; });
-		Check(None.Sample(At(-3000.0, 0.0)) > 0.99, "below the area limit nothing is open sea");
+		Check(std::fabs(None.Sample(At(-3000.0, 0.0)) - P.LargeLakeShare) < 0.01, "below the area limit nothing is open sea");
 		Check(AV::Water::InlandHalfExtent(500000.0, 0.0) == 24000.0 && AV::Water::InlandHalfExtent(500000.0, 1.0e6) == 120000.0, "the map grows with altitude, within bounds");
 	}
 
