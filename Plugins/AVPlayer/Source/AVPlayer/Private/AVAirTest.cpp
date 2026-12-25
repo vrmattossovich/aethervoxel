@@ -116,6 +116,7 @@ namespace AVAirTestPrivate
 			});
 			Set(TEXT("r.MotionBlurQuality"), TEXT("0"));
 			Set(TEXT("AV.Water.ForceChop"), *FString::SanitizeFloat(InChop));
+			Set(TEXT("AV.Weather.Precipitation"), TEXT("0")); // rain in front of the water would count as flicker
 			SceneIndex = 0;
 			bAtLake = false;
 			bPlaced = false;
