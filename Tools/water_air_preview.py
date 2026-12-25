@@ -105,7 +105,20 @@ def build(root):
     call_args += [{"BaseOut": "BaseO", "RoughOut": "RoughO", "OpacityOut": "OpO", "EmissiveOut": "EmO", "ScatterOut": "ScatO", "SpecOut": "SpecO", "AbsOut": "AbsO"}[n] for _, n in outs]
     src = "struct ViewShim { float4x4 ViewToClip; float4 ViewSizeAndInvSize; };\ncbuffer ViewParams { ViewShim View; };\n"
     src += "float4 Texture2DSampleLevel(Texture2D Tx, SamplerState Sm, float2 Uv, float Mip) { return Tx.SampleLevel(Sm, Uv, Mip); }\n"
-    src += node + MAIN.replace("CALL", "Custom0(" + ", ".join(call_args) + ")")
+    run = "Custom0(" + ", ".join(call_args) + ")"
+    # The water's body is a node of its own (before 2026-12-25 the surface node gave its colours too).
+    extra = re.search(r"av_water_hlsl\.water_body_hlsl\(\),\s*\[(.*?)\], F3", setup, re.S)
+    body = ""
+    if extra:
+        names = re.findall(r'"(\w+)"', extra.group(1))
+        args = [("float3" if n in vectors else "float", n) for n in names if not n.endswith("Tex")]
+        body = check_terrain_hlsl.wrap_node(av_water_hlsl.water_body_hlsl(), args, [t for t in texs if t[1] in names], [("float3", "AbsOut")], "float3", "frag")
+        body = body[body.index("struct AVBodyFns") : body.rindex("float4 main()")].replace("Custom0(", "Body0(")
+        fill = [value.get(n, "(float3)0" if k == "float3" else "0") for k, n in args]
+        for _, n, _ in texs:
+            fill += ["I_" + n, "I_%sSampler" % n] if n in names else []
+        run += "; ScatO = Body0(" + ", ".join(fill + ["AbsO"]) + ")"
+    src += node + body + MAIN.replace("CALL", run)
     with tempfile.TemporaryDirectory() as tmp:
         f = Path(tmp) / "w.frag"
         f.write_text(src)

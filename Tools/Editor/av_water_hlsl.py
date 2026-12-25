@@ -101,13 +101,8 @@ return normalize(N) * (H * 100.0);
 """
 
 
-def water_shade_hlsl():
-    # Normal from the analytic wave gradient plus the interactive ripple texture (height, slope,
-    # foam from AVRender's ripple field), and foam: churned water plus whitecaps in high seas.
-    return waves_hlsl_arrays() + ripples_hlsl_array() + swell_hlsl_array() + r"""
-struct AVFoamFns
-{
-    float Hash(int3 C)
+# Members of a struct: a hash and value noise, for the surface and the water body.
+VALUE_NOISE_HLSL = r"""    float Hash(int3 C)
     {
         uint3 v = uint3(C) * 1664525u + 1013904223u; // pcg3d
         v.x += v.y * v.z;
@@ -116,12 +111,6 @@ struct AVFoamFns
         v ^= v >> 16u;
         v.x += v.y * v.z;
         return float(v.x >> 8u) / 16777216.0;
-    }
-    // How much of a wave survives in a pixel. Step is its phase from one pixel to the next, along the view
-    // and across it. A third gone at 6 pixels a wave, nothing left at two (where it would shimmer).
-    float Keep(float2 Step)
-    {
-        return exp(-0.4 * dot(Step, Step));
     }
     // Value noise, 0..1, on cells of Cell metres (a power of two, so the pattern meets itself where P wraps at 65536 m).
     // Cells smaller than the pixel's footprint fade to the mean.
@@ -144,6 +133,54 @@ struct AVFoamFns
             X[k] = lerp(Hash((A + int3(0, Yz)) & Mask), Hash((A + int3(1, Yz)) & Mask), f.x);
         }
         return lerp(0.5, lerp(lerp(X.x, X.y, f.y), lerp(X.z, X.w, f.y), f.z), Seen);
+    }
+"""
+
+LAKE_SHARE_HLSL = r"""// How much this is lake water: 1 on lakes, and on the sea's own sheet wherever the inland map (AVInlandWater.h)
+// says it only fills a hollow or a cave on land. Those ponds are most of the "lakes" seen from the air.
+float LakeT = saturate(Lake);
+if (InlOn > 0.5)
+{
+    float3 Ri = WP - InlC;
+    float2 Iuv = float2(dot(Ri, InlAX), dot(Ri, InlAY)) * InlInv + 0.5;
+    float InlEdge = saturate(min(min(Iuv.x, 1.0 - Iuv.x), min(Iuv.y, 1.0 - Iuv.y)) * 20.0);
+    LakeT = max(LakeT, Texture2DSampleLevel(InlTex, InlTexSampler, saturate(Iuv), 0).r * InlEdge);
+}
+"""
+
+
+def water_body_hlsl():
+    """What light does inside the water: scattering (returned) and absorption (AbsOut), per centimetre.
+
+    A node of its own on purpose. The Single Layer Water output compiles each of its inputs into a function of its own, so
+    whatever feeds two of them runs once more for each: wired to the surface node, all its waves and noises ran three times
+    per pixel (Kanpeki 2026-12-25: 5 ms from 600 m up). Keep it small, and never wire the surface node to that output.
+    """
+    return r"""
+struct AVBodyFns
+{
+""" + VALUE_NOISE_HLSL + r"""};
+AVBodyFns AVBody;
+""" + LAKE_SHARE_HLSL + r"""// The water's own colour drifts over kilometres. A pixel of the sea is never wide enough to need this noise filtered.
+float Tone = AVBody.Noise(LocalCm * 0.01 + OrgWide, 8192.0, 0.0);
+// Everything counts per metre; the engine takes these two per centimetre. Unscaled (CoefScale 1, until 2026-12-25)
+// the sea was a hundred times too dense: it hid its bed from the first centimetres and every coast was a cut-out.
+AbsOut = lerp(AbsC, LakeAbs, LakeT) * lerp(0.88, 1.14, Tone) * CoefScale;
+return lerp(ScatBase, LakeScat, LakeT) * lerp(1.12, 0.88, Tone) * CoefScale;
+"""
+
+
+def water_shade_hlsl():
+    # Normal from the analytic wave gradient plus the interactive ripple texture (height, slope,
+    # foam from AVRender's ripple field), and foam: churned water plus whitecaps in high seas.
+    return waves_hlsl_arrays() + ripples_hlsl_array() + swell_hlsl_array() + r"""
+struct AVFoamFns
+{
+""" + VALUE_NOISE_HLSL + r"""    // How much of a wave survives in a pixel. Step is its phase from one pixel to the next, along the view
+    // and across it. A third gone at 6 pixels a wave, nothing left at two (where it would shimmer).
+    float Keep(float2 Step)
+    {
+        return exp(-0.4 * dot(Step, Step));
     }
     // Three such noises for the price of one: the same cells, and one hash gives all three.
     float3 Noise3(float3 P, float Cell, float Print)
@@ -237,33 +274,19 @@ ToEye /= max(length(ToEye), 1e-4);
 float3 Across = cross(Nv, ToEye);
 float PrintB = Dist * 2.0 / max(abs(View.ViewToClip[0][0]) * View.ViewSizeAndInvSize.x, 1.0);
 float PrintA = PrintB / max(CosV0, 0.02);
-// How much this is lake water: 1 on lakes, and on the sea's own sheet wherever the inland map (AVInlandWater.h)
-// says it only fills a hollow or a cave on land. Those ponds are most of the "lakes" seen from the air.
-float LakeT = saturate(Lake);
-if (InlOn > 0.5)
-{
-    float3 Ri = WP - InlC;
-    float2 Iuv = float2(dot(Ri, InlAX), dot(Ri, InlAY)) * InlInv + 0.5;
-    float InlEdge = saturate(min(min(Iuv.x, 1.0 - Iuv.x), min(Iuv.y, 1.0 - Iuv.y)) * 20.0);
-    LakeT = max(LakeT, Texture2DSampleLevel(InlTex, InlTexSampler, saturate(Iuv), 0).r * InlEdge);
-}
-float3 AbsMix = lerp(AbsC, LakeAbs, LakeT);
-float3 ScatMix = lerp(ScatBase, LakeScat, LakeT);
-AbsOut = AbsMix;
+""" + LAKE_SHARE_HLSL + r"""float3 AbsMix = lerp(AbsC, LakeAbs, LakeT);
 float3 G = 0;
 float H = 0, Hmax = 0, LostWaves = 0;
 // Away: past 40 m from the eye nobody can compare the shading with the surface they swim in, and it may add what the
 // six physics waves lack. Under the eye the sum stays exactly the physics' waves.
 float Away = saturate((Dist - 40.0) / 160.0);
 // Gusts and calms, from 250 m to several km wide: they roughen or smooth the short waves in patches, the first thing one
-// sees of a sea from a height. Tone: the water's own colour drifts over kilometres.
+// sees of a sea from a height. Tone: the water's own colour drifts over kilometres (as in water_body_hlsl).
 float Tone = AVFoam.Noise(Pw, 8192.0, PrintA);
 float3 Warp = float3(Tone, 1.0 - Tone, Tone) * 900.0;
 float Patch = 0.45 * AVFoam.Noise(Pw + Warp, 2048.0, PrintA) + 0.33 * AVFoam.Noise(Pw + Warp + 0.6 * T, 512.0, PrintA) + 0.22 * AVFoam.Noise(Pw - 1.1 * T, 128.0, PrintA);
 float Rv = lerp(0.35, 1.65, smoothstep(0.3, 0.7, Patch)); // share of the mean slope variance here
 AbsMix *= lerp(0.88, 1.14, Tone);
-ScatMix *= lerp(1.12, 0.88, Tone);
-AbsOut = AbsMix;
 // Six waves seen from the air are a regular grid. Away from the eye their crests bend over ~200-500 m and each wave
 // comes and goes in groups, as real swell does.
 float3 Slow = Pw * (6.2831853 / 65536.0);
@@ -372,14 +395,19 @@ float AllRipples = 0;
         float3 Kj = Rc[j].xyz * (6.2831853 / 1024.0);
         float kj = length(Kj);
         float wj = sqrt(9.81 * kj + 0.074 / 1025.0 * kj * kj * kj); // gravity-capillary dispersion
-        float phj = dot(Kj, Pr) - wj * T + Rc[j].w + dot(Torn4.zw, float2(sin(2.0 * j + 0.3), cos(2.0 * j + 0.3))) * 6.0;
-        float Sj = exp(sin(phj) - 1.0) * cos(phj);
-        float Seen = AVFoam.Keep(float2(dot(Kj, ToEye) * PrintA, dot(Kj, Across) * PrintB));
         float Aj = 0.075 * Cap;
-        float3 Dj = Kj / kj;
-        G += Dj * (Sj * Aj * Seen);
-        Pr += Dj * (Sj * 0.16 / kj);
         AllRipples += Aj * Aj * 0.13; // 0.13: mean square of Sj, times 2/3 for the tangent part
+        // Two pixels long or less: Keep would leave under 3 % of it.
+        float Seen = 0.0;
+        [branch] if (kj * PrintB < 3.0)
+        {
+            float phj = dot(Kj, Pr) - wj * T + Rc[j].w + dot(Torn4.zw, float2(sin(2.0 * j + 0.3), cos(2.0 * j + 0.3))) * 6.0;
+            float Sj = exp(sin(phj) - 1.0) * cos(phj);
+            Seen = max(AVFoam.Keep(float2(dot(Kj, ToEye) * PrintA, dot(Kj, Across) * PrintB)) - 0.03, 0.0) / 0.97;
+            float3 Dj = Kj / kj;
+            G += Dj * (Sj * Aj * Seen);
+            Pr += Dj * (Sj * 0.16 / kj);
+        }
         Lost += Aj * Aj * 0.13 * (1.0 - Seen * Seen);
     }
 }
@@ -548,18 +576,12 @@ BaseOut = Foam * float3(0.82, 0.86, 0.88);
 // (Epic: "at Opacity = 1 the water looks dark because no light gets through the surface"). Left
 // unconnected it is 1 and the sea was black (Kanpeki rounds 3-9); driven by wake foam (0.8-0.9
 // over a beach after wading out) it shut the volume off, so the bed showed with no water over it
-// and the deeper water went black for ~10 s (Kanpeki, PR 28 dark sea, split run e22f165). Foam is
-// aerated water: it scatters strongly, so it whitens the volume through the scattering
-// coefficients (ScatterOut) instead. FoamOpS (AV.Water.FoamOpacity, default 0) keeps the old term
-// for A/B only.
+// and the deeper water went black for ~10 s (Kanpeki, PR 28 dark sea, split run e22f165). FoamOpS
+// (AV.Water.FoamOpacity, default 0) keeps the old term for A/B only.
 OpacityOut = saturate(Foam * 0.9) * FoamOpS;
-// Bubbles scatter light hard and nearly white: blend the water's scattering toward that with foam.
-// Only where scattering alone draws the froth (FoamMode 0): with a covering skin, thin froth would fill the water under
-// it with haze lit by the sun alone, beige patches with hard edges beside the white (Kanpeki, PR 50).
-ScatterOut = lerp(ScatMix, float3(1.6, 1.7, 1.8), saturate(Foam) * (FoamMode > 0.5 ? 0.0 : 1.0));
 // Froth is an opaque white skin on the surface, which scattering alone cannot draw: over a pale
 // sandy bed it barely changed anything (Kanpeki, PR 34 round 2: foam 0.9 in the field, no white).
-// FoamMode (AV.Water.FoamMode): 0 = scattering only; 1 = also the surface's base colour through
+// FoamMode (AV.Water.FoamMode): 0 = no froth drawn; 1 = also the surface's base colour through
 // opacity (Epic's way; cream and dim here); 2 (default) = the froth covers the water (opacity) and
 // is drawn as a white diffuse skin, albedo FoamAlbedo (AV.Water.FoamAlbedo), lit by the sun and sky passed in FoamLight
 // (irradiance / pi, unshadowed) as emissive with no base colour, so it is exactly as bright as a
@@ -611,10 +633,6 @@ if (!all(isfinite(Nw)) || !isfinite(RoughOut) || !isfinite(OpacityOut))
     BaseOut = 0;
     OpacityOut = 0;
 }
-if (!all(isfinite(ScatterOut)))
-{
-    ScatterOut = ScatMix;
-}
 if (!all(isfinite(CausticEmissive)) || DebugFoam > 0.0 || DebugFlat > 0.0)
 {
     CausticEmissive = 0;
@@ -663,10 +681,6 @@ if (DebugFlat > 0.0)
     RoughOut = 1;
     EmissiveOut = float3(1, 0, 1) * DebugFlat;
 }
-// Everything above counts per metre; the engine takes these two per centimetre. Unscaled (CoefScale 1, until 2026-12-25)
-// the sea was a hundred times too dense: it hid its bed from the first centimetres and every coast was a cut-out.
-ScatterOut *= CoefScale;
-AbsOut *= CoefScale;
 return Nw;
 """
 

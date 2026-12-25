@@ -183,9 +183,9 @@ namespace AV::Render
 		P.Extent = Extent < Quarter ? Extent : Quarter;
 		// From higher up the same rings are farther apart, and their flat facets cut metres below the true sea: at every
 		// rebuild shallow beds and low shores came up through it or went under. A finer grid, and half the sag taken back.
-		const bool bHigh = AbsAlt > 400.0;
-		P.Rings = bHigh ? 160 : 96;
-		P.Segments = bHigh ? 256 : 128;
+		// No finer than needed: triangles a few pixels wide shade their edge pixels twice.
+		P.Rings = AbsAlt > 4000.0 ? 160 : (AbsAlt > 400.0 ? 128 : 96);
+		P.Segments = AbsAlt > 4000.0 ? 256 : (AbsAlt > 400.0 ? 192 : 128);
 		P.bLift = true;
 		return P;
 	}

@@ -384,7 +384,7 @@ namespace
 		}
 		// Seen from 1 km up, no facet out to 15 km lies 20 cm off the true sea (a shallow bed would show through); from 10 km
 		// up, none within 40 km lies half a metre off. A facet's middle is Sag below its lifted corners.
-		for (const auto& [Alt, Reach, Off] : {std::tuple{1000.0, 15000.0, 0.2}, std::tuple{10000.0, 40000.0, 0.5}})
+		for (const auto& [Alt, Reach, Off] : {std::tuple{1000.0, 15000.0, 0.2}, std::tuple{4000.0, 25000.0, 0.5}, std::tuple{10000.0, 40000.0, 0.5}})
 		{
 			const SphereCapParams P = OceanParams(DVec3{0, 0, R + Alt}, R);
 			double Worst = 0.0;

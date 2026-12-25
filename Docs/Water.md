@@ -219,7 +219,9 @@ Unreal's Lumen reflections on Single Layer Water are a mirror at any roughness. 
 the sky light's blurred reflection from that height up (default 50, 0 = never): it is calmer, cheaper and shows no blocky clouds.
 
 The shader's cost is mostly noise look-ups: `Noise3` gives three noises for one, and the whitecaps' finer noises are only
-read where foam can appear.
+read where foam can appear. The Single Layer Water output compiles each of its inputs into a function of its own and runs what
+feeds it again for each, so scattering and absorption come from a small node of their own (`water_body_hlsl`); wired to the
+surface node, all waves and noises ran three times per pixel. `check_water_hlsl.py` fails if that wire comes back.
 
 Checks:
 
@@ -341,7 +343,7 @@ Round 2 (ccf8273) results and round 3 changes:
   (`AV.Water.MinRoughness`). The finite-value guard also covers base colour and emissive now.
 - **No white froth**, although the field held foam 0.9-1.0 near the wader. Scattering alone
   barely shows over a pale sandy bed. `AV.Water.FoamMode` makes froth a white surface skin:
-  0 = scattering only, 1 = also base colour through opacity (Epic's way), 2 = also emissive lit by
+  0 = not drawn, 1 = also base colour through opacity (Epic's way), 2 = also emissive lit by
   the sun and sky (`FoamLight` = irradiance / pi, not shadowed; the default). `AV.Water.DebugFoam`
   draws the field's foam red and the froth green over the same frame.
 - **Rings**: slope ~0.05 at push 1 was too faint, and push 3 (slope 0.15) broke the reflections

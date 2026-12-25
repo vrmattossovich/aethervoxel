@@ -966,23 +966,23 @@ def build_water():
     link_any(absn, "", absc_rgb, ["", "Input"])
     c = custom(mat, -900, 200, "AV water waves, ripples and foam (world-space normal)", av_water_hlsl.water_shade_hlsl(),
                ["LocalCm", "Org", "N", "T", "Depth", "Chop", "Rough", "WP", "RipC", "RipAX", "RipAY", "RipInv", "RipOn", "RipTex", "Vcam", "MinReflectUp",
-                "RipNrm", "RipFoamS", "FoamOpS", "DebugFlat", "ScatBase", "FoamCrisp", "FoamMode", "DebugFoam", "MinRough", "FoamLight", "ExpInv", "FoamAlbedo", "WaterSpec",
+                "RipNrm", "RipFoamS", "FoamOpS", "DebugFlat", "FoamCrisp", "FoamMode", "DebugFoam", "MinRough", "FoamLight", "ExpInv", "FoamAlbedo", "WaterSpec",
                 "RipCaus", "RipTexel", "BedDepth", "CausticSun", "CausticCrisp", "CausticTint", "DebugCaus", "AbsC", "CausticFres", "Lake",
-                "LakeAbs", "LakeScat", "InlOn", "InlInv", "InlC", "InlAX", "InlAY", "InlTex", "FoamSky", "OrgWide", "WindMs", "WindWay", "MaxRough", "CoefScale"], F3,
-               [("BaseOut", F3), ("RoughOut", F1), ("OpacityOut", F1), ("EmissiveOut", F3), ("ScatterOut", F3), ("SpecOut", F1), ("AbsOut", F3)])
+                "LakeAbs", "InlOn", "InlInv", "InlC", "InlAX", "InlAY", "InlTex", "FoamSky", "OrgWide", "WindMs", "WindWay", "MaxRough"], F3,
+               [("BaseOut", F3), ("RoughOut", F1), ("OpacityOut", F1), ("EmissiveOut", F3), ("SpecOut", F1)])
     for n, src in (("LocalCm", local), ("Org", org), ("N", nrm), ("T", t), ("Depth", depth), ("Chop", chop),
                    ("Rough", rough), ("WP", wp), ("RipC", ripc), ("RipAX", ripx), ("RipAY", ripy),
                    ("RipInv", ripinv), ("RipOn", ripon), ("RipTex", riptex), ("Vcam", camv), ("MinReflectUp", minup),
-                   ("RipNrm", ripnrm), ("RipFoamS", ripfoam), ("FoamOpS", foamop), ("DebugFlat", dbgflat), ("ScatBase", scat),
+                   ("RipNrm", ripnrm), ("RipFoamS", ripfoam), ("FoamOpS", foamop), ("DebugFlat", dbgflat),
                    ("FoamCrisp", crisp), ("FoamMode", foammode), ("DebugFoam", dbgfoam), ("MinRough", minrough),
                    ("FoamLight", foamlight_rgb), ("ExpInv", expinv),
                    ("FoamAlbedo", foamalb), ("WaterSpec", wspec),
                    ("RipCaus", ripcaus), ("RipTexel", riptexel), ("BedDepth", beddepth), ("CausticSun", caussun),
                    ("CausticCrisp", causcrisp), ("CausticTint", caustint), ("DebugCaus", dbgcaus), ("AbsC", absc_rgb),
                    ("CausticFres", causfres), ("Lake", lake),
-                   ("LakeAbs", lakeabs), ("LakeScat", lakescat), ("InlOn", inlon), ("InlInv", inlinv), ("InlC", inlc),
+                   ("LakeAbs", lakeabs), ("InlOn", inlon), ("InlInv", inlinv), ("InlC", inlc),
                    ("InlAX", inlx), ("InlAY", inly), ("InlTex", inltex), ("FoamSky", foamsky),
-                   ("OrgWide", wide), ("WindMs", windms), ("WindWay", windway), ("MaxRough", maxrough), ("CoefScale", coefscale)):
+                   ("OrgWide", wide), ("WindMs", windms), ("WindWay", windway), ("MaxRough", maxrough)):
         link(src, "", c, n)
     to_prop(c, "", unreal.MaterialProperty.MP_NORMAL)
     to_prop(c, "BaseOut", unreal.MaterialProperty.MP_BASE_COLOR)
@@ -994,9 +994,17 @@ def build_water():
 
     out = node(mat, unreal.MaterialExpressionSingleLayerWaterMaterialOutput, -200, 300)
     phase = node(mat, unreal.MaterialExpressionConstant, -500, 550, r=0.1)
-    # Per pixel: foam (aerated water) scatters far more (av_water_hlsl.py ScatterOut).
-    link_any(c, "ScatterOut", out, ["Scattering Coefficients", "ScatteringCoefficients"])
-    link_any(c, "AbsOut", out, ["Absorption Coefficients", "AbsorptionCoefficients"])
+    # Each of these inputs becomes a shader function of its own and runs whatever feeds it once more, so they get a small
+    # node of their own. Never wire the surface node (c) to them: it ran three times per pixel.
+    body = custom(mat, -900, 700, "AV water body (scattering, absorption)", av_water_hlsl.water_body_hlsl(),
+                  ["LocalCm", "OrgWide", "WP", "ScatBase", "AbsC", "Lake", "LakeAbs", "LakeScat",
+                   "InlOn", "InlInv", "InlC", "InlAX", "InlAY", "InlTex", "CoefScale"], F3, [("AbsOut", F3)])
+    for n, src in (("LocalCm", local), ("OrgWide", wide), ("WP", wp), ("ScatBase", scat), ("AbsC", absc_rgb), ("Lake", lake),
+                   ("LakeAbs", lakeabs), ("LakeScat", lakescat), ("InlOn", inlon), ("InlInv", inlinv), ("InlC", inlc),
+                   ("InlAX", inlx), ("InlAY", inly), ("InlTex", inltex), ("CoefScale", coefscale)):
+        link(src, "", body, n)
+    link_any(body, "", out, ["Scattering Coefficients", "ScatteringCoefficients"])
+    link_any(body, "AbsOut", out, ["Absorption Coefficients", "AbsorptionCoefficients"])
     link_any(phase, "", out, ["Phase G", "PhaseG"])
     # Last: every edit recompiles, and this shading model fails until its output node is wired
     # (75 "Failed to compile M_AVWater" warnings per run, though the finished material was fine).

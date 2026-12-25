@@ -103,7 +103,7 @@ static TAutoConsoleVariable<float> CVarWakeFoamWidth(TEXT("AV.Water.WakeFoamWidt
 static TAutoConsoleVariable<float> CVarWakePush(TEXT("AV.Water.WakePush"), 1.6f,
 	TEXT("Scale of the push a body cutting the surface gives the ripples (ring height). Kanpeki, PR 34 round 2: 1 left rings too faint to see (slope ~0.05), 3 broke the reflections up into dark blotches (slope ~0.15)."));
 static TAutoConsoleVariable<int32> CVarFoamMode(TEXT("AV.Water.FoamMode"), 1,
-	TEXT("How froth whitens the water: 0 = scattering only (beige over sand), 1 = the froth covers the water (opacity) as base colour lit by the engine (default: ")
+	TEXT("How froth whitens the water: 0 = not drawn, 1 = the froth covers the water (opacity) as base colour lit by the engine (default: ")
 	TEXT("no clipping, holes kept; Kanpeki PR 34 round 5), 2 = covered and drawn as emissive lit by an estimate of sun + sky (clipped near the eye: the estimate ran brighter than the engine's lighting)."));
 static TAutoConsoleVariable<float> CVarWaterSpecular(TEXT("AV.Water.Specular"), 0.25f,
 	TEXT("Water specular (UE Specular; 0.25 = F0 0.02, water's real reflectance at normal incidence). It was 0.5 (F0 0.04), which doubled the sun's glint under the eye."));
