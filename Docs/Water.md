@@ -188,7 +188,7 @@ turns to glass and shimmers. `water_shade_hlsl()` (`Tools/Editor/av_water_hlsl.p
 * **Lost waves become roughness.** Their slope variance goes into the roughness, plus the wind's share after Cox and Munk
   (1954), `0.003 + 0.00512 U`. `AV.Water.MaxRoughness` (0.45) caps it. The normal also tilts toward the eye by the mean slope of
   the facets one can see, so grazing views don't glare.
-* **Shading-only swell** (40 waves, 240 to 6 m) and wind gust patches give the far sea its structure. They don't move the
+* **Shading-only swell** (32 waves, 220 to 7 m; those across the wind are skipped) and wind gust patches give the far sea its structure. They don't move the
   surface, so buoyancy is unchanged. Their positions wrap after 65,536 m (custom primitive data 11 to 13); the near waves keep
   the 1024 m origin in 8 to 10.
 * **Short crests.** Two noises shift the phase of each wave by its own mix, so the few waves don't weave a regular cloth. From afar
@@ -216,7 +216,10 @@ half the radius (`AssignMaterial`), because a hard border drew a ring. The terra
 turns into a plain mix from 40 to 350 m away (`SoftK`), for the same reason: from the air it cut sand and silt apart along a line.
 
 Unreal's Lumen reflections on Single Layer Water are a mirror at any roughness. `AV.Water.SkyReflectionAbove <m>` switches to
-the sky light's blurred reflection from that height up (0 = never).
+the sky light's blurred reflection from that height up (default 50, 0 = never): it is calmer, cheaper and shows no blocky clouds.
+
+The shader's cost is mostly noise look-ups: `Noise3` gives three noises for one, and the whitecaps' finer noises are only
+read where foam can appear.
 
 Checks:
 

@@ -61,11 +61,11 @@ def ripples_hlsl_array():
 
 
 def swell():
-    """The far sea: (cycles x, y, z per 65536 m, phase), 240 to 6 m long. Directions even over the sphere."""
+    """The far sea: (cycles x, y, z per 65536 m, phase), 220 to 7 m long. Directions even over the sphere."""
     out = []
-    n = 40
+    n = 32
     for i in range(n):
-        wavelength = 240.0 * (6.0 / 240.0) ** (i / (n - 1.0))
+        wavelength = 220.0 * (7.0 / 220.0) ** (i / (n - 1.0))
         z = 1.0 - 2.0 * ((i * 0.7548776662 + 0.43) % 1.0)
         a = 2.0 * math.pi * ((i * 0.5698402910 + 0.17) % 1.0)
         r = math.sqrt(1.0 - z * z)
@@ -144,6 +144,36 @@ struct AVFoamFns
             X[k] = lerp(Hash((A + int3(0, Yz)) & Mask), Hash((A + int3(1, Yz)) & Mask), f.x);
         }
         return lerp(0.5, lerp(lerp(X.x, X.y, f.y), lerp(X.z, X.w, f.y), f.z), Seen);
+    }
+    // Three such noises for the price of one: the same cells, and one hash gives all three.
+    float3 Noise3(float3 P, float Cell, float Print)
+    {
+        float Seen = saturate(1.6 - 2.0 * Print / Cell);
+        [branch] if (Seen <= 0.0)
+        {
+            return 0.5;
+        }
+        float3 Q = P / Cell;
+        float3 I = floor(Q), f = Q - I;
+        f = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
+        int3 A = int3(I);
+        int Mask = int(65536.0 / Cell + 0.5) - 1;
+        float3 Sum = 0;
+        [unroll] for (int k = 0; k < 8; ++k)
+        {
+            int3 C = int3(k & 1, (k >> 1) & 1, k >> 2);
+            uint3 v = uint3((A + C) & Mask) * 1664525u + 1013904223u; // pcg3d
+            v.x += v.y * v.z;
+            v.y += v.z * v.x;
+            v.z += v.x * v.y;
+            v ^= v >> 16u;
+            v.x += v.y * v.z;
+            v.y += v.z * v.x;
+            v.z += v.x * v.y;
+            float3 W = lerp(1.0 - f, f, float3(C));
+            Sum += float3(v >> 8u) * (W.x * W.y * W.z);
+        }
+        return lerp(0.5, Sum / 16777216.0, Seen);
     }
     float2 Hash2(float2 p)
     {
@@ -247,7 +277,8 @@ float4 Torn4 = 0;
 float AwayRipple = saturate((Dist - 10.0) / 25.0);
 [branch] if (AwayRipple > 0.0)
 {
-    Torn4 = float4(AVFoam.Noise(Pw, 32.0, PrintA), AVFoam.Noise(Pw + 911.3, 32.0, PrintA), AVFoam.Noise(Pw, 8.0, PrintA), AVFoam.Noise(Pw + 407.9, 8.0, PrintA)) * 2.0 - 1.0;
+    float3 Coarse = AVFoam.Noise3(Pw, 32.0, PrintA), Small = AVFoam.Noise3(Pw, 8.0, PrintA);
+    Torn4 = float4(Coarse.xy, Small.xy) * 2.0 - 1.0;
     Torn4 *= float4(Away, Away, AwayRipple, AwayRipple);
 }
 float AllWaves = 0; // slope variance of everything that could be drawn from close by
@@ -289,23 +320,32 @@ float Open = Away * (1.0 - saturate(LakeT * 3.0));
     float Sea = 0.35 + 0.65 * min(Chop, 1.6);
     // From high up only a few of these are longer than a pixel, and few straight wave trains weave a cloth. Two noises a few
     // wave lengths wide shift each wave's phase by its own mix, so its crests are short and wander.
-    float4 Tear = float4(AVFoam.Noise(Pw + 313.7, 512.0, PrintA), AVFoam.Noise(Pw + 1777.1, 512.0, PrintA), AVFoam.Noise(Pw + 97.3, 128.0, PrintA), AVFoam.Noise(Pw + 541.9, 128.0, PrintA)) * 2.0 - 1.0;
+    float3 Wide = AVFoam.Noise3(Pw + 313.7, 512.0, PrintA), Close = AVFoam.Noise3(Pw + 97.3, 128.0, PrintA);
+    float4 Tear = float4(Wide.xy, Close.xy) * 2.0 - 1.0;
+    float2 Pack = float2(Wide.z, Close.z) * 2.0 - 1.0; // the groups they come in
     [unroll] for (int s = 0; s < AVNumSwell; ++s)
     {
         float3 Ks = Sc[s].xyz * (6.2831853 / 65536.0);
         float ks = length(Ks);
         float Down = dot(Ks - Nv * dot(Ks, Nv), WindWay) / ks;
-        float Trains = 1.0 + 0.8 * sin(dot(Slow, float3(47 + 13 * s, 91 - 17 * s, 11 * s - 71)) + 2.4 * s) * sin(dot(Slow, float3(17 * s - 113, 59 + 7 * s, 83 - 13 * s)) - 0.02 * T + 1.3 * s);
-        float S0 = 0.045 * Sea * Down * Down * Trains * Open;
-        float Ss = S0 * AVFoam.Keep(float2(dot(Ks, ToEye) * PrintA, dot(Ks, Across) * PrintB) * 1.25);
-        float3 Own = float3(sin(2.4 * s + 0.5), sin(1.7 * s + 2.0), sin(3.1 * s + 4.0)); // bends its own way, or all crests would wind together
-        float phs = dot(Ks, Pw + Bend2 * Own) - (Down < 0.0 ? -1.0 : 1.0) * sqrt(9.81 * ks) * T + Sc[s].w;
-        float Long = saturate(1.6 - 0.032 * 6.2831853 / ks); // 1 for waves up to 20 m, 0 from 50 m
-        phs += dot(lerp(Tear.xy, Tear.zw, Long), float2(sin(2.0 * s + 0.7), cos(2.0 * s + 0.7))) * 5.5;
-        phs += dot(Torn4.xy, float2(sin(2.9 * s + 1.1), cos(2.9 * s + 1.1))) * 2.5 * saturate(2.0 - 0.0625 * 6.2831853 / ks); // under 16-32 m
-        G += Ks / ks * (Ss * cos(phs));
-        H += 0.5 * Ss / ks * sin(phs);
-        Hmax += 0.5 * Ss / ks;
+        float Trains = clamp(1.0 + 1.4 * dot(Pack, float2(sin(1.3 * s + 0.4), cos(1.3 * s + 0.4))), 0.1, 2.0);
+        float S0 = 0.045 * Sea * max(Down * Down - 0.05, 0.0) * Trains * Open;
+        float Ss = 0.0;
+        [branch] if (S0 > 0.001) // about a third run across the wind and are left out
+        {
+            Ss = max(S0 * AVFoam.Keep(float2(dot(Ks, ToEye) * PrintA, dot(Ks, Across) * PrintB) * 1.25) - 0.001, 0.0);
+        }
+        [branch] if (Ss > 0.0)
+        {
+            float3 Own = float3(sin(2.4 * s + 0.5), sin(1.7 * s + 2.0), sin(3.1 * s + 4.0)); // bends its own way, or all crests would wind together
+            float phs = dot(Ks, Pw + Bend2 * Own) - (Down < 0.0 ? -1.0 : 1.0) * sqrt(9.81 * ks) * T + Sc[s].w;
+            float Long = saturate(1.6 - 0.032 * 6.2831853 / ks); // 1 for waves up to 20 m, 0 from 50 m
+            phs += dot(lerp(Tear.xy, Tear.zw, Long), float2(sin(2.0 * s + 0.7), cos(2.0 * s + 0.7))) * 7.0;
+            phs += dot(Torn4.xy, float2(sin(2.9 * s + 1.1), cos(2.9 * s + 1.1))) * 2.5 * saturate(2.0 - 0.0625 * 6.2831853 / ks); // under 16-32 m
+            G += Ks / ks * (Ss * cos(phs));
+            H += 0.5 * Ss / ks * sin(phs);
+            Hmax += 0.5 * Ss / ks;
+        }
         AllWaves += 0.5 * S0 * S0;
         LostWaves += 0.5 * (S0 * S0 - Ss * Ss);
     }
@@ -479,16 +519,29 @@ float CapShare = min(7.7e-6 * pow(max(WindMs, 0.0), 3.41) * Rv, 0.2) * saturate(
 {
     float3 Pf = Pw + Nv * (0.8 * T) + Torn4.zwz * float3(2.2, -1.9, 1.7) + Torn4.wzw * float3(-0.8, 1.1, 2.0); // bent, or the noise's square cells show
     float Crest = H / max(Hmax, 0.05);
-    float Fo = 0.62 * AVFoam.Noise(Pf, 8.0, 0.0) + 0.38 * AVFoam.Noise(Pf + 3.7, 2.0, 0.0) + 0.25 * Crest;
-    Fo += (0.10 * (AVFoam.Noise(Pf + 1.9, 0.5, PrintA) - 0.5) + 0.07 * (AVFoam.Noise(Pf - 2.3, 0.125, PrintA) - 0.5)) * saturate(1.5 - 2.0 * PrintB); // frayed edges, seen from up close
+    float Fo = 0.62 * AVFoam.Noise(Pf, 8.0, 0.0) + 0.25 * Crest;
     float Lc = log(CapShare) + 4.605;
     float Cut = 0.8066 - 0.0509 * Lc - 0.0056 * Lc * Lc; // the height above which that share of the noise lies
     float SeenCap = saturate(1.5 - 0.35 * PrintA) * saturate(1.5 - 0.5 * PrintB);
-    // A ragged white core and, round it, the thin foam it leaves behind.
-    float Torn = lerp(1.0, 0.45 + 1.1 * AVFoam.Noise(Pf - 5.1, 0.25, PrintA), saturate(1.5 - 2.0 * PrintB));
-    float Core = saturate((Fo - Cut) / 0.26);
-    float Skirt = saturate((Fo - Cut + 0.07) / 0.2);
-    Foam = max(Foam, lerp(CapShare * 0.5, saturate((Core * 0.8 + 0.1 * Skirt * Skirt) * Torn), SeenCap));
+    float Cap = 0.0;
+    // Most of the sea can't reach that height whatever the finer noises add (0.38 + 0.085): they are left out there.
+    [branch] if (SeenCap > 0.0 && Fo + 0.535 > Cut)
+    {
+        Fo += 0.38 * AVFoam.Noise(Pf + 3.7, 2.0, 0.0);
+        float Torn = 1.0;
+        float Nigh = saturate(1.5 - 2.0 * PrintB);
+        [branch] if (Nigh > 0.0 && Fo + 0.155 > Cut)
+        {
+            float3 Fray = AVFoam.Noise3(Pf + 1.9, 0.5, PrintA);
+            Fo += (0.10 * (Fray.x - 0.5) + 0.07 * (AVFoam.Noise(Pf - 2.3, 0.125, PrintA) - 0.5)) * Nigh; // frayed edges, seen from up close
+            Torn = lerp(1.0, 0.45 + 1.1 * Fray.y, Nigh);
+        }
+        // A ragged white core and, round it, the thin foam it leaves behind.
+        float Core = saturate((Fo - Cut) / 0.26);
+        float Skirt = saturate((Fo - Cut + 0.07) / 0.2);
+        Cap = saturate((Core * 0.8 + 0.1 * Skirt * Skirt) * Torn);
+    }
+    Foam = max(Foam, lerp(CapShare * 0.5, Cap, SeenCap));
 }
 BaseOut = Foam * float3(0.82, 0.86, 0.88);
 // Single Layer Water Opacity is not a foam mask: it sets how much light enters the water volume
