@@ -103,7 +103,7 @@ so each new lake disc is checked a few vertices a frame (`AV.Water.LakeTrim`, qu
 and the triangles touching them are dropped (`AV::Render::DropTriangles`). `AV.Water.Lakes 0`
 hides the lakes.
 
-Lake water has its own colour (`AV::Water::LakeOptics`): humus swallows blue most and green least, so a
+Lake water has its own colour (`AV::Water::LakeOptics`): humus swallows blue most, red and green alike, so a
 lake is dark olive-brown where the clear sea is blue; under water the visor compensates less there and the view is darker. A lake is also too small for the sea's swell, so
 from about 40 m on the material fades waves longer than 4 to 10 m there (they drew rows of white
 dashes, each crest mirroring a cloud); their slope stays in the roughness. Near the eye the waves are

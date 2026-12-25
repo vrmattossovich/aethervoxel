@@ -1448,7 +1448,7 @@ bool AAVPlayerCharacter::GotoCave()
 	const AV::DVec3 T1 = AV::Cross(FMath::Abs(Up.Z) < 0.9 ? AV::DVec3{0, 0, 1} : AV::DVec3{1, 0, 0}, Up).Normalized();
 	const AV::DVec3 T2 = AV::Cross(Up, T1);
 	const double R = Surface->GetMeanRadius();
-	// Open: dry land by the height field, yet air 2, 4 and 6 m under it.
+	// Open: dry land by the height field, yet air from its top to 6 m under it (a thin roof is no opening).
 	auto IsOpen = [&](const AV::DVec3& D)
 	{
 		const FAVSurfacePoint At = Surface->QuerySurface(FVector3d(D.X, D.Y, D.Z), 0);
@@ -1456,7 +1456,7 @@ bool AAVPlayerCharacter::GotoCave()
 		{
 			return false;
 		}
-		for (const double Below : {2.0, 4.0, 6.0})
+		for (const double Below : {0.3, 1.0, 2.0, 4.0, 6.0})
 		{
 			const AV::DVec3 Q = D * (R + At.Height - Below);
 			if (Density->Sample(Q.X, Q.Y, Q.Z, 0).Distance <= 0.0f) // air next to ground carries its material too
@@ -1476,15 +1476,23 @@ bool AAVPlayerCharacter::GotoCave()
 			const AV::DVec3 T = T1 * FMath::Cos(A) + T2 * FMath::Sin(A);
 			const AV::DVec3 Hole = (Up * R + T * Arc).Normalized();
 			++Probes;
-			if (!IsOpen(Hole))
+			// Wide enough to see from a few steps away, not a crack in the ground.
+			const AV::DVec3 Side = AV::Cross(Hole, T);
+			if (!IsOpen(Hole) || !IsOpen((Hole * R + Side * 2.0).Normalized()) || !IsOpen((Hole * R - Side * 2.0).Normalized())
+				|| !IsOpen((Hole * R + T * 2.0).Normalized()))
 			{
 				continue;
 			}
-			// Back towards the start: it was solid all the way, so the first steps from the hole are its rim.
-			const AV::DVec3 Stand = (Up * R + T * FMath::Max(Arc - 12.0, 0.0)).Normalized();
+			// Back towards the start to the rim, and 3 m on: from further away litter and plants hide a hole in flat ground.
+			double Back = 0.0;
+			while (Back < 30.0 && IsOpen((Hole * R - T * Back).Normalized()))
+			{
+				Back += 0.5;
+			}
+			const AV::DVec3 Stand = (Hole * R - T * (Back + 3.0)).Normalized();
 			const double Ground = R + Surface->QuerySurface(FVector3d(Hole.X, Hole.Y, Hole.Z), 0).Height;
 			UE_LOG(LogAVPlayer, Log, TEXT("AV.Player.GotoCave: opening %.0f m away (%d probes), direction %.6f %.6f %.6f."), Arc, Probes, Hole.X, Hole.Y, Hole.Z);
-			return StandFacing(Stand, Hole * (Ground - 1.5));
+			return StandFacing(Stand, Hole * (Ground - 3.0));
 		}
 	}
 	UE_LOG(LogAVPlayer, Warning, TEXT("AV.Player.GotoCave: no opening within 4 km (%d probes)."), Probes);

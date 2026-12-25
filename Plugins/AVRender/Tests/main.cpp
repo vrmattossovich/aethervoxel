@@ -1051,7 +1051,7 @@ namespace
 	void LakeWaterLook()
 	{
 		const AV::DVec3 Sea = AV::Water::Optics().Albedo(), Lake = AV::Water::LakeOptics().Albedo();
-		Check(Lake.Y > 1.5 * Lake.Z && Lake.Y > 1.5 * Lake.X, "lake water glows green-brown, not blue");
+		Check(Lake.Y > 1.5 * Lake.Z && Lake.X > 0.75 * Lake.Y && Lake.X < Lake.Y, "lake water glows olive-brown, not blue or green");
 		Check(Lake.Y < 0.6 * Sea.Y && Lake.Z < 0.2 * Sea.Z, "lake water is much darker than the sea's");
 		Check(AV::Water::LakeOptics().Transmittance(4.0).Y > 0.5, "a lake bed 4 m down still shows");
 		// Over pale sand in the shallows and through the visor the water must not turn green: red stays near green.
@@ -1060,7 +1060,12 @@ namespace
 		namespace UW = AV::Render::Underwater;
 		const auto Seen = UW::SeenThroughVisor(AV::Water::LakeOptics(), 0.8 * UW::LakeBalance(1.0));
 		const double Red = Seen.Scattering.X / Seen.Absorption.X, Green = Seen.Scattering.Y / Seen.Absorption.Y, Blue = Seen.Scattering.Z / Seen.Absorption.Z;
-		Check(Red < Green && Red > 0.5 * Green && Blue < 0.6 * Red, "under water a lake is olive, neither lime nor orange");
+		Check(Red > 0.8 * Green && Red < 1.2 * Green && Blue < 0.6 * Red, "under water a lake is olive, neither lime nor orange");
+		// What a swimmer sees of a grey bed: daylight down 3.8 m, then 2.4 m to the eye (it was lime green, red / green 0.58).
+		const AV::DVec3 Kd = UW::DaylightAttenuation(Seen.Absorption, Seen.Scattering);
+		const auto Bed = [&](double A, double S, double K) { return std::exp(-K * 3.8 - (A + S) * 2.4); };
+		const double BedRed = Bed(Seen.Absorption.X, Seen.Scattering.X, Kd.X), BedGreen = Bed(Seen.Absorption.Y, Seen.Scattering.Y, Kd.Y);
+		Check(BedRed > 0.85 * BedGreen && BedRed < 1.2 * BedGreen, "a pond's bed from above looks brown, not green");
 		Check(UW::LakeBalance(0.0) == 1.0 && UW::LakeDarkenEv(0.0) == 0.0, "the sea keeps its look");
 	}
 
