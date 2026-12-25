@@ -115,7 +115,8 @@ ground lies lower, so hollows and caves on land hold ponds of it: bright cyan sp
 floods the connected bodies and calls those over 30 km2 open sea. Everything further than 0.5 to 1 km from
 open sea counts as lake water. It is made on a worker (about 0.1 s) and again after a third of its width; the
 water material reads it as a small texture, and the view under water reads the same numbers.
-`AV.Player.GotoLake [pond] [shore]` and `AV.Player.GotoCave` go there.
+`AV.Player.GotoLake [pond] [shore]` and `AV.Player.GotoCave` go there; `AV.Player.GotoClearing` finds bare
+ground beside a tree (for tree shadows).
 
 Coral, kelp and the animals are in `Docs/SeaLife.md`. The engine-shape stand-ins for plants without a mesh are off
 (`AV.Vegetation.SeaLifePlaceholders 0`): under water a 2 m sphere below the diver filled the view.

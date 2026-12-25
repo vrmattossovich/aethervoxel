@@ -94,6 +94,9 @@ public:
 	/** Debug travel: stand beside the nearest cave opening in dry ground, facing it. Console: AV.Player.GotoCave. */
 	bool GotoCave();
 
+	/** Debug travel: the barest ground near here with a tree 8 to 18 m away, facing it. Console: AV.Player.GotoClearing. */
+	bool GotoClearing();
+
 	/** Stand at Dir (frame axes) on the active body, facing the frame-local point Target. */
 	bool StandFacing(const AV::DVec3& Dir, const AV::DVec3& Target);
 
