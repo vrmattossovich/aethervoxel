@@ -76,9 +76,10 @@ static TAutoConsoleVariable<bool> CVarRippleShading(TEXT("AV.Water.RippleShading
 static TAutoConsoleVariable<float> CVarRippleNormals(TEXT("AV.Water.RippleNormals"), 1.0f, TEXT("Scale of the ripple texture's slope on the water's normals (0 = off)."));
 static TAutoConsoleVariable<int32> CVarRippleModel(TEXT("AV.Water.RippleModel"), 1,
 	TEXT("Ripple propagation: 1 = dispersive gravity ripples (each wavelength at its own speed: a splash spreads a train of rings, a wader a Kelvin wake), 0 = the old single-speed wave equation. Changing it clears the field."));
-static TAutoConsoleVariable<float> CVarRippleCaustics(TEXT("AV.Water.RippleCaustics"), 2.0f,
+static TAutoConsoleVariable<float> CVarRippleCaustics(TEXT("AV.Water.RippleCaustics"), 0.0f,
 	TEXT("Gain of the ripple caustics on the bed seen through the water (crests gather the sun into bright bands, troughs spread it): how rings show in clear shallows. ")
-	TEXT("1 = the thin-lens estimate on the simulated field; the default 2 stands in for the curvature of ripples shorter than the 25 cm cells, which the field cannot hold. 0 = off."));
+	TEXT("1 = the thin-lens estimate on the simulated field; 2 stands in for the curvature of ripples shorter than the 25 cm cells, which the field cannot hold. ")
+	TEXT("Off (0) by default: the 25 cm field can only give smooth glows a metre wide, and light of their own that shines in the shade of a cloud too."));
 static TAutoConsoleVariable<float> CVarRippleStepHz(TEXT("AV.Water.RippleStepHz"), 60.0f,
 	TEXT("Ripple field steps per second (30-120). 30 halves the step's cost (the dispersive scheme stays stable to ~100 ms steps); the ripples then move in 33 ms jumps."));
 static TAutoConsoleVariable<float> CVarCausticCrisp(TEXT("AV.Water.CausticCrisp"), 1.8f,

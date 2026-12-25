@@ -89,8 +89,17 @@ struct AVFoamFns
 {
     float2 Hash2(float2 p)
     {
-        p = fmod(p, 289.0); // keep the sine hash's argument small (cell indices of a world-wide grid)
-        return frac(sin(float2(dot(p, float2(127.1, 311.7)), dot(p, float2(269.5, 183.3)))) * 43758.5453);
+        // Whole numbers in, integer arithmetic (pcg2d): a cell gets the same point whichever neighbour asks. The sine hash
+        // used before rounded differently from one unrolled neighbour to the next, which cut patterns along the cell borders.
+        uint2 v = uint2(int2(p));
+        v = v * 1664525u + 1013904223u;
+        v.x += v.y * 1664525u;
+        v.y += v.x * 1664525u;
+        v ^= v >> 16u;
+        v.x += v.y * 1664525u;
+        v.y += v.x * 1664525u;
+        v ^= v >> 16u;
+        return float2(v >> 8u) / 16777216.0;
     }
     // Distances to the nearest and second-nearest Voronoi points (cell units).
     float2 Vor(float2 P)

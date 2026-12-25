@@ -64,10 +64,10 @@ static TAutoConsoleVariable<float> CVarCloudExtinction(TEXT("AV.Clouds.Extinctio
 static TAutoConsoleVariable<float> CVarCloudCover(TEXT("AV.Clouds.CoverOffset"), 0.0f,
 	TEXT("Added to the weather atlas cloud cover in the material (-1..1, debugging and tuning)."));
 static TAutoConsoleVariable<bool> CVarCloudAirShadows(TEXT("AV.Clouds.AirShadows"), false,
-	TEXT("Clouds shadow the air itself (light shafts). The engine draws the clear sky from a picture only 192 texels wide all round,\n")
-	TEXT("so these shadows show as blurred patches and hard vertical edges in the blue. 1 = on, as before."));
+	TEXT("Clouds shadow the air itself (light shafts). UE 5.8 looks these shadows up in the wrong place away from the planet's north pole\n")
+	TEXT("and draws the clear sky from a small picture, so they show as blurred patches and hard vertical edges in the blue. 1 = on."));
 static TAutoConsoleVariable<float> CVarCloudAirShadowsAboveKm(TEXT("AV.Clouds.AirShadowsAboveKm"), 15.0f,
-	TEXT("With AV.Clouds.AirShadows 1: above the cloud tops by this much (km), clouds stop shadowing the atmosphere. From orbit those shadows\n")
+	TEXT("Above the cloud tops by this much (km), neither terrain nor clouds shadow the atmosphere. From orbit those shadows\n")
 	TEXT("drew dark streaks and jagged fins through the air over the whole disc. Negative = always on."));
 static TAutoConsoleVariable<float> CVarCloudShadowMaxKm(TEXT("AV.Clouds.ShadowExtentMaxKm"), 1500.0f,
 	TEXT("Largest cloud shadow map extent (km). It grows with altitude to cover the ground out to the horizon;\n")
@@ -284,12 +284,15 @@ void UAVSkySubsystem::BindScene()
 			L->SetMobility(EComponentMobility::Movable);
 		}
 		const bool bPerPixel = CVarPerPixelTransmittance.GetValueOnGameThread();
-		if (!L->bCastCloudShadows || !L->bCastShadowsOnClouds || L->bCastShadowsOnAtmosphere != bAtmosphereCloudShadows
+		if (!L->bCastCloudShadows || !L->bCastShadowsOnClouds || L->bCastShadowsOnAtmosphere != bAtmosphereMeshShadows
+			|| L->CloudShadowOnAtmosphereStrength != (bAtmosphereCloudShadows ? 1.0f : 0.0f)
 			|| L->bPerPixelAtmosphereTransmittance != bPerPixel)
 		{
 			L->bCastCloudShadows = true;
 			L->bCastShadowsOnClouds = true;
-			L->bCastShadowsOnAtmosphere = bAtmosphereCloudShadows;
+			// Two switches: the bool is about opaque meshes only, clouds have their own strength.
+			L->bCastShadowsOnAtmosphere = bAtmosphereMeshShadows;
+			L->CloudShadowOnAtmosphereStrength = bAtmosphereCloudShadows ? 1.0f : 0.0f;
 			L->bPerPixelAtmosphereTransmittance = bPerPixel;
 			L->MarkRenderStateDirty();
 		}
@@ -779,11 +782,12 @@ void UAVSkySubsystem::UpdateCloudShadowReach(double AltitudeM, double LayerTopM,
 	// Seen from far above, shadows on the atmosphere become streaks and fins through the whole
 	// disc (light shafts are a view from under the clouds). Off well above the tops.
 	const float AirAboveKm = CVarCloudAirShadowsAboveKm.GetValueOnGameThread();
-	const bool bAir = CVarCloudAirShadows.GetValueOnGameThread() && (AirAboveKm < 0.0f || AltitudeM < LayerTopM + double(AirAboveKm) * 1000.0);
+	const bool bMeshAir = AirAboveKm < 0.0f || AltitudeM < LayerTopM + double(AirAboveKm) * 1000.0;
+	const bool bCloudAir = bMeshAir && CVarCloudAirShadows.GetValueOnGameThread();
 	// Changing either re-creates the light's render state (and its cached shadow pages): only in
 	// 20% extent steps, so a climb to orbit does it a dozen times, not every frame.
 	const bool bExtentStep = AppliedCloudShadowExtentKm < 0.0f || ExtentKm > AppliedCloudShadowExtentKm * 1.2f || ExtentKm < AppliedCloudShadowExtentKm / 1.2f;
-	if (!bExtentStep && bAir == bAtmosphereCloudShadows)
+	if (!bExtentStep && bMeshAir == bAtmosphereMeshShadows && bCloudAir == bAtmosphereCloudShadows)
 	{
 		return;
 	}
@@ -792,8 +796,10 @@ void UAVSkySubsystem::UpdateCloudShadowReach(double AltitudeM, double LayerTopM,
 		AppliedCloudShadowExtentKm = ExtentKm;
 		L->CloudShadowExtent = ExtentKm;
 	}
-	bAtmosphereCloudShadows = bAir;
-	L->bCastShadowsOnAtmosphere = bAir;
+	bAtmosphereMeshShadows = bMeshAir;
+	bAtmosphereCloudShadows = bCloudAir;
+	L->bCastShadowsOnAtmosphere = bMeshAir;
+	L->CloudShadowOnAtmosphereStrength = bCloudAir ? 1.0f : 0.0f;
 	L->MarkRenderStateDirty();
 }
 

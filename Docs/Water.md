@@ -371,6 +371,9 @@ sheet two metres wide.
   as over 3 m. They now fade out between 2.5 and 5 m (`AV::Water::RippleCausticShare`). Its hard facets were the
   25 cm ripple cells: within 12 m the field is now read as a cubic B-spline. A second sheet, half a metre wide, came
   from the bow wave of a sprint in 1 m of water: the bands now add at most half the bed's own light.
+- **Pale glows beside a wader.** The same ripple caustics: the 25 cm field only knows where a broad crest gathers light, so
+  they were smooth glows a metre wide. Split into a net of thin lines they still shone in the shade of a cloud, because
+  emissive knows no shadow. Off by default now (`AV.Water.RippleCaustics 0`); the caustics seen from under water are separate.
 
 ## Rings and the waterline glows (PR 34 follow-up)
 
@@ -408,8 +411,8 @@ the old lookup back for A/B. `check_water_hlsl.py` fails if a lookup bypasses it
   curvature (thin lens, high sun: I = 1 / (1 + d (1 - 1/n) lap h), d the bed depth under the eye)
   and multiplies the scene behind the water by it (Single Layer Water's Color Scale Behind Water),
   scaled by the direct sun's share of the light and faded by 30 m. `AV.Water.RippleCaustics` is the
-  gain: 1 is the estimate on the simulated field, the default 2 stands in for the curvature of
-  ripples shorter than a cell, 0 is off. An offline top-down preview of the bed under a splash, a
+  gain: 1 is the estimate on the simulated field, 2 stands in for the curvature of
+  ripples shorter than a cell, 0 is off (the default now, see "Pale glows"). An offline top-down preview of the bed under a splash, a
   walk and a stop (old against new, gains 1 and 2) is in the project files, `water/rings_preview_topdown.png`.
 
 The trace line `AVWater trace [..] rings:` logs the model, the field's largest curvature, the bed
