@@ -7,6 +7,7 @@
 #include "AVWeatherSubsystem.h"
 #include "AVSurfaceTrailSubsystem.h"
 #include "AVHazardSubsystem.h"
+#include "AVAtmosphereSubsystem.h"
 
 #include "AVCoreConversions.h"
 #include "AVCoreModule.h"
@@ -936,7 +937,10 @@ void UAVSkySubsystem::UpdateParameters(const FVector& CamEngine, double BottomRa
 	I->SetVectorParameterValue(TEXT("FrameToSystemZ"), FLinearColor(float(CZ.X), float(CZ.Y), float(CZ.Z), 0.0f));
 	const double Daylight = bAir ? AV::Solar::DaylightFactor(AV::Solar::Elevation(P, SunDir), 4.0, 10.0) : 1.0;
 	I->SetVectorParameterValue(TEXT("SunDirection"), FLinearColor(float(SunDir.X), float(SunDir.Y), float(SunDir.Z), float(Daylight)));
-	const float StarVis = CVarStars.GetValueOnGameThread() ? float(bAir ? FMath::Square(1.0 - Daylight) : 1.0) : 0.0f;
+	// No stars inside a gas giant's deep haze (its fog does not reach the post-process star pass).
+	const UAVAtmosphereSubsystem* Atmo = GetWorld()->GetSubsystem<UAVAtmosphereSubsystem>();
+	const float Deep = Atmo ? Atmo->GetDeepHazeBlend() : 0.0f;
+	const float StarVis = (CVarStars.GetValueOnGameThread() ? float(bAir ? FMath::Square(1.0 - Daylight) : 1.0) : 0.0f) * (1.0f - Deep);
 	const float Airmass = bAir ? float(FMath::Clamp(Info.SeaLevelDensity / 1.225, 0.0, 4.0)) : 0.0f;
 	I->SetVectorParameterValue(TEXT("StarParams"), FLinearColor(StarVis, CVarStarBrightness.GetValueOnGameThread(), Airmass,
 		L ? float(L->Cell.Coverage) : 0.0f));
