@@ -39,6 +39,9 @@ DECLARE_CYCLE_STAT(TEXT("Water update"), STAT_AV_WaterUpdate, STATGROUP_AetherVo
 
 static TAutoConsoleVariable<bool> CVarWaterEnable(TEXT("AV.Water.Enable"), true, TEXT("Draw the active body's ocean and lakes."));
 static TAutoConsoleVariable<bool> CVarWaterLakes(TEXT("AV.Water.Lakes"), true, TEXT("Draw lakes."));
+static TAutoConsoleVariable<bool> CVarLakeWater(TEXT("AV.Water.LakeWater"), true,
+	TEXT("Lakes, and ponds at sea level with no way to the sea, hold lake water (dark olive-brown) without the sea's swell in the\n")
+	TEXT("distance. 0 = sea water, as before."));
 static TAutoConsoleVariable<float> CVarLakeRadius(TEXT("AV.Water.LakeSearchKm"), 12.0f, TEXT("Lake search radius on the ground (km); grows with altitude."));
 static TAutoConsoleVariable<bool> CVarRipples(TEXT("AV.Water.Ripples"), true, TEXT("Interactive ripples, wakes and foam around the camera."));
 static TAutoConsoleVariable<float> CVarSprayVisualScale(TEXT("AV.Water.SprayVisualScale"), 10.0f,
@@ -105,6 +108,8 @@ static TAutoConsoleVariable<float> CVarWaterSpecular(TEXT("AV.Water.Specular"), 
 	TEXT("Water specular (UE Specular; 0.25 = F0 0.02, water's real reflectance at normal incidence). It was 0.5 (F0 0.04), which doubled the sun's glint under the eye."));
 static TAutoConsoleVariable<float> CVarFoamAlbedo(TEXT("AV.Water.FoamAlbedo"), 0.6f,
 	TEXT("Albedo of the froth in FoamMode 2 (lit by the sun and sky). Kanpeki, PR 34 round 4: 0.75 clipped to white near the eye."));
+static TAutoConsoleVariable<float> CVarFoamSkyFill(TEXT("AV.Water.FoamSkyFill"), 1.5f,
+	TEXT("Sky light on the froth in FoamMode 1, as a share of the estimate (the engine gives water's base colour none, so froth lit by the sun alone was beige). 0 = none."));
 static TAutoConsoleVariable<float> CVarDebugFoam(TEXT("AV.Water.DebugFoam"), 0.0f,
 	TEXT("Debug: draw the water as unlit, exposure-independent foam colours - red = the field's foam, green = the froth drawn, dark blue = none (1 = on)."));
 static TAutoConsoleVariable<float> CVarMinRoughness(TEXT("AV.Water.MinRoughness"), 0.08f,
@@ -182,6 +187,22 @@ namespace
 
 	FLinearColor ToLinear(const AV::DVec3& V) { return FLinearColor(float(V.X), float(V.Y), float(V.Z), 0.0f); }
 	FLinearColor ToLinear(const FVector& V) { return FLinearColor(float(V.X), float(V.Y), float(V.Z), 0.0f); }
+
+	/** M_AVWater's scattering as a share of the water's own (AV::Water::Optics), for the sea and lakes alike. */
+	constexpr double SurfaceScatter = 0.63;
+
+	/** Cells per side of the inland map. */
+	constexpr int32 InlandCells = 192;
+
+	/** The water's optics, from sea (0) to lake (1). */
+	AV::Water::Optics OpticsOf(double LakeShare)
+	{
+		AV::Water::Optics O;
+		const AV::Water::Optics Lake = AV::Water::LakeOptics();
+		O.Absorption = O.Absorption * (1.0 - LakeShare) + Lake.Absorption * LakeShare;
+		O.Scattering = O.Scattering * (1.0 - LakeShare) + Lake.Scattering * LakeShare;
+		return O;
+	}
 } // namespace
 
 UAVWaterSubsystem* UAVWaterSubsystem::Get(const UObject* WorldContext)
@@ -264,6 +285,18 @@ void UAVWaterSubsystem::OnWorldBeginPlay(UWorld& InWorld)
 		RippleTexture->UpdateResource();
 	}
 	RippleTexels.SetNumZeroed(RippleCells * RippleCells);
+
+	InlandTexture = UTexture2D::CreateTransient(InlandCells, InlandCells, PF_G8, TEXT("AV_InlandWater"));
+	if (InlandTexture)
+	{
+		InlandTexture->SRGB = false;
+		InlandTexture->Filter = TF_Bilinear;
+		InlandTexture->AddressX = TA_Clamp;
+		InlandTexture->AddressY = TA_Clamp;
+		InlandTexture->CompressionSettings = TC_Grayscale;
+		InlandTexture->NeverStream = true;
+		InlandTexture->UpdateResource();
+	}
 }
 
 void UAVWaterSubsystem::Deinitialize()
@@ -275,6 +308,7 @@ void UAVWaterSubsystem::Deinitialize()
 		LakeQuery.Wait();
 		bLakeQueryInFlight = false;
 	}
+	DropInland();
 	if (UAVEventBus* Bus = UAVEventBus::Get(this))
 	{
 		Bus->Unsubscribe(HandoffHandle);
@@ -336,6 +370,7 @@ void UAVWaterSubsystem::ResetBody()
 		LakeQuery.Wait();
 		bLakeQueryInFlight = false;
 	}
+	DropInland();
 	for (auto& It : Lakes)
 	{
 		if (It.Value.Component)
@@ -393,6 +428,10 @@ void UAVWaterSubsystem::ResetBody()
 			if (M && RippleTexture)
 			{
 				M->SetTextureParameterValue(TEXT("RippleTex"), RippleTexture);
+			}
+			if (M && InlandTexture)
+			{
+				M->SetTextureParameterValue(TEXT("InlandTex"), InlandTexture);
 			}
 		}
 	}
@@ -524,6 +563,7 @@ void UAVWaterSubsystem::Tick(float DeltaTime)
 	if (bHasOcean)
 	{
 		UpdateOcean(Cam);
+		UpdateInland(Cam);
 	}
 	UpdateLakes(Cam);
 	UpdateRipples(DeltaTime, Cam);
@@ -770,6 +810,74 @@ void UAVWaterSubsystem::UpdateOcean(const AV::DVec3& Cam)
 	bOceanBuilt = true;
 	++OceanBuilds;
 	LastOceanBuildMs = (FPlatformTime::Seconds() - T0) * 1000.0;
+}
+
+void UAVWaterSubsystem::DropInland()
+{
+	if (bInlandInFlight)
+	{
+		if (InlandCancel)
+		{
+			InlandCancel->store(true); // its remaining queries answer at once
+		}
+		InlandQuery.Wait();
+		bInlandInFlight = false;
+	}
+	Inland = AV::Water::InlandMap();
+}
+
+void UAVWaterSubsystem::UpdateInland(const AV::DVec3& Cam)
+{
+	if (bInlandInFlight && InlandQuery.IsCompleted())
+	{
+		bInlandInFlight = false;
+		Inland = MoveTemp(InlandQuery.GetResult());
+		if (InlandTexture && InlandTexture->GetResource() && Inland.N == InlandCells)
+		{
+			const SIZE_T Bytes = SIZE_T(Inland.Inland.size());
+			uint8* Copy = new uint8[Bytes];
+			FMemory::Memcpy(Copy, Inland.Inland.data(), Bytes);
+			FUpdateTextureRegion2D* Region = new FUpdateTextureRegion2D(0, 0, 0, 0, InlandCells, InlandCells);
+			InlandTexture->UpdateTextureRegions(0, 1, Region, InlandCells, 1, Copy,
+				[](uint8* Data, const FUpdateTextureRegion2D* Regions)
+				{
+					delete[] Data;
+					delete Regions;
+				});
+		}
+	}
+	if (bInlandInFlight || !Surface || Cam.Length() < 1.0)
+	{
+		return;
+	}
+	const AV::DVec3 Dir = Cam.Normalized();
+	const double Half = FMath::Min(AV::Water::InlandHalfExtent(SeaRadius, Cam.Length() - SeaRadius), 0.5 * SeaRadius);
+	const bool bStale = !Inland.IsValid() || (Dir - Inland.Up).Length() * SeaRadius > 0.3 * Inland.HalfExtent
+		|| Half > 1.4 * Inland.HalfExtent || Half < 0.6 * Inland.HalfExtent;
+	if (!bStale)
+	{
+		return;
+	}
+	AV::Water::InlandParams P;
+	P.Centre = Dir;
+	P.Radius = SeaRadius;
+	P.HalfExtent = Half;
+	P.N = InlandCells;
+	InlandCancel = MakeShared<std::atomic<bool>>(false);
+	// The surface object stays referenced until the task ends (DropInland waits for it).
+	InlandQuery = UE::Tasks::Launch(UE_SOURCE_LOCATION, [S = Surface, P, Cancel = InlandCancel]()
+	{
+		return AV::Water::BuildInlandMap(P, [&](const AV::DVec3& D)
+		{
+			if (Cancel->load(std::memory_order_relaxed))
+			{
+				return false;
+			}
+			const FAVSurfacePoint At = S->QuerySurface(FVector3d(D.X, D.Y, D.Z), 5); // 16 m voxels: the cells are far wider
+			return At.bUnderwater && At.WaterKind == EAVWaterKind::Ocean;
+		});
+	}, UE::Tasks::ETaskPriority::BackgroundNormal);
+	bInlandInFlight = true;
 }
 
 void UAVWaterSubsystem::UpdateLakeTrims()
@@ -1497,7 +1605,7 @@ void UAVWaterSubsystem::UpdateMaterialParameters()
 	}
 	// Light on froth (FoamMode 2): a white diffuse skin facing up, lit by the sun and the sky,
 	// as emissive radiance = irradiance / pi. Not shadowed: froth in a cliff's shadow glows a little.
-	FLinearColor FoamLight = FLinearColor::Black;
+	FLinearColor FoamLight = FLinearColor::Black, FoamSky = FLinearColor::Black;
 	float CausticSun = 0.0f; // the direct sun's share of the light on the water (caustics need it)
 	if (const UWorld* World = GetWorld())
 	{
@@ -1515,6 +1623,8 @@ void UAVWaterSubsystem::UpdateMaterialParameters()
 			CausticSun = Direct / FMath::Max(Direct + SkyE.GetLuminance(), 1e-3f);
 			LastCausticSun = CausticSun;
 			FoamLight.A = 0.0f;
+			FoamSky = SkyE * (FMath::Max(0.0f, CVarFoamSkyFill.GetValueOnGameThread()) / PI);
+			FoamSky.A = 0.0f;
 		}
 	}
 	const bool bRipples = bRippleAnchored && CVarRipples.GetValueOnGameThread();
@@ -1542,6 +1652,7 @@ void UAVWaterSubsystem::UpdateMaterialParameters()
 		M->SetScalarParameterValue(TEXT("DebugFoam"), FMath::Max(0.0f, CVarDebugFoam.GetValueOnGameThread()));
 		M->SetScalarParameterValue(TEXT("MinRoughness"), FMath::Clamp(CVarMinRoughness.GetValueOnGameThread(), 0.0f, 1.0f));
 		M->SetVectorParameterValue(TEXT("FoamLight"), FoamLight);
+		M->SetVectorParameterValue(TEXT("FoamSky"), FoamSky);
 		M->SetScalarParameterValue(TEXT("FoamAlbedo"), FMath::Clamp(CVarFoamAlbedo.GetValueOnGameThread(), 0.0f, 1.0f));
 		M->SetScalarParameterValue(TEXT("WaterSpecular"), FMath::Clamp(CVarWaterSpecular.GetValueOnGameThread(), 0.0f, 1.0f));
 		M->SetScalarParameterValue(TEXT("DebugFlat"), FMath::Max(0.0f, CVarDebugFlat.GetValueOnGameThread()));
@@ -1550,7 +1661,7 @@ void UAVWaterSubsystem::UpdateMaterialParameters()
 		M->SetVectorParameterValue(TEXT("RippleAxisY"), ToLinear(RippleAxisY));
 		M->SetScalarParameterValue(TEXT("RippleInvSize"), InvSize);
 		M->SetScalarParameterValue(TEXT("RippleTexel"), 1.0f / float(FMath::Max(Ripples.N, 1)));
-		M->SetScalarParameterValue(TEXT("RippleCaustics"), bRipples ? FMath::Clamp(CVarRippleCaustics.GetValueOnGameThread(), 0.0f, 10.0f) : 0.0f);
+		M->SetScalarParameterValue(TEXT("RippleCaustics"), bRipples ? FMath::Clamp(CVarRippleCaustics.GetValueOnGameThread(), 0.0f, 10.0f) * float(AV::Water::RippleCausticShare(RippleBedDepth)) : 0.0f);
 		// Depth of the bed: the column under the eye stands in for the shallows around it (the rings
 		// fade by 30 m); clamped so a deep column does not turn the estimate into a focus.
 		M->SetScalarParameterValue(TEXT("BedDepth"), float(FMath::Clamp(RippleBedDepth, 0.05, 3.0)));
@@ -1563,6 +1674,44 @@ void UAVWaterSubsystem::UpdateMaterialParameters()
 	};
 	Apply(OceanMID, OceanChop);
 	Apply(LakeMID, LakeChop);
+	const bool bLakeWater = CVarLakeWater.GetValueOnGameThread();
+	if (LakeMID)
+	{
+		LakeMID->SetScalarParameterValue(TEXT("Lake"), bLakeWater ? 1.0f : 0.0f);
+		LakeMID->SetScalarParameterValue(TEXT("InlandOn"), 0.0f);
+	}
+	if (OceanMID)
+	{
+		const bool bMap = bLakeWater && Inland.IsValid();
+		OceanMID->SetScalarParameterValue(TEXT("InlandOn"), bMap ? 1.0f : 0.0f);
+		if (bMap)
+		{
+			OceanMID->SetVectorParameterValue(TEXT("InlandCentre"), ToLinear(Frames->FrameLocalToEngine(Inland.Up * Inland.Radius)));
+			OceanMID->SetVectorParameterValue(TEXT("InlandAxisX"), ToLinear(Inland.AxisX));
+			OceanMID->SetVectorParameterValue(TEXT("InlandAxisY"), ToLinear(Inland.AxisY));
+			OceanMID->SetScalarParameterValue(TEXT("InlandInvSize"), float(1.0 / (2.0 * Inland.HalfExtent * AV::MetresToUU)));
+		}
+	}
+	const AV::Water::Optics Lake = AV::Water::LakeOptics();
+	for (UMaterialInstanceDynamic* M : {OceanMID.Get(), LakeMID.Get()})
+	{
+		if (M)
+		{
+			M->SetVectorParameterValue(TEXT("LakeAbsorption"), ToLinear(Lake.Absorption));
+			// The surface material scatters less than the view under water: Single Layer Water counts light
+			// from every side and glowed with the full amount.
+			M->SetVectorParameterValue(TEXT("LakeScattering"), ToLinear(Lake.Scattering * SurfaceScatter));
+		}
+	}
+}
+
+double UAVWaterSubsystem::LakeShare(const AV::DVec3& P, EAVWaterKind Kind) const
+{
+	if (!CVarLakeWater.GetValueOnGameThread())
+	{
+		return 0.0;
+	}
+	return Kind == EAVWaterKind::Lake ? 1.0 : Inland.Sample(P);
 }
 
 void UAVWaterSubsystem::UpdateUnderwater(float DeltaTime)
@@ -1683,7 +1832,8 @@ void UAVWaterSubsystem::UpdateUnderwater(float DeltaTime)
 	AV::DVec3 SunW = -Up;
 	AV::Water::Refract(-AV::ToDVec(SunDir), Up, 1.0, AV::Water::RefractiveIndex, SunW);
 
-	const AV::Water::Optics O;
+	const double InLake = W.bHasWater ? LakeShare(CamL, W.Kind) : 0.0;
+	const AV::Water::Optics O = OpticsOf(InLake);
 	const FVector CamRight = PC->PlayerCameraManager->GetCameraRotation().Quaternion().GetRightVector();
 	const FVector CamUp = PC->PlayerCameraManager->GetCameraRotation().Quaternion().GetUpVector();
 	FVector RipCentreRel = FVector::ZeroVector;
@@ -1703,7 +1853,8 @@ void UAVWaterSubsystem::UpdateUnderwater(float DeltaTime)
 	M->SetVectorParameterValue(TEXT("SunE"), SunE);
 	M->SetVectorParameterValue(TEXT("SkyE"), SkyE);
 	// Like a diver's red filter, but in the visor: less of each colour is lost on the way to the eye.
-	const double Balance = FMath::Clamp(double(CVarColourBalance.GetValueOnGameThread()), 0.0, 1.0) * AV::Render::Underwater::BalanceAtDepth(MeanDepth);
+	const double Balance = FMath::Clamp(double(CVarColourBalance.GetValueOnGameThread()), 0.0, 1.0) * AV::Render::Underwater::BalanceAtDepth(MeanDepth)
+		* AV::Render::Underwater::LakeBalance(InLake);
 	const AV::Render::Underwater::Medium Seen = AV::Render::Underwater::SeenThroughVisor(O, Balance);
 	M->SetVectorParameterValue(TEXT("Absorption"), ToLinear(Seen.Absorption));
 	M->SetVectorParameterValue(TEXT("Scattering"), ToLinear(Seen.Scattering));
@@ -1711,7 +1862,8 @@ void UAVWaterSubsystem::UpdateUnderwater(float DeltaTime)
 	const UAVSkySubsystem* SkyForExposure = World->GetSubsystem<UAVSkySubsystem>();
 	UnderwaterVolume->Settings.bOverride_AutoExposureBias = SkyForExposure && SkyForExposure->ControlsExposure();
 	UnderwaterVolume->Settings.AutoExposureBias = (SkyForExposure ? SkyForExposure->GetExposureBias() : 0.0f)
-		+ float(AV::Render::Underwater::DarkenEv(O, MeanDepth, CVarDepthDarkening.GetValueOnGameThread()));
+		+ float(AV::Render::Underwater::DarkenEv(O, MeanDepth, CVarDepthDarkening.GetValueOnGameThread()))
+		+ float(AV::Render::Underwater::LakeDarkenEv(InLake) * FMath::Clamp(MeanDepth / 0.5, 0.0, 1.0)); // from the surface down, not at once
 	M->SetScalarParameterValue(TEXT("WetVisor"), WetVisor * FMath::Clamp(CVarWetVisorDraw.GetValueOnGameThread(), 0.0f, 1.0f));
 	M->SetScalarParameterValue(TEXT("MeniscusAbove"), FMath::Clamp(CVarMeniscusAbove.GetValueOnGameThread(), 0.0f, 1.0f));
 	M->SetScalarParameterValue(TEXT("ViewEdgeClamp"), CVarViewEdgeClamp.GetValueOnGameThread() > 0.5f ? 1.0f : 0.0f);

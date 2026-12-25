@@ -62,8 +62,11 @@ static TAutoConsoleVariable<float> CVarCloudExtinction(TEXT("AV.Clouds.Extinctio
 	TEXT("Cloud extinction per metre at full density (thicker, darker clouds when higher)."));
 static TAutoConsoleVariable<float> CVarCloudCover(TEXT("AV.Clouds.CoverOffset"), 0.0f,
 	TEXT("Added to the weather atlas cloud cover in the material (-1..1, debugging and tuning)."));
+static TAutoConsoleVariable<bool> CVarCloudAirShadows(TEXT("AV.Clouds.AirShadows"), false,
+	TEXT("Clouds shadow the air itself (light shafts). The engine draws the clear sky from a picture only 192 texels wide all round,\n")
+	TEXT("so these shadows show as blurred patches and hard vertical edges in the blue. 1 = on, as before."));
 static TAutoConsoleVariable<float> CVarCloudAirShadowsAboveKm(TEXT("AV.Clouds.AirShadowsAboveKm"), 15.0f,
-	TEXT("Above the cloud tops by this much (km), clouds stop shadowing the atmosphere. From orbit those shadows\n")
+	TEXT("With AV.Clouds.AirShadows 1: above the cloud tops by this much (km), clouds stop shadowing the atmosphere. From orbit those shadows\n")
 	TEXT("drew dark streaks and jagged fins through the air over the whole disc. Negative = always on."));
 static TAutoConsoleVariable<float> CVarCloudShadowMaxKm(TEXT("AV.Clouds.ShadowExtentMaxKm"), 1500.0f,
 	TEXT("Largest cloud shadow map extent (km). It grows with altitude to cover the ground out to the horizon;\n")
@@ -80,8 +83,8 @@ static TAutoConsoleVariable<bool> CVarNightShadows(TEXT("AV.Sky.NightShadows"), 
 	TEXT("The night light casts shadows while the sun is down (only one directional light ever casts)."));
 static TAutoConsoleVariable<bool> CVarPerPixelTransmittance(TEXT("AV.Sky.PerPixelTransmittance"), true,
 	TEXT("Per-pixel atmosphere transmittance on the sun (correct sunset colours across a curved planet)."));
-static TAutoConsoleVariable<float> CVarSunStep(TEXT("AV.Sky.SunStepDeg"), 0.02f,
-	TEXT("Turn the shadow-casting sun / night light only once it has moved this far (degrees, scaled down toward the horizon).\n")
+static TAutoConsoleVariable<float> CVarSunStep(TEXT("AV.Sky.SunStepDeg"), 0.06f,
+	TEXT("Turn the shadow-casting sun / night light only once it has moved this far (degrees).\n")
 	TEXT("Any change of a directional light's direction throws away every cached virtual shadow map page, so a light that\n")
 	TEXT("turns a little every frame re-renders all of its shadows every frame. 0 = turn every frame (the old behaviour)."));
 static TAutoConsoleVariable<bool> CVarExposure(TEXT("AV.Sky.Exposure"), true,
@@ -105,19 +108,16 @@ namespace
 	/**
 	 * Shadow-cache-friendly light direction. Virtual shadow maps cache rendered pages across frames,
 	 * but a directional light whose direction changes at all invalidates its whole clipmap. The sun
-	 * follows the planet's spin (0.004 deg/s on a 24 h day), so turning it every frame re-rendered
-	 * every shadow page every frame. Instead the light turns in steps no one can see:
+	 * follows the planet's spin (0.008 deg/s on the home world's 12 h day), so turning it every frame
+	 * re-rendered every shadow page every frame. Instead the light turns in steps of SunStepDeg.
 	 *
-	 *   step = SunStepDeg * clamp(|sin 2e|, 0.15, 1)
-	 *
-	 * A shadow of length L = h / tan(e) moves by dL = h de / sin^2(e); relative to its length that is
-	 * de / (sin e cos e) = 2 de / sin 2e. Scaling the step by sin 2e keeps the relative jump constant
-	 * (about 0.07% at the default), e.g. 5 mm on a 10 m tree at noon and 8 cm at the tip of a 114 m
-	 * shadow at 5 deg. On a 24 h day that is one cache refresh every ~5 s at noon, ~0.7 s near the
-	 * horizon; under clock warp the steps come every frame, as before.
+	 * Each step redraws every page once (+10 ms on the test PC, a visible hitch), so steps must be rare: at 0.06 degrees
+	 * one every 7 s. That moves a shadow's edge by an eighth of its own blur whatever the sun's height, see
+	 * Solar::ShadowJumpPerBlur. (Earlier versions shrank the step under a low or high sun: a hitch every 1.3 to 2 s.)
+	 * Under clock warp the steps come every frame.
 	 * Returns true when the light was turned.
 	 */
-	bool StepLightDirection(UDirectionalLightComponent* L, const FVector& WantDir, double ElevationRad, FVector& InOutApplied)
+	bool StepLightDirection(UDirectionalLightComponent* L, const FVector& WantDir, FVector& InOutApplied)
 	{
 		const double StepDeg = FMath::Max(0.0f, CVarSunStep.GetValueOnGameThread());
 		const FVector Want = WantDir.GetSafeNormal();
@@ -128,7 +128,7 @@ namespace
 		const FVector Current = L->GetComponentTransform().GetUnitAxis(EAxis::X); // where the light points now
 		if (StepDeg > 0.0 && !InOutApplied.IsNearlyZero() && Current.Equals(InOutApplied, 1e-6))
 		{
-			const double Step = FMath::DegreesToRadians(StepDeg) * FMath::Clamp(FMath::Abs(FMath::Sin(2.0 * ElevationRad)), 0.15, 1.0);
+			const double Step = FMath::DegreesToRadians(StepDeg);
 			const double Angle = FMath::Atan2(FVector::CrossProduct(Want, InOutApplied).Size(), FVector::DotProduct(Want, InOutApplied));
 			if (Angle < Step)
 			{
@@ -507,7 +507,7 @@ void UAVSkySubsystem::UpdateSunAndNight(const FVector& CamEngine, double& OutDay
 		{
 			SunBaseIntensity = L->Intensity;
 		}
-		StepLightDirection(L, -ToF(SunDir), Elev, AppliedSunDir);
+		StepLightDirection(L, -ToF(SunDir), AppliedSunDir);
 		const float I = SunBaseIntensity * float(SunFactor);
 		if (!FMath::IsNearlyEqual(L->Intensity, I, FMath::Max(0.001f, 0.005f * SunBaseIntensity)))
 		{
@@ -563,7 +563,7 @@ void UAVSkySubsystem::UpdateSunAndNight(const FVector& CamEngine, double& OutDay
 		// Stepped only while it casts (at night); a shadowless night light can follow every frame.
 		if (N->CastShadows)
 		{
-			StepLightDirection(N, -ToF(BestDir), AV::Solar::Elevation(P, BestDir), AppliedNightDir);
+			StepLightDirection(N, -ToF(BestDir), AppliedNightDir);
 		}
 		else
 		{
@@ -778,7 +778,7 @@ void UAVSkySubsystem::UpdateCloudShadowReach(double AltitudeM, double LayerTopM,
 	// Seen from far above, shadows on the atmosphere become streaks and fins through the whole
 	// disc (light shafts are a view from under the clouds). Off well above the tops.
 	const float AirAboveKm = CVarCloudAirShadowsAboveKm.GetValueOnGameThread();
-	const bool bAir = AirAboveKm < 0.0f || AltitudeM < LayerTopM + double(AirAboveKm) * 1000.0;
+	const bool bAir = CVarCloudAirShadows.GetValueOnGameThread() && (AirAboveKm < 0.0f || AltitudeM < LayerTopM + double(AirAboveKm) * 1000.0);
 	// Changing either re-creates the light's render state (and its cached shadow pages): only in
 	// 20% extent steps, so a climb to orbit does it a dozen times, not every frame.
 	const bool bExtentStep = AppliedCloudShadowExtentKm < 0.0f || ExtentKm > AppliedCloudShadowExtentKm * 1.2f || ExtentKm < AppliedCloudShadowExtentKm / 1.2f;

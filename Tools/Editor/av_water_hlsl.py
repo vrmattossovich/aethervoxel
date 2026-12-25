@@ -110,11 +110,40 @@ struct AVFoamFns
         }
         return float2(F1, F2);
     }
+    // The ripple field at uv: bilinear, or as a cubic B-spline (smooth slopes and curvature) from four bilinear taps.
+    float4 Ripple(Texture2D Tex, SamplerState Smp, float2 uv, float Texel, bool bCubic)
+    {
+        [branch] if (!bCubic)
+        {
+            return Tex.SampleLevel(Smp, saturate(uv), 0);
+        }
+        float2 P = uv / Texel - 0.5;
+        float2 I = floor(P), f = P - I, g = 1.0 - f;
+        float2 W0 = g * g * g / 6.0, W3 = f * f * f / 6.0;
+        float2 W1 = 2.0 / 3.0 - 0.5 * f * f * (2.0 - f);
+        float2 S0 = W0 + W1, S1 = 1.0 - S0;
+        float2 T0 = (I - 0.5 + W1 / S0) * Texel, T1 = (I + 1.5 + W3 / S1) * Texel;
+        return (Tex.SampleLevel(Smp, saturate(float2(T0.x, T0.y)), 0) * S0.x + Tex.SampleLevel(Smp, saturate(float2(T1.x, T0.y)), 0) * S1.x) * S0.y
+             + (Tex.SampleLevel(Smp, saturate(float2(T0.x, T1.y)), 0) * S0.x + Tex.SampleLevel(Smp, saturate(float2(T1.x, T1.y)), 0) * S1.x) * S1.y;
+    }
 };
 AVFoamFns AVFoam;
 float3 Pm = LocalCm * 0.01 + Org;
 float3 Nv = normalize(N);
 float Dist = Depth * 0.01;
+// How much this is lake water: 1 on lakes, and on the sea's own sheet wherever the inland map (AVInlandWater.h)
+// says it only fills a hollow or a cave on land. Those ponds are most of the "lakes" seen from the air.
+float LakeT = saturate(Lake);
+if (InlOn > 0.5)
+{
+    float3 Ri = WP - InlC;
+    float2 Iuv = float2(dot(Ri, InlAX), dot(Ri, InlAY)) * InlInv + 0.5;
+    float InlEdge = saturate(min(min(Iuv.x, 1.0 - Iuv.x), min(Iuv.y, 1.0 - Iuv.y)) * 20.0);
+    LakeT = max(LakeT, Texture2DSampleLevel(InlTex, InlTexSampler, saturate(Iuv), 0).r * InlEdge);
+}
+float3 AbsMix = lerp(AbsC, LakeAbs, LakeT);
+float3 ScatMix = lerp(ScatBase, LakeScat, LakeT);
+AbsOut = AbsMix;
 float3 G = 0;
 float H = 0, Hmax = 0, LostWaves = 0;
 // Six waves seen from the air are a regular grid. Away from the eye (where nobody can compare the
@@ -131,6 +160,11 @@ float3 Bend = float3(sin(dot(Slow, float3(5, -3, 4)) + 0.4) + 0.6 * sin(dot(Slow
     float k = length(K);
     float w = sqrt(9.81 * k);
     float a = Am[i] * Chop * exp(-Dist * k / 250.0);
+    // The wind has too little room on a lake to raise the sea's swell: only waves up to a few metres
+    // long live there. From the air the long ones drew rows of white dashes across every lake (each
+    // crest mirrored a cloud). Near the eye they stay: there they are the waves the swimmer feels.
+    // A large, clear lake (LakeT 0.35) is still far too small for swell.
+    a *= 1.0 - saturate(LakeT * 3.0) * Away * saturate((6.2831853 / k - 4.0) / 6.0);
     float Group = sin(dot(Slow, float3(8 + 3 * i, 5 - 4 * i, 3 * i - 7)) - 0.03 * T + 1.9 * i) * sin(dot(Slow, float3(4 * i - 9, 7 + 2 * i, 6 - 5 * i)) + 2.7 * i);
     a *= 1.0 + 0.9 * Away * Group;
     float ph = dot(K, Pm + Bend) - w * T;
@@ -179,7 +213,9 @@ if (RipOn > 0.5)
     float3 R = WP - RipC;
     float2 uv = float2(dot(R, RipAX), dot(R, RipAY)) * RipInv + 0.5;
     float Edge = saturate(min(min(uv.x, 1.0 - uv.x), min(uv.y, 1.0 - uv.y)) * 12.0);
-    float4 Rp = Texture2DSampleLevel(RipTex, RipTexSampler, saturate(uv), 0) * Edge;
+    // Near the eye the 25 cm cells are magnified: a cubic B-spline, because plain filtering creases at every cell.
+    bool bSmooth = Dist < 12.0;
+    float4 Rp = AVFoam.Ripple(RipTex, RipTexSampler, uv, RipTexel, bSmooth) * Edge;
     float3 Gr = (RipAX * Rp.g + RipAY * Rp.b) * RipNrm;
     Gr -= dot(Gr, Nw) * Nw;
     Nw = normalize(Nw - Gr);
@@ -194,21 +230,23 @@ if (RipOn > 0.5)
     // The bright bands are drawn as emissive: the extra sunlight a focused band puts on the bed
     // (irradiance / pi x the sand's albedo, CausticTint 1; 0 = round 2's grey 0.45), dimmed by the
     // water it crosses down and back up. (Single Layer Water's Color Scale Behind Water did nothing
-    // here: Kanpeki PR 40 rounds 1-2.) CausticCrisp raises the excess to that power around 0.5,
+    // here: Kanpeki PR 40 rounds 1-2.) CausticCrisp raises the excess to that power around 0.5 (its limit),
     // which narrows the bands toward the crest lines the 25 cm field blurs (round 2: soft, wide,
     // milky bands; 1 = that look).
     if (RipCaus > 0.0)
     {
         float2 Dt = float2(RipTexel, 0);
-        float Lap = (Texture2DSampleLevel(RipTex, RipTexSampler, saturate(uv + Dt.xy), 0).g - Texture2DSampleLevel(RipTex, RipTexSampler, saturate(uv - Dt.xy), 0).g
-                   + Texture2DSampleLevel(RipTex, RipTexSampler, saturate(uv + Dt.yx), 0).b - Texture2DSampleLevel(RipTex, RipTexSampler, saturate(uv - Dt.yx), 0).b)
+        float Lap = (AVFoam.Ripple(RipTex, RipTexSampler, uv + Dt.xy, RipTexel, bSmooth).g - AVFoam.Ripple(RipTex, RipTexSampler, uv - Dt.xy, RipTexel, bSmooth).g
+                   + AVFoam.Ripple(RipTex, RipTexSampler, uv + Dt.yx, RipTexel, bSmooth).b - AVFoam.Ripple(RipTex, RipTexSampler, uv - Dt.yx, RipTexel, bSmooth).b)
                   / max(2.0 * RipTexel / max(RipInv * 100.0, 1e-6), 1e-3);
         float Focus = 1.0 / max(0.35, 1.0 + BedDepth * 0.25 * Lap * RipCaus);
         float Fade = Edge * saturate(1.0 - Dist / 30.0) * saturate(CausticSun);
         float Cs = lerp(1.0, clamp(Focus, 0.5, 2.2), Fade);
         float Excess = max(Cs - 1.0, 0.0);
         float CrispP = max(CausticCrisp, 1.0);
-        Excess = pow(Excess, CrispP) * pow(0.5, 1.0 - CrispP);
+        // No more than half as much light again: the steep bow wave of a sprint in 1 m of water reached five times that over
+        // half a metre, a white sheet ahead of the swimmer. A real focus that strong is a hair-thin line, which the 25 cm field cannot hold.
+        Excess = pow(min(Excess, 0.5), CrispP) * pow(0.5, 1.0 - CrispP);
         float3 BedAlbedo = lerp(float3(0.45, 0.45, 0.45), float3(0.55, 0.47, 0.33), saturate(CausticTint));
         // Seen from above, the band reaches the eye only through the surface: times the
         // transmittance (1 - Fresnel, Schlick with water's F0 0.02) and dimmed along the refracted
@@ -220,7 +258,7 @@ if (RipOn > 0.5)
         // CausticFres (AV.Water.CausticFresnel) 0 = PR 40's look, for A/B.
         float Tr = lerp(1.0, 1.0 - (0.02 + 0.98 * pow(1.0 - CosV, 5.0)), saturate(CausticFres));
         float CosT = sqrt(saturate(1.0 - (1.0 - CosV * CosV) / 1.7689));
-        CausticEmissive = Excess * Tr * FoamLight * BedAlbedo * exp(-AbsC * BedDepth * lerp(2.0, 1.0 + 1.0 / max(CosT, 0.6), saturate(CausticFres)));
+        CausticEmissive = Excess * Tr * FoamLight * BedAlbedo * exp(-AbsMix * BedDepth * lerp(2.0, 1.0 + 1.0 / max(CosT, 0.6), saturate(CausticFres)));
         CausticDebug = Cs - 1.0;
     }
 }
@@ -238,18 +276,31 @@ float RawFoam = Foam;
 if (FoamCrisp > 0.0 && Foam > 0.002)
 {
     float2 Fuv = float2(dot(Pm, RipAX), dot(Pm, RipAY)) + float2(0.013, 0.007) * T;
+    // Bent cells: straight Voronoi sides read as beige paper scraps from a swimmer's eye (Kanpeki, PR 50).
+    float2 Fine = Fuv; // the small bubbles stay round
+    Fuv += 0.022 * sin(Fuv.yx * float2(31.0, 29.0) + 2.0 * sin(Fuv * float2(17.0, 19.0)))
+         + 0.009 * sin(Fuv.yx * float2(83.0, 79.0) + Fuv * float2(41.0, -47.0));
+    // Bubbles of ~1 cm gnaw the patches' edges and leave dark water in their middles. Under a pixel past ~4 m.
+    float Micro = saturate((4.0 - Dist) / 2.5);
+    float2 C = float2(0.45, 0.45);
+    [branch] if (Micro > 0.0)
+    {
+        C = AVFoam.Vor(Fine / 0.011 + float2(7.9, 5.1));
+    }
+    float Gnaw = Micro * (C.x - 0.45);
     float2 A = AVFoam.Vor(Fuv / 0.22);
     float2 B = AVFoam.Vor(Fuv / 0.045 + float2(3.7, 1.3));
     float E = A.y - A.x;
-    float Lacy = E + 0.35 * (B.x - 0.4);
+    float Lacy = E + 0.35 * (B.x - 0.4) + 0.3 * Gnaw;
     // Sheets close the cells as foam thickens, but never all of them: foam is capped at 0.75 here
     // so merged patches keep holes (round 4: near the eye thick foam merged into one white mass).
     float Sheet = saturate((-0.15 + 0.85 * min(Foam, 0.75) - Lacy) / 0.06);
-    float Fleck = saturate((0.12 + 0.35 * Foam - B.x) / 0.08) * saturate((0.15 + 0.6 * Foam - E) / 0.2);
+    float Fleck = saturate((0.12 + 0.35 * Foam - B.x - 0.35 * Gnaw) / 0.08) * saturate((0.15 + 0.6 * Foam - E) / 0.2);
     // Dying foam (under ~0.04, the ripple field's long tail) draws nothing: it left lone flecks,
     // pale crisp ovals scattered over clear water for tens of seconds (Kanpeki PR 43: they went
     // only with foam off). Same fullness as before from 0.2 up.
     float Froth = max(Sheet, Fleck) * saturate((Foam - 0.04) * 6.25) * (0.85 + 0.15 * saturate((B.y - B.x) * 3.0));
+    Froth *= 1.0 - Micro * 0.7 * saturate((C.y - C.x) * 1.8 - 0.15);
     Froth = lerp(Froth, saturate(Foam * 0.5), saturate((Dist - 8.0) / 20.0));
     Foam = lerp(Foam, Froth, saturate(FoamCrisp));
 }
@@ -264,7 +315,9 @@ BaseOut = Foam * float3(0.82, 0.86, 0.88);
 // for A/B only.
 OpacityOut = saturate(Foam * 0.9) * FoamOpS;
 // Bubbles scatter light hard and nearly white: blend the water's scattering toward that with foam.
-ScatterOut = lerp(ScatBase, float3(1.6, 1.7, 1.8), saturate(Foam) * (FoamMode > 1.5 ? 0.25 : 1.0));
+// Only where scattering alone draws the froth (FoamMode 0): with a covering skin, thin froth would fill the water under
+// it with haze lit by the sun alone, beige patches with hard edges beside the white (Kanpeki, PR 50).
+ScatterOut = lerp(ScatMix, float3(1.6, 1.7, 1.8), saturate(Foam) * (FoamMode > 0.5 ? 0.0 : 1.0));
 // Froth is an opaque white skin on the surface, which scattering alone cannot draw: over a pale
 // sandy bed it barely changed anything (Kanpeki, PR 34 round 2: foam 0.9 in the field, no white).
 // FoamMode (AV.Water.FoamMode): 0 = scattering only; 1 = also the surface's base colour through
@@ -321,13 +374,16 @@ if (!all(isfinite(Nw)) || !isfinite(RoughOut) || !isfinite(OpacityOut))
 }
 if (!all(isfinite(ScatterOut)))
 {
-    ScatterOut = ScatBase;
+    ScatterOut = ScatMix;
 }
 if (!all(isfinite(CausticEmissive)) || DebugFoam > 0.0 || DebugFlat > 0.0)
 {
     CausticEmissive = 0;
 }
 EmissiveOut = saturate(Foam) * FoamAlbedo * FoamLight * (FoamMode > 1.5 ? 1.0 : 0.0);
+// FoamMode 1: the engine lights the froth by the sun alone (Single Layer Water gets no sky light on its base colour),
+// which made it beige. The sky's share, irradiance / pi (AV.Water.FoamSkyFill), is added here.
+EmissiveOut += saturate(Foam) * FoamAlbedo * FoamSky * (FoamMode > 0.5 && FoamMode < 1.5 ? 1.0 : 0.0);
 // Ripple caustics' bright bands, under any froth covering them.
 EmissiveOut += CausticEmissive * (1.0 - saturate(Foam));
 if (!all(isfinite(BaseOut)) || !all(isfinite(EmissiveOut)))

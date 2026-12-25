@@ -40,13 +40,22 @@ def vor(u, v):
 
 
 def froth(u, v, foam, dist):
+    # Bent cells: straight Voronoi sides read as paper scraps from a swimmer's eye.
+    u0, v0 = u, v
+    u, v = (u + 0.022 * np.sin(v * 31.0 + 2.0 * np.sin(u * 17.0)) + 0.009 * np.sin(v * 83.0 + u * 41.0),
+            v + 0.022 * np.sin(u * 29.0 + 2.0 * np.sin(v * 19.0)) + 0.009 * np.sin(u * 79.0 - v * 47.0))
+    # Bubbles of ~1 cm: they gnaw the patches' edges and leave dark water in their middles. Seen within ~4 m.
+    micro = np.clip((4.0 - dist) / 2.5, 0, 1)
+    c1, c2 = vor(u0 / 0.011 + 7.9, v0 / 0.011 + 5.1)
+    gnaw = micro * (c1 - 0.45)
     a1, a2 = vor(u / 0.22, v / 0.22)
     b1, b2 = vor(u / 0.045 + 3.7, v / 0.045 + 1.3)
     e = a2 - a1
-    lacy = e + 0.35 * (b1 - 0.4)
+    lacy = e + 0.35 * (b1 - 0.4) + 0.3 * gnaw
     sheet = np.clip((-0.15 + 0.85 * np.minimum(foam, 0.75) - lacy) / 0.06, 0, 1)
-    fleck = np.clip((0.12 + 0.35 * foam - b1) / 0.08, 0, 1) * np.clip((0.15 + 0.6 * foam - e) / 0.2, 0, 1)
+    fleck = np.clip((0.12 + 0.35 * foam - b1 - 0.35 * gnaw) / 0.08, 0, 1) * np.clip((0.15 + 0.6 * foam - e) / 0.2, 0, 1)
     fr = np.maximum(sheet, fleck) * np.clip((foam - 0.04) * 6.25, 0, 1) * (0.85 + 0.15 * np.clip((b2 - b1) * 3, 0, 1))
+    fr = fr * (1 - micro * 0.7 * np.clip((c2 - c1) * 1.8 - 0.15, 0, 1))
     far = np.clip((dist - 8) / 20, 0, 1)
     return fr * (1 - far) + far * np.clip(foam * 0.5, 0, 1)
 
@@ -87,6 +96,7 @@ def main():
     views = [
         render(-35, trail(0.25)),  # wading walk (Kanpeki-scale peak), looking back down the trail
         render(-35, trail(0.9)),   # wading sprint
+        render(-45, trail(0.5), eye=0.35),  # a swimmer's eye, just above the water
         render(-45, lambda u, v: 1.0 * np.exp(-((u - 0.2) ** 2 + (v - 1.2) ** 2) / 1.5)),  # merged thick foam near the eye
     ]
     Image.fromarray(np.concatenate(views, 0)).save(out)

@@ -126,4 +126,15 @@ namespace AV::Solar
 		T = T < 0.0 ? 0.0 : (T > 1.0 ? 1.0 : T);
 		return T * T * (3.0 - 2.0 * T);
 	}
+	/**
+	 * How far a shadow's edge jumps on flat ground when the sun turns by StepRad, as a share of the edge's own blur.
+	 * An edge cast from height h lies at x = h / tan(e); the sun's width smears it over e +- SourceAngle / 2. Both the jump
+	 * and the blur grow with 1 / sin^2(e), so their ratio is StepRad / SourceAngle at any height of the sun: long evening
+	 * shadows jump further, but are blurred by the same factor, and one step size serves all day.
+	 */
+	inline double ShadowJumpPerBlur(double ElevationRad, double StepRad, double SourceAngleRad)
+	{
+		const auto Edge = [](double E) { return std::cos(E) / std::sin(E); };
+		return (Edge(ElevationRad) - Edge(ElevationRad + StepRad)) / (Edge(ElevationRad - 0.5 * SourceAngleRad) - Edge(ElevationRad + 0.5 * SourceAngleRad));
+	}
 } // namespace AV::Solar

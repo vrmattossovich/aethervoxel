@@ -272,6 +272,19 @@ namespace AV::Tests
 		const BodySpin Spin{Period, 0.0, DQuat::Identity()};
 		const DVec3 P{R0, 0.0, 0.0};
 
+		// Light steps (AV.Sky.SunStepDeg 0.06, sun 0.5 degrees wide): an eighth of the shadow edge's blur at any sun height.
+		{
+			const double Deg = Pi / 180.0;
+			double Least = 1.0, Most = 0.0;
+			for (double E = 5.0; E <= 85.0; E += 0.5)
+			{
+				const double J = Solar::ShadowJumpPerBlur(E * Deg, 0.06 * Deg, 0.5 * Deg);
+				Least = std::fmin(Least, J);
+				Most = std::fmax(Most, J);
+			}
+			R.True("Solar: a light step moves shadow edges by an eighth of their blur, morning to noon", Least > 0.11 && Most < 0.13);
+		}
+
 		// Body parked at +X (no orbit motion): the point facing +X faces away from the star.
 		{
 			const KinematicState Parked{{AU, 0.0, 0.0}, {}};

@@ -85,6 +85,21 @@ public:
 	 */
 	bool GotoWater(double MinColumnDepthM, double DropHeightM);
 
+	/**
+	 * Debug travel: the nearest lake at its own level, or (bPond) the nearest pond at sea level with no way to the
+	 * sea. Floats in its middle, or (bShore) stands on its bank facing the water. Console: AV.Player.GotoLake.
+	 */
+	bool GotoLake(bool bPond, bool bShore);
+
+	/** Debug travel: stand beside the nearest cave opening in dry ground, facing it. Console: AV.Player.GotoCave. */
+	bool GotoCave();
+
+	/** Debug travel: the barest ground near here with a tree 8 to 18 m away, facing it. Console: AV.Player.GotoClearing. */
+	bool GotoClearing();
+
+	/** Stand at Dir (frame axes) on the active body, facing the frame-local point Target. */
+	bool StandFacing(const AV::DVec3& Dir, const AV::DVec3& Target);
+
 	/** Debug travel: float on the water at UnitDirection (frame axes), DropHeightM above it. */
 	bool PlaceOnWater(const AV::DVec3& UnitDirection, double DropHeightM);
 

@@ -69,8 +69,9 @@ about the spin axis +Z), the solar day `2π / (ω_spin − n_orbit)` and the pha
 * **Cloud shadows from orbit**: the sun's cloud shadow map (`CloudShadowExtent`) grows with altitude
   to the horizon distance + 50 km (150 km on the ground, at most `AV.Clouds.ShadowExtentMaxKm`
   1,500 km) in 20% steps; at the fixed 150 km the shadowed ground ended in a straight-edged square.
-  More than `AV.Clouds.AirShadowsAboveKm` (15 km) above the cloud tops, clouds stop shadowing the
-  atmosphere: seen from orbit those shadows were dark streaks and jagged fins across the disc.
+  Clouds do not shadow the air (`AV.Clouds.AirShadows 0`): the engine keeps the clear sky in a small
+  picture, where those shadows were blurred patches and vertical edges. With 1, they stop more than
+  `AV.Clouds.AirShadowsAboveKm` (15 km) above the cloud tops: from orbit they were dark streaks and jagged fins across the disc.
 * **Tracing**: the start distance grows with altitude to the horizon distance
   `√(h² + 2Rh)` plus 200 km (350–4,000 km), so the clouds are seen across the disc from orbit.
 
@@ -156,6 +157,7 @@ log and on screen. Run it at the spawn, at 2 km and from orbit.
 | `AV.Sky.Enable` | 1 | sun, night light, stars, clouds, exposure from the frames |
 | `AV.Sky.SetTime <h>` | | advance the clock to that local solar time at the camera |
 | `AV.Sky.Warp <x>` | | clock warp (600 = a 12 h day in 72 s) |
+| `AV.Sky.SunStepDeg` | 0.06 | the casting light turns in steps of this size (about every 7 s on a 12 h day); each step redraws all shadows once. 0 = every frame |
 | `AV.Sky.Stars` / `AV.Sky.StarBrightness` | 1 / 1 | star field |
 | `AV.Sky.NightLight` | 0.08 | full-moon light as a fraction of the sun |
 | `AV.Sky.NightFill` | 0.006 | moonless-night fill light (fraction of the sun) |

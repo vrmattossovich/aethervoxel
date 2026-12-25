@@ -219,6 +219,27 @@ namespace AV::Water
 		}
 	};
 
+	/**
+	 * Lake water: what plants leave in it (humus) swallows blue most, green least, so a lake is a dark
+	 * olive-brown where the clear sea is blue. With the sea's numbers, lakes in a forest were bright cyan
+	 * from the air. Red goes as far as green: with a third less red than green, light that crossed 4 m down
+	 * to a sandy bed and back turned lime green, and every bank had a green edge.
+	 */
+	inline Optics LakeOptics()
+	{
+		Optics O;
+		O.Absorption = DVec3{0.185, 0.165, 0.38};
+		O.Scattering = DVec3{0.0045, 0.005, 0.003};
+		return O;
+	}
+
+	/**
+	 * How much of the ripple caustics' bands (the thin-lens estimate on the bed) to draw at a bed depth: all of it in the
+	 * shallows, none from 5 m down. Further down many waves' focus overlaps and evens out; drawn anyway, one wake ring
+	 * over a 12 m bed was a white sheet two metres wide.
+	 */
+	inline double RippleCausticShare(double BedDepthM) { return std::clamp((5.0 - BedDepthM) / 2.5, 0.0, 1.0); }
+
 	/** Half-angle of Snell's window (radians): the whole sky squeezed into a ~97 degree cone. */
 	inline double SnellWindowHalfAngle(double N = RefractiveIndex) { return std::asin(1.0 / N); }
 

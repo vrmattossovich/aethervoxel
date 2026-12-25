@@ -19,6 +19,7 @@
 #include "Contracts/AVPointsOfInterest.h"
 #include "Contracts/AVWaterQuery.h"
 #include "Contracts/AVSurfaceTrails.h"
+#include "Pure/AVInlandWater.h"
 #include "Pure/AVTerrainMaterials.h"
 #include "HAL/IConsoleManager.h"
 #include "Services/AVServiceRegistry.h"
@@ -1278,6 +1279,332 @@ bool AAVPlayerCharacter::GotoWater(double MinColumnDepthM, double DropHeightM)
 	return true;
 }
 
+namespace
+{
+	/** What grows around a place, for the debug travel commands: they must not end in a crown or in reeds. */
+	struct FPlantsNear
+	{
+		int32 Undergrowth = 0;        // everything but trees, rocks and fungi within UndergrowthM
+		double NearestTreeM = 1.0e30;
+		AV::DVec3 NearestTree;        // its foot, frame-local metres
+	};
+
+	FPlantsNear PlantsNear(const IAVPlanetSurface& Surface, const AV::DVec3& Dir, double TreesM, double UndergrowthM)
+	{
+		const double R = Surface.GetMeanRadius();
+		const AV::DVec3 X = AV::Cross(FMath::Abs(Dir.Z) < 0.9 ? AV::DVec3{0, 0, 1} : AV::DVec3{1, 0, 0}, Dir).Normalized();
+		const AV::DVec3 Y = AV::Cross(Dir, X); // X x Y points up: the corners run counter-clockwise from outside
+		FVector3d Quad[4];
+		const double Sx[4] = {-1.0, 1.0, 1.0, -1.0}, Sy[4] = {-1.0, -1.0, 1.0, 1.0};
+		for (int32 I = 0; I < 4; ++I)
+		{
+			const AV::DVec3 Q = (Dir * R + (X * Sx[I] + Y * Sy[I]) * TreesM).Normalized();
+			Quad[I] = FVector3d(Q.X, Q.Y, Q.Z);
+		}
+		TArray<FAVScatterInstance> Plants;
+		Surface.ScatterVegetation(Quad, 0, Plants);
+		const TConstArrayView<FAVVegetationType> Types = Surface.GetVegetationTypes();
+		FPlantsNear Out;
+		for (const FAVScatterInstance& P : Plants)
+		{
+			if (!Types.IsValidIndex(P.Type))
+			{
+				continue;
+			}
+			const EAVVegetationKind Kind = Types[P.Type].Kind;
+			const AV::DVec3 Foot{P.Position.X, P.Position.Y, P.Position.Z};
+			const double Away = (Foot.Normalized() - Dir).Length() * R;
+			if (Kind == EAVVegetationKind::Tree)
+			{
+				if (Away < Out.NearestTreeM)
+				{
+					Out.NearestTreeM = Away;
+					Out.NearestTree = Foot;
+				}
+			}
+			else if (Kind != EAVVegetationKind::Rock && Kind != EAVVegetationKind::Fungus && Away < UndergrowthM)
+			{
+				++Out.Undergrowth;
+			}
+		}
+		return Out;
+	}
+}
+
+bool AAVPlayerCharacter::StandFacing(const AV::DVec3& Dir, const AV::DVec3& Target)
+{
+	UAVFrameSubsystem* Frames = UAVFrameSubsystem::Get(this);
+	const UAVServiceRegistry* Registry = UAVServiceRegistry::Get(this);
+	if (!Frames || !Registry)
+	{
+		return false;
+	}
+	const FName BodyId = Frames->GetActiveFrameId();
+	const IAVPlanetSurface* Surface = Cast<IAVPlanetSurface>(Registry->GetRaw(UAVPlanetSurface::StaticClass(), BodyId));
+	const IAVDensitySource* Density = Cast<IAVDensitySource>(Registry->GetRaw(UAVDensitySource::StaticClass(), BodyId));
+	if (!Surface)
+	{
+		return false;
+	}
+	double Air = 0.0;
+	if (!Density || !FindOuterSurface(*Density, Dir, Air))
+	{
+		Air = Surface->GetMeanRadius() + Surface->QuerySurface(FVector3d(Dir.X, Dir.Y, Dir.Z), 0).Height;
+	}
+	if (!Frames->TeleportFocus(BodyId, Dir * (Air + GetCapsuleComponent()->GetScaledCapsuleHalfHeight() * 0.01 + 0.5)))
+	{
+		UE_LOG(LogAVPlayer, Warning, TEXT("AV.Player: this player is not the frame focus."));
+		return false;
+	}
+	bSpawnRelocated = true;
+	FaceTargetBody = BodyId;
+	FaceTargetLocal = Target;
+	FaceTargetSettle = 0.0f;
+	return true;
+}
+
+bool AAVPlayerCharacter::GotoLake(bool bPond, bool bShore)
+{
+	UAVFrameSubsystem* Frames = UAVFrameSubsystem::Get(this);
+	const UAVServiceRegistry* Registry = UAVServiceRegistry::Get(this);
+	const IAVPlanetSurface* Surface = Frames && Registry ? Cast<IAVPlanetSurface>(Registry->GetRaw(UAVPlanetSurface::StaticClass(), Frames->GetActiveFrameId())) : nullptr;
+	if (!Surface || !Surface->HasSolidSurface())
+	{
+		return false;
+	}
+	const AV::DVec3 Here = Frames->EngineToFrameLocal(GetActorLocation());
+	const AV::DVec3 Up = Here.Normalized();
+	const double R = Surface->GetMeanRadius();
+	auto Point = [&](const AV::DVec3& D) { return Surface->QuerySurface(FVector3d(D.X, D.Y, D.Z), 0); };
+	AV::DVec3 Middle;
+	double Best = 1.0e30;
+	if (bPond)
+	{
+		double Sea = 0.0;
+		if (Surface->GetSeaLevelRadius(Sea))
+		{
+			// The same map the water material reads, and the pond cell nearest to here with some depth.
+			AV::Water::InlandParams P;
+			P.Centre = Up;
+			P.Radius = Sea;
+			const AV::Water::InlandMap Map = AV::Water::BuildInlandMap(P, [&](const AV::DVec3& D)
+			{
+				const FAVSurfacePoint At = Surface->QuerySurface(FVector3d(D.X, D.Y, D.Z), 5);
+				return At.bUnderwater && At.WaterKind == EAVWaterKind::Ocean;
+			});
+			for (int32 J = 0; J < Map.N; ++J)
+			{
+				for (int32 I = 0; I < Map.N; ++I)
+				{
+					const AV::DVec3 D = Map.Direction(I, J);
+					const double Away = (D - Up).Length() * R;
+					if (Away < Best && Map.Sample(D * Sea) > 0.95)
+					{
+						const FAVSurfacePoint At = Point(D);
+						if (At.bUnderwater && At.WaterKind == EAVWaterKind::Ocean && At.WaterSurfaceHeight - At.Height > 2.0)
+						{
+							Best = Away;
+							Middle = D;
+						}
+					}
+				}
+			}
+		}
+	}
+	else
+	{
+		TArray<FAVWaterBody> Lakes;
+		Surface->GetLakes(FVector3d(Here.X, Here.Y, Here.Z), 60000.0, Lakes);
+		for (const FAVWaterBody& L : Lakes)
+		{
+			const AV::DVec3 D = AV::DVec3{L.CentreDirection.X, L.CentreDirection.Y, L.CentreDirection.Z}.Normalized();
+			const double Away = (D - Up).Length() * R;
+			if (!L.bFrozen && Away < Best && Point(D).bUnderwater)
+			{
+				Best = Away;
+				Middle = D;
+			}
+		}
+	}
+	const TCHAR* What = bPond ? TEXT("pond") : TEXT("lake");
+	if (Best > 1.0e29)
+	{
+		UE_LOG(LogAVPlayer, Warning, TEXT("AV.Player.GotoLake: no open %s near here."), What);
+		return false;
+	}
+	UE_LOG(LogAVPlayer, Log, TEXT("AV.Player.GotoLake: %s %.1f km away, direction %.6f %.6f %.6f%s."), What, Best * 0.001, Middle.X, Middle.Y, Middle.Z,
+		bShore ? TEXT(", on its bank") : TEXT(""));
+	if (!bShore)
+	{
+		return PlaceOnWater(Middle, 0.2);
+	}
+	// Out from the middle in the direction that reaches dry ground first, and a few steps further up the bank.
+	const AV::DVec3 T1 = AV::Cross(FMath::Abs(Middle.Z) < 0.9 ? AV::DVec3{0, 0, 1} : AV::DVec3{1, 0, 0}, Middle).Normalized();
+	const AV::DVec3 T2 = AV::Cross(Middle, T1);
+	// First a bank free of all plants (reeds hide the lake), else one with no tree within 6 m to stand inside of.
+	for (const bool bBare : {true, false})
+	{
+		for (double Arc = 2.0; Arc < 6000.0; Arc += FMath::Max(2.0, Arc * 0.01))
+		{
+			for (int32 K = 0; K < 16; ++K)
+			{
+				const double A = UE_DOUBLE_TWO_PI * K / 16.0;
+				const AV::DVec3 T = T1 * FMath::Cos(A) + T2 * FMath::Sin(A);
+				if (Point((Middle * R + T * Arc).Normalized()).bUnderwater)
+				{
+					continue;
+				}
+				const AV::DVec3 Bank = (Middle * R + T * (Arc + 3.0)).Normalized();
+				if (Point(Bank).bUnderwater)
+				{
+					continue;
+				}
+				const FPlantsNear Near = PlantsNear(*Surface, Bank, 8.0, 4.0);
+				if (Near.NearestTreeM >= 6.0 && (!bBare || Near.Undergrowth == 0))
+				{
+					const FAVSurfacePoint M = Point(Middle);
+					return StandFacing(Bank, Middle * (R + M.WaterSurfaceHeight));
+				}
+			}
+		}
+	}
+	return PlaceOnWater(Middle, 0.2);
+}
+
+bool AAVPlayerCharacter::GotoClearing()
+{
+	UAVFrameSubsystem* Frames = UAVFrameSubsystem::Get(this);
+	const UAVServiceRegistry* Registry = UAVServiceRegistry::Get(this);
+	const FName BodyId = Frames ? Frames->GetActiveFrameId() : NAME_None;
+	const IAVPlanetSurface* Surface = Registry ? Cast<IAVPlanetSurface>(Registry->GetRaw(UAVPlanetSurface::StaticClass(), BodyId)) : nullptr;
+	if (!Frames || !Surface || !Surface->HasSolidSurface())
+	{
+		return false;
+	}
+	const AV::DVec3 Up = Frames->EngineToFrameLocal(GetActorLocation()).Normalized();
+	const AV::DVec3 T1 = AV::Cross(FMath::Abs(Up.Z) < 0.9 ? AV::DVec3{0, 0, 1} : AV::DVec3{1, 0, 0}, Up).Normalized();
+	const AV::DVec3 T2 = AV::Cross(Up, T1);
+	const double R = Surface->GetMeanRadius();
+	// The barest of the places tried, nearest first; a bare one ends the search.
+	AV::DVec3 Best, BestTree;
+	int32 Fewest = MAX_int32, Tried = 0;
+	double BestArc = 0.0;
+	for (double Arc = 10.0; Arc < 1500.0 && Tried < 3000 && Fewest > 0; Arc += 15.0)
+	{
+		const int32 N = FMath::Max(6, FMath::CeilToInt32(UE_DOUBLE_TWO_PI * Arc / 15.0));
+		for (int32 I = 0; I < N && Fewest > 0; ++I)
+		{
+			const double A = UE_DOUBLE_TWO_PI * I / N;
+			const AV::DVec3 D = (Up * R + (T1 * FMath::Cos(A) + T2 * FMath::Sin(A)) * Arc).Normalized();
+			const FAVSurfacePoint At = Surface->QuerySurface(FVector3d(D.X, D.Y, D.Z), 0);
+			++Tried;
+			if (At.bUnderwater || At.Height < 1.0)
+			{
+				continue;
+			}
+			const FPlantsNear Near = PlantsNear(*Surface, D, 20.0, 5.0);
+			if (Near.NearestTreeM >= 8.0 && Near.NearestTreeM <= 18.0 && Near.Undergrowth < Fewest)
+			{
+				Fewest = Near.Undergrowth;
+				Best = D;
+				BestTree = Near.NearestTree;
+				BestArc = Arc;
+			}
+		}
+	}
+	if (Fewest == MAX_int32)
+	{
+		UE_LOG(LogAVPlayer, Warning, TEXT("AV.Player.GotoClearing: none within 1.5 km (%d places tried)."), Tried);
+		return false;
+	}
+	UE_LOG(LogAVPlayer, Log, TEXT("AV.Player.GotoClearing: %.0f m away, %d low plants within 5 m (%d places tried), direction %.6f %.6f %.6f."),
+		BestArc, Fewest, Tried, Best.X, Best.Y, Best.Z);
+	return StandFacing(Best, BestTree);
+}
+
+bool AAVPlayerCharacter::GotoCave()
+{
+	UAVFrameSubsystem* Frames = UAVFrameSubsystem::Get(this);
+	const UAVServiceRegistry* Registry = UAVServiceRegistry::Get(this);
+	const FName BodyId = Frames ? Frames->GetActiveFrameId() : NAME_None;
+	const IAVPlanetSurface* Surface = Registry ? Cast<IAVPlanetSurface>(Registry->GetRaw(UAVPlanetSurface::StaticClass(), BodyId)) : nullptr;
+	const IAVDensitySource* Density = Registry ? Cast<IAVDensitySource>(Registry->GetRaw(UAVDensitySource::StaticClass(), BodyId)) : nullptr;
+	if (!Frames || !Surface || !Density || !Surface->HasSolidSurface())
+	{
+		return false;
+	}
+	const AV::DVec3 Up = Frames->EngineToFrameLocal(GetActorLocation()).Normalized();
+	const AV::DVec3 T1 = AV::Cross(FMath::Abs(Up.Z) < 0.9 ? AV::DVec3{0, 0, 1} : AV::DVec3{1, 0, 0}, Up).Normalized();
+	const AV::DVec3 T2 = AV::Cross(Up, T1);
+	const double R = Surface->GetMeanRadius();
+	// Open: dry land by the height field, yet air from its top to 6 m under it (a thin roof is no opening).
+	auto IsOpen = [&](const AV::DVec3& D)
+	{
+		const FAVSurfacePoint At = Surface->QuerySurface(FVector3d(D.X, D.Y, D.Z), 0);
+		if (At.bUnderwater || At.Height < 1.0)
+		{
+			return false;
+		}
+		for (const double Below : {0.3, 1.0, 2.0, 4.0, 6.0})
+		{
+			const AV::DVec3 Q = D * (R + At.Height - Below);
+			if (Density->Sample(Q.X, Q.Y, Q.Z, 0).Distance <= 0.0f) // air next to ground carries its material too
+			{
+				return false;
+			}
+		}
+		return true;
+	};
+	// Bushes at the rim hide the hole: the clearest of the first openings, a clear one ends the search.
+	int32 Probes = 0, Found = 0, Fewest = MAX_int32;
+	double BestArc = 0.0;
+	AV::DVec3 BestStand, BestHole;
+	for (double Arc = 10.0; Arc < 4000.0 && Found < 60 && Fewest > 0; Arc += 8.0)
+	{
+		const int32 N = FMath::Max(8, FMath::CeilToInt32(UE_DOUBLE_TWO_PI * Arc / 8.0));
+		for (int32 I = 0; I < N && Found < 60 && Fewest > 0; ++I)
+		{
+			const double A = UE_DOUBLE_TWO_PI * I / N;
+			const AV::DVec3 T = T1 * FMath::Cos(A) + T2 * FMath::Sin(A);
+			const AV::DVec3 Hole = (Up * R + T * Arc).Normalized();
+			++Probes;
+			// Wide enough to see from a few steps away, not a crack in the ground.
+			const AV::DVec3 Side = AV::Cross(Hole, T);
+			if (!IsOpen(Hole) || !IsOpen((Hole * R + Side * 2.0).Normalized()) || !IsOpen((Hole * R - Side * 2.0).Normalized())
+				|| !IsOpen((Hole * R + T * 2.0).Normalized()))
+			{
+				continue;
+			}
+			// Back towards the start to the rim, and 3 m on: from further away litter and plants hide a hole in flat ground.
+			double Back = 0.0;
+			while (Back < 30.0 && IsOpen((Hole * R - T * Back).Normalized()))
+			{
+				Back += 0.5;
+			}
+			const AV::DVec3 Stand = (Hole * R - T * (Back + 3.0)).Normalized();
+			++Found;
+			const FPlantsNear Near = PlantsNear(*Surface, Stand, 8.0, 3.5);
+			const int32 Plants = Near.Undergrowth + (Near.NearestTreeM < 4.0 ? 1000 : 0);
+			if (Plants < Fewest)
+			{
+				Fewest = Plants;
+				BestArc = Arc;
+				BestStand = Stand;
+				BestHole = Hole;
+			}
+		}
+	}
+	if (Found > 0)
+	{
+		const double Ground = R + Surface->QuerySurface(FVector3d(BestHole.X, BestHole.Y, BestHole.Z), 0).Height;
+		UE_LOG(LogAVPlayer, Log, TEXT("AV.Player.GotoCave: opening %.0f m away (%d probes, clearest of %d), direction %.6f %.6f %.6f."),
+			BestArc, Probes, Found, BestHole.X, BestHole.Y, BestHole.Z);
+		return StandFacing(BestStand, BestHole * (Ground - 3.0));
+	}
+	UE_LOG(LogAVPlayer, Warning, TEXT("AV.Player.GotoCave: no opening within 4 km (%d probes)."), Probes);
+	return false;
+}
+
 bool AAVPlayerCharacter::PlaceOnWater(const AV::DVec3& UnitDirection, double DropHeightM)
 {
 	UAVFrameSubsystem* Frames = UAVFrameSubsystem::Get(this);
@@ -1322,6 +1649,43 @@ static FAutoConsoleCommandWithWorldAndArgs GAVPlayerGotoWaterCmd(
 		if (AAVPlayerCharacter* Player = PC ? Cast<AAVPlayerCharacter>(PC->GetPawn()) : nullptr)
 		{
 			Player->GotoWater(Args.Num() > 0 ? FCString::Atod(*Args[0]) : 8.0, Args.Num() > 1 ? FCString::Atod(*Args[1]) : 0.5);
+		}
+	}));
+
+static FAutoConsoleCommandWithWorldAndArgs GAVPlayerGotoLakeCmd(
+	TEXT("AV.Player.GotoLake"),
+	TEXT("AV.Player.GotoLake [pond] [shore] — debug travel: float in the middle of the nearest lake, or stand on its bank facing it. pond = the nearest\n")
+	TEXT("water at sea level with no way to the sea."),
+	FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& Args, UWorld* World)
+	{
+		APlayerController* PC = World ? World->GetFirstPlayerController() : nullptr;
+		if (AAVPlayerCharacter* Player = PC ? Cast<AAVPlayerCharacter>(PC->GetPawn()) : nullptr)
+		{
+			Player->GotoLake(Args.Contains(TEXT("pond")), Args.Contains(TEXT("shore")));
+		}
+	}));
+
+static FAutoConsoleCommandWithWorldAndArgs GAVPlayerGotoCaveCmd(
+	TEXT("AV.Player.GotoCave"),
+	TEXT("AV.Player.GotoCave — debug travel: stand at the rim of the nearest cave opening in dry ground, facing it."),
+	FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>&, UWorld* World)
+	{
+		APlayerController* PC = World ? World->GetFirstPlayerController() : nullptr;
+		if (AAVPlayerCharacter* Player = PC ? Cast<AAVPlayerCharacter>(PC->GetPawn()) : nullptr)
+		{
+			Player->GotoCave();
+		}
+	}));
+
+static FAutoConsoleCommandWithWorldAndArgs GAVPlayerGotoClearingCmd(
+	TEXT("AV.Player.GotoClearing"),
+	TEXT("AV.Player.GotoClearing — debug travel: stand on the barest ground near here with a tree 8 to 18 m away, facing it (for looking at tree shadows)."),
+	FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>&, UWorld* World)
+	{
+		APlayerController* PC = World ? World->GetFirstPlayerController() : nullptr;
+		if (AAVPlayerCharacter* Player = PC ? Cast<AAVPlayerCharacter>(PC->GetPawn()) : nullptr)
+		{
+			Player->GotoClearing();
 		}
 	}));
 

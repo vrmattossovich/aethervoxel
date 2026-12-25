@@ -1234,6 +1234,7 @@ namespace AV::PlanetGen
 		double DeepSkip = 0.0; // below MinHeight - DeepSkip only bedrock exists
 		double MacroLimit = 1.0e9;
 		double CaveLimit = 1.0e9;
+		static constexpr double CaveMouthDepth = 10.0; // m below the soil over which a tunnel's rock is weathered
 		int32_t NumSpireLayers = 0;
 
 		/** Per ruin layer, resolved once at construction. */
@@ -2697,9 +2698,18 @@ namespace AV::PlanetGen
 			const double LodBand = 1.5 * VoxelSize(Lod);
 			const double Topsoil = B1.TopsoilDepth + LodBand;
 			const double Soil = B1.SoilDepth + LodBand;
-			if (bCave || Depth >= Soil)
+			if (Depth >= Soil)
 			{
-				Out.Material = StrataMaterial((Depth > 0.0 ? Depth : 0.0) + S.StrataOffset);
+				Out.Material = StrataMaterial(Depth + S.StrataOffset);
+				// Daylight and rain reach the first metres of a tunnel: weathered rock there, clean strata
+				// below. An entrance cuts through the ground's own soil above that, like any other hole;
+				// with strata right up to the rim, every one was a pale patch in the forest floor.
+				const double Weathered = 1.0 - (Depth - Soil) / CaveMouthDepth;
+				if (bCave && Weathered > 0.0 && B1.CliffMaterial != Out.Material)
+				{
+					Out.SecondaryMaterial = B1.CliffMaterial;
+					Out.Blend = static_cast<uint8_t>(Weathered * 255.0 + 0.5);
+				}
 				return;
 			}
 			const bool bCliff = S.Slope > B1.CliffSlope;

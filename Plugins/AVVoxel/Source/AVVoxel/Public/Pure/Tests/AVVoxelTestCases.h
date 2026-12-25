@@ -970,6 +970,21 @@ namespace AV::Voxel::Tests
 		}
 	};
 
+	/** A bank that lies almost exactly at sea level, a few centimetres up and down over 5 m. */
+	struct FlatBankDensity final : DensityFunction
+	{
+		double Sea = 60.0;
+		double Height(const DVec3& Dir) const { return 0.04 * std::sin(Dir.X * 71.0) * std::sin(Dir.Y * 67.0 + 1.0) * std::sin(Dir.Z * 73.0 + 2.0); }
+		VoxelSample Sample(const DVec3& P, int32_t) const override
+		{
+			const double R = P.Length();
+			VoxelSample Out;
+			Out.Distance = float(R - (Sea + Height(P / R)));
+			Out.Material = 1;
+			return Out;
+		}
+	};
+
 	/** Vertices within Band of the sea on the wrong side of it compared with LOD 0's field. */
 	inline int32_t WrongSideOfSea(const std::vector<ChunkMesh>& Meshes, const DensityFunction& D, double Sea, double Band)
 	{
@@ -1031,6 +1046,41 @@ namespace AV::Voxel::Tests
 		std::snprintf(Buf, sizeof(Buf), "Shore: clamped LOD 2 beach has none (%d wrong, %d vertices moved)", WrongClamped, Moved);
 		R.True(Buf, WrongClamped == 0 && Moved >= WrongPlain);
 		ReportClosed(R, "Shore: clamped uniform LOD 2 planet", Weld(Clamped), true);
+
+		// A bank at sea level stays flat: the clamp must not pull single vertices out of it.
+		{
+			FlatBankDensity Flat;
+			VoxelOctree FineTree(&L);
+			FineTree.SetShell(Flat.Sea - 1.0, Flat.Sea + 1.0);
+			std::vector<ChunkKey> Fine;
+			const int64_t M = L.ChunksPerFace(0);
+			const int64_t C0 = FloorDiv(int64_t(L.RadialCoord(58.0)), L.ChunkSize(0)), C1 = FloorDiv(int64_t(L.RadialCoord(62.0)), L.ChunkSize(0));
+			for (int32_t F = 0; F < 6; ++F)
+				for (int64_t X = 0; X < M; ++X)
+					for (int64_t Y = 0; Y < M; ++Y)
+						for (int64_t Z = C0; Z <= C1; ++Z)
+						{
+							const ChunkKey K{uint8_t(F), 0, int32_t(X), int32_t(Y), int32_t(Z)};
+							if (FineTree.IntersectsShell(K))
+							{
+								Fine.push_back(K);
+							}
+						}
+			FineTree.SetLeaves(Fine);
+			std::vector<ChunkMesh> Bank;
+			int32_t BankMoved = 0;
+			MeshAll(L, FineTree, Flat, nullptr, Bank, Flat.Sea, 1.0, &BankMoved);
+			double Off = 0.0;
+			for (const ChunkMesh& C : Bank)
+			{
+				for (const DVec3& P : C.Positions)
+				{
+					Off = (std::max)(Off, std::fabs(P.Length() - Flat.Sea - Flat.Height(P.Normalized())));
+				}
+			}
+			std::snprintf(Buf, sizeof(Buf), "Shore: a bank at sea level has no pyramids (%d vertices moved, at most %.3f m off)", BankMoved, Off);
+			R.True(Buf, !Bank.empty() && BankMoved > 0 && Off < 0.1 * L.VoxelSize(0));
+		}
 
 		// Only vertices near the sea move, and never by more than the band.
 		double MaxMove = 0.0;

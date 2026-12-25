@@ -58,6 +58,7 @@ namespace AV::Orbital
 		OrbitDescription Orbit;        // osculating orbit at the start
 		double ClosestApproach = Infinity; // min radius reached within the patch (m)
 		double ClosestApproachTime = 0.0;
+		int Steps = 0; // of the event search (its cost)
 	};
 
 	struct PredictOptions
@@ -159,7 +160,9 @@ namespace AV::Orbital
 
 			auto At = [&](double T) { return Propagate(S0, Mu, T - TStart); };
 
-			// Fast path: a closed orbit that never reaches the floor or the SOI edge, with no moons.
+			// Fast path: a closed orbit that never reaches the floor, the SOI edge or the innermost moon. Searching it
+			// anyway for 30 days, in steps sized by the few km to the air below, froze the game for 0.1 to 0.6 s twice a
+			// second in a low orbit (Kanpeki, playtest of PR 50).
 			const bool bBounded = P.Orbit.IsClosed() && P.Orbit.ApoapsisRadius < Soi && P.Orbit.PeriapsisRadius > Floor;
 			const bool bLastSkipped = Opt.bSkipLastPatchSearch && PatchIndex == Opt.MaxPatches - 1;
 			if (bLastSkipped)
@@ -172,7 +175,15 @@ namespace AV::Orbital
 				Out.push_back(P);
 				break;
 			}
-			if (bBounded && Kids.empty())
+			bool bMeetsMoon = false;
+			for (const int K : Kids)
+			{
+				const BodyDef& M = Sys.Body(K);
+				const double In = M.Orbit.SemiMajorAxis * (1.0 - M.Orbit.Eccentricity) - M.SoiRadius;
+				const double Beyond = M.Orbit.SemiMajorAxis * (1.0 + M.Orbit.Eccentricity) + M.SoiRadius;
+				bMeetsMoon = bMeetsMoon || (P.Orbit.ApoapsisRadius >= In && P.Orbit.PeriapsisRadius <= Beyond);
+			}
+			if (bBounded && !bMeetsMoon)
 			{
 				P.EndTime = TEnd;
 				P.End = At(TEnd);
@@ -196,7 +207,17 @@ namespace AV::Orbital
 
 			double T = TStart;
 			KinematicState S = S0;
-			Detail::EventProbe Pr = Detail::Probe(Sys, B, Kids, S, T, Floor, Opt.SoiHysteresis);
+			// A bounded orbit can only meet a moon: its distance to the floor and the SOI edge must not shorten the steps.
+			auto ProbeAt = [&](const KinematicState& Sp, double Tp)
+			{
+				Detail::EventProbe Q = Detail::Probe(Sys, B, Kids, Sp, Tp, Floor, Opt.SoiHysteresis);
+				if (bBounded)
+				{
+					Q.Exit = Q.Floor = Infinity;
+				}
+				return Q;
+			};
+			Detail::EventProbe Pr = ProbeAt(S, T);
 			P.ClosestApproach = S.Position.Length();
 			P.ClosestApproachTime = T;
 			PatchEnd Reason = PatchEnd::Horizon;
@@ -213,7 +234,8 @@ namespace AV::Orbital
 				if (T + Dt > TEnd) { Dt = TEnd - T; }
 				const double TN = T + Dt;
 				const KinematicState SN = At(TN);
-				const Detail::EventProbe PN = Detail::Probe(Sys, B, Kids, SN, TN, Floor, Opt.SoiHysteresis);
+				const Detail::EventProbe PN = ProbeAt(SN, TN);
+				++P.Steps;
 				const double RN = SN.Position.Length();
 				if (RN < P.ClosestApproach)
 				{

@@ -36,6 +36,10 @@ static TAutoConsoleVariable<bool> CVarPrebuildGpu(TEXT("AV.Voxel.PrebuildGpu"), 
 	TEXT("Build a staged terrain batch's GPU buffers (and BLAS) while it is still hidden, spread over the staging frames, ")
 	TEXT("so the frame that shows a whole new target only adds primitives. 0 = build them when the proxy is created (old)."));
 
+static TAutoConsoleVariable<bool> CVarCompactRayTracing(TEXT("AV.Voxel.CompactRayTracing"), true,
+	TEXT("Build terrain ray tracing structures for tracing speed, which lets the engine compact them. 0 = fast builds, never ")
+	TEXT("compacted (old). Applies to terrain built from now on."), ECVF_RenderThreadSafe);
+
 static TAutoConsoleVariable<int32> CVarSwapOverlap(TEXT("AV.Voxel.SwapOverlapFrames"), 3,
 	TEXT("Frames replaced ground stays visible together with its replacement, in case that misses its first frame. 0 = both in one frame (old)."));
 
@@ -196,7 +200,9 @@ struct FAVTerrainGpu
 			Initializer.IndexBuffer = IndexBuffer.IndexBufferRHI;
 			Initializer.TotalPrimitiveCount = uint32(NumIndices / 3);
 			Initializer.GeometryType = RTGT_Triangles;
-			Initializer.bFastBuild = true;
+			// Only structures built for fast tracing are compacted, to about half their size, and rays
+			// cross them faster. The builds are slower on the GPU, but staging spreads them over frames.
+			Initializer.bFastBuild = !CVarCompactRayTracing.GetValueOnAnyThread();
 			Initializer.bAllowUpdate = false;
 			FRayTracingGeometrySegment Segment;
 			Segment.VertexBuffer = Positions.VertexBufferRHI;

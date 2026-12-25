@@ -120,7 +120,10 @@ static TAutoConsoleVariable<int32> CVarVegShadowCache(TEXT("AV.Vegetation.Shadow
 	TEXT("with Nanite trees, GPU ms at spawn: 0 = 17.8, 2 = 17.3, 1 = 15.7-16.4. The ring cannot reach 1: even with only 12%\n")
 	TEXT("of the LOD 0 instances left swaying, the near shadow pages they touch still re-render every frame."));
 static TAutoConsoleVariable<float> CVarVegShadowSwayDistance(TEXT("AV.Vegetation.ShadowSwayDistance"), 25.0f,
-	TEXT("With AV.Vegetation.ShadowCache 2: components whose bounds come within this distance (m) of the camera keep swaying shadows."));
+	TEXT("With AV.Vegetation.ShadowCache 2: components whose bounds come within this distance (m) of the camera keep swaying shadows. 0 = none."));
+static TAutoConsoleVariable<float> CVarVegShadowSwayTreeDistance(TEXT("AV.Vegetation.ShadowSwayTreeDistance"), -1.0f,
+	TEXT("The same distance for trees alone, whose shadows cover far more pages than those of grass and ferns. 0 = tree shadows\n")
+	TEXT("stand still, below 0 = AV.Vegetation.ShadowSwayDistance."));
 static TAutoConsoleVariable<int32> CVarVegTreeFullDensityLod(TEXT("AV.Vegetation.TreeFullDensityLod"), 3,
 	TEXT("Finest chunk LOD at which trees thin nothing; past it each LOD keeps AV.Vegetation.Thinning of them. Changing it re-scatters."));
 static TAutoConsoleVariable<bool> CVarVegGenerated(TEXT("AV.Vegetation.Generated"), true,
@@ -2101,10 +2104,13 @@ void UAVVegetationSubsystem::ApplyShadowCache(UInstancedStaticMeshComponent* C, 
 	if (Mode == 2 && !bRigid && bHaveRingCamera)
 	{
 		// Ring with 10 m of hysteresis, so a component on the edge does not flip back and forth.
-		const double R = double(FMath::Max(0.0f, CVarVegShadowSwayDistance.GetValueOnGameThread())) * AV::MetresToUU;
+		const float TreeM = CVarVegShadowSwayTreeDistance.GetValueOnGameThread();
+		const float SwayM = V.bTree && TreeM >= 0.0f ? TreeM : CVarVegShadowSwayDistance.GetValueOnGameThread();
+		const double R = double(FMath::Max(0.0f, SwayM)) * AV::MetresToUU;
 		const double D = FMath::Sqrt(C->Bounds.GetBox().ComputeSquaredDistanceToPoint(RingCamera));
 		const bool bWasRigid = C->ShadowCacheInvalidationBehavior == EShadowCacheInvalidationBehavior::Rigid;
-		bRigid = bWasRigid ? D > R : D > R + 10.0 * AV::MetresToUU;
+		// Zero means none: the camera often stands inside a component's bounds, at distance zero.
+		bRigid = R <= 0.0 || (bWasRigid ? D > R : D > R + 10.0 * AV::MetresToUU);
 	}
 	const EShadowCacheInvalidationBehavior Cache = bRigid ? EShadowCacheInvalidationBehavior::Rigid : EShadowCacheInvalidationBehavior::Auto;
 	if (C->ShadowCacheInvalidationBehavior != Cache)

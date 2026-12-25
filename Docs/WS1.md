@@ -304,7 +304,8 @@ A tree whose mesh has no collision shape gets an upright cylinder at its trunk, 
 
 Terrain of LOD 4 and coarser beyond `AV.Voxel.RayTracingRange` (1,500) m gets no ray tracing geometry: rays end
 long before it. The geometry pool levels off near 1,250 MB with old and new terrain side by side during a commit,
-and once reached 1,396 of 1,536 MB.
+and once reached 1,396 of 1,536 MB. `AV.Voxel.CompactRayTracing` (1) builds terrain geometry for
+fast tracing, which is what lets the engine compact it afterwards; fast builds are never compacted.
 
 ### No false motion vectors
 
