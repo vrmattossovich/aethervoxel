@@ -510,7 +510,9 @@ Emissive = 0;
         float Shape = Fn.Pv(ShapeTex, ShapeTexSampler, Q / 12800.0, 128.0, 16.0, 8.0).r;
         float ShapeFar = Fn.Pv(ShapeTex, ShapeTexSampler, Q / 51200.0 + 0.37, 128.0, 16.0, 8.0).r;
         Shape = lerp(Shape, ShapeFar * 0.7 + Shape * 0.3, Far);
-        float Profile = saturate((H - 0.02 * Conv) / 0.07) * saturate((Top - H) / (0.35 * Top));
+        // No base to see: the deck thins into the haze below over its lowest ~6 km (0.3 of the layer),
+        // where UAVAtmosphereSubsystem's deep haze takes over, instead of a cloud wall at the datum.
+        float Profile = smoothstep(0.0, 0.3, H - 0.02 * Conv) * saturate((Top - H) / (0.35 * Top));
         Base = saturate((Shape * Profile - (1.0 - Cover)) / max(Cover * lerp(1.0, 1.6, Far), 0.05));
     }
     else

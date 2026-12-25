@@ -3,6 +3,7 @@
 #include "AVWeatherSubsystem.h"
 #include "AVRenderSettings.h"
 #include "AVHazardSubsystem.h"
+#include "AVAtmosphereSubsystem.h"
 
 #include "AVCoreConversions.h"
 #include "AVCoreModule.h"
@@ -10,6 +11,7 @@
 #include "Debug/AVStats.h"
 #include "Events/AVCoreEvents.h"
 #include "Frames/AVFrameSubsystem.h"
+#include "Pure/AVGasGiantDepth.h"
 #include "Pure/AVGeographic.h"
 #include "Pure/AVSolar.h"
 #include "Services/AVServiceRegistry.h"
@@ -693,8 +695,18 @@ void UAVWeatherSubsystem::UpdateLocal(double UniversalTime, double GameDt, float
 	// Nothing falls above the cloud tops (orbit, high flight): fade it out a few km over them.
 	const double CloudTop = bGasGiant ? GasParams.CloudTop : Params.CloudTop;
 	const float Aloft = float(W::PrecipitationAltitudeFade(Cam.Length() - Params.Radius, CloudTop));
-	const float Precip = Local.bUnderCover ? 0.0f : float(Cell.Precipitation) * Aloft;
-	const bool bSnow = Cell.bSnow;
+	float Precip = Local.bUnderCover ? 0.0f : float(Cell.Precipitation) * Aloft;
+	bool bSnow = Cell.bSnow;
+	// Inside a gas giant: what falls depends on the layer (ammonia snow in the decks, water rain in the
+	// water clouds, nothing in the deep atmosphere, where it has evaporated; Pure/AVGasGiantDepth.h).
+	const UAVFrameSubsystem* DepthFrames = UAVFrameSubsystem::Get(this);
+	const AV::BodyEnvironmentModel* DepthModel = DepthFrames ? DepthFrames->GetActiveEnvironmentModel() : nullptr;
+	if (bGasGiant && DepthModel && DepthModel->bDeepAtmosphere)
+	{
+		const double Alt = DepthModel->Altitude(Cam);
+		Precip *= float(AV::GasGiant::PrecipitationAtDepth(GasParams, *DepthModel, Alt));
+		bSnow = AV::GasGiant::PrecipitationIsSnow(GasParams, *DepthModel, Alt);
+	}
 	Local.Rain += ((bSnow ? 0.0f : Precip) - Local.Rain) * K;
 	Local.Snow += ((bSnow ? Precip : 0.0f) - Local.Snow) * K;
 	Local.Dust += ((Local.bUnderCover ? 0.0f : float(Cell.Dust) * Aloft) - Local.Dust) * K;
@@ -867,7 +879,10 @@ void UAVWeatherSubsystem::UpdatePrecipitationVisuals(float RealDt)
 	const FLinearColor AshColor(0.16f, 0.15f, 0.145f, 1.0f);
 	PrecipMID->SetVectorParameterValue(TEXT("DustColor"), FMath::Lerp(Atmosphere.DustColor, AshColor, FMath::Clamp(Local.Ash, 0.0f, 1.0f)));
 	// Translucent lighting is not shadowed by the volumetric clouds: dim the streaks under overcast.
-	PrecipMID->SetScalarParameterValue(TEXT("Shade"), float(FMath::Lerp(1.0, 0.3, FMath::SmoothStep(0.6, 1.0, Local.Cell.Coverage))));
+	// Inside a gas giant's deep haze the only light is the dim diffuse field: shade them to it.
+	const UAVAtmosphereSubsystem* Atmo = GetWorld() ? GetWorld()->GetSubsystem<UAVAtmosphereSubsystem>() : nullptr;
+	const float Deep = Atmo ? Atmo->GetDeepHazeBlend() : 0.0f;
+	PrecipMID->SetScalarParameterValue(TEXT("Shade"), float(FMath::Lerp(1.0, 0.3, FMath::SmoothStep(0.6, 1.0, Local.Cell.Coverage))) * FMath::Lerp(1.0f, 0.4f, Deep));
 	(void)RealDt;
 }
 

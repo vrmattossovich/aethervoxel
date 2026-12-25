@@ -256,11 +256,15 @@ depth; the deep layers fade to a dim red murk). On the CloudGiant at 10 km down 
 about 12 km, tau about 9.6, no direct sun, diffuse daylight about 12 % and brown. At night it is black
 apart from lightning.
 
-`UAVAtmosphereSubsystem` draws it below the datum (blending in over the top 2.5 km): its own
+`UAVAtmosphereSubsystem` draws it from the datum down, blending in over the 3 km above it, where the
+volumetric deck now thins out into the haze instead of ending in a cloud base (`av_setup_sky.py`): its own
 exponential height fog, made uniform round the camera (density from the depth, height at the camera,
 minimum falloff), lit with the haze luminance, with the remaining beam as a forward glow. The sun
 light is dimmed and tinted to beam plus downwelling diffuse light and its disc widened, so the saucer
-is lit softly from above. Stars are hidden. Everything is restored above the datum. CVars:
+is lit softly from above. Stars are hidden. Precipitation follows the layers (`PrecipitationAtDepth`): ammonia snow in the decks,
+thin through the hydrosulfide haze, rain in the warm water clouds, nothing in the deep atmosphere; the
+streaks are shaded to the dim light. Everything is restored above the deck. Auto exposure adapts to the
+haze, so `DeepHazeGain` barely changes a uniform view: brightness differences show at the hand-offs. CVars:
 `AV.Atmosphere.DeepHaze` (on/off), `AV.Atmosphere.DeepFogScale`, `AV.Atmosphere.DeepHazeGain`.
 The debug overlay shows a `deep haze` line.
 

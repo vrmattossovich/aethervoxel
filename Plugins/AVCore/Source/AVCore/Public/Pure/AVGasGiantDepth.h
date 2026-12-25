@@ -25,8 +25,12 @@
 //                  fades to a dim red murk.
 //   Luminance      luminance of the haze in every direction, per unit sun illuminance: the
 //                  diffuse field Diffuse / pi tinted by the local haze colour.
-//   Blend          0 at and above the datum (the volumetric deck draws the medium there), 1 a
-//                  couple of kilometres below it.
+//   Blend          0 from 3 km above the datum up (the volumetric deck draws the medium there),
+//                  1 at the datum and below. It overlaps the bottom of the deck, whose base thins
+//                  out over its lowest kilometres, so there is no visible cloud base to cross.
+//   PrecipitationAtDepth  how much falls here: ammonia snow in the decks, thin through the
+//                  hydrosulfide haze, water rain (or snow where it is still below 273 K) in the
+//                  water clouds, and nothing below their base, where it has evaporated.
 //
 // All of it is a pure function of (Params, BodyEnvironmentModel, altitude, sun cosine).
 
@@ -107,7 +111,7 @@ namespace AV::GasGiant
 
 	struct DepthLook
 	{
-		double Blend = 0.0;                 // 0 at/above the datum (volumetric deck), 1 below
+		double Blend = 0.0;                 // 0 from 3 km above the datum up (volumetric deck), 1 at/below it
 		double Extinction = 0.0;            // 1/m at the camera
 		double Visibility = 0.0;            // m, 3 / Extinction (Koschmieder, as the saucer's VIS)
 		double TauAbove = 0.0;              // optical depth to space, vertical
@@ -128,7 +132,7 @@ namespace AV::GasGiant
 	inline DepthLook EvaluateDepth(const Params& G, const BodyEnvironmentModel& E, double Altitude, double Mu0)
 	{
 		DepthLook D;
-		D.Blend = Smooth01((-Altitude + 500.0) / 2500.0);
+		D.Blend = Smooth01((3000.0 - Altitude) / 3000.0);
 		D.Extinction = HazeExtinction(G, E, Altitude);
 		D.Visibility = 3.0 / D.Extinction;
 		const DVec3 Here{0.0, 0.0, E.Radius + Altitude};
@@ -166,5 +170,29 @@ namespace AV::GasGiant
 		D.Diffuse = Rgb{Slab * std::exp(-AbsTau.R), Slab * std::exp(-AbsTau.G), Slab * std::exp(-AbsTau.B)};
 		D.Luminance = (D.Diffuse * D.Tint) * (1.0 / Pi);
 		return D;
+	}
+	/**
+	 * Fraction of the weather's precipitation that falls at a depth below the datum (1 at and above
+	 * it, where the deck's own snow falls): 0.35 through the hydrosulfide haze, 1 again in the water
+	 * clouds, and none below their base (by twice the DeepTop pressure the rain has evaporated).
+	 */
+	inline double PrecipitationAtDepth(const Params& G, const BodyEnvironmentModel& E, double Altitude)
+	{
+		if (Altitude >= 0.0)
+		{
+			return 1.0;
+		}
+		const double LnP = std::log(std::fmax(E.Pressure(DVec3{0.0, 0.0, E.Radius + Altitude}), 1.0));
+		const double L15 = std::log(1.5);
+		double F = 1.0 + (0.35 - 1.0) * Smooth01((LnP - std::log(G.HydrosulfideTop)) / L15);
+		F = F + (1.0 - F) * Smooth01((LnP - std::log(G.WaterCloudTop / 1.2)) / L15);
+		return F * (1.0 - Smooth01((LnP - std::log(G.DeepTop)) / std::log(2.0)));
+	}
+
+	/** Water below 273 K falls as snow; ammonia in the decks always does. */
+	inline bool PrecipitationIsSnow(const Params& G, const BodyEnvironmentModel& E, double Altitude)
+	{
+		const DVec3 P{0.0, 0.0, E.Radius + Altitude};
+		return E.Pressure(P) < G.WaterCloudTop / 1.2 || E.Temperature(P) < 273.0;
 	}
 } // namespace AV::GasGiant

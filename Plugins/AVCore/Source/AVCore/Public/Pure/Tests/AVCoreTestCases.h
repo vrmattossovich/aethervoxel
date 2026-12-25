@@ -693,9 +693,11 @@ namespace AV::Tests
 		const Params G;
 		const BodyEnvironmentModel E = MakeCloudGiantEnvironment();
 
-		// Blend: the volumetric deck owns the datum and above, the haze owns everything 2 km below.
-		R.True("GasGiantDepth: no haze at and above the datum", EvaluateDepth(G, E, 0.0, 1.0).Blend < 0.2 && EvaluateDepth(G, E, 5000.0, 1.0).Blend == 0.0);
-		R.True("GasGiantDepth: full haze 2 km below the datum", EvaluateDepth(G, E, -2000.0, 1.0).Blend == 1.0);
+		// Blend: the volumetric deck owns 3 km above the datum and up, the haze the datum and below,
+		// overlapping across the deck's thinning base.
+		R.True("GasGiantDepth: no haze 3 km above the datum and up", EvaluateDepth(G, E, 3000.0, 1.0).Blend == 0.0 && EvaluateDepth(G, E, 8000.0, 1.0).Blend == 0.0);
+		R.True("GasGiantDepth: full haze at the datum and below", EvaluateDepth(G, E, 0.0, 1.0).Blend == 1.0 && EvaluateDepth(G, E, -2000.0, 1.0).Blend == 1.0);
+		R.True("GasGiantDepth: haze blends in through the deck's base", EvaluateDepth(G, E, 1500.0, 1.0).Blend > 0.3 && EvaluateDepth(G, E, 1500.0, 1.0).Blend < 0.7);
 
 		// The playtest depth (10 km down, 4 bar, hydrosulfide haze): visibility as the saucer's VIS
 		// (13 km), the sun's beam gone, diffuse light dim and brown.
@@ -729,6 +731,13 @@ namespace AV::Tests
 		// Night: nothing but black (lightning is drawn elsewhere); dusk still glows faintly.
 		R.True("GasGiantDepth: black at night", EvaluateDepth(G, E, -10000.0, -0.3).Luminance.R == 0.0);
 		R.True("GasGiantDepth: the deck carries light just past the terminator", EvaluateDepth(G, E, -10000.0, 0.0).Luminance.R > 0.0);
+
+		// What falls: snow in the decks, rain in the warm water clouds, nothing in the deep layers.
+		R.True("GasGiantDepth: full precipitation in the decks", PrecipitationAtDepth(G, E, 5000.0) == 1.0 && PrecipitationAtDepth(G, E, -1000.0) > 0.9);
+		R.True("GasGiantDepth: ammonia falls as snow", PrecipitationIsSnow(G, E, -1000.0));
+		R.True("GasGiantDepth: thin through the hydrosulfide haze", PrecipitationAtDepth(G, E, -6000.0) < 0.6);
+		R.True("GasGiantDepth: rain in the water clouds 30 km down", PrecipitationAtDepth(G, E, -30000.0) > 0.4 && !PrecipitationIsSnow(G, E, -30000.0));
+		R.True("GasGiantDepth: nothing falls in the deep atmosphere (60 km down)", PrecipitationAtDepth(G, E, -60000.0) == 0.0);
 	}
 
 	inline void GeographicCompass(Reporter& R)
