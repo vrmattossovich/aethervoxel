@@ -341,7 +341,7 @@ namespace AVAirTestPrivate
 				Way = East(Site);
 				Back = LakeShore + S.Height * 0.5;
 			}
-			Start = Along(Site, Way * -1.0, Back / Level);
+			PathStart = Along(Site, Way * -1.0, Back / Level);
 			// The heading carried to the start along the same great circle.
 			Heading = (Way * FMath::Cos(Back / Level) + Site * FMath::Sin(Back / Level)).Normalized();
 			bPlaced = true;
@@ -354,8 +354,8 @@ namespace AVAirTestPrivate
 			ACameraActor* C = Camera.Get();
 			const FScene& S = Scenes[SceneIndex];
 			const double A = Metres / (Level + S.Height);
-			const AV::DVec3 Up = Along(Start, Heading, A);
-			const AV::DVec3 Ahead = (Heading * FMath::Cos(A) - Start * FMath::Sin(A)).Normalized();
+			const AV::DVec3 Up = Along(PathStart, Heading, A);
+			const AV::DVec3 Ahead = (Heading * FMath::Cos(A) - PathStart * FMath::Sin(A)).Normalized();
 			Eye = Up * (Level + S.Height);
 			const double P = FMath::DegreesToRadians(S.Pitch);
 			Forward = Ahead * FMath::Cos(P) + Up * FMath::Sin(P);
@@ -578,7 +578,7 @@ namespace AVAirTestPrivate
 
 		AV::DVec3 SeaDir, ShoreWay, LakeDir; // unit, frame-local
 		double SeaRadius = 0.0, ShoreAway = 0.0, LakeSurface = 0.0, LakeShore = 0.0;
-		AV::DVec3 Start, Heading; // the current scene's path
+		AV::DVec3 PathStart, Heading; // the current scene's path
 		double Level = 0.0;       // its water's radius
 		AV::DVec3 Eye, Forward, ViewUp;
 	};
