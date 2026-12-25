@@ -926,9 +926,9 @@ def build_water():
     lake = node(mat, unreal.MaterialExpressionScalarParameter, -1600, 3800, parameter_name="Lake", default_value=0.0)
     # Lake water's own colour, and the map of where the sea's sheet is only a pond (Pure/AVInlandWater.h).
     lakeabs = node(mat, unreal.MaterialExpressionVectorParameter, -1600, 3900, parameter_name="LakeAbsorption",
-                   default_value=unreal.LinearColor(0.19, 0.15, 0.24, 1.0))
+                   default_value=unreal.LinearColor(0.23, 0.145, 0.185, 1.0))
     lakescat = node(mat, unreal.MaterialExpressionVectorParameter, -1600, 4000, parameter_name="LakeScattering",
-                    default_value=unreal.LinearColor(0.0075, 0.011, 0.0095, 1.0))
+                    default_value=unreal.LinearColor(0.008, 0.013, 0.0135, 1.0))
     inlon = node(mat, unreal.MaterialExpressionScalarParameter, -1600, 4100, parameter_name="InlandOn", default_value=0.0)
     inlinv = node(mat, unreal.MaterialExpressionScalarParameter, -1600, 4200, parameter_name="InlandInvSize", default_value=1.0 / 4800000.0)
     inlc = node(mat, unreal.MaterialExpressionVectorParameter, -1600, 4300, parameter_name="InlandCentre",

@@ -239,13 +239,13 @@ namespace AV::Water
 	/**
 	 * The same lake seen from above, for the surface material. The view under water has its own balance for LakeOptics; through
 	 * the surface those numbers turned every shallow yellow-green and left the middle a black hole. Less blue is lost, and
-	 * fine mud and algae send a little light back: shallows show their sand, the middle is a dark grey-green.
+	 * fine mud and algae send a little light back: shallows show their sand, the middle is a dark blue-green.
 	 */
 	inline Optics LakeSurfaceOptics()
 	{
 		Optics O;
-		O.Absorption = DVec3{0.19, 0.15, 0.24};
-		O.Scattering = DVec3{0.0075, 0.011, 0.0095};
+		O.Absorption = DVec3{0.23, 0.145, 0.185};
+		O.Scattering = DVec3{0.008, 0.013, 0.0135};
 		return O;
 	}
 

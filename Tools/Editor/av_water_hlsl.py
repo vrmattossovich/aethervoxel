@@ -287,6 +287,9 @@ float Open = Away * (1.0 - saturate(LakeT * 3.0));
                           sin(dot(Slow, float3(-31, 47, 23)) + 2.6) + 0.45 * sin(dot(Slow, float3(103, -61, 79)) + 1.9),
                           sin(dot(Slow, float3(53, 19, -43)) + 0.7) + 0.45 * sin(dot(Slow, float3(-67, 89, 73)) + 2.8)) * 45.0;
     float Sea = 0.35 + 0.65 * min(Chop, 1.6);
+    // From high up only a few of these are longer than a pixel, and few straight wave trains weave a cloth. Two noises a few
+    // wave lengths wide shift each wave's phase by its own mix, so its crests are short and wander.
+    float4 Tear = float4(AVFoam.Noise(Pw + 313.7, 512.0, PrintA), AVFoam.Noise(Pw + 1777.1, 512.0, PrintA), AVFoam.Noise(Pw + 97.3, 128.0, PrintA), AVFoam.Noise(Pw + 541.9, 128.0, PrintA)) * 2.0 - 1.0;
     [unroll] for (int s = 0; s < AVNumSwell; ++s)
     {
         float3 Ks = Sc[s].xyz * (6.2831853 / 65536.0);
@@ -297,6 +300,9 @@ float Open = Away * (1.0 - saturate(LakeT * 3.0));
         float Ss = S0 * AVFoam.Keep(float2(dot(Ks, ToEye) * PrintA, dot(Ks, Across) * PrintB) * 1.25);
         float3 Own = float3(sin(2.4 * s + 0.5), sin(1.7 * s + 2.0), sin(3.1 * s + 4.0)); // bends its own way, or all crests would wind together
         float phs = dot(Ks, Pw + Bend2 * Own) - (Down < 0.0 ? -1.0 : 1.0) * sqrt(9.81 * ks) * T + Sc[s].w;
+        float Long = saturate(1.6 - 0.032 * 6.2831853 / ks); // 1 for waves up to 20 m, 0 from 50 m
+        phs += dot(lerp(Tear.xy, Tear.zw, Long), float2(sin(2.0 * s + 0.7), cos(2.0 * s + 0.7))) * 5.5;
+        phs += dot(Torn4.xy, float2(sin(2.9 * s + 1.1), cos(2.9 * s + 1.1))) * 2.5 * saturate(2.0 - 0.0625 * 6.2831853 / ks); // under 16-32 m
         G += Ks / ks * (Ss * cos(phs));
         H += 0.5 * Ss / ks * sin(phs);
         Hmax += 0.5 * Ss / ks;

@@ -30,7 +30,8 @@ SCENES = [("sun_60", 60.0, -12.0, 100.0, 6.0), ("sun_300", 300.0, -22.0, 100.0, 
           ("lake_300", 300.0, -30.0, 100.0, 5.0), ("away_300", 300.0, -15.0, 100.0, 6.0)]
 
 MAIN = r"""
-cbuffer Cam { float4 EyeL; float4 Fwd; float4 Right; float4 Up; float4 Sun; float4 Misc; float4 Origin; float4 OriginWide; float4 Knobs; };
+cbuffer Cam { float4 EyeL; float4 Fwd; float4 Right; float4 Up; float4 Sun; float4 Misc; float4 Origin; float4 OriginWide; float4 Knobs; float4 East; float4 North; float4 Zenith; };
+float3 Turn(float3 v) { return East.xyz * v.x + North.xyz * v.y + Zenith.xyz * v.z; } // this picture's axes to the planet's
 // Eye: metres relative to the origin point on the sphere; Misc: tan half fov, aspect, time, radius; Knobs: wind, chop, lake, mirror
 float H31(float3 p) { p = frac(p * 0.1031); p += dot(p, p.zyx + 31.32); return frac((p.x + p.y) * p.z); }
 float N3(float3 p) { float3 i = floor(p), f = p - i; f = f * f * (3 - 2 * f);
@@ -55,7 +56,7 @@ float4 main(float2 Uv : TEXCOORD0) : SV_Target0 {
   float3 BaseO = 0, EmO = 0, ScatO = 0, AbsO = 0; float RoughO = 0, OpO = 0, SpecO = 0;
   float3 SunE = float3(1.0, 0.94, 0.85) * 4.0;
   float3 FoamL = (SunE * saturate(dot(N, SunD)) + float3(0.4, 0.55, 0.8)) / 3.14159;
-  float3 Nw = CALL;
+  float3 Nw = CALL; Nw = float3(dot(Nw, East.xyz), dot(Nw, North.xyz), dot(Nw, Zenith.xyz));
   float3 V = -D; float NV = saturate(dot(Nw, V)); float F = 0.02 + 0.98 * pow(1 - NV, 5);
   float3 Ref = 0;
   float a = RoughO * RoughO;
@@ -92,10 +93,10 @@ def build(root):
     node = check_terrain_hlsl.wrap_node(av_water_hlsl.water_shade_hlsl(), args, texs, outs, "float3", "frag")
     node = node[: node.rindex("float4 main()")]
     value = {
-        "LocalCm": "P * 100", "Org": "Origin.xyz", "OrgWide": "OriginWide.xyz", "N": "N", "T": "Misc.z", "Depth": "t * zlen * 100", "Chop": "Knobs.y", "Rough": "0.04", "WP": "P * 100",
-        "RipAX": "float3(1,0,0)", "RipAY": "float3(0,1,0)", "Vcam": "-D", "MinReflectUp": "0.087", "ScatBase": "float3(0.0025,0.010,0.014)", "AbsC": "float3(0.35,0.065,0.035)",
-        "LakeAbs": "float3(0.19,0.15,0.24)", "LakeScat": "float3(0.0075,0.011,0.0095)", "Lake": "Knobs.z", "FoamCrisp": "1", "FoamMode": "1", "MinRough": "0.08", "FoamLight": "FoamL",
-        "FoamSky": "float3(0.4,0.55,0.8) * 0.2", "FoamAlbedo": "0.6", "WaterSpec": "0.25", "WindMs": "Knobs.x", "WindWay": "normalize(float3(0.8,0.6,0))", "CoefScale": "1.0", "MaxRough": "0.45",
+        "LocalCm": "Turn(P) * 100", "Org": "Origin.xyz", "OrgWide": "OriginWide.xyz", "N": "Turn(N)", "T": "Misc.z", "Depth": "t * zlen * 100", "Chop": "Knobs.y", "Rough": "0.04", "WP": "Turn(P) * 100",
+        "RipAX": "float3(1,0,0)", "RipAY": "float3(0,1,0)", "Vcam": "-Turn(D)", "MinReflectUp": "0.087", "ScatBase": "float3(0.0025,0.010,0.014)", "AbsC": "float3(0.35,0.065,0.035)",
+        "LakeAbs": "float3(0.23,0.145,0.185)", "LakeScat": "float3(0.008,0.013,0.0135)", "Lake": "Knobs.z", "FoamCrisp": "1", "FoamMode": "1", "MinRough": "0.08", "FoamLight": "FoamL",
+        "FoamSky": "float3(0.4,0.55,0.8) * 0.2", "FoamAlbedo": "0.6", "WaterSpec": "0.25", "WindMs": "Knobs.x", "WindWay": "Turn(normalize(float3(0.8,0.6,0)))", "CoefScale": "1.0", "MaxRough": "0.45",
         "InlAX": "float3(1,0,0)", "InlAY": "float3(0,1,0)", "CausticCrisp": "1", "RipInv": "0.0002", "RipTexel": "0.005", "ExpInv": "1",
     }
     call_args = [value.get(n, "(float3)0" if k == "float3" else "0") for k, n in args]
@@ -131,6 +132,7 @@ def main():
     a.add_argument("--mirror", action="store_true")
     a.add_argument("--scenes", default="")
     a.add_argument("--size", default="1280x720")
+    a.add_argument("--place", default="-0.963,-0.009,0.268", help="where on the planet (up, planet axes): the waves' directions differ from place to place")
     a = a.parse_args()
     a.out.mkdir(parents=True, exist_ok=True)
     w, h = map(int, a.size.split("x"))
@@ -150,14 +152,20 @@ def main():
         bufs[n].clear()
     view = next(n for n in blocks if "ViewParams" in n) if any("ViewParams" in n for n in blocks) else None
     camb = next(n for n in blocks if "Cam" in n)
+    zenith = np.array([float(x) for x in a.place.split(",")])
+    zenith /= np.linalg.norm(zenith)
+    east = np.cross([0.0, 0.0, 1.0], zenith) if abs(zenith[2]) < 0.999 else np.array([1.0, 0.0, 0.0])
+    east /= np.linalg.norm(east)
+    north = np.cross(zenith, east)
     sun_el = np.radians(45.0)
     sun = np.array([np.cos(sun_el), 0, np.sin(sun_el)])
 
     def render(eye, fwd, up, t, wind, lake):
         base = np.array([0, 0, RADIUS])
+        spot = zenith * RADIUS
         chop = float(np.clip(0.25 + 0.75 * (wind / 10) ** 2, 0.25, 2.2)) * (0.25 if lake else 1.0)
         right = np.cross(up, fwd) * -1  # this script's world is right-handed
-        d = np.array([*(eye - base), 0, *fwd, 0, *right, 0, *up, 0, *sun, 0, 1.0, w / h, t, RADIUS, *(base % 1024), 0, *(base % 65536), 0, wind, chop, 1.0 if lake else 0.0, 1.0 if a.mirror else 0.0], "f4")
+        d = np.array([*(eye - base), 0, *fwd, 0, *right, 0, *up, 0, *sun, 0, 1.0, w / h, t, RADIUS, *(spot % 1024), 0, *(spot % 65536), 0, wind, chop, 1.0 if lake else 0.0, 1.0 if a.mirror else 0.0, *east, 0, *north, 0, *zenith, 0], "f4")
         bufs[camb].write(d.tobytes())
         if view:
             v = np.zeros(20, "f4")
