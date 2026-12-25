@@ -117,6 +117,8 @@ static TAutoConsoleVariable<float> CVarMinRoughness(TEXT("AV.Water.MinRoughness"
 	TEXT("Roughness floor on the water: below it the sun's glint off ripples under the eye drew a few pixels at the sun's radiance, which bloom smeared into red-orange half-discs (PR 34)."));
 static TAutoConsoleVariable<float> CVarSkyReflectionAbove(TEXT("AV.Water.SkyReflectionAbove"), 0.0f,
 	TEXT("Metres above the water or ground from which water reflects the sky light, blurred by its waves, instead of Lumen's sharp mirror (r.Water.SingleLayer.Reflection 2). 0 = never."));
+static TAutoConsoleVariable<float> CVarCoefficientScale(TEXT("AV.Water.CoefficientScale"), 0.01f,
+	TEXT("Turns the water's absorption and scattering, given per metre, into what the engine's Single Layer Water takes (per centimetre). 1 = the old, a hundred times too dense water."));
 static TAutoConsoleVariable<float> CVarMaxRoughness(TEXT("AV.Water.MaxRoughness"), 0.45f,
 	TEXT("Highest roughness of the water, for waves too small to draw: the sun's glint and the sky light's reflection spread by it. Lumen's reflections stay a mirror (engine)."));
 static TAutoConsoleVariable<float> CVarSprayNearFade(TEXT("AV.Water.SprayNearFade"), 0.6f,
@@ -1718,6 +1720,7 @@ void UAVWaterSubsystem::UpdateMaterialParameters()
 		M->SetScalarParameterValue(TEXT("FoamMode"), float(FMath::Clamp(CVarFoamMode.GetValueOnGameThread(), 0, 2)));
 		M->SetScalarParameterValue(TEXT("DebugFoam"), FMath::Max(0.0f, CVarDebugFoam.GetValueOnGameThread()));
 		M->SetScalarParameterValue(TEXT("MinRoughness"), FMath::Clamp(CVarMinRoughness.GetValueOnGameThread(), 0.0f, 1.0f));
+		M->SetScalarParameterValue(TEXT("CoefficientScale"), FMath::Max(CVarCoefficientScale.GetValueOnGameThread(), 0.0f));
 		M->SetScalarParameterValue(TEXT("MaxRoughness"), FMath::Clamp(CVarMaxRoughness.GetValueOnGameThread(), 0.0f, 1.0f));
 		M->SetScalarParameterValue(TEXT("WindMs"), float(AV::Water::WindFromChop(OceanChop))); // the sea's wind, which follows the weather's slowly
 		M->SetVectorParameterValue(TEXT("WindWay"), ToLinear(WindWay));

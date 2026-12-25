@@ -95,7 +95,7 @@ def build(root):
         "LocalCm": "P * 100", "Org": "Origin.xyz", "OrgWide": "OriginWide.xyz", "N": "N", "T": "Misc.z", "Depth": "t * zlen * 100", "Chop": "Knobs.y", "Rough": "0.04", "WP": "P * 100",
         "RipAX": "float3(1,0,0)", "RipAY": "float3(0,1,0)", "Vcam": "-D", "MinReflectUp": "0.087", "ScatBase": "float3(0.0025,0.010,0.014)", "AbsC": "float3(0.35,0.065,0.035)",
         "LakeAbs": "float3(0.185,0.165,0.38)", "LakeScat": "float3(0.002835,0.00315,0.00189)", "Lake": "Knobs.z", "FoamCrisp": "1", "FoamMode": "1", "MinRough": "0.08", "FoamLight": "FoamL",
-        "FoamSky": "float3(0.4,0.55,0.8) * 0.2", "FoamAlbedo": "0.6", "WaterSpec": "0.25", "WindMs": "Knobs.x", "WindWay": "normalize(float3(0.8,0.6,0))", "MaxRough": "0.45",
+        "FoamSky": "float3(0.4,0.55,0.8) * 0.2", "FoamAlbedo": "0.6", "WaterSpec": "0.25", "WindMs": "Knobs.x", "WindWay": "normalize(float3(0.8,0.6,0))", "CoefScale": "1.0", "MaxRough": "0.45",
         "InlAX": "float3(1,0,0)", "InlAY": "float3(0,1,0)", "CausticCrisp": "1", "RipInv": "0.0002", "RipTexel": "0.005", "ExpInv": "1",
     }
     call_args = [value.get(n, "(float3)0" if k == "float3" else "0") for k, n in args]

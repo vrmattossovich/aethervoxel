@@ -944,6 +944,8 @@ def build_water():
                    default_value=unreal.LinearColor(1.0, 0.0, 0.0, 0.0))
     maxrough = node(mat, unreal.MaterialExpressionScalarParameter, -1600, 5000, parameter_name="MaxRoughness", default_value=0.45)
     wide = wide_origin(mat, -1600, 5100)
+    # Metres to the engine's centimetres for absorption and scattering (AV.Water.CoefficientScale).
+    coefscale = node(mat, unreal.MaterialExpressionScalarParameter, -1600, 5500, parameter_name="CoefficientScale", default_value=0.01)
     foamlight_rgb = node(mat, unreal.MaterialExpressionComponentMask, -1400, 2500, r=True, g=True, b=True, a=False)
     link_any(foamlight, "", foamlight_rgb, ["", "Input"])
     # Eye-adaptation inverse: makes the foam debug view unlit and independent of exposure.
@@ -963,7 +965,7 @@ def build_water():
                ["LocalCm", "Org", "N", "T", "Depth", "Chop", "Rough", "WP", "RipC", "RipAX", "RipAY", "RipInv", "RipOn", "RipTex", "Vcam", "MinReflectUp",
                 "RipNrm", "RipFoamS", "FoamOpS", "DebugFlat", "ScatBase", "FoamCrisp", "FoamMode", "DebugFoam", "MinRough", "FoamLight", "ExpInv", "FoamAlbedo", "WaterSpec",
                 "RipCaus", "RipTexel", "BedDepth", "CausticSun", "CausticCrisp", "CausticTint", "DebugCaus", "AbsC", "CausticFres", "Lake",
-                "LakeAbs", "LakeScat", "InlOn", "InlInv", "InlC", "InlAX", "InlAY", "InlTex", "FoamSky", "OrgWide", "WindMs", "WindWay", "MaxRough"], F3,
+                "LakeAbs", "LakeScat", "InlOn", "InlInv", "InlC", "InlAX", "InlAY", "InlTex", "FoamSky", "OrgWide", "WindMs", "WindWay", "MaxRough", "CoefScale"], F3,
                [("BaseOut", F3), ("RoughOut", F1), ("OpacityOut", F1), ("EmissiveOut", F3), ("ScatterOut", F3), ("SpecOut", F1), ("AbsOut", F3)])
     for n, src in (("LocalCm", local), ("Org", org), ("N", nrm), ("T", t), ("Depth", depth), ("Chop", chop),
                    ("Rough", rough), ("WP", wp), ("RipC", ripc), ("RipAX", ripx), ("RipAY", ripy),
@@ -977,7 +979,7 @@ def build_water():
                    ("CausticFres", causfres), ("Lake", lake),
                    ("LakeAbs", lakeabs), ("LakeScat", lakescat), ("InlOn", inlon), ("InlInv", inlinv), ("InlC", inlc),
                    ("InlAX", inlx), ("InlAY", inly), ("InlTex", inltex), ("FoamSky", foamsky),
-                   ("OrgWide", wide), ("WindMs", windms), ("WindWay", windway), ("MaxRough", maxrough)):
+                   ("OrgWide", wide), ("WindMs", windms), ("WindWay", windway), ("MaxRough", maxrough), ("CoefScale", coefscale)):
         link(src, "", c, n)
     to_prop(c, "", unreal.MaterialProperty.MP_NORMAL)
     to_prop(c, "BaseOut", unreal.MaterialProperty.MP_BASE_COLOR)

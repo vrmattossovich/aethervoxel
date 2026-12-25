@@ -599,6 +599,10 @@ if (DebugFlat > 0.0)
     RoughOut = 1;
     EmissiveOut = float3(1, 0, 1) * DebugFlat;
 }
+// Everything above counts per metre; the engine takes these two per centimetre. Unscaled (CoefScale 1, until 2026-12-25)
+// the sea was a hundred times too dense: it hid its bed from the first centimetres and every coast was a cut-out.
+ScatterOut *= CoefScale;
+AbsOut *= CoefScale;
 return Nw;
 """
 

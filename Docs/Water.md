@@ -198,6 +198,9 @@ turns to glass and shimmers. `water_shade_hlsl()` (`Tools/Editor/av_water_hlsl.p
 The ocean grid is flat between its vertices, so far facets cut below the true sphere and coasts shifted at each rebuild. Above
 400 m the grid is finer (160 x 256), and vertices are raised by half of the sag (`RingSag`).
 
+**See-through shallows.** The material's absorption and scattering are per metre, the engine's inputs per centimetre.
+`AV.Water.CoefficientScale` (0.01) converts them; 1 is the old water, which hid its bed from the first centimetres.
+
 Unreal's Lumen reflections on Single Layer Water are a mirror at any roughness. `AV.Water.SkyReflectionAbove <m>` switches to
 the sky light's blurred reflection from that height up (0 = never).
 
