@@ -41,6 +41,10 @@ static TAutoConsoleVariable<float> CVarDeepHazeGain(TEXT("AV.Atmosphere.DeepHaze
 	TEXT("Multiplies the deep haze's brightness (1 = physical: diffuse daylight through the decks above)."));
 static TAutoConsoleVariable<float> CVarHeightScales(TEXT("AV.Atmosphere.HeightScaleHeights"), 12.0f,
 	TEXT("Atmosphere top, in scale heights above the bottom radius."));
+static TAutoConsoleVariable<float> CVarBelowSea(TEXT("AV.Atmosphere.BelowSea"), 100.0f,
+	TEXT("How far under sea level the atmosphere's ground lies, in metres. No sunlight reaches what is below that ground (per-pixel\n")
+	TEXT("transmittance), so with 0 every sea bed is black right from the waterline, and so is the water where its mesh sags under\n")
+	TEXT("the true sphere. The sun also sets a little later over the sea (about 1 degree at 100 m on a 500 km world)."));
 
 bool UAVAtmosphereSubsystem::DoesSupportWorldType(const EWorldType::Type WorldType) const
 {
@@ -190,6 +194,7 @@ void UAVAtmosphereSubsystem::ApplyBody()
 	bRebind = false;
 	bDeepBody = false;
 	Bind(); // finds or spawns the SkyAtmosphere; sky light capture mode is refreshed below
+	AppliedBelowSea = CVarBelowSea.GetValueOnGameThread();
 	const UAVFrameSubsystem* Frames = UAVFrameSubsystem::Get(this);
 	const UAVServiceRegistry* Registry = UAVServiceRegistry::Get(this);
 	ActiveBody = Frames ? Frames->GetActiveFrameId() : NAME_None;
@@ -210,7 +215,8 @@ void UAVAtmosphereSubsystem::ApplyBody()
 	}
 	double SeaRadius = 0.0;
 	const double Bottom = Surface->GetSeaLevelRadius(SeaRadius) ? SeaRadius : Surface->GetMeanRadius();
-	BottomRadiusKm = Bottom / 1000.0;
+	BelowSeaKm = SeaRadius > 0.0 ? FMath::Clamp(double(AppliedBelowSea), 0.0, 1000.0) / 1000.0 : 0.0;
+	BottomRadiusKm = Bottom / 1000.0 - BelowSeaKm;
 
 	if (S->Mobility != EComponentMobility::Movable)
 	{
@@ -254,7 +260,7 @@ void UAVAtmosphereSubsystem::Tick(float DeltaTime)
 		return;
 	}
 	const double Now = FPlatformTime::Seconds();
-	if (bRebind || Frames->GetActiveFrameId() != ActiveBody || !Sky.IsValid())
+	if (bRebind || Frames->GetActiveFrameId() != ActiveBody || !Sky.IsValid() || AppliedBelowSea != CVarBelowSea.GetValueOnGameThread())
 	{
 		ApplyBody();
 		NextBindSeconds = Now + 5.0;

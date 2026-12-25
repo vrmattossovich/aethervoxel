@@ -237,6 +237,19 @@ namespace AV::Water
 	}
 
 	/**
+	 * The same lake seen from above, for the surface material. The view under water has its own balance for LakeOptics; through
+	 * the surface those numbers turned every shallow yellow-green and left the middle a black hole. Less blue is lost, and
+	 * fine mud and algae send a little light back: shallows show their sand, the middle is a dark grey-green.
+	 */
+	inline Optics LakeSurfaceOptics()
+	{
+		Optics O;
+		O.Absorption = DVec3{0.19, 0.15, 0.24};
+		O.Scattering = DVec3{0.0075, 0.011, 0.0095};
+		return O;
+	}
+
+	/**
 	 * How much of the ripple caustics' bands (the thin-lens estimate on the bed) to draw at a bed depth: all of it in the
 	 * shallows, none from 5 m down. Further down many waves' focus overlaps and evens out; drawn anyway, one wake ring
 	 * over a 12 m bed was a white sheet two metres wide.

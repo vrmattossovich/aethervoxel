@@ -1072,6 +1072,9 @@ namespace
 		Check(Lake.Y > 1.5 * Lake.Z && Lake.X > 0.75 * Lake.Y && Lake.X < Lake.Y, "lake water glows olive-brown, not blue or green");
 		Check(Lake.Y < 0.6 * Sea.Y && Lake.Z < 0.2 * Sea.Z, "lake water is much darker than the sea's");
 		Check(AV::Water::LakeOptics().Transmittance(4.0).Y > 0.5, "a lake bed 4 m down still shows");
+		const AV::DVec3 Top = AV::Water::LakeSurfaceOptics().Transmittance(5.0), TopGlow = AV::Water::LakeSurfaceOptics().Albedo();
+		Check(Top.X > 0.7 * Top.Y && Top.Z > 0.55 * Top.Y, "lake shallows seen from above are neither lime nor yellow");
+		Check(TopGlow.Y < 0.6 * Sea.Y && TopGlow.Y > 0.05 && TopGlow.X > 0.4 * TopGlow.Y, "a deep lake seen from above is dark, but not a black hole");
 		// Over pale sand in the shallows and through the visor the water must not turn green: red stays near green.
 		const AV::DVec3 T = AV::Water::LakeOptics().Transmittance(2.0);
 		Check(T.X > 0.8 * T.Y && T.Z < T.X, "lake shallows are brownish, not bright green");

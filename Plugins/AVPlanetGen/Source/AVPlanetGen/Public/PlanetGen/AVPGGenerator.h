@@ -2729,6 +2729,13 @@ namespace AV::PlanetGen
 			{
 				// Lake bed (silt) and a sandy shore ring; below the topsoil the biome subsurface.
 				Out.Material = Depth >= Topsoil ? B1.SubsurfaceMaterial : (S.LakeT > 1.0 - Lk.ShoreBand ? Lk.ShoreMaterial : Lk.BedMaterial);
+				// The sand thins out toward the deep: ended at once, it drew a ring in every clear lake seen from the air.
+				const double Sandy = SmoothStep(1.0 - 4.5 * Lk.ShoreBand, 1.0 - Lk.ShoreBand, S.LakeT);
+				if (Out.Material == Lk.BedMaterial && Depth < Topsoil && Lk.ShoreMaterial != Lk.BedMaterial && Sandy > 0.0)
+				{
+					Out.SecondaryMaterial = Lk.ShoreMaterial;
+					Out.Blend = static_cast<uint8_t>(Sandy * 255.0 + 0.5);
+				}
 				return;
 			}
 			if (Depth < Topsoil)

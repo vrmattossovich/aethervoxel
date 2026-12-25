@@ -188,11 +188,13 @@ turns to glass and shimmers. `water_shade_hlsl()` (`Tools/Editor/av_water_hlsl.p
 * **Lost waves become roughness.** Their slope variance goes into the roughness, plus the wind's share after Cox and Munk
   (1954), `0.003 + 0.00512 U`. `AV.Water.MaxRoughness` (0.45) caps it. The normal also tilts toward the eye by the mean slope of
   the facets one can see, so grazing views don't glare.
-* **Shading-only swell** (24 waves, 300 to 9 m) and wind gust patches give the far sea its structure. They don't move the
+* **Shading-only swell** (40 waves, 240 to 6 m) and wind gust patches give the far sea its structure. They don't move the
   surface, so buoyancy is unchanged. Their positions wrap after 65,536 m (custom primitive data 11 to 13); the near waves keep
   the 1024 m origin in 8 to 10.
-* **Short crests.** Two noises shift the phase of each wave by its own mix, so the few waves don't weave a regular cloth.
+* **Short crests.** Two noises shift the phase of each wave by its own mix, so the few waves don't weave a regular cloth. From afar
+  the six physics waves draw at half height: with only six, the sun's glint showed the lines of a fingerprint.
 * **Whitecaps from afar** cover the share of sea that Monahan and O'Muircheartaigh (1980) give, `3.84e-6 U^3.41`.
+  They sit on crests and rise softly from thin foam to white: hard-edged ones looked like rice grains and flickered.
 * `WindMs` is the wind that fits the current sea (`WindFromChop`) and `WindWay` its smoothed direction.
 
 The ocean grid is flat between its vertices, so far facets cut below the true sphere and coasts shifted at each rebuild. Above
@@ -200,6 +202,13 @@ The ocean grid is flat between its vertices, so far facets cut below the true sp
 
 **See-through shallows.** The material's absorption and scattering are per metre, the engine's inputs per centimetre.
 `AV.Water.CoefficientScale` (0.01) converts them; 1 is the old water, which hid its bed from the first centimetres.
+
+**Sunlight under the sea.** With per-pixel transmittance no sun reaches a point below the atmosphere's ground radius. At sea
+level that made every sea bed black from the waterline on. `AV.Atmosphere.BelowSea` (100 m) puts that ground under the sea; the
+cloud layer's altitudes are corrected by the same amount.
+
+**Lakes** use `LakeSurfaceOptics` from above and `LakeOptics` under water. Sand fades into the bed material over about
+half the radius (`AssignMaterial`), because a hard border drew a ring.
 
 Unreal's Lumen reflections on Single Layer Water are a mirror at any roughness. `AV.Water.SkyReflectionAbove <m>` switches to
 the sky light's blurred reflection from that height up (0 = never).

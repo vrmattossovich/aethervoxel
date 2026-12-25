@@ -26,7 +26,7 @@ HERE = Path(__file__).resolve().parent
 RADIUS = 500000.0
 #        name     height  pitch  metres a second  wind
 SCENES = [("sun_60", 60.0, -12.0, 100.0, 6.0), ("sun_300", 300.0, -22.0, 100.0, 6.0), ("sun_1000", 1000.0, -25.0, 200.0, 6.0),
-          ("sun_3000", 3000.0, -30.0, 600.0, 6.0), ("sun_10000", 10000.0, -30.0, 2000.0, 6.0), ("windy_600", 600.0, -30.0, 100.0, 12.0),
+          ("sun_3000", 3000.0, -30.0, 600.0, 6.0), ("sun_10000", 10000.0, -30.0, 2000.0, 6.0), ("windy_600", 600.0, -30.0, 100.0, 12.0), ("down_600", 600.0, -62.0, 100.0, 6.0),
           ("lake_300", 300.0, -30.0, 100.0, 5.0), ("away_300", 300.0, -15.0, 100.0, 6.0)]
 
 MAIN = r"""
@@ -94,7 +94,7 @@ def build(root):
     value = {
         "LocalCm": "P * 100", "Org": "Origin.xyz", "OrgWide": "OriginWide.xyz", "N": "N", "T": "Misc.z", "Depth": "t * zlen * 100", "Chop": "Knobs.y", "Rough": "0.04", "WP": "P * 100",
         "RipAX": "float3(1,0,0)", "RipAY": "float3(0,1,0)", "Vcam": "-D", "MinReflectUp": "0.087", "ScatBase": "float3(0.0025,0.010,0.014)", "AbsC": "float3(0.35,0.065,0.035)",
-        "LakeAbs": "float3(0.185,0.165,0.38)", "LakeScat": "float3(0.002835,0.00315,0.00189)", "Lake": "Knobs.z", "FoamCrisp": "1", "FoamMode": "1", "MinRough": "0.08", "FoamLight": "FoamL",
+        "LakeAbs": "float3(0.19,0.15,0.24)", "LakeScat": "float3(0.0075,0.011,0.0095)", "Lake": "Knobs.z", "FoamCrisp": "1", "FoamMode": "1", "MinRough": "0.08", "FoamLight": "FoamL",
         "FoamSky": "float3(0.4,0.55,0.8) * 0.2", "FoamAlbedo": "0.6", "WaterSpec": "0.25", "WindMs": "Knobs.x", "WindWay": "normalize(float3(0.8,0.6,0))", "CoefScale": "1.0", "MaxRough": "0.45",
         "InlAX": "float3(1,0,0)", "InlAY": "float3(0,1,0)", "CausticCrisp": "1", "RipInv": "0.0002", "RipTexel": "0.005", "ExpInv": "1",
     }

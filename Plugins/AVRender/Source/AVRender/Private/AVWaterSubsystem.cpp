@@ -195,9 +195,6 @@ namespace
 	FLinearColor ToLinear(const AV::DVec3& V) { return FLinearColor(float(V.X), float(V.Y), float(V.Z), 0.0f); }
 	FLinearColor ToLinear(const FVector& V) { return FLinearColor(float(V.X), float(V.Y), float(V.Z), 0.0f); }
 
-	/** M_AVWater's scattering as a share of the water's own (AV::Water::Optics), for the sea and lakes alike. */
-	constexpr double SurfaceScatter = 0.63;
-
 	/** Cells per side of the inland map. */
 	constexpr int32 InlandCells = 192;
 
@@ -1765,15 +1762,13 @@ void UAVWaterSubsystem::UpdateMaterialParameters()
 			OceanMID->SetScalarParameterValue(TEXT("InlandInvSize"), float(1.0 / (2.0 * Inland.HalfExtent * AV::MetresToUU)));
 		}
 	}
-	const AV::Water::Optics Lake = AV::Water::LakeOptics();
+	const AV::Water::Optics Lake = AV::Water::LakeSurfaceOptics();
 	for (UMaterialInstanceDynamic* M : {OceanMID.Get(), LakeMID.Get()})
 	{
 		if (M)
 		{
 			M->SetVectorParameterValue(TEXT("LakeAbsorption"), ToLinear(Lake.Absorption));
-			// The surface material scatters less than the view under water: Single Layer Water counts light
-			// from every side and glowed with the full amount.
-			M->SetVectorParameterValue(TEXT("LakeScattering"), ToLinear(Lake.Scattering * SurfaceScatter));
+			M->SetVectorParameterValue(TEXT("LakeScattering"), ToLinear(Lake.Scattering));
 		}
 	}
 }

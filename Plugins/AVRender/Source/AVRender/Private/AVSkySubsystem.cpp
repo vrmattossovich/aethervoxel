@@ -685,14 +685,18 @@ void UAVSkySubsystem::UpdateClouds(const FVector& CamEngine, double AltitudeM, d
 	}
 	const double HazardTopKm = HazardTopM > 0.0 ? 2.0 * FMath::CeilToDouble((HazardTopM / 1000.0 + 1.0) / 2.0) : 0.0;
 	const bool bLow = bShafts || HazardTopKm > 0.0;
-	if (!FMath::IsNearlyEqual(BottomKm, CloudBottomKm, 1e-3) || !FMath::IsNearlyEqual(HeightKm, CloudHeightKm, 1e-3) || bShafts != bAppliedShafts
+	// The engine counts cloud altitudes from the atmosphere's ground, which lies a little under the sea.
+	const UAVAtmosphereSubsystem* Ground = GetWorld()->GetSubsystem<UAVAtmosphereSubsystem>();
+	const double GroundKm = Ground ? Ground->GetBelowSeaKm() : 0.0;
+	if (GroundKm != AppliedGroundKm || !FMath::IsNearlyEqual(BottomKm, CloudBottomKm, 1e-3) || !FMath::IsNearlyEqual(HeightKm, CloudHeightKm, 1e-3) || bShafts != bAppliedShafts
 		|| HazardTopKm != AppliedHazardTopKm)
 	{
+		AppliedGroundKm = GroundKm;
 		CloudBottomKm = BottomKm;
 		CloudHeightKm = HeightKm;
 		bAppliedShafts = bShafts;
 		AppliedHazardTopKm = HazardTopKm;
-		C->SetLayerBottomAltitude(float(bLow ? 0.0 : BottomKm));
+		C->SetLayerBottomAltitude(float(GroundKm + (bLow ? 0.0 : BottomKm)));
 		C->SetLayerHeight(float(bLow ? FMath::Max(BottomKm + HeightKm, HazardTopKm) : HeightKm));
 		C->SetbUsePerSampleAtmosphericLightTransmittance(true);
 		C->SetSkyLightCloudBottomOcclusion(0.35f); // 0.6 made partly cloudy days dim

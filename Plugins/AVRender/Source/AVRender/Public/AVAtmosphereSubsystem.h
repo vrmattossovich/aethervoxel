@@ -51,6 +51,9 @@ public:
 	 */
 	float GetDeepHazeBlend() const { return DeepBlend; }
 
+	/** How far the atmosphere's ground lies under sea level (km): cloud altitudes count from that ground. */
+	double GetBelowSeaKm() const { return BelowSeaKm; }
+
 protected:
 	virtual bool DoesSupportWorldType(const EWorldType::Type WorldType) const override;
 
@@ -67,6 +70,8 @@ private:
 	bool bHasAtmosphere = false;
 	bool bRebind = true;
 	double BottomRadiusKm = 0.0;
+	double BelowSeaKm = 0.0;
+	float AppliedBelowSea = 0.0f;
 	double NextBindSeconds = 0.0;
 	int32 HiddenFogs = 0;
 	float BaseMieScale = 0.003996f;
