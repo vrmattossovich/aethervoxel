@@ -216,7 +216,8 @@ half the radius (`AssignMaterial`), because a hard border drew a ring. The terra
 turns into a plain mix from 40 to 350 m away (`SoftK`), for the same reason: from the air it cut sand and silt apart along a line.
 
 Unreal's Lumen reflections on Single Layer Water are a mirror at any roughness. `AV.Water.SkyReflectionAbove <m>` switches to
-the sky light's blurred reflection from that height up (default 50, 0 = never): it is calmer, cheaper and shows no blocky clouds.
+the sky light's blurred reflection from that height up (0 = never, the default). It is cheaper, but the clouds' mirror images
+and the tint change at once over the whole sea (Kanpeki, climb over a coast), and the engine can't blend the two.
 
 The shader's cost is mostly noise look-ups: `Noise3` gives three noises for one, and the whitecaps' finer noises are only
 read where foam can appear. The Single Layer Water output compiles each of its inputs into a function of its own and runs what

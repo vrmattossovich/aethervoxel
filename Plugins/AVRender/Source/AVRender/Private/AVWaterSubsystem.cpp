@@ -115,8 +115,8 @@ static TAutoConsoleVariable<float> CVarDebugFoam(TEXT("AV.Water.DebugFoam"), 0.0
 	TEXT("Debug: draw the water as unlit, exposure-independent foam colours - red = the field's foam, green = the froth drawn, dark blue = none (1 = on)."));
 static TAutoConsoleVariable<float> CVarMinRoughness(TEXT("AV.Water.MinRoughness"), 0.08f,
 	TEXT("Roughness floor on the water: below it the sun's glint off ripples under the eye drew a few pixels at the sun's radiance, which bloom smeared into red-orange half-discs (PR 34)."));
-static TAutoConsoleVariable<float> CVarSkyReflectionAbove(TEXT("AV.Water.SkyReflectionAbove"), 50.0f,
-	TEXT("Metres above the water or ground from which water reflects the sky light, blurred by its waves, instead of Lumen's sharp mirror (r.Water.SingleLayer.Reflection 2). 0 = never."));
+static TAutoConsoleVariable<float> CVarSkyReflectionAbove(TEXT("AV.Water.SkyReflectionAbove"), 0.0f,
+	TEXT("Metres above the water or ground from which water reflects the sky light, blurred by its waves, instead of Lumen's sharp mirror (r.Water.SingleLayer.Reflection 2). 0 = never (default): the two look so different that the whole sea changes at the switch."));
 static TAutoConsoleVariable<float> CVarCoefficientScale(TEXT("AV.Water.CoefficientScale"), 0.01f,
 	TEXT("Turns the water's absorption and scattering, given per metre, into what the engine's Single Layer Water takes (per centimetre). 1 = the old, a hundred times too dense water."));
 static TAutoConsoleVariable<float> CVarMaxRoughness(TEXT("AV.Water.MaxRoughness"), 0.45f,

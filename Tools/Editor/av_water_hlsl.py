@@ -390,6 +390,9 @@ float AllRipples = 0;
 [branch] if (PrintB < 1.0)
 {
     float3 Pr = Pm;
+    // Lumen mirrors the sky sharply in every facet: ripples a few pixels long cut the clouds' mirror image into a hatch
+    // (Kanpeki, 60 m up). Away from the eye they fade at twice the length.
+    float Coarser = 1.0 + AwayRipple;
     [unroll] for (int j = 0; j < AVNumRipples; ++j)
     {
         float3 Kj = Rc[j].xyz * (6.2831853 / 1024.0);
@@ -397,13 +400,13 @@ float AllRipples = 0;
         float wj = sqrt(9.81 * kj + 0.074 / 1025.0 * kj * kj * kj); // gravity-capillary dispersion
         float Aj = 0.075 * Cap;
         AllRipples += Aj * Aj * 0.13; // 0.13: mean square of Sj, times 2/3 for the tangent part
-        // Two pixels long or less: Keep would leave under 3 % of it.
+        // Too short for a pixel: Keep would leave under 3 % of it.
         float Seen = 0.0;
-        [branch] if (kj * PrintB < 3.0)
+        [branch] if (kj * PrintB * Coarser < 3.0)
         {
             float phj = dot(Kj, Pr) - wj * T + Rc[j].w + dot(Torn4.zw, float2(sin(2.0 * j + 0.3), cos(2.0 * j + 0.3))) * 6.0;
             float Sj = exp(sin(phj) - 1.0) * cos(phj);
-            Seen = max(AVFoam.Keep(float2(dot(Kj, ToEye) * PrintA, dot(Kj, Across) * PrintB)) - 0.03, 0.0) / 0.97;
+            Seen = max(AVFoam.Keep(float2(dot(Kj, ToEye) * PrintA, dot(Kj, Across) * PrintB) * Coarser) - 0.03, 0.0) / 0.97;
             float3 Dj = Kj / kj;
             G += Dj * (Sj * Aj * Seen);
             Pr += Dj * (Sj * 0.16 / kj);
