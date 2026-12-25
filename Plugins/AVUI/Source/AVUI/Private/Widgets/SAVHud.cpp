@@ -233,17 +233,26 @@ void SAVHudCanvas::PaintAlerts(const FAVUIPainter& P, const FAVUIModel& M, const
 		{
 			break;
 		}
-		// Warnings pulse (dim for 0.22 s of every 0.6 s) instead of blinking off: blanked for a third
-		// of the time, a warning could be missed at a glance and was missing from every cryo screenshot
-		// (Kanpeki round 7), although the alert was up.
-		const float Pulse = A.Level == AV::UI::AlertLevel::Warning && FMath::Fmod(M.Now, 0.6) >= 0.38 ? 0.6f : 1.0f;
-		const FLinearColor C = WithAlpha(LevelColour(A.Level), Pulse);
+		// Warnings pulse by flashing the plate behind the text red (0.22 s of every 0.6 s); the text
+		// itself stays at full strength. Blinking the text off hid a warning for a third of the time
+		// (Kanpeki round 7), and dimming it to 60% turned the red into a washed-out pink over a bright
+		// sky, which a glance (and the self-test, 0.28% red on a 2026-12-25 playtest) could miss.
+		const bool bWarning = A.Level == AV::UI::AlertLevel::Warning;
+		const bool bFlash = bWarning && FMath::Fmod(M.Now, 0.6) >= 0.38;
+		const FLinearColor C = LevelColour(A.Level);
 		const FString T = AVUIDraw::ToFString(A.Text);
-		const double Size = A.Level == AV::UI::AlertLevel::Warning ? 30.0 : 20.0;
-		if (A.Level == AV::UI::AlertLevel::Warning)
+		const double Size = bWarning ? 30.0 : 20.0;
+		if (bWarning)
 		{
 			const FVector2D Sz = P.Measure(T, Size, EAVFont::Bold);
-			P.Rect(FVector2D(V.X * 0.5 - Sz.X * 0.5 - 16.0, Y - Sz.Y * 0.5 - 6.0), FVector2D(Sz.X + 32.0, Sz.Y + 12.0), WithAlpha(Black, 0.45f));
+			const FVector2D PlatePos(V.X * 0.5 - Sz.X * 0.5 - 16.0, Y - Sz.Y * 0.5 - 6.0);
+			const FVector2D PlateSize(Sz.X + 32.0, Sz.Y + 12.0);
+			P.Rect(PlatePos, PlateSize, WithAlpha(Black, 0.55f));
+			if (bFlash)
+			{
+				P.Rect(PlatePos, PlateSize, WithAlpha(Red, 0.30f));
+				P.RectOutline(PlatePos, PlateSize, Red, 2.0);
+			}
 		}
 		ShadowText(P, T, FVector2D(V.X * 0.5, Y), Size, C, EAVTextAlign::Center, EAVFont::Bold);
 		Y += Size + 16.0;

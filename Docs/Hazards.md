@@ -142,7 +142,8 @@ profile.
   vacuum), and solar storms add radio static.
 * AVUI: the alert strip shows the lead disaster (`HABOOB IN 2 MIN`, then `HABOOB`; a warning at
   severity 0.6 or more) and `RADIATION` (caution 1 mSv/h, warning 20 mSv/h, x0.1 in a sealed cabin).
-  Warnings on the HUD pulse (dimmed to 60% for 0.22 s of every 0.6 s) rather than blinking off.
+  Warnings on the HUD pulse by flashing a red plate and outline behind the text for 0.22 s of every 0.6 s; the
+  text stays at full strength (blinking it off, then dimming it to 60%, made it easy to miss over bright sky).
   A moving storm counts down to when its edge reaches the camera (during its warning and while it
   crosses the gap), not to its onset somewhere else; one passing to the side never alerts.
   `AV.UI.Alerts` logs what the strip holds (warnings blink, so a screenshot can miss them).
