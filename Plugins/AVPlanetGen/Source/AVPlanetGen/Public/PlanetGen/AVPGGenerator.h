@@ -898,18 +898,19 @@ namespace AV::PlanetGen
 			const LakeSite* Site = nullptr;
 			LakeSite Local;
 			bool bFound = false;
-			LakeSite* Slot = Ctx ? Ctx->Lakes.FindOrClaim(H, bFound) : nullptr;
+			const uint64_t Name = CellKey(H, CX, CY, CZ);
+			LakeSite* Slot = Ctx ? Ctx->Lakes.FindOrClaim(Name, bFound) : nullptr;
 			if (Slot)
 			{
 				if (!bFound)
 				{
-					*Slot = EvaluateLakeSite(H, Centre);
+					*Slot = EvaluateLakeSite(H, Name, Centre);
 				}
 				Site = Slot;
 			}
 			else
 			{
-				Local = EvaluateLakeSite(H, Centre);
+				Local = EvaluateLakeSite(H, Name, Centre);
 				Site = &Local;
 			}
 			if (!Site->bValid)
@@ -951,7 +952,7 @@ namespace AV::PlanetGen
 						{
 							continue;
 						}
-						const LakeSite Site = EvaluateLakeSite(H, Centre);
+						const LakeSite Site = EvaluateLakeSite(H, CellKey(H, X, Y, Z), Centre);
 						if (Site.bValid && Dist <= SearchRadius + Site.Radius)
 						{
 							Out.push_back(Site);
@@ -995,7 +996,7 @@ namespace AV::PlanetGen
 			if (Ctx)
 			{
 				bool bFound = false;
-				if (RuinSite* Slot = Ctx->Ruins.FindOrClaim(H ^ LodSalt(Lod), bFound))
+				if (RuinSite* Slot = Ctx->Ruins.FindOrClaim(CellKey(H, CX, CY, CZ) ^ LodSalt(Lod), bFound))
 				{
 					if (!bFound)
 					{
@@ -1124,7 +1125,7 @@ namespace AV::PlanetGen
 							}
 							RuinSite Site;
 							bool bFound = false;
-							RuinSite* Slot = Ctx ? Ctx->Ruins.FindOrClaim(H ^ LodSalt(3), bFound) : nullptr;
+							RuinSite* Slot = Ctx ? Ctx->Ruins.FindOrClaim(CellKey(H, X, Y, Z) ^ LodSalt(3), bFound) : nullptr;
 							if (Slot && bFound)
 							{
 								Site = *Slot;
@@ -1652,11 +1653,11 @@ namespace AV::PlanetGen
 		}
 
 		/** Site checks (dry land, gentle, wet climate) and the water level. */
-		LakeSite EvaluateLakeSite(uint64_t H, const DVec3& Centre) const
+		LakeSite EvaluateLakeSite(uint64_t H, uint64_t Name, const DVec3& Centre) const
 		{
 			const LakeDef& L = Arch.Lakes;
 			LakeSite S;
-			S.Id = H;
+			S.Id = Name; // not H, which another cell may share
 			S.Centre = Centre;
 			S.Radius = Lerp(L.RadiusMin, L.RadiusMax, HashToUnit(Mix64(H ^ 0x44)));
 			const DVec3 Dir = Centre / Radius;

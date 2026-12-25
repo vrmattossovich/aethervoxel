@@ -59,6 +59,16 @@ namespace AV::PlanetGen
 		return Mix64(H);
 	}
 
+	/**
+	 * Name of a lattice cell whose CornerHash is H. CornerHash alone is not one: turning the sign of two indices leaves it
+	 * the same for many cells (the products' signs cancel in the XOR), and every planet's shape is built on it, so it stays.
+	 * Anything remembered per cell must use this instead.
+	 */
+	inline uint64_t CellKey(uint64_t H, int64_t X, int64_t Y, int64_t Z)
+	{
+		return Mix64(Mix64(Mix64(H + static_cast<uint64_t>(X)) + static_cast<uint64_t>(Y)) + static_cast<uint64_t>(Z));
+	}
+
 	/** Derive an independent stream seed from a planet seed and a salt. */
 	constexpr uint64_t SubSeed(uint64_t Seed, uint64_t Salt)
 	{
