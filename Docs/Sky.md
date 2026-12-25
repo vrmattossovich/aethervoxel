@@ -56,7 +56,8 @@ about the spin axis +Z), the solar day `2π / (ω_spin − n_orbit)` and the pha
 * **Far field**: past ~30 km the shape blends toward a 51.2 km octave, detail erosion fades and the
   coverage edge softens, so the 12.8 km tile never reads as a grid of dots from orbit.
 * **Cloud outline**: a column's strength is read from the 100 m cells of the shape noise, then read again a little
-  aside: up to 400 m, growing over the first 600 m of height, plus up to 125 m from the finer detail noise. Without
+  aside: up to 400 m, growing over the first 600 m of height, plus up to 125 m from
+  the detail noise on a 3.2 km tile (on the erosion's own 1.6 km tile it doubled the grain seen from inside the layer). Without
   that second read, clouds have upright walls and the smallest ones are rounded squares. (A units mistake had
   kept it under 5 m; one such cloud at spawn, opposite the sun, was taken for a square sun.)
 * **Lighting**: a multiple-scattering approximation (one octave) keeps thick clouds white rather

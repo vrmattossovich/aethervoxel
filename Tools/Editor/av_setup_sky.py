@@ -505,7 +505,6 @@ Emissive = 0;
     float Far = saturate((Dist - 30000.0) / 150000.0);
     float Top = lerp(0.18, 1.0, Conv * lerp(Conv, 1.0, GasLook.x)); // low stratus (Conv 0) to full-height cumulonimbus (Conv 1)
     float Base;
-    float3 Dn = 0.5; // the 1.6 km detail tile: bends the outline below, then erodes the rim
     [branch] if (GasLook.x > 0.5)
     {
         // Gas giant: an unbroken deck of broad billows.
@@ -549,8 +548,10 @@ Emissive = 0;
         [branch] if (Far < 1.0)
         {
             float3 Lean = Fn.Pv(DetailTex, DetailTexSampler, Q / 6400.0 + 0.41, 64.0, 8.0, 8.0).rgb - 0.5;
-            Dn = Fn.Pv(DetailTex, DetailTexSampler, Q / 1600.0, 64.0, 8.0, 8.0).rgb;
-            float3 Bend = Lean * 800.0 * saturate(Hr * Layer.y / 600.0) + (Dn - 0.5) * 250.0;
+            // 3.2 km tile, not the 1.6 km one of the erosion: that turns within one ray step and doubled the grain seen
+            // from inside the layer (Kanpeki, 2 km up).
+            float3 Kink = Fn.Pv(DetailTex, DetailTexSampler, Q / 3200.0 + 0.73, 64.0, 8.0, 8.0).rgb - 0.5;
+            float3 Bend = Lean * 800.0 * saturate(Hr * Layer.y / 600.0) + Kink * 250.0;
             float P2 = Fn.Pv(ShapeTex, ShapeTexSampler, (Qb + Bend) / 12800.0, 128.0, 16.0, 8.0).r;
             M = lerp(M, (P2 * 0.72 + P0 * 0.28 - (1.0 - Cover)) / max(Cover, 0.5), 1.0 - Far);
         }
@@ -583,21 +584,18 @@ Emissive = 0;
     float Fine = saturate(1.5 - Dist / 4000.0);
     [branch] if (Far < 1.0)
     {
-        [branch] if (GasLook.x > 0.5)
-        {
-            Dn = Fn.Pv(DetailTex, DetailTexSampler, Q / 1600.0, 64.0, 8.0, 8.0).rgb; // rocky worlds read it above
-        }
+        float3 Dn = Fn.Pv(DetailTex, DetailTexSampler, Q / 1600.0, 64.0, 8.0, 8.0).rgb;
         float Fbm = Dn.r * 0.55 + Dn.g * 0.29 + Dn.b * 0.16;
         [branch] if (Fine > 0.0)
         {
             float3 Df = Fn.Pv(DetailTex, DetailTexSampler, Q / 320.0 + 0.29, 64.0, 8.0, 8.0).rgb;
-            Fbm = lerp(Fbm, Fbm * 0.72 + (Df.r * 0.5 + Df.g * 0.3 + Df.b * 0.2) * 0.28, Fine);
+            Fbm = lerp(Fbm, Fbm * 0.72 + (Df.r * 0.5 + Df.g * 0.3 + Df.b * 0.2) * 0.28, Fine * 0.5);
         }
         float Billow = saturate(Hr * Layer.y / 400.0);
         float Ero = lerp(Fbm, 1.0 - Fbm, Billow) * lerp(lerp(0.6, 0.74, saturate(1.5 - Dist / 12000.0)), 0.68, GasLook.x) * (1.0 - Far) * (1.0 - GasLook.x * 0.4);
         // Only the rim: eaten into the body, it opened pinholes that showed the sky as blue grain (Kanpeki).
         Ero *= lerp(lerp(1.0, 0.25, smoothstep(0.35, 0.8, Base)), 1.0, GasLook.x);
-        D = saturate((Base - Ero) / (1.0 - Ero) * lerp(1.5, 2.2, GasLook.x)); // soft enough for the ray steps (100-250 m): harder rims came out as grain
+        D = saturate((Base - Ero) / (1.0 - Ero) * lerp(1.0, 2.2, GasLook.x)); // soft enough for the ray steps (100-250 m): harder rims came out as grain (1.5 still did, 2 km up)
     }
     // Thin at the rim and near the base, dense in the core and the towers.
     D *= lerp(lerp(0.2, 0.35, GasLook.x), 1.0, D) * lerp(lerp(0.55, 1.0, saturate(Hr * Layer.y / 900.0)), 1.0, GasLook.x);
