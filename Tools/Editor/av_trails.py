@@ -397,6 +397,12 @@ float FloorOcc = (lerp(0.05, 0.12, SnowW) + 0.2 * SnowW * (1.0 - Direct)) * satu
 AOOut = AO * (1.0 - 0.35 * saturate(D0 / 0.25) * saturate(length(Grad) * 0.5)) * (1.0 - FloorOcc);
 // Overcast light is blue: an occluded snow floor reads cooler.
 C *= lerp(float3(1, 1, 1), float3(0.9, 0.94, 1.0), SnowW * (1.0 - Direct) * saturate(D0 / 0.15));
+// Rain stands in ruts and boot prints: the deepest part first, up to a finger below the rim when it has rained for long.
+float Fill = saturate((Weather.x - 0.12) / 0.5) * (1.0 - SnowW) * Flat;
+float Water = Fill * smoothstep(0.045 - 0.03 * Fill, 0.055 - 0.03 * Fill, D0);
+C *= 1.0 - 0.4 * Water;
+RoughOut = lerp(RoughOut, 0.05, Water);
+NormalOut = normalize(lerp(NormalOut, Up, Water));
 return C;
 """
 

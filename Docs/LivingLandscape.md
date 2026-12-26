@@ -6,7 +6,7 @@ pull request, tested on the test PC before the next one starts.
 | Step | Adds | Status |
 |---|---|---|
 | 1 | Continuous grass, undergrowth and forest floor from one set of ecological fields | in progress |
-| 2 | Animal trails worn by simulated animals, puddles and mud on them | planned |
+| 2 | Animal trails worn by simulated animals, puddles and mud on them | built, to be tested in Unreal |
 | 3 | Alpine valleys with lakes, waterfalls and valley mist | planned |
 | 4 | Herds, birds and insects that use the trails and the water | planned |
 
@@ -72,27 +72,35 @@ terrain arrives twice as far out.
 
 ### Game trails (step 2)
 
-    nodes      = lake shores, coast access, glades (food), dense cover (shelter), saddles; one per 400 m lattice cell
-    for each hub (a water node) in a fixed order of its hash:
-        cost[]   = 1 + slope cost (free up to 8 degrees, steep above 25) + wet ground + dense undergrowth, on an 8 m grid
-        wear[]   = 0
-        repeat 3 rounds, for each destination in reach (food, shelter, next water, saddle):
-            path = A* over cost / (1 + 2 * wear)          animals prefer what others have trodden
-            wear += herd size along path
-        wear     = diffuse a little, drop what fewer than 2 herds use
-        polyline = trace, smooth, resample every 4 m, add 0.5 to 2 m of meander
+`AVPGTrails.h`, built by `PlanetGenerator::BuildTrailCell`. The planet is tiled by cube-sphere cells of about 480 m.
 
-A hub's result depends only on its own cell and seed, is computed once on a worker and cached. A point asks the hubs in
-reach for the nearest polyline: `TrailT` (distance / half width) and `Wear`.
+    hub        = the best of 14 places in the middle of a cell: a lake shore, open turf, damp and gentle ground
+    routes     = to the hubs of the next two cells, two pastures (turf in the open), one bed (dense shade)
+    cost[]     = 1 + shade + thickets + wet ground + side slope, on a 12 m grid; water cannot be crossed
+    twice: for each route
+        path   = A* over cost / (1 + 2 * wear) + grade cost    free up to 8 degrees, steep past 20
+        wear  += traffic along the path                         animals prefer what others have trodden
+    line       = smooth, a point every 3 m, about 1 m and 5 m of meander; open country gets a second, braided strand
 
-    height   -= wear * depth * bowl(TrailT)      5 to 20 cm, wider and flatter on sand
-    material  = trail material of the biome, blended by wear * (1 - TrailT)
-    density  *= 1 - wear * inside(TrailT)        nothing tall on the line; edge plants (mushrooms, ferns, pebbles) more
+The second round walks on what the first has worn (halved), so routes that ran side by side become one. Climbing by
+grade makes them follow contours and use saddles without being told to.
+
+A cell depends only on its own place and the seed. It is made once, on the worker that first needs it (about 40 ms), and
+kept in a cache of 1,024 cells that all threads share. A ground sample looks up the nearest line within 5 m through a
+32 x 32 index, about 2 % of the cost of a terrain chunk. Trails stop at the edges of the six cube faces.
+
+    height   -= wear * depth * bowl(distance)          5 to 15 cm; voxels wider than the tread weaken it in proportion
+    material  = tread of the biome, mud on wet soil    turf wears off with it
+    density  *= clear of the tread                     no tree within 1.6 m, no shrub or rock within 0.5 m; grass thins
+
+`IAVPlanetSurface::GetTrails` gives the lines, hubs, pastures and beds to gameplay (animals in step 4).
+Trails are in the voxels of LOD 0 to 2, so feet, wheels and light all meet the same groove.
+`AV.Player.GotoTrail [Biome]` stands you on one; `AV.Player.GotoPlant <species>` finds any plant or rock of the world.
 
 ### Wetness and puddles (steps 1 and 2)
 
-Soil above 0.75 is dark and glossy. Puddles stand in low spots of trails and shores where the fields say wet; rain
-widens them and dry weather shrinks them (the weather's ground wetness already reaches the terrain material).
+The terrain material puts puddles with a dark wet margin on flat mud, rain or not: on bogs, shores and the wet stretches
+of trails. They stay in place, a step or two long, and snow covers them. Rain's own gloss comes on top.
 
 ### Mountains and waterfalls (step 3)
 

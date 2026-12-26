@@ -110,7 +110,7 @@ def trail_nodes(setup: dict, layers: list, info: list) -> list:
     structs = setup["NOISE_HLSL"] + setup["GROUND_STRUCT_HLSL"]
     near = [("float3", "LocalCm"), ("float4", "NearC")]
     return [
-        ("weather", "frag", wrap_node(setup["TERRAIN_WEATHER_HLSL"], weather, [], [("float", "RoughOut"), ("float3", "NormalOut"), ("float", "AOOut")], "float3", "frag")),
+        ("weather", "frag", wrap_node(setup["TERRAIN_WEATHER_HLSL"], weather, [], [("float", "RoughOut"), ("float3", "NormalOut"), ("float", "AOOut"), ("float", "SpecOut")], "float3", "frag")),
         ("footprints", "frag", wrap_node(trails.terrain_trail_hlsl(layers), pixel, maps, [("float", "RoughOut"), ("float3", "NormalOut"), ("float", "AOOut")], "float3", "frag")),
         ("near ground share", "frag", wrap_node(trails.NEAR_SHARE_HLSL, near, [], [("float", "Relief")], "float", "frag")),
         ("near ground, no baked relief", "vert", wrap_node(trails.near_wpo_hlsl(layers), vertex, maps[:1], [], "float3", "vert")),

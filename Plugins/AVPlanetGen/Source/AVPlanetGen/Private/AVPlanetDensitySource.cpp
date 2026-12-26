@@ -299,6 +299,39 @@ FAVSurfacePoint UAVPlanetDensitySource::QuerySurface(const FVector3d& UnitDirect
 	return P;
 }
 
+void UAVPlanetDensitySource::GetTrails(const FVector3d& FrameLocalPosition, double SearchRadius, TArray<FAVTrailGroup>& Out) const
+{
+	if (!HasSolidSurface() || FrameLocalPosition.IsNearlyZero())
+	{
+		return;
+	}
+	const FVector3d Up = FrameLocalPosition.GetUnsafeNormal();
+	Generator->VisitTrailCells(AV::DVec3{Up.X, Up.Y, Up.Z}, SearchRadius, [&Out](const AV::PlanetGen::Trails::Cell& Cell)
+	{
+		auto ToUE = [](const AV::DVec3& V) { return FVector3d(V.X, V.Y, V.Z); };
+		FAVTrailGroup& Group = Out.AddDefaulted_GetRef();
+		Group.Hub = ToUE(Cell.Hub);
+		for (const AV::DVec3& P : Cell.Feeding)
+		{
+			Group.Feeding.Add(ToUE(P));
+		}
+		for (const AV::DVec3& P : Cell.Bedding)
+		{
+			Group.Bedding.Add(ToUE(P));
+		}
+		for (const std::vector<AV::PlanetGen::Trails::Point>& Line : Cell.Lines)
+		{
+			FAVTrailGroup::FTrail& Trail = Group.Trails.AddDefaulted_GetRef();
+			Trail.Wear = Line[Line.size() / 2].Wear;
+			Trail.Points.Reserve(int32(Line.size()));
+			for (const AV::PlanetGen::Trails::Point& P : Line)
+			{
+				Trail.Points.Add(ToUE(Cell.Anchor + P.P));
+			}
+		}
+	});
+}
+
 void UAVPlanetDensitySource::GetLakes(const FVector3d& FrameLocalPosition, double SearchRadius, TArray<FAVWaterBody>& Out) const
 {
 	if (!HasSolidSurface())

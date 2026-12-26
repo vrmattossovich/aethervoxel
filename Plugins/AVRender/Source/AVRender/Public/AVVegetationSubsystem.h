@@ -111,6 +111,9 @@ public:
 	int32 GetComponentCount() const;
 	/** AV.Vegetation.Report: per mesh slot, instances, components, Nanite, shadows and cull, largest first. */
 	void Report() const;
+
+	/** The fine ground round the player is there and everything that grows on it is on screen. Looks at every chunk: not for each frame. */
+	bool IsPlaceReady() const;
 	/** AV.Vegetation.Sizes: per species, its real-world range, each mesh's own size and the sizes planted now. */
 	void ReportSizes() const;
 	/** Puts the player before the nearest plant of this species (AV.Vegetation.Goto). */

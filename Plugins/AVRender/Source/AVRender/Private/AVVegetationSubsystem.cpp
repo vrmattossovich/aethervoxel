@@ -2160,6 +2160,33 @@ void UAVVegetationSubsystem::LineUp()
 	UE_LOG(LogAetherVoxel, Log, TEXT("AVPlantSizes: line-up of %d species, posts are 1.8 m; the other plants are hidden until the command is run again"), Row.Num());
 }
 
+bool UAVVegetationSubsystem::IsPlaceReady() const
+{
+	constexpr int32 NearLods = 2; // to about 700 m
+	const bool bPlants = CVarVegEnable.GetValueOnGameThread();
+	if (bPlants && MaxScatterLod < 0)
+	{
+		return false; // meshes still load
+	}
+	bool bFine = false;
+	for (const TPair<uint64, FAVTerrainChunkInfo>& C : Wanted)
+	{
+		bFine |= C.Value.Lod == 0;
+		if (bPlants && C.Value.Lod <= FMath::Min(NearLods, MaxScatterLod) && !Chunks.Contains(C.Key))
+		{
+			return false;
+		}
+	}
+	for (const uint64 Key : DirtyClusters)
+	{
+		if (int32(Key >> 56) <= NearLods)
+		{
+			return false;
+		}
+	}
+	return bFine;
+}
+
 void UAVVegetationSubsystem::Report() const
 {
 	struct FRow { int32 Slot = 0; int32 Instances = 0; int32 Components = 0; int32 Hidden = 0; int32 AutoComponents = 0; int32 AutoInstances = 0; };

@@ -49,20 +49,42 @@ TERRAIN_WEATHER_HLSL = NOISE_HLSL + r"""
 float3 Up = normalize(WP - Centre.xyz);
 float3 N = normalize(NormalWS);
 float Flat = saturate((dot(N, Up) - 0.55) / 0.35);
-float Wet = Weather.x;
+// Weather.x fills over about four minutes of heavy rain. The surface is wet through long before that: a minute.
+// (In step with it, ground was 2 % darker after a minute of rain, and nobody saw that it was wet: Kanpeki.)
+float Wet = saturate(Weather.x * 4.0);
+Wet *= 2.0 - Wet;
 // Porous (rough) ground darkens more when wet; smooth rock mostly turns glossy.
-float Porous = saturate(Rough);
+float Porous = saturate(Rough), Turf = saturate((0.5 - Spec) / 0.4);
 float3 C = BaseColor * lerp(1.0, lerp(0.75, 0.5, Porous), Wet * (0.4 + 0.6 * Flat));
 // Water runs down between blades of grass and lies there out of sight: turf (Spec 0.1 to 0.5 = bare ground) gets dark, not glossy.
-RoughOut = lerp(Rough, lerp(lerp(0.35, 0.08, Flat), 0.7, saturate((0.5 - Spec) / 0.4)), Wet);
+// Wet soil shines a little on every grain; only water that stands is a mirror.
+RoughOut = lerp(Rough, lerp(lerp(0.5, 0.38, Flat), 0.7, Turf), Wet);
 NormalOut = N;
 AOOut = AO;
+SpecOut = Spec;
+AVNoise Nz;
+float3 Pm = LocalCm * 0.01 + Org;
+float3 Nv = normalize(VN);
+float Dm = Depth * 0.01;
+// Puddles: from about a minute of heavy rain water gathers in the lowest spots of level ground, and it spreads while the
+// rain lasts and shrinks back into them as they dry. In turf only the deepest ones rise above the grass.
+float Fill = saturate((Weather.x - 0.12) / 0.6);
+[branch] if (Fill > 0.0 && Dm < 250.0)
+{
+    float Level = saturate((dot(Nv, Up) - 0.965) / 0.025) * saturate(2.0 - Dm / 125.0);
+    float Low = Nz.At(Pm + 37.0, 0.25) * 0.4 + Nz.At(Pm, 0.5) * 0.35 + lerp(Nz.At(Pm, 2.0), 0.5, saturate(Dm / 60.0 - 0.5)) * 0.25;
+    Low += 0.12 * (1.0 - AO) * saturate(2.0 - Dm / 10.0);
+    float Edge = lerp(0.72, 0.545, sqrt(Fill)) + 0.05 * Turf, Bank = 0.015 + 0.06 * saturate(Dm / 100.0);
+    float Pool = smoothstep(Edge - Bank, Edge + Bank, Low) * Level;
+    // The bed shows through a few centimetres of water, darker; above it the sky.
+    C *= 1.0 - 0.45 * Pool;
+    RoughOut = lerp(RoughOut, 0.05, Pool);
+    NormalOut = normalize(lerp(N, Up, Pool));
+    AOOut = lerp(AO, 1.0, Pool);
+    SpecOut = lerp(Spec, 0.3, Pool);
+}
 [branch] if (Weather.y > 0.002)
 {
-    AVNoise Nz;
-    float3 Pm = LocalCm * 0.01 + Org;
-    float3 Nv = normalize(VN);
-    float Dm = Depth * 0.01;
     // Steep ground sheds it; the land's slope counts more than a stone's.
     float Lay = Weather.y * smoothstep(0.42, 0.86, dot(Nv, Up) * 0.7 + dot(N, Up) * 0.3);
     // How much snow this spot needs before it is white: patches metres and hand-widths across, less in
@@ -82,10 +104,11 @@ AOOut = AO;
         G = G / E - Nv * dot(G / E, Nv);
         Ns = normalize(Nv - G * (0.10 * saturate(2.0 - Dm / 40.0)));
     }
-    NormalOut = normalize(lerp(N, Ns, Buried));
+    NormalOut = normalize(lerp(NormalOut, Ns, Buried));
     AOOut = lerp(AO, 1.0, Buried * 0.85);
     C = lerp(C, float3(0.88, 0.9, 0.94), Snow);
     RoughOut = lerp(RoughOut, 0.75, Snow);
+    SpecOut = lerp(SpecOut, 0.5, Snow);
 }
 return C;
 """

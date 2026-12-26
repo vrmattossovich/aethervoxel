@@ -247,6 +247,15 @@ namespace AV::PlanetGen
 		/** Turf plants per 100 m^2 that hide the ground completely. */
 		double CoverDensity = 150.0;
 
+		// Animal trails (AVPGTrails.h). TrailTraffic 0 = none.
+		/** Share of hubs in this biome that animals use, and how hard they wear the ground, 0..1. */
+		double TrailTraffic = 0.0;
+		double TrailWidth = 0.6;  // m of bare tread
+		double TrailDepth = 0.06; // m
+		uint8_t TrailMaterial = 3;
+		/** Metres a second strand strays from the first in open country; 0 = one line. */
+		double TrailBraid = 0.0;
+
 		/** Biome-local relief (dunes, karst, hummocks), blended across biome borders. */
 		NoiseLayer Relief{NoiseKind::Billow, 120.0, 3, 2.0, 0.45, 0.0, 81};
 		double ReliefHeight = 0.0;
@@ -274,6 +283,16 @@ namespace AV::PlanetGen
 		/** Soil moisture lost on a 45 degree slope, and on one that also faces the equator. */
 		double SlopeDrying = 0.3;
 		double SunDrying = 0.2;
+	};
+
+	/** Animal trails (AVPGTrails.h). Needs an ecology. */
+	struct TrailNetworkDef
+	{
+		bool bEnabled = false;
+		double CellSize = 480.0; // m, one hub per cell
+		/** On soil wetter than this the tread is mud. */
+		double MudSoil = 0.68;
+		uint8_t MudMaterial = 10;
 	};
 
 	struct Stratum
@@ -578,6 +597,7 @@ namespace AV::PlanetGen
 		std::vector<RuinLayer> Ruins;
 		LakeDef Lakes;
 		EcologyDef Ecology;
+		TrailNetworkDef Trails;
 		GasWorldDef Gas;
 		AtmosphereDef Atmosphere;
 		WorldPossibilities World;
@@ -629,6 +649,10 @@ namespace AV::PlanetGen
 				|| Ecology.Glades.Wavelength <= 0.0 || Ecology.Soil.Wavelength <= 0.0))
 			{
 				Errors.push_back("Ecology: shares must be 0..1 and wavelengths > 0");
+			}
+			if (Trails.bEnabled && (!Ecology.bEnabled || Trails.CellSize < 100.0))
+			{
+				Errors.push_back("Trails need an ecology and cells of 100 m or more");
 			}
 			int SpireLayers = 0;
 			for (const LandmarkLayer& L : Landmarks)
