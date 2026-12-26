@@ -95,6 +95,10 @@ struct AVPLANETGEN_API FAVTerrainShape
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Detail") FAVNoiseLayer Detail;
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Detail", meta = (Units = "m")) double DetailHeight = 0.0;
+
+	/** A terrain map in Content/AVPlanets (made by Tools/PlanetMap) that replaces continents, mountains and hills. Empty = none. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Map") FString MapFile;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Map", meta = (ClampMin = "0")) double MapHeightScale = 1.0;
 };
 
 USTRUCT(BlueprintType)

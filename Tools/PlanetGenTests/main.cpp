@@ -200,6 +200,23 @@ int main(int Argc, char** Argv)
 	}
 	ConsoleReporter R;
 	AV::PlanetGen::Tests::RunAll(R);
+	std::vector<uint8_t> File;
+	if (std::FILE* F = std::fopen(AV_HOME_MAP, "rb"))
+	{
+		uint8_t Buffer[65536];
+		for (size_t N; (N = std::fread(Buffer, 1, sizeof(Buffer), F)) > 0;)
+		{
+			File.insert(File.end(), Buffer, Buffer + N);
+		}
+		std::fclose(F);
+	}
+	std::string Error = "cannot read " AV_HOME_MAP;
+	const std::shared_ptr<const AV::PlanetGen::TerrainMap> Map = File.empty() ? nullptr : AV::PlanetGen::TerrainMap::Load(File.data(), File.size(), &Error);
+	R.True(Map ? "Home map: opens" : ("Home map: " + Error).c_str(), Map != nullptr);
+	if (Map)
+	{
+		AV::PlanetGen::Tests::HomeMap(R, Map);
+	}
 	std::printf("\n%d passed, %d failed\n", R.Passed, R.Failed);
 	return R.Failed == 0 ? 0 : 1;
 }

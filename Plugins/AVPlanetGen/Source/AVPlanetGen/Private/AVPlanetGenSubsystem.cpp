@@ -5,6 +5,7 @@
 #include "AVPlanetDensitySource.h"
 #include "AVPlanetGenSettings.h"
 #include "AVPlanetGenModule.h"
+#include "AVTerrainMapLoader.h"
 #include "PlanetGen/AVPGPreview.h"
 #include "Pure/AVGeographic.h"
 #include "Services/AVServiceRegistry.h"
@@ -127,6 +128,8 @@ void UAVPlanetGenSubsystem::OnWorldBeginPlay(UWorld& InWorld)
 			}
 			continue; // leave the stub in place rather than generate a broken world
 		}
+
+		Desc.Map = AV::PlanetGen::LoadTerrainMap(Desc.Archetype);
 
 		TSharedRef<const AV::PlanetGen::PlanetGenerator> Generator = MakeShared<const AV::PlanetGen::PlanetGenerator>(Desc);
 		UAVPlanetDensitySource* Source = NewObject<UAVPlanetDensitySource>(this);

@@ -18,7 +18,14 @@ target_link_libraries(av_planetgen_ruins PRIVATE Threads::Threads)
 add_executable(av_planetgen_tests_scalar main.cpp)
 target_compile_definitions(av_planetgen_tests_scalar PRIVATE AV_PG_NO_SIMD=1)
 
-foreach(T av_planetgen_tests av_planetgen_tests_scalar av_planetgen_preview av_planetgen_ruins)
+# The home planet's terrain map, tested where it lies.
+foreach(T av_planetgen_tests av_planetgen_tests_scalar)
+	target_compile_definitions(${T} PRIVATE AV_HOME_MAP="${CMAKE_CURRENT_SOURCE_DIR}/../../Content/AVPlanets/Aster.avmap" $<$<CXX_COMPILER_ID:MSVC>:_CRT_SECURE_NO_WARNINGS>)
+endforeach()
+# Packs a map for the game: Tools/PlanetMap/README.md.
+add_executable(av_map_bake ../PlanetMap/av_map_bake.cpp)
+
+foreach(T av_map_bake av_planetgen_tests av_planetgen_tests_scalar av_planetgen_preview av_planetgen_ruins)
 	target_include_directories(${T} PRIVATE ${AV_INCLUDES})
 	# Determinism: no FMA contraction, no fast-math. Golden hashes depend on it.
 	if(MSVC)

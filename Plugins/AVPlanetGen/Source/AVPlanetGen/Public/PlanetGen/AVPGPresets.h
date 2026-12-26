@@ -290,6 +290,8 @@ namespace AV::PlanetGen::Presets
 		T.Detail = Layer(NoiseKind::Fbm, 300.0, 8, 0.5, 51);
 		T.DetailHeight = 8.0;
 
+		T.Map.File = "Aster.avmap";
+
 		ClimateModel& C = A.Climate;
 		C.EquatorTempC = 32.0;
 		C.PoleTempC = -22.0;

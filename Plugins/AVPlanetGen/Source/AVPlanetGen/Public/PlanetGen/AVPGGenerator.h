@@ -177,6 +177,7 @@ namespace AV::PlanetGen
 		double MoistNoise = 0.0;
 		double CaveRegion = -1.0;
 		double StrataOffset = 0.0;
+		double Rugged = 0.0;          // local relief of the terrain map, m (0 without one)
 	};
 
 	/** The two tunnel fields at a cave-lattice node. */
@@ -513,7 +514,18 @@ namespace AV::PlanetGen
 			: Arch(Desc.Archetype)
 			, Seed(Desc.Seed)
 			, Radius(Desc.RadiusOverride > 0.0 ? Desc.RadiusOverride : Desc.Archetype.DefaultRadius)
+			, Map(Desc.Archetype.Kind == WorldKind::Rocky && !Desc.Archetype.Terrain.Map.File.empty() ? Desc.Map : nullptr)
 		{
+			if (Map)
+			{
+				Arch.Climate.LatitudeCurve = Arch.Terrain.Map.LatitudeCurve;
+				Arch.Climate.EquatorTempC = Arch.Terrain.Map.EquatorTempC;
+				for (LandmarkLayer& L : Arch.Landmarks)
+				{
+					// Basins kilometres wide would redraw the map; mesas and spires only stand on it.
+					L.Probability = L.Kind == LandmarkKind::Crater ? 0.0 : L.Probability;
+				}
+			}
 			for (const LandmarkLayer& L : Arch.Landmarks)
 			{
 				NumSpireLayers += L.Kind == LandmarkKind::Spire ? 1 : 0;
@@ -554,6 +566,7 @@ namespace AV::PlanetGen
 				BiomeCrowns.push_back(Ecology::CrownPerGround(B));
 			}
 			ComputeBounds();
+			FreezeMapLakes();
 		}
 
 		/**
@@ -639,8 +652,10 @@ namespace AV::PlanetGen
 			if (T.DetailHeight > 0.0)
 			{
 				const NoiseSample D = EvalLayer(T.Detail, Seed, Q, MinWave);
-				H += D.Value * T.DetailHeight;
-				G += D.Gradient * T.DetailHeight;
+				const double Crags = Map ? (Mc.Rugged * 0.008 < CragsMax ? Mc.Rugged * 0.008 : CragsMax) : 0.0; // steep land is broken land
+				const double Amount = T.DetailHeight * (1.0 + Crags);
+				H += D.Value * Amount;
+				G += D.Gradient * Amount;
 			}
 
 			// Height stamps: craters and mesas.
@@ -678,6 +693,10 @@ namespace AV::PlanetGen
 			if (FindLakeSite(Q, Ctx, Lake))
 			{
 				ApplyLake(Lake, Q, Lod, H, G, S);
+			}
+			if (Map)
+			{
+				ApplyMapLake(Dir, Lod, H, G, S);
 			}
 
 			S.Height = H;
@@ -1249,6 +1268,8 @@ namespace AV::PlanetGen
 		PlanetArchetype Arch;
 		uint64_t Seed;
 		double Radius;
+		std::shared_ptr<const TerrainMap> Map; // null without a terrain map
+		std::vector<uint8_t> MapLakeIce;       // per lake of the map: frozen over
 		double MinHeight = 0.0, MaxHeight = 0.0;
 		double MinRadius = 0.0, MaxRadius = 0.0;
 		double MaxSoilDepth = 0.0;
@@ -1334,6 +1355,11 @@ namespace AV::PlanetGen
 			const double MinWave = 2.0 * VoxelSize(Lod);
 			const DVec3 Q = Dir * Radius;
 			MacroInfo M;
+			if (Map)
+			{
+				EvalMapNode(Q, MinWave, M);
+				return M;
+			}
 			DVec3 Warp;
 			if (T.WarpAmplitude > 0.0)
 			{
@@ -1381,6 +1407,64 @@ namespace AV::PlanetGen
 			return M;
 		}
 
+		/** The macro fields of a world with a terrain map: the map, bent and roughened between its texels. */
+		void EvalMapNode(const DVec3& Q, double MinWave, MacroInfo& M) const
+		{
+			const TerrainMapDef& D = Arch.Terrain.Map;
+			const ClimateModel& Cm = Arch.Climate;
+			DVec3 At = Q;
+			if (D.WarpAmplitude > 0.0)
+			{
+				NoiseLayer W = D.Warp;
+				const double WX = EvalLayer(W, Seed, Q, MinWave).Value;
+				W.Salt += 1000;
+				const double WY = EvalLayer(W, Seed, Q, MinWave).Value;
+				W.Salt += 1000;
+				const double WZ = EvalLayer(W, Seed, Q, MinWave).Value;
+				At += DVec3{WX, WY, WZ} * D.WarpAmplitude;
+			}
+			const TerrainMap::Place P = TerrainMap::Locate(At.Normalized());
+			const TerrainMap::Sample S = Map->HeightAt(P, 0.5 * MinWave / Radius);
+			double H = S.Value * D.HeightScale;
+			DVec3 G = S.Gradient * (D.HeightScale / Radius);
+			M.Continentalness = H >= 0.0 ? H / 2000.0 : H / 5000.0;
+			M.Rugged = Map->Ruggedness(P) * D.HeightScale;
+
+			// Coasts keep the map's outline: added relief is low where the land meets the sea. (The gradients
+			// of the amplitudes are neglected: they change over kilometres.)
+			const double Shore = 0.2 + 0.8 * SmoothStep(0.0, 80.0, H < 0.0 ? -H : H);
+			const double Ridge = (D.RidgeShare * M.Rugged < D.RidgeMax ? D.RidgeShare * M.Rugged : D.RidgeMax) * Shore;
+			if (Ridge > 0.0)
+			{
+				const NoiseSample R = EvalLayer(D.Ridges, Seed, Q, MinWave);
+				H += (R.Value - 0.4) * Ridge; // about as much below the map's surface as above it
+				G += R.Gradient * Ridge;
+			}
+			if (D.HillHeight > 0.0)
+			{
+				const NoiseSample Hl = EvalLayer(D.Hills, Seed, Q, MinWave);
+				H += Hl.Value * D.HillHeight * Shore;
+				G += Hl.Gradient * (D.HillHeight * Shore);
+			}
+			M.BaseHeight = H;
+			M.BaseGrad = G;
+			M.TempNoise = Cm.TemperatureNoiseC > 0.0 ? EvalLayer(Cm.TemperatureNoise, Seed, Q).Value : 0.0;
+			double Moist = Map->Moisture(P) + EvalLayer(Cm.MoistureNoise, Seed, Q).Value * D.MoistureNoise;
+			if (Moist < D.MarshMoisture)
+			{
+				// Water gathers on low, level land that isn't dry: the marshes of the middle latitudes (25 to 50 degrees).
+				// Elsewhere it would turn savanna into rainforest, which the map doesn't show.
+				const double SinLat = (Q.Z < 0.0 ? -Q.Z : Q.Z) / Radius;
+				const double Marsh = SmoothStep(0.38, 0.46, SinLat) * (1.0 - SmoothStep(0.7, 0.78, SinLat))
+					* SmoothStep(0.16, 0.26, Moist) * (1.0 - SmoothStep(0.4 * D.MarshHeight, D.MarshHeight, H))
+					* (1.0 - SmoothStep(0.4 * D.MarshRelief, D.MarshRelief, M.Rugged));
+				Moist += (D.MarshMoisture - Moist) * Marsh;
+			}
+			M.MoistNoise = Moist; // see Climate()
+			M.CaveRegion = Arch.Caves.bEnabled ? EvalLayer(Arch.Caves.RegionMask, Seed, Q).Value : -1.0;
+			M.StrataOffset = Arch.Strata.WarpAmplitude > 0.0 ? EvalLayer(Arch.Strata.Warp, Seed, Q, MinWave).Value * Arch.Strata.WarpAmplitude : 0.0;
+		}
+
 		MacroInfo MacroAt(const DVec3& Dir, int32_t Lod, SampleContext* Ctx) const
 		{
 			// Coarse LODs: once the macro lattice would be finer than two ground nodes, bilinear
@@ -1417,6 +1501,7 @@ namespace AV::PlanetGen
 				Out.MoistNoise += Hit->MoistNoise * W;
 				Out.CaveRegion += Hit->CaveRegion * W;
 				Out.StrataOffset += Hit->StrataOffset * W;
+				Out.Rugged += Hit->Rugged * W;
 			}
 			return Out;
 		}
@@ -1684,6 +1769,10 @@ namespace AV::PlanetGen
 			const DVec3 Dir = Centre / Radius;
 			const MacroInfo M0 = EvalMacroNode(Dir, LakeLevelLod);
 			const double Hc = M0.BaseHeight;
+			if (MapLakeNear(Dir))
+			{
+				return S;
+			}
 			if (Hc < L.MinAltitude || Hc > L.MaxAltitude)
 			{
 				return S;
@@ -1710,6 +1799,10 @@ namespace AV::PlanetGen
 			{
 				const DVec3 P = (Centre + (T1 * C6[K] + T2 * S6[K]) * S.Radius).Normalized();
 				const double Hk = EvalMacroNode(P, LakeLevelLod).BaseHeight;
+				if (MapLakeNear(P))
+				{
+					return S;
+				}
 				if (Hk < 0.5 * L.MinAltitude)
 				{
 					return S; // the shore would breach toward the sea
@@ -1784,6 +1877,230 @@ namespace AV::PlanetGen
 			}
 		}
 
+		// --- Lakes of a terrain map (private) -----------------------------------------------
+
+		/** Fine relief on the most rugged ground of a map, as a multiple of DetailHeight on top of it. */
+		static constexpr double CragsMax = 1.6;
+
+		bool MapLakeNear(const DVec3& Dir) const { return Map && Map->LakeInBlock(TerrainMap::Locate(Dir)); }
+
+		/** Ice or open water, decided once per lake from the climate at its surface. */
+		void FreezeMapLakes()
+		{
+			if (!Map)
+			{
+				return;
+			}
+			MapLakeIce.assign(static_cast<size_t>(Map->NumLakes()), 0);
+			std::vector<uint8_t> Known(MapLakeIce.size(), 0);
+			for (const TerrainMap::LakeRun& R : Map->LakeRuns())
+			{
+				if (!Known[R.Lake])
+				{
+					Known[R.Lake] = 1;
+					const DVec3 Dir = Map->DirectionAt(R.First + 0.5 * R.Count, R.Row + 0.5);
+					const MacroInfo M = EvalMacroNode(Dir, LakeLevelLod);
+					SurfaceInfo S;
+					Climate(Dir, M, Map->LakeLevel(R.Lake) * Arch.Terrain.Map.HeightScale, 0.0, S);
+					MapLakeIce[R.Lake] = S.TemperatureC < Arch.Lakes.FreezeBelowC ? 1 : 0;
+				}
+			}
+		}
+
+		/**
+		 * Water, bed and rim of the map's lakes, after all relief. The rim is a lowest height that follows the
+		 * smoothed mask m of the lake's texels: RimHeight above the water between RimEnd and ShoreLine, about
+		 * 160 m, falling away quickly to both sides and without bound where the mask ends. So no added noise can
+		 * open a gap in a shore, a lake never reaches past the crest, and the edge of its drawn sheet lies buried.
+		 */
+		void ApplyMapLake(const DVec3& Dir, int32_t Lod, double& H, DVec3& G, SurfaceInfo& S) const
+		{
+			TerrainMap::LakeNear Near[4];
+			const int32_t Num = Map->LakesAt(TerrainMap::Locate(Dir), Near);
+			constexpr double RimHeight = 2.0, Line = TerrainMap::ShoreLine, RimEnd = TerrainMap::RimEnd;
+			int32_t Own = -1;
+			for (int32_t K = 0; K < Num; ++K)
+			{
+				const double M = Near[K].Weight;
+				if (M < 0.02 * RimEnd)
+				{
+					continue;
+				}
+				const double Level = Map->LakeLevel(Near[K].Lake) * Arch.Terrain.Map.HeightScale;
+				const double X = M > Line ? (M - Line) / Line : (M < RimEnd ? RimEnd / M - 1.0 : 0.0);
+				const double Rim = Level + RimHeight - X * X * (12.0 + 30.0 * X * X);
+				if (H < Rim)
+				{
+					const double DXdM = M > Line ? 1.0 / Line : (M < RimEnd ? -RimEnd / (M * M) : 0.0);
+					H = Rim;
+					G = Near[K].Gradient * (-X * (24.0 + 120.0 * X * X) * DXdM / Radius);
+				}
+				if (M > Line && (Own < 0 || M > Near[Own].Weight))
+				{
+					Own = K;
+				}
+			}
+			if (Own < 0 && Num == 0)
+			{
+				return;
+			}
+			// How far above the water, for shore plants, wet soil and sand: 1 at the waterline, 2 ten metres higher.
+			const int32_t Of = Own >= 0 ? Own : 0;
+			const double Level = Map->LakeLevel(Near[Of].Lake) * Arch.Terrain.Map.HeightScale;
+			const double M = Near[Of].Weight;
+			double T = H >= Level ? 1.0 + (H - Level) * 0.1 : (Own >= 0 ? 1.0 - (Level - H) / 60.0 : 1.0 + (Level - H) * 0.1);
+			T += M < 0.15 ? (0.15 - M) * 25.0 : 0.0;
+			T = T < 0.05 ? 0.05 : T;
+			if (T < S.LakeT)
+			{
+				S.LakeT = T;
+				S.LakeId = MapLakeId(Near[Of].Lake);
+				S.bLakeFrozen = MapLakeIce[static_cast<size_t>(Near[Of].Lake)] != 0;
+			}
+			if (Own >= 0 && H < Level)
+			{
+				S.WaterLevel = Level;
+				if (Lod >= Arch.Terrain.Map.FlatLakesFromLod)
+				{
+					H = Level - 1.0;
+					G = DVec3{};
+					S.LakeCover = 1.0;
+				}
+			}
+		}
+
+	public:
+		static uint64_t MapLakeId(int32_t Lake) { return 0xA57E000000000000ull | static_cast<uint64_t>(Lake); }
+
+		/**
+		 * A piece of the water of one of the map's lakes: a grid over a rectangle of texels. Sheets of a lake
+		 * share their edges and never overlap.
+		 */
+		struct LakeSheet
+		{
+			uint64_t Id = 0;
+			uint64_t LakeId = 0;
+			DVec3 Centre;               // unit direction of a point on the lake's own water, near the middle
+			double Level = 0.0;         // m above the mean radius
+			double HalfWidth = 0.0;     // m, north-south
+			bool bFrozen = false;
+			int32_t Steps = 0;          // (Steps + 1)^2 points, row by row from the north-west
+			std::vector<DVec3> Points;  // unit directions
+			std::vector<uint8_t> Wet;   // per point: water, or ground of the rim that hides the sheet
+		};
+
+		const TerrainMap* GetMap() const { return Map.get(); }
+
+		/**
+		 * The map's lakes within SearchRadius of P. Sheets are BlockSize texels a side with a point every
+		 * quarter texel, and a quarter of that size with a point every eighth within FineRadius.
+		 */
+		void MapLakesNear(const DVec3& P, double SearchRadius, double FineRadius, std::vector<LakeSheet>& Out) const
+		{
+			if (!Map || Map->NumLakes() == 0)
+			{
+				return;
+			}
+			const DVec3 Dir = P.Normalized();
+			const double Texel = Map->TexelAngle() * Radius; // m, north-south
+			constexpr int32_t Side = TerrainMap::BlockSize;
+			const double Row0 = (TerrainMap::Locate(Dir).Down * 0.31830988618379067154 + 0.5) * Map->Height();
+			const int32_t Rows = Map->BlocksY(), Columns = Map->BlocksX();
+			const double RowReach = SearchRadius / Texel;
+			const int32_t J0 = Row0 > RowReach ? static_cast<int32_t>((Row0 - RowReach) / Side) : 0;
+			int32_t J1 = static_cast<int32_t>((Row0 + RowReach) / Side);
+			J1 = J1 < Rows ? J1 : Rows - 1;
+			const std::vector<TerrainMap::LakeBlock>& Blocks = Map->LakeBlocks();
+			auto Within = [&](double X, double Y, double Wide, double High, double Reach)
+			{
+				const DVec3 Mid = Map->DirectionAt(X + 0.5 * Wide, Y + 0.5 * High);
+				const double Half = (Map->DirectionAt(X, Y) - Mid).Length(), Half2 = (Map->DirectionAt(X, Y + High) - Mid).Length();
+				return ((Mid - Dir).Length() - (Half > Half2 ? Half : Half2)) * Radius < Reach;
+			};
+			std::vector<uint32_t> Seen; // sheet column and lake
+			for (int32_t J = J0; J <= J1; ++J)
+			{
+				// Towards the poles texels get narrow: wider sheets there, in powers of two.
+				const double Cos = Map->CosLatitude((J + 0.5) * Side);
+				int32_t Wide = Side;
+				while (Wide * 2 <= Map->Width() / 8 && Cos * Wide < 0.6 * Side) Wide *= 2;
+				const uint32_t First = static_cast<uint32_t>(J) * static_cast<uint32_t>(Columns);
+				size_t Lo = 0, Hi = Blocks.size();
+				while (Lo < Hi)
+				{
+					const size_t Mid = (Lo + Hi) / 2;
+					if (Blocks[Mid].Block < First) Lo = Mid + 1;
+					else Hi = Mid;
+				}
+				Seen.clear();
+				for (; Lo < Blocks.size() && Blocks[Lo].Block < First + static_cast<uint32_t>(Columns); ++Lo)
+				{
+					const int32_t Col = static_cast<int32_t>(Blocks[Lo].Block - First) * Side / Wide;
+					const int32_t Lake = Blocks[Lo].Lake;
+					const uint32_t Key = (static_cast<uint32_t>(Col) << 16) | static_cast<uint32_t>(Lake);
+					bool bKnown = false;
+					for (const uint32_t K : Seen) bKnown |= K == Key;
+					if (bKnown || !Within(Col * Wide, J * Side, Wide, Side, SearchRadius))
+					{
+						continue;
+					}
+					Seen.push_back(Key);
+					const uint64_t SheetId = MapLakeId(Lake) ^ (static_cast<uint64_t>(J * Columns + Col) << 16);
+					if (!Within(Col * Wide, J * Side, Wide, Side, FineRadius))
+					{
+						AddLakeSheet(Lake, SheetId, Col * Wide, J * Side, Wide, Side, 4 * Side, Out);
+						continue;
+					}
+					for (int32_t K = 0; K < 16; ++K)
+					{
+						AddLakeSheet(Lake, SheetId ^ (static_cast<uint64_t>(K + 1) << 40), Col * Wide + (K & 3) * (Wide / 4), J * Side + (K >> 2) * (Side / 4), Wide / 4, Side / 4, 2 * Side, Out);
+					}
+				}
+			}
+		}
+
+	private:
+		void AddLakeSheet(int32_t Lake, uint64_t SheetId, int32_t X, int32_t Y, int32_t Wide, int32_t High, int32_t Steps, std::vector<LakeSheet>& Out) const
+		{
+			LakeSheet S;
+			S.Steps = Steps;
+			const size_t Num = static_cast<size_t>(Steps + 1) * static_cast<size_t>(Steps + 1);
+			S.Points.reserve(Num);
+			S.Wet.reserve(Num);
+			double Best = 1.0e9;
+			for (int32_t J = 0; J <= Steps; ++J)
+			{
+				for (int32_t I = 0; I <= Steps; ++I)
+				{
+					// Exact in binary (Steps is a power of two), so neighbours get the same points on their edge.
+					const DVec3 D = Map->DirectionAt(X + static_cast<double>(I * Wide) / Steps, Y + static_cast<double>(J * High) / Steps);
+					const double M = Map->LakeWeight(TerrainMap::Locate(D), Lake);
+					S.Points.push_back(D);
+					S.Wet.push_back(M >= TerrainMap::RimEnd ? 1 : 0);
+					const double Off = (I * 2 - Steps) * (I * 2 - Steps) + (J * 2 - Steps) * (J * 2 - Steps);
+					// Surely water: near the middle of a sheet if possible.
+					const double Score = Off / (2.0 * Steps * Steps) + (M > 0.5 ? 0.0 : 4.0 * (0.5 - M));
+					if (Score < Best)
+					{
+						Best = Score;
+						S.Centre = D;
+					}
+				}
+			}
+			bool bAny = false;
+			for (const uint8_t W : S.Wet) bAny |= W != 0;
+			if (!bAny)
+			{
+				return;
+			}
+			S.Id = SheetId;
+			S.LakeId = MapLakeId(Lake);
+			S.Level = Map->LakeLevel(Lake) * Arch.Terrain.Map.HeightScale;
+			S.HalfWidth = 0.5 * High * Map->TexelAngle() * Radius;
+			S.bFrozen = MapLakeIce[static_cast<size_t>(Lake)] != 0;
+			Out.push_back(std::move(S));
+		}
+
 		// --- Bounds -------------------------------------------------------------------------
 
 		void ComputeBounds()
@@ -1792,10 +2109,19 @@ namespace AV::PlanetGen
 			const TerrainShape& T = Arch.Terrain;
 
 			auto Limit = [this](const NoiseLayer& L) { const double W = L.ShortestWavelength() / 8.0; MacroLimit = W < MacroLimit ? W : MacroLimit; };
-			Limit(T.Continents);
-			if (T.MountainHeight > 0.0) Limit(T.Mountains);
-			if (T.HillHeight > 0.0) Limit(T.Hills);
-			if (T.WarpAmplitude > 0.0) Limit(T.Warp);
+			if (Map)
+			{
+				Limit(T.Map.Warp);
+				Limit(T.Map.Ridges);
+				Limit(T.Map.Hills);
+			}
+			else
+			{
+				Limit(T.Continents);
+				if (T.MountainHeight > 0.0) Limit(T.Mountains);
+				if (T.HillHeight > 0.0) Limit(T.Hills);
+				if (T.WarpAmplitude > 0.0) Limit(T.Warp);
+			}
 			if (Arch.Climate.TemperatureNoiseC > 0.0) Limit(Arch.Climate.TemperatureNoise);
 			if (Arch.Climate.MoistureNoiseAmount > 0.0) Limit(Arch.Climate.MoistureNoise);
 			if (Arch.Caves.bEnabled) Limit(Arch.Caves.RegionMask);
@@ -1821,6 +2147,12 @@ namespace AV::PlanetGen
 			Hi += T.MountainHeight;
 			Hi += NoisePeak * T.HillHeight;
 			Lo -= NoisePeak * T.HillHeight;
+			if (Map)
+			{
+				const double Added = T.Map.RidgeMax + NoisePeak * T.Map.HillHeight + 250.0; // and the overshoot between texels
+				Hi = Map->MaxHeight() * T.Map.HeightScale + Added;
+				Lo = Map->MinHeight() * T.Map.HeightScale - Added;
+			}
 			double ReliefHi = 0.0;
 			for (const BiomeDef& B : Arch.Biomes)
 			{
@@ -1829,8 +2161,9 @@ namespace AV::PlanetGen
 			}
 			Hi += NoisePeak * ReliefHi;
 			Lo -= NoisePeak * ReliefHi;
-			Hi += NoisePeak * T.DetailHeight;
-			Lo -= NoisePeak * T.DetailHeight;
+			const double DetailMax = T.DetailHeight * (Map ? 1.0 + CragsMax : 1.0);
+			Hi += NoisePeak * DetailMax;
+			Lo -= NoisePeak * DetailMax;
 			for (const LandmarkLayer& L : Arch.Landmarks)
 			{
 				switch (L.Kind)
@@ -1892,14 +2225,19 @@ namespace AV::PlanetGen
 		{
 			const ClimateModel& Cm = Arch.Climate;
 			const double Lat = Dir.Z < 0.0 ? -Dir.Z : Dir.Z; // sin(latitude), spin axis = +Z
-			const double F = Lerp(Lat, Lat * Lat, Cm.LatitudeCurve);
+			double F = Lerp(Lat, Lat * Lat, Cm.LatitudeCurve);
+			F = F > 0.0 ? F : 0.0;
 			double Temp = Lerp(Cm.EquatorTempC, Cm.PoleTempC, F);
 			Temp += Mc.TempNoise * Cm.TemperatureNoiseC;
 			Temp -= Cm.LapseRatePerKm * 0.001 * (H > 0.0 ? H : 0.0);
 
-			double Moist = Cm.MoistureBase;
-			Moist += Mc.MoistNoise * Cm.MoistureNoiseAmount;
-			Moist -= Cm.ContinentalDrying * Saturate(Cv * Cm.InlandScale);
+			double Moist = Mc.MoistNoise; // a terrain map brings the whole of it
+			if (!Map)
+			{
+				Moist = Cm.MoistureBase;
+				Moist += Mc.MoistNoise * Cm.MoistureNoiseAmount;
+				Moist -= Cm.ContinentalDrying * Saturate(Cv * Cm.InlandScale);
+			}
 			S.TemperatureC = Temp;
 			S.Moisture = Saturate(Moist);
 		}

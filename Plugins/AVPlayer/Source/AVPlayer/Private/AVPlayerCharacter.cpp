@@ -1906,6 +1906,23 @@ bool AAVPlayerCharacter::GotoDirection(const AV::DVec3& Dir)
 	return true;
 }
 
+static FAutoConsoleCommandWithWorldAndArgs GAVPlayerGotoMapCmd(
+	TEXT("AV.Player.GotoMap"),
+	TEXT("AV.Player.GotoMap <Latitude> <Longitude> — debug travel: the place of the current planet at these degrees (north and east positive), as on its map."),
+	FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& Args, UWorld* World)
+	{
+		APlayerController* PC = World ? World->GetFirstPlayerController() : nullptr;
+		AAVPlayerCharacter* Player = PC ? Cast<AAVPlayerCharacter>(PC->GetPawn()) : nullptr;
+		if (!Player || Args.Num() < 2)
+		{
+			return;
+		}
+		// The game's north is the -Z pole (Pure/AVGeographic.h).
+		const double Lat = FMath::DegreesToRadians(FCString::Atod(*Args[0])), Lon = FMath::DegreesToRadians(FCString::Atod(*Args[1]));
+		const bool bOk = Player->GotoDirection(AV::DVec3{FMath::Cos(Lat) * FMath::Cos(Lon), FMath::Cos(Lat) * FMath::Sin(Lon), -FMath::Sin(Lat)});
+		UE_LOG(LogAVPlayer, Display, TEXT("GotoMap %s %s: %s"), *Args[0], *Args[1], bOk ? TEXT("there") : TEXT("no ground found"));
+	}));
+
 static FAutoConsoleCommandWithWorldAndArgs GAVPlayerGotoGroundCmd(
 	TEXT("AV.Player.GotoGround"),
 	TEXT("AV.Player.GotoGround <Material> [BodyId|-] [slope] — debug travel: nearest flat, dry ground of that terrain material (Snow, Sand, RedSand, Grass, Regolith, Ash, Mud, ...); with slope, the nearest 28-60 degree slope of it (Rock, Gravel, ...)."),

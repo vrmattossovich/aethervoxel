@@ -280,6 +280,7 @@ FAVSurfacePoint UAVPlanetDensitySource::QuerySurface(const FVector3d& UnitDirect
 	P.bUnderwater = S.bUnderwater;
 	P.WaterSurfaceHeight = S.WaterLevel > AV::PlanetGen::NoWater * 0.5 ? S.WaterLevel : 0.0;
 	P.WaterKind = (S.LakeT < 1.0 && S.WaterLevel > 0.0) ? EAVWaterKind::Lake : EAVWaterKind::Ocean;
+	P.bFrozenOver = S.bUnderwater && S.bLakeFrozen && P.WaterKind == EAVWaterKind::Lake;
 	if (S.Biome >= 0)
 	{
 		P.Biome = FName(UTF8_TO_TCHAR(Generator->Archetype().Biomes[S.Biome].Name.c_str()));
@@ -318,6 +319,32 @@ void UAVPlanetDensitySource::GetLakes(const FVector3d& FrameLocalPosition, doubl
 		W.ShoreRadius = L.Radius;
 		W.MaxDepth = L.Depth;
 		W.bFrozen = L.bFrozen;
+	}
+
+	// Lakes of a terrain map. Further off than this the ground itself is drawn as water (FlatLakesFromLod).
+	constexpr double SheetsWithin = 40000.0, FineWithin = 4500.0;
+	std::vector<AV::PlanetGen::PlanetGenerator::LakeSheet> Sheets;
+	Generator->MapLakesNear({FrameLocalPosition.X, FrameLocalPosition.Y, FrameLocalPosition.Z}, FMath::Min(SearchRadius, SheetsWithin),
+		SearchRadius <= 16000.0 ? FineWithin : 0.0, Sheets);
+	for (const AV::PlanetGen::PlanetGenerator::LakeSheet& L : Sheets)
+	{
+		FAVWaterBody& W = Out.AddDefaulted_GetRef();
+		W.Kind = EAVWaterKind::Lake;
+		W.Id = L.Id;
+		W.CentreDirection = FVector3d(L.Centre.X, L.Centre.Y, L.Centre.Z);
+		W.SurfaceRadius = R + L.Level;
+		W.ShoreRadius = L.HalfWidth;
+		W.bFrozen = L.bFrozen;
+		TSharedRef<FAVWaterSheet> Sheet = MakeShared<FAVWaterSheet>();
+		Sheet->Steps = L.Steps;
+		Sheet->Offsets.Reserve(int32(L.Points.size()));
+		for (const AV::DVec3& D : L.Points)
+		{
+			const AV::DVec3 Off = (D - L.Centre) * W.SurfaceRadius;
+			Sheet->Offsets.Add(FVector3f(float(Off.X), float(Off.Y), float(Off.Z)));
+		}
+		Sheet->Wet.Append(L.Wet.data(), int32(L.Wet.size()));
+		W.Sheet = Sheet;
 	}
 }
 

@@ -15,12 +15,14 @@
 
 #pragma once
 
+#include "AVPGTerrainMap.h"
 #include "AVPGNoise.h"
 #include "Pure/AVHazards.h"
 #include "AVPGRuins.h"
 #include "Pure/AVTerrainMaterials.h"
 
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -40,6 +42,38 @@ namespace AV::PlanetGen
 	};
 
 	/** The large-scale shape of a rocky world. Heights are metres relative to the mean radius (= sea level). */
+	/**
+	 * A world whose continents, ranges, sea floor and lakes come from a terrain map (AVPGTerrainMap.h).
+	 * It replaces Warp, Continents, Mountains and Hills, which stay as the fallback when the file is
+	 * missing; the layers below add what lies between the map's texels and the metre-scale Detail.
+	 */
+	struct TerrainMapDef
+	{
+		std::string File; // name in Content/AVPlanets; empty = no map
+		double HeightScale = 1.0;
+		/** Bends what the map's texels would draw as smooth curves: coastlines, ridges. */
+		NoiseLayer Warp{NoiseKind::Fbm, 1400.0, 3, 2.0, 0.5, 0.0, 811};
+		double WarpAmplitude = 130.0; // m
+		/** Spurs and gullies where the map is rugged: height = RidgeShare * the map's local relief, up to RidgeMax. */
+		NoiseLayer Ridges{NoiseKind::Ridged, 1600.0, 4, 2.0, 0.5, 0.0, 821};
+		double RidgeShare = 0.5;
+		double RidgeMax = 170.0; // m
+		/** Rolling ground everywhere, lower along the coasts. */
+		NoiseLayer Hills{NoiseKind::Fbm, 1800.0, 4, 2.0, 0.5, 0.4, 831};
+		double HillHeight = 26.0; // m
+		/** Local variation on top of the map's moisture. */
+		double MoistureNoise = 0.12;
+		// Marshes: moisture rises to this much on land lower than MarshHeight (m) with less local relief than MarshRelief (m).
+		double MarshMoisture = 0.76;
+		double MarshHeight = 250.0;
+		double MarshRelief = 90.0;
+		/** Take the place of ClimateModel's. A curve above 1: warm to the 40th parallel, quickly colder past the 60th. */
+		double LatitudeCurve = 1.5;
+		double EquatorTempC = 28.0;
+		/** From this LOD on (voxels of 64 m) a lake is flat ground of water material, not a bed. */
+		int32_t FlatLakesFromLod = 7;
+	};
+
 	struct TerrainShape
 	{
 		/** Low-frequency domain warp applied to continents and mountains (bends coastlines and ranges). */
@@ -68,6 +102,8 @@ namespace AV::PlanetGen
 		/** Fine relief down to metre scale (band-limited per LOD). */
 		NoiseLayer Detail{NoiseKind::Fbm, 400.0, 8, 2.0, 0.5, 0.0, 51};
 		double DetailHeight = 0.0;
+
+		TerrainMapDef Map;
 	};
 
 	/** Temperature and moisture fields that pick biomes. */
@@ -722,5 +758,7 @@ namespace AV::PlanetGen
 		PlanetArchetype Archetype;
 		uint64_t Seed = 0;
 		double RadiusOverride = 0.0; // 0 = Archetype.DefaultRadius
+		/** The data of Archetype.Terrain.Map. Null: the noise continents are used instead. */
+		std::shared_ptr<const TerrainMap> Map;
 	};
 } // namespace AV::PlanetGen
