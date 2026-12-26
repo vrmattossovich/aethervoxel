@@ -416,6 +416,7 @@ float Wsum = 0.0;
 float3 Alb = 0, FarAlb = 0, Nsum = 0;
 float Can = 0;
 float Rgh = 0, Occ = 0, PatA = 0, PatP = 0;
+float Matt = 0;
 float3 Up = normalize(Pp);
 float Steep = saturate((0.8 - abs(dot(Nv, Up))) / 0.35);
 float AltM = length(Pp) * 0.01;
@@ -445,9 +446,12 @@ float AltM = length(Pp) * 0.01;
         {
             float Light = clamp(dot(a, float3(0.3, 0.6, 0.1)) / max(dot(Mean[id], float3(0.3, 0.6, 0.1)), 0.01), 0.55, 1.6);
             float3 Blades = TurfCol[id] * Light * lerp(float3(1.12, 1.0, 0.85), float3(0.92, 1.02, 1.0), Mid);
-            // Between the tufts lies their own shade, which no longer shows where they end.
+            // Between the tufts lies their own shade, which no longer shows where they end. Without it the bare spots
+            // came out four times as bright as the tufts, and two fifths of that was the sky mirrored in the soil: pale
+            // mint (Kanpeki). Blades scatter that mirror, so it goes too.
             float Away = smoothstep(20.0, 95.0, Depth * 0.01);
-            a = lerp(a, Blades * lerp(0.7, 1.0, Away), lerp(TurfNear[id], TurfFar[id], Away));
+            a = lerp(a, Blades * lerp(0.3, 1.0, Away), lerp(TurfNear[id], TurfFar[id], Away));
+            Matt += TurfNear[id] * (1.0 - Away) * w;
         }
         // Bedding: rock on cliffs shows level layers, wandering a little, thick and thin.
         [branch] if (Strata[id] > 0.0 && Steep > 0.0)
@@ -519,6 +523,7 @@ float3 Alb = 0;
 float3 FarAlb = 0;
 float Can = 0;
 float Rgh = 0;
+float Matt = 0;
 float Bmp = 0;
 float Occ = 0;
 float PatA = 0;
@@ -628,6 +633,7 @@ Occ = lerp(Occ, 1.0, FarK);
 Roughness = Rgh;
 NormalWS = Nw;
 AO = Occ;
+Spec = lerp(0.5, 0.1, saturate(Matt / Wsum));
 return Alb;
 """
     return code
@@ -704,7 +710,7 @@ def build_terrain_material(name, layers, ground, arrays, is_near):
     if ground:
         inputs += ["TexCH", "TexNR", "CamV", "Parallax"]
     c = custom(mat, -900, 200, "AV terrain (triplanar, palette blend)", terrain_hlsl(layers, ground), inputs, F3,
-               [("Roughness", F1), ("NormalWS", F3), ("AO", F1)])
+               [("Roughness", F1), ("NormalWS", F3), ("AO", F1), ("Spec", F1)])
     link(local, "", c, "LocalCm")
     link(org, "", c, "Org")
     link(nrm, "", c, "N")
@@ -752,6 +758,11 @@ def build_terrain_material(name, layers, ground, arrays, is_near):
     link(wp, "", w, "WP")
     link(centre, "", w, "Centre")
     link(weather, "", w, "Weather")
+    # Turf is matt, but a puddle in it mirrors the sky like any other.
+    sheen = custom(mat, 0, 700, "AV turf sheen", "return lerp(Spec, 0.5, saturate((0.5 - Rough) / 0.3));", ["Spec", "Rough"], F1)
+    link(c, "Spec", sheen, "Spec")
+    link(w, "RoughOut", sheen, "Rough")
+    to_prop(sheen, "", unreal.MaterialProperty.MP_SPECULAR)
 
     # Footprints, wheel tracks and scour in snow and sand (UAVSurfaceTrailSubsystem). Needs the
     # render targets from av_setup_trails.py; without them the terrain is built as before.

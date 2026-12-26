@@ -128,9 +128,9 @@ namespace AV::PlanetGen::Presets
 		/** Turf: a grass that paints the ground under it, too. */
 		/**
 		 * Share of the nominal tufts that are planted. The presets name densities at which 0.5 m tufts close the ground;
-		 * two thirds of them on ground in their own colour (av_terrain_layers.json, turf) look the same and cost less.
+		 * half of them on ground in their own colour (av_terrain_layers.json, turf) look the same and cost less.
 		 */
-		constexpr double TurfShare = 0.65;
+		constexpr double TurfShare = 0.5;
 
 		/** The same turf in the ground's material from fewer tufts (Ecology::Turf counts them against CoverDensity). */
 		inline void ThinTurf(std::vector<BiomeDef>& Biomes)
