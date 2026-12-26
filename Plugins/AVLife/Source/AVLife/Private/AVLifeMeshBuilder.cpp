@@ -77,7 +77,12 @@ namespace AV::Life
 			return nullptr;
 		}
 		UStaticMesh* Out = NewObject<UStaticMesh>(Outer, MakeUniqueObjectName(Outer, UStaticMesh::StaticClass(), FName(*Name)), RF_Transient);
-		Out->GetStaticMaterials().Add(FStaticMaterial(Material, SlotName, SlotName));
+		FStaticMaterial& Slot = Out->GetStaticMaterials().Add_GetRef(FStaticMaterial(Material, SlotName));
+#if WITH_EDITORONLY_DATA
+		Slot.ImportedMaterialSlotName = SlotName; // the game target has neither this member nor the constructor for it
+#else
+		(void)Slot;
+#endif
 		Out->bSupportRayTracing = false; // moving vertices would need a BLAS update per animal
 		if (SwayM > 0.0f)
 		{
