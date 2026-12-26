@@ -155,6 +155,8 @@ void UAVPlanetArchetype::ToPure(PG::PlanetArchetype& O) const
 	T.DetailHeight = Terrain.DetailHeight;
 	T.Map.File = TCHAR_TO_UTF8(*Terrain.MapFile);
 	T.Map.HeightScale = Terrain.MapHeightScale;
+	T.Map.StartLatitude = Terrain.MapStartLatitude;
+	T.Map.StartLongitude = Terrain.MapStartLongitude;
 
 	PG::ClimateModel& C = O.Climate;
 	C.EquatorTempC = Climate.EquatorTempC;
@@ -424,6 +426,8 @@ void UAVPlanetArchetype::FromPure(const PG::PlanetArchetype& In)
 	Terrain.DetailHeight = T.DetailHeight;
 	Terrain.MapFile = UTF8_TO_TCHAR(T.Map.File.c_str());
 	Terrain.MapHeightScale = T.Map.HeightScale;
+	Terrain.MapStartLatitude = T.Map.StartLatitude;
+	Terrain.MapStartLongitude = T.Map.StartLongitude;
 
 	const PG::ClimateModel& C = In.Climate;
 	Climate.EquatorTempC = C.EquatorTempC;

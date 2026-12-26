@@ -67,6 +67,9 @@ namespace AV::PlanetGen
 		double MarshMoisture = 0.76;
 		double MarshHeight = 250.0;
 		double MarshRelief = 90.0;
+		// Where a game starts, degrees; both 0 = found by FindSpawnDirection. A map is one certain world, so its start
+		// is chosen by hand: for what lies around it, which a quick search can't weigh.
+		double StartLatitude = 0.0, StartLongitude = 0.0;
 		/** Take the place of ClimateModel's. A curve above 1: warm to the 40th parallel, quickly colder past the 60th. */
 		double LatitudeCurve = 1.5;
 		double EquatorTempC = 28.0;

@@ -2046,6 +2046,10 @@ namespace AV::PlanetGen::Tests
 		const SurfaceInfo S = G.QuerySurface(Start, 0);
 		R.True("Home map: the start is dry, gentle and in a forest", bStart && !S.bUnderwater && S.Slope < 0.3 && S.Height < 1500.0
 			&& G.Archetype().Biomes[static_cast<size_t>(S.Biome)].Name == "Temperate Forest");
+		// A new map or seed can put the chosen start under water or on a slope; the search then quietly takes over.
+		const TerrainMapDef& Def = G.Archetype().Terrain.Map;
+		R.True("Home map: it is the start chosen by hand", std::abs(std::asin(-Start.Z) * 57.29577951308232 - Def.StartLatitude) < 1e-6
+			&& std::abs(std::atan2(Start.Y, Start.X) * 57.29577951308232 - Def.StartLongitude) < 1e-6);
 		MapLakesHold(R, G, "Home map", 97);
 	}
 

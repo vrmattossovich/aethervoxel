@@ -291,6 +291,8 @@ namespace AV::PlanetGen::Presets
 		T.DetailHeight = 8.0;
 
 		T.Map.File = "Aster.avmap";
+		T.Map.StartLatitude = 43.07; // forest behind a sandy coast, room for a take-off 420 m away, a cave at 850 m
+		T.Map.StartLongitude = 59.19;
 
 		ClimateModel& C = A.Climate;
 		C.EquatorTempC = 32.0;

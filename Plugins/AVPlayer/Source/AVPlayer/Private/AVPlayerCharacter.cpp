@@ -1898,6 +1898,11 @@ bool AAVPlayerCharacter::GotoDirection(const AV::DVec3& Dir)
 	{
 		Air = Surface->GetMeanRadius() + Surface->QuerySurface(FVector3d(Up.X, Up.Y, Up.Z), 0).Height;
 	}
+	// Over water: to its surface, not to the bed (4 km down at Aster's south pole). Ice carries on its own.
+	if (const FAVSurfacePoint At = Surface->QuerySurface(FVector3d(Up.X, Up.Y, Up.Z), 0); At.bUnderwater)
+	{
+		Air = FMath::Max(Air, Surface->GetMeanRadius() + At.WaterSurfaceHeight);
+	}
 	if (!Frames->TeleportFocus(BodyId, Up * (Air + GetCapsuleComponent()->GetScaledCapsuleHalfHeight() * 0.01 + 0.5)))
 	{
 		return false;

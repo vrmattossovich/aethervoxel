@@ -537,6 +537,19 @@ namespace AV::PlanetGen
 		{
 			return false;
 		}
+		const TerrainMapDef& MapDef = A.Terrain.Map;
+		if (G.GetMap() && (MapDef.StartLatitude != 0.0 || MapDef.StartLongitude != 0.0))
+		{
+			constexpr double Rad = 3.14159265358979323846 / 180.0;
+			const double Lat = MapDef.StartLatitude * Rad, Lon = MapDef.StartLongitude * Rad;
+			const DVec3 D{std::cos(Lat) * std::cos(Lon), std::cos(Lat) * std::sin(Lon), -std::sin(Lat)};
+			const SurfaceInfo S = G.QuerySurface(D, 0);
+			if (!S.bUnderwater && S.Slope < 0.35)
+			{
+				OutDir = D;
+				return true;
+			}
+		}
 		constexpr double GoldenAngle = 2.399963229728653; // pi (3 - sqrt 5)
 		double Best = -1e300;
 		bool bFound = false;
