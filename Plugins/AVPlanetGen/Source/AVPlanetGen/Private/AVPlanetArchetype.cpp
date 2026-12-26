@@ -59,6 +59,12 @@ namespace
 		E.PatchSalt = V.PatchSalt;
 		E.bAquatic = V.bAquatic;
 		E.GrowHeight = V.GrowHeight;
+		E.MinLight = V.MinLight;
+		E.MaxLight = V.MaxLight;
+		E.MinSoil = V.MinSoil;
+		E.MaxSoil = V.MaxSoil;
+		E.bTurf = V.bTurf;
+		E.CrownRadius = V.CrownRadius;
 		return E;
 	}
 
@@ -99,6 +105,12 @@ namespace
 		E.PatchSalt = V.PatchSalt;
 		E.bAquatic = V.bAquatic;
 		E.GrowHeight = V.GrowHeight;
+		E.MinLight = V.MinLight;
+		E.MaxLight = V.MaxLight;
+		E.MinSoil = V.MinSoil;
+		E.MaxSoil = V.MaxSoil;
+		E.bTurf = V.bTurf;
+		E.CrownRadius = V.CrownRadius;
 		return E;
 	}
 
@@ -171,6 +183,8 @@ void UAVPlanetArchetype::ToPure(PG::PlanetArchetype& O) const
 		P.SurfaceMaterial = B.SurfaceMaterial;
 		P.SubsurfaceMaterial = B.SubsurfaceMaterial;
 		P.CliffMaterial = B.CliffMaterial;
+		P.CoverMaterial = B.CoverMaterial;
+		P.CoverDensity = B.CoverDensity;
 		P.TopsoilDepth = B.TopsoilDepth;
 		P.SoilDepth = B.SoilDepth;
 		P.CliffSlope = SlopeFromDegrees(B.CliffSlopeDegrees);
@@ -257,6 +271,17 @@ void UAVPlanetArchetype::ToPure(PG::PlanetArchetype& O) const
 		P.BlendRadius = L.BlendRadius;
 		O.Ruins.push_back(P);
 	}
+
+	PG::EcologyDef& Ec = O.Ecology;
+	Ec.bEnabled = Ecology.bEnabled;
+	Ec.GladeShare = Ecology.GladeShare;
+	Ec.GladeTrees = Ecology.GladeTrees;
+	Ec.SoilVariation = Ecology.SoilVariation;
+	Ec.ShoreWetness = Ecology.ShoreWetness;
+	Ec.SlopeDrying = Ecology.SlopeDrying;
+	Ec.SunDrying = Ecology.SunDrying;
+	Ec.Glades = ::ToPure(Ecology.Glades);
+	Ec.Soil = ::ToPure(Ecology.Soil);
 
 	PG::LakeDef& Lk = O.Lakes;
 	Lk.bEnabled = Lakes.bEnabled;
@@ -426,6 +451,8 @@ void UAVPlanetArchetype::FromPure(const PG::PlanetArchetype& In)
 		U.SurfaceMaterial = B.SurfaceMaterial;
 		U.SubsurfaceMaterial = B.SubsurfaceMaterial;
 		U.CliffMaterial = B.CliffMaterial;
+		U.CoverMaterial = B.CoverMaterial;
+		U.CoverDensity = B.CoverDensity;
 		U.TopsoilDepth = B.TopsoilDepth;
 		U.SoilDepth = B.SoilDepth;
 		U.CliffSlopeDegrees = DegreesFromSlope(B.CliffSlope);
@@ -515,6 +542,17 @@ void UAVPlanetArchetype::FromPure(const PG::PlanetArchetype& In)
 		U.GladeThin = L.GladeThin;
 		U.BlendRadius = L.BlendRadius;
 	}
+
+	const PG::EcologyDef& Ec = In.Ecology;
+	Ecology.bEnabled = Ec.bEnabled;
+	Ecology.GladeShare = Ec.GladeShare;
+	Ecology.GladeTrees = Ec.GladeTrees;
+	Ecology.SoilVariation = Ec.SoilVariation;
+	Ecology.ShoreWetness = Ec.ShoreWetness;
+	Ecology.SlopeDrying = Ec.SlopeDrying;
+	Ecology.SunDrying = Ec.SunDrying;
+	Ecology.Glades = ::FromPure(Ec.Glades);
+	Ecology.Soil = ::FromPure(Ec.Soil);
 
 	const PG::LakeDef& Lk = In.Lakes;
 	Lakes.bEnabled = Lk.bEnabled;

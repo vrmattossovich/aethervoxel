@@ -1,0 +1,159 @@
+# Living landscape: ecology, game trails, mountains and water, wildlife
+
+The home planet's ground cover, animal trails, alpine valleys and animals, built in four steps. Each step is its own
+pull request, tested on the test PC before the next one starts.
+
+| Step | Adds | Status |
+|---|---|---|
+| 1 | Continuous grass, undergrowth and forest floor from one set of ecological fields | in progress |
+| 2 | Animal trails worn by simulated animals, puddles and mud on them | planned |
+| 3 | Alpine valleys with lakes, waterfalls and valley mist | planned |
+| 4 | Herds, birds and insects that use the trails and the water | planned |
+
+## 1. Architecture and data contracts
+
+```
+AVPGNoise ─► macro fields (continents, ranges, climate)            Pure/PlanetGen, deterministic, no libm
+                 │
+                 ▼
+             SurfaceInfo  ◄── AVPGEcology: soil moisture, glades, light, turf              (step 1)
+                 │        ◄── AVPGTrails:  distance to trail, wear, trail kind             (step 2)
+                 │        ◄── AVPGAlpine:  valley, basin lake and waterfall sites          (step 3)
+      ┌──────────┼─────────────────────┐
+      ▼          ▼                     ▼
+ voxel height  material + blend     scatter (plants, logs, stones)
+      │          │                     │
+      ▼          ▼                     ▼
+   AVVoxel ─► M_AVTerrain         AVRender clusters ─► Nanite instances
+                                       ▲
+ IAVPlanetSurface (AVCore) ── Habitat, Trails, Falls, LandLife ──► AVLife animals, AVAudio   (steps 2 to 4)
+```
+
+Rules that hold for every step:
+
+* **One field, every reader.** Ground texture, plants, trails and animals read the same `SurfaceInfo` values. Grass
+  texture lies where grass grows because both come from the same number, not from two noises that look alike.
+* **Pure functions of (seed, archetype, direction, LOD).** Any chunk can be made alone, on any thread, in any order.
+* **Placement is decided at LOD 3 ground**, so a plant or a trail does not move when terrain gets finer.
+* **Archetype data, not code.** Worlds without an `EcologyDef` are generated exactly as before.
+* **No plugin sees another.** AVRender, AVLife and AVAudio read `IAVPlanetSurface` only.
+
+### Fields
+
+| Field | Range | Made from |
+|---|---|---|
+| Soil moisture | 0..1 | climate moisture, wetter toward lakes, wet and dry pockets of tens of metres, drier on slopes and on slopes that face the equator |
+| Canopy | 0..1 | crown area of the biome's trees, opened by a glade noise |
+| Light | 0..1 | 1 - canopy |
+| Turf | 0..1 | grass that really grows here, as a share of what hides the ground |
+| Slope, altitude, temperature | | already in `SurfaceInfo` |
+
+Biome weights are the existing two-biome blend (`Biome`, `Biome2`, `Blend2`); every field is computed for both and mixed
+by the blend, so nothing steps at a border.
+
+## 2. Algorithms
+
+### Ground cover (step 1)
+
+Each plant has a niche: a band of light and a band of soil moisture, both with soft edges, a soft slope limit and its
+own patch noise. Its density at a point is
+
+    density(p) = DensityPer100m2 * band(light) * band(soil) * soft(slope) * patch(p)
+
+A cell of the scatter grid draws its candidates against the largest possible density and keeps each with probability
+`density(p) / max`, so density follows the fields without a threshold. The terrain gets the grass texture by the same
+sum over the biome's grasses, as a blend of two materials.
+
+Grass thins out with distance one tuft at a time. Every tuft belongs to one of four bands by its hash; the bands stop
+being drawn at 50, 67, 83 and 100 % of the draw distance (`AV.Vegetation.GrassBands`). There is no ring where grass ends.
+
+### Game trails (step 2)
+
+    nodes      = lake shores, coast access, glades (food), dense cover (shelter), saddles; one per 400 m lattice cell
+    for each hub (a water node) in a fixed order of its hash:
+        cost[]   = 1 + slope cost (free up to 8 degrees, steep above 25) + wet ground + dense undergrowth, on an 8 m grid
+        wear[]   = 0
+        repeat 3 rounds, for each destination in reach (food, shelter, next water, saddle):
+            path = A* over cost / (1 + 2 * wear)          animals prefer what others have trodden
+            wear += herd size along path
+        wear     = diffuse a little, drop what fewer than 2 herds use
+        polyline = trace, smooth, resample every 4 m, add 0.5 to 2 m of meander
+
+A hub's result depends only on its own cell and seed, is computed once on a worker and cached. A point asks the hubs in
+reach for the nearest polyline: `TrailT` (distance / half width) and `Wear`.
+
+    height   -= wear * depth * bowl(TrailT)      5 to 20 cm, wider and flatter on sand
+    material  = trail material of the biome, blended by wear * (1 - TrailT)
+    density  *= 1 - wear * inside(TrailT)        nothing tall on the line; edge plants (mushrooms, ferns, pebbles) more
+
+### Wetness and puddles (steps 1 and 2)
+
+Soil above 0.75 is dark and glossy. Puddles stand in low spots of trails and shores where the fields say wet; rain
+widens them and dry weather shrinks them (the weather's ground wetness already reaches the terrain material).
+
+### Mountains and waterfalls (step 3)
+
+A valley landmark carves a U-shaped trough into the ranges: floor, lake basin, steep walls, a hanging valley above. Where
+the hanging valley meets the wall there is a waterfall site (top, foot, width, flow). The renderer draws the sheet, the
+spray and its mist; the lake is an ordinary `LakeSite`. Valley mist is height fog bounded to the valley, strongest at dawn.
+
+### Wildlife (step 4)
+
+Herds are placed per lattice cell from the biome's fauna table and live in a small state machine: graze, walk a trail,
+drink, rest, watch, flee. They choose food and water nodes from the same trail graph, so trails and animals agree. A herd
+within 400 m is simulated at up to 10 Hz, farther ones follow their timetable without simulation.
+
+## 3. Biome table
+
+Densities are per 100 m2 at the best spot of the biome. Light and soil are the bands in which a plant grows.
+
+| Biome | Climate (C / moisture) | Grass | Undergrowth and props | Trail | Animals (step 4) |
+|---|---|---|---|---|---|
+| Temperate forest | 4..18 / 0.4..0.8 | 260 in light, thin under crowns; slope < 39° | ferns and mushrooms in shade, moss, logs, stumps, branches, flowers in glades | 0.5 m, compacted dirt and leaves, 8 cm deep | deer, fox, songbirds |
+| Boreal forest | -5..7 / 0.35..0.85 | 150 in glades, moss carpet in shade | blueberry, mushrooms, fallen logs, lichen boulders | 0.5 m, needles and roots, 6 cm | deer, wolf, crows |
+| Rainforest | 21..31 / > 0.6 | 220 undergrowth, thinner under giants | giant ferns, vines | 0.8 m, mud, 12 cm, puddles | birds, insects |
+| Grassland | 6..20 / 0.3..0.5 | 300, flowers in dry light | hedge shrubs, lone oaks | 0.6 m, dirt, 8 cm, braided | deer herds, birds of prey |
+| Savanna | 15..27 / 0.23..0.49 | 240 tall grass | acacia, thorn bush | 0.8 m, dirt, 6 cm, braided | antelope-like herds |
+| Wetland, lakeshore | 12..24 / > 0.6 | 260 marsh grass, reeds only in soil > 0.7 | cattails, willows, marsh shrub | 0.7 m, mud, 15 cm, puddles | waterfowl, dragonflies |
+| Scrub | 15..25 / 0.17..0.35 | 150 dry grass | maquis, olives, limestone | 0.5 m, dirt and pebbles, 5 cm | goats |
+| Desert | > 18 / < 0.25 | none; bunches near water only | saguaro, dry shrub, boulders | 1 m, braided sand, half filled by wind | few |
+| Tundra | -12..0 / any | 90 tussock, thins with cold | dwarf birch, lichen boulders | 0.6 m, gravel, 5 cm | reindeer-like herds |
+| Alpine | < 6, above 1,400 m | short turf on gentle, moist ledges | cushion plants, scree | 0.4 m along contours, scree | goats, eagles |
+
+## 4. Budget
+
+Test PC: RTX 2080 Ti, 1920x1080, Epic settings. Before this work: 45 fps standing, 38 walking, 34 sprinting in the
+spawn forest. No step may be slower than that.
+
+| Item | Budget |
+|---|---|
+| Grass and small plants, GPU | the reeds' cost today: 1.5 ms; no shadows, no ray tracing |
+| Grass instances | at most 250,000 in reach, 75 to 400 triangles each, Nanite |
+| Ecology in terrain generation | at most 15 % of a chunk's sampling time (measured: 12.9 to 14.4 ms per block on one worker of the build machine) |
+| Trail hub (step 2) | at most 60 ms once on a worker, cached; none on the game thread |
+| Falls and mist (step 3) | at most 1 ms, only in view |
+| Animals (step 4) | at most 40 skinned in view, 0.5 ms game thread |
+| Frames over 50 ms on a 60 s walk | none |
+
+Safeguards: plants are built under `AV.Vegetation.FrameMs`; a changed chunk only touches its own cluster; draw distance
+and density have live switches (`AV.Vegetation.CullScale`, `AV.Vegetation.GrassDensity`).
+
+## 5. Test list
+
+Automatic, without Unreal (`Tools/PlanetGenTests`):
+
+1. No cutoff: along random 200 m lines, ground cover changes by less than 0.35 per metre.
+2. Plants follow the fields: grass density in light is at least three times that in full shade; reeds stand only in wet soil.
+3. The grass texture and the grass agree: their correlation over forests and wetlands is above 0.8 (measured 0.97).
+4. Same plants at every LOD, no duplicates between chunks, none on cliffs or in deep water, all on the ground.
+5. Worlds without ecology are unchanged (golden hashes).
+6. Trails: no step steeper than 30 degrees, no dead ends without a reason, every trail reaches water, same result alone
+   and in a batch, hub time under budget.
+
+On the test PC:
+
+1. Walk 60 s through forest, meadow, shore and forest edge: no ring where grass ends, no bare discs, no grid.
+2. Look down from 50, 200 and 700 m: no edge between grass and ground colour.
+3. `AV.Vegetation.Sizes`, `AV.Vegetation.Solid`, `AV.Nanite.Audit`: PASS.
+4. Standing, walking and sprinting speed against main on the same path; frames over 33 and 50 ms.
+5. Trails: follow one from cover to water, side view for floating plants, wheel and foot contact.

@@ -79,6 +79,11 @@ namespace AV::Render::PlantSizes
 			{"Sulphur Crystal", 0.2f, 0.7f, false},
 			{"Ice Shard", 0.7f, 3.0f, false},
 			{"Penitente Spike", 0.7f, 3.0f, false},
+			{"Forest Mushroom", 0.07f, 0.2f, false},
+			// Dead wood
+			{"Fallen Log", 2.5f, 6.5f, true},
+			{"Fallen Branch", 0.7f, 2.0f, true},
+			{"Tree Stump", 0.35f, 0.9f, false},
 			// Rocks
 			{"Mossy Boulder", 0.6f, 2.8f, true},
 			{"Sea Boulder", 0.6f, 3.0f, true},

@@ -14,6 +14,9 @@
 // which keeps the expected density exact even though gnomonic cells vary in area. Around lakes a
 // shore band first offers the lake's shore vegetation (reeds, willows) the same way.
 //
+// On worlds with an ecology (AVPGEcology.h) each entry then keeps the share of its density that the
+// light, the soil and the slope at its own spot allow, so plants thin out instead of stopping.
+//
 // Survival never depends on the LOD: a coarser chunk only filters by each entry's MaxLod, and
 // places the survivors on InterpolatedSurface(dir, lod), the same ground the voxel mesher builds
 // at that LOD. So a tree keeps its spot as chunks refine and never floats over a coarse mesh.
@@ -318,6 +321,14 @@ namespace AV::PlanetGen
 			if (EffectiveMaxLod(*V) < Lod)
 			{
 				continue;
+			}
+			if (A.Ecology.bEnabled && !bShore)
+			{
+				// Density follows light, soil and slope without a threshold (AVPGEcology.h).
+				if (HashToUnit(Mix64(H ^ 0xC)) >= Ecology::Niche(A.Ecology, *V, S.Open, S.Light, S.Soil, S.Slope))
+				{
+					continue;
+				}
 			}
 			if (S.Slope > V->MaxSlope || S.Height < V->MinAltitude || S.Height > V->MaxAltitude || S.TemperatureC < V->MinTempC || S.TemperatureC > V->MaxTempC)
 			{

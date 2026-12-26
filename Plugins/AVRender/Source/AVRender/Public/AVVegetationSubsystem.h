@@ -112,7 +112,17 @@ private:
 		bool bGenerated = false;                                   // baked by av_setup_plants.py
 		bool bTree = false;                                        // drawn farther from the air (AV.Vegetation.AirReach)
 		bool bSea = false;                                         // grows under water (AV.Vegetation.SeaPlants)
-		TArray<int32> Slots;                                       // per mesh, its index in the slot table
+		bool bGroundCover = false;                                 // grass and flowers on land
+		int32 Bands = 1;                                           // draw distances the plants are spread over
+		TArray<int32> Slots;                                       // [mesh * Bands + band], index in the slot table
+	};
+
+	/** One mesh as drawn: what a component holds. */
+	struct FMeshSlot
+	{
+		UStaticMesh* Mesh = nullptr;
+		int32 Type = -1;    // first type that uses it
+		float Reach = 1.0f; // share of the type's draw distance (AV::Vegetation::BandReach)
 	};
 
 	/** Vegetation of one displayed chunk: its transforms, kept so its cluster can be rebuilt. */
@@ -202,24 +212,24 @@ private:
 	/** Re-groups every displayed chunk after a cluster/instancer setting changed (no re-scatter). */
 	void Recluster();
 	bool WantsIsm(const UStaticMesh* Mesh) const;
-	UInstancedStaticMeshComponent* AcquireComponent(const FTypeVisual& Visual, UStaticMesh* Mesh, int32 ClusterLod);
+	UInstancedStaticMeshComponent* AcquireComponent(const FMeshSlot& Slot, int32 ClusterLod);
 	/** Shadow, cull, sway, shadow-cache and ray-tracing settings from the live cvars. */
-	void ApplyRenderSettings(UInstancedStaticMeshComponent* C, const FTypeVisual& Visual, int32 ClusterLod) const;
+	void ApplyRenderSettings(UInstancedStaticMeshComponent* C, const FMeshSlot& Slot, int32 ClusterLod) const;
 	uint32 RenderSettingsHash() const;
 	/** Engine default or rigid shadow-cache invalidation for one component (AV.Vegetation.ShadowCache). */
 	void ApplyShadowCache(UInstancedStaticMeshComponent* C, const FTypeVisual& V) const;
 	/** Generated shadow casters: see AV.Vegetation.GeneratedStillShadows. */
 	static bool HasStillShadows(const FTypeVisual& V);
 	/** Draw distance of a type in engine units, with AV.Vegetation.CullScale applied. */
-	float CullDistanceUU(const FTypeVisual& Visual) const;
+	float CullDistanceUU(const FMeshSlot& Slot) const;
 	/** Returns true when the distance changed. */
-	bool ApplyCullDistance(UInstancedStaticMeshComponent* C, const FTypeVisual& V) const;
+	bool ApplyCullDistance(UInstancedStaticMeshComponent* C, const FMeshSlot& Slot) const;
 	/** Hides a component that is wholly past its draw distance, or switched off. */
-	void ApplyVisibility(UInstancedStaticMeshComponent* C, const FTypeVisual& Visual) const;
+	void ApplyVisibility(UInstancedStaticMeshComponent* C, const FMeshSlot& Slot) const;
 	/** Scale of one plant from the archetype's own scale value (which only orders it small to large). */
 	float PlantScale(const FTypeVisual& Visual, int32 Type, int32 Variant, float ArchetypeScale) const;
 	/** The slot for a mesh of this type: an existing one that would draw the same, or a new one. */
-	int32 FindOrAddSlot(UStaticMesh* Mesh, int32 Type);
+	int32 FindOrAddSlot(UStaticMesh* Mesh, int32 Type, float Reach);
 	/** Re-tests the sway ring and the draw distances as the camera moves (throttled). */
 	void UpdateCameraRings();
 	void ReapplyRenderSettings();
@@ -248,6 +258,8 @@ private:
 	int32 AppliedInstancer = 0;
 	uint32 AppliedRenderHash = 0;
 	int32 AppliedTreeFullDensityLod = -1;
+	int32 AppliedGrassBands = 4;
+	float AppliedGrassDensity = 1.0f;
 	int32 AppliedShadowCacheMode = -1;
 	FVector RingCamera = FVector::ZeroVector;
 	bool bHaveRingCamera = false;
@@ -283,7 +295,7 @@ private:
 	bool bCollidersDirty = true;
 	bool bColliderDrops = false;
 	TSet<uint64> DirtyClusters;
-	TArray<TPair<UStaticMesh*, int32>> SlotMeshes; // slot -> (mesh, first type that uses it)
+	TArray<FMeshSlot> SlotMeshes;
 	TMap<uint64, FAVTerrainChunkInfo> Wanted;   // displayed chunks that should have vegetation
 	TArray<uint64> PendingLaunch;               // wanted, not yet launched (finest LOD last, once sorted)
 	bool bPendingLaunchSorted = false;

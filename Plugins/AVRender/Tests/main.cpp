@@ -1234,6 +1234,7 @@ namespace
 		}
 		Check(Reach == 1.0 && Changes >= 8 && Changes <= 18, "climbing and landing change the reach in a few steps");
 		Check(Flips == 0, "a bumpy level flight never flips the reach");
+		Check(VG::BandReach(0, 1) == 1.0 && VG::BandReach(0, 4) == 0.5 && VG::BandReach(3, 4) == 1.0 && VG::BandReach(1, 4) < VG::BandReach(2, 4), "grass thins out over the outer half of its reach");
 		Check(VG::TreeCull(1500.0, 3.0) == 4500.0 && VG::TreeCull(5000.0, 3.0) == 5000.0 && VG::TreeCull(6000.0, 2.0) == 6000.0 && VG::TreeCull(0.0, 2.0) == 0.0,
 			"the reach never shortens a draw distance nor passes the limit");
 		Check(bSafe, "a component with an instance in range is always drawn");

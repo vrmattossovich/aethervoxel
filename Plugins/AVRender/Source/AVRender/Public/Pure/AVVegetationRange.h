@@ -47,4 +47,13 @@ namespace AV::Vegetation
 		const double Far = CullM * Reach < MaxTreeReachM ? CullM * Reach : MaxTreeReachM;
 		return CullM <= 0.0 || Far < CullM ? CullM : Far;
 	}
+
+	/**
+	 * Ground cover is spread over Bands draw distances, evenly from half of the full one up to all of it. Every
+	 * tuft belongs to one by its hash, so the cover thins out over the outer half instead of ending at a ring.
+	 */
+	constexpr double BandReach(int Band, int Bands)
+	{
+		return Bands <= 1 ? 1.0 : 0.5 + 0.5 * double(Band) / double(Bands - 1);
+	}
 } // namespace AV::Vegetation

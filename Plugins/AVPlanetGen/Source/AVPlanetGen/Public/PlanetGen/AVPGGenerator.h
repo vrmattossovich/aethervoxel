@@ -30,6 +30,7 @@
 #pragma once
 
 #include "AVPGArchetype.h"
+#include "AVPGEcology.h"
 #include "AVPGNoise.h"
 #include "AVPGMaterials.h"
 #include "Pure/AVDensity.h"
@@ -72,6 +73,12 @@ namespace AV::PlanetGen
 		 * material blended in by coverage instead.
 		 */
 		double LakeCover = 0.0;
+
+		// Ecology (AVPGEcology.h), 0..1. Left at these values on worlds without one.
+		double Soil = 0.5;       // soil moisture
+		double Open = 1.0;       // glade: 0 closed forest, 1 open
+		double Light = 1.0;      // light that reaches the ground
+		double Turf = 0.0;       // ground hidden by turf
 	};
 
 	constexpr double NoWater = -1.0e30;
@@ -542,6 +549,10 @@ namespace AV::PlanetGen
 					RuinRt.push_back(Rt);
 				}
 			}
+			for (const BiomeDef& B : Arch.Biomes)
+			{
+				BiomeCrowns.push_back(Ecology::CrownPerGround(B));
+			}
 			ComputeBounds();
 		}
 
@@ -673,6 +684,10 @@ namespace AV::PlanetGen
 			S.Gradient = G - Dir * Dot(G, Dir);
 			S.Slope = S.Gradient.Length();
 			S.bUnderwater = H < S.WaterLevel;
+			if (Arch.Ecology.bEnabled && S.Biome >= 0)
+			{
+				ApplyEcology(Dir, Q, MinWave, S);
+			}
 			return S;
 		}
 
@@ -721,6 +736,7 @@ namespace AV::PlanetGen
 			SurfaceInfo S;
 			S.CaveRegion = 0.0;
 			S.LakeT = 0.0;
+			S.Soil = S.Open = S.Light = 0.0;
 			int32_t Dominant = 0;
 			int32_t Wettest = 0;
 			for (int32_t K = 0; K < 4; ++K)
@@ -736,6 +752,10 @@ namespace AV::PlanetGen
 				S.CaveRegion += Nd.CaveRegion * W;
 				S.LakeT += Nd.LakeT * W;
 				S.LakeCover += Nd.LakeCover * W;
+				S.Soil += Nd.Soil * W;
+				S.Open += Nd.Open * W;
+				S.Light += Nd.Light * W;
+				S.Turf += Nd.Turf * W;
 				Dominant = W > Cell.W[Dominant] ? K : Dominant;
 				Wettest = Nd.WaterLevel > Nodes[Wettest]->WaterLevel ? K : Wettest;
 			}
@@ -1248,6 +1268,7 @@ namespace AV::PlanetGen
 			double MaxHeight = 0.0;
 		};
 		std::vector<RuinLayerRt> RuinRt;
+		std::vector<double> BiomeCrowns; // crown area per ground area of each biome's trees (Ecology::CrownPerGround)
 		uint32_t Id = NextCacheId();
 
 		static uint32_t NextCacheId()
@@ -1881,6 +1902,42 @@ namespace AV::PlanetGen
 			Moist -= Cm.ContinentalDrying * Saturate(Cv * Cm.InlandScale);
 			S.TemperatureC = Temp;
 			S.Moisture = Saturate(Moist);
+		}
+
+		/** Soil, glades, light and turf at a finished ground point (AVPGEcology.h). */
+		void ApplyEcology(const DVec3& Dir, const DVec3& Q, double MinWave, SurfaceInfo& S) const
+		{
+			const EcologyDef& E = Arch.Ecology;
+			double Soil = S.Moisture + E.SoilVariation * EvalLayer(E.Soil, Seed, Q, MinWave).Value;
+			const LakeDef& Lk = Arch.Lakes;
+			if (Lk.bEnabled && S.LakeT < 1.0 + Lk.BankWidth)
+			{
+				Soil += E.ShoreWetness * (1.0 - SmoothStep(1.0, 1.0 + Lk.BankWidth, S.LakeT));
+			}
+			// Downhill toward the equator = in the sun. Dir.Z is sin(latitude).
+			const double Steep = S.Slope < 1.0 ? S.Slope : 1.0;
+			const double Facing = S.Slope > 1e-9 ? (S.Gradient.Z * Dir.Z) / S.Slope : 0.0; // -1..1
+			Soil -= Steep * (E.SlopeDrying + E.SunDrying * (Facing > -1.0 ? (Facing < 1.0 ? Facing : 1.0) : -1.0));
+			S.Soil = Saturate(Soil);
+
+			S.Open = Ecology::Openness(E, Seed, Q, MinWave);
+			double Crowns = 0.0;
+			const int32_t Ids[2] = {S.Biome, S.Biome2 >= 0 ? S.Biome2 : S.Biome};
+			const double Weights[2] = {1.0 - S.Blend2, S.Blend2};
+			for (int32_t K = 0; K < 2; ++K)
+			{
+				Crowns += Weights[K] * BiomeCrowns[static_cast<size_t>(Ids[K])];
+			}
+			S.Light = 1.0 - Ecology::Canopy(Crowns * Ecology::TreeSurvival(E, S.Open));
+			S.Turf = 0.0;
+			for (int32_t K = 0; K < 2 && !S.bUnderwater; ++K)
+			{
+				const BiomeDef& B = Arch.Biomes[static_cast<size_t>(Ids[K])];
+				if (Weights[K] > 0.0 && B.CoverMaterial != Mat::None)
+				{
+					S.Turf += Weights[K] * Ecology::Turf(E, B, S.Open, S.Light, S.Soil, S.Slope, S.Height, S.TemperatureC);
+				}
+			}
 		}
 
 		void PickBiome(double H, SurfaceInfo& S) const
@@ -2672,6 +2729,64 @@ namespace AV::PlanetGen
 			return Arch.Strata.BedrockMaterial;
 		}
 
+		/**
+		 * Topsoil of a world with an ecology: rock by slope, turf by the plants that grow there and bare
+		 * ground between, for both biomes. A sample holds two materials, so the two heaviest stay.
+		 */
+		static void AssignEcologyGround(const SurfaceInfo& S, const BiomeDef& B1, const BiomeDef& B2, VoxelSample& Out)
+		{
+			uint8_t Ids[6] = {};
+			double Weights[6] = {};
+			int32_t Num = 0;
+			auto Add = [&](uint8_t Id, double W)
+			{
+				for (int32_t K = 0; K < Num; ++K)
+				{
+					if (Ids[K] == Id)
+					{
+						Weights[K] += W;
+						return;
+					}
+				}
+				Ids[Num] = Id;
+				Weights[Num++] = W;
+			};
+			// Where only one of the two biomes has turf, S.Turf already carries that biome's weight.
+			const bool bT1 = B1.CoverMaterial != Mat::None, bT2 = B2.CoverMaterial != Mat::None;
+			const double WithTurf = (bT1 ? 1.0 - S.Blend2 : 0.0) + (bT2 ? S.Blend2 : 0.0);
+			const double Turf = WithTurf > 1e-6 ? Saturate(S.Turf / WithTurf) : 0.0;
+			const BiomeDef* Biomes[2] = {&B1, &B2};
+			for (int32_t K = 0; K < 2; ++K)
+			{
+				const BiomeDef& B = *Biomes[K];
+				const double W = K == 0 ? 1.0 - S.Blend2 : S.Blend2;
+				const double Rock = SmoothStep(0.8 * B.CliffSlope, 1.1 * B.CliffSlope, S.Slope);
+				const double Green = B.CoverMaterial != Mat::None ? Turf * (1.0 - Rock) : 0.0;
+				Add(B.CliffMaterial, W * Rock);
+				Add(B.SurfaceMaterial, W * (1.0 - Rock - Green));
+				Add(B.CoverMaterial, W * Green);
+			}
+			int32_t First = 0, Second = -1;
+			for (int32_t K = 1; K < Num; ++K)
+			{
+				if (Weights[K] > Weights[First])
+				{
+					Second = First;
+					First = K;
+				}
+				else if (Second < 0 || Weights[K] > Weights[Second])
+				{
+					Second = K;
+				}
+			}
+			Out.Material = Ids[First];
+			if (Second >= 0 && Weights[Second] > 0.0)
+			{
+				Out.SecondaryMaterial = Ids[Second];
+				Out.Blend = static_cast<uint8_t>(Weights[Second] / (Weights[First] + Weights[Second]) * 255.0 + 0.5);
+			}
+		}
+
 		void AssignMaterial(const SurfaceInfo& S, double Depth, bool bSpire, bool bCave, int32_t Lod, VoxelSample& Out) const
 		{
 			if (S.Biome < 0)
@@ -2736,6 +2851,11 @@ namespace AV::PlanetGen
 					Out.SecondaryMaterial = Lk.ShoreMaterial;
 					Out.Blend = static_cast<uint8_t>(Sandy * 255.0 + 0.5);
 				}
+				return;
+			}
+			if (Depth < Topsoil && Arch.Ecology.bEnabled)
+			{
+				AssignEcologyGround(S, B1, B2, Out);
 				return;
 			}
 			if (Depth < Topsoil)

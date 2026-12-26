@@ -182,6 +182,27 @@
    ]
   },
   {
+   "name": "Fallen Branch",
+   "kind": "Shrub",
+   "keywords": [
+    "fallen_branch",
+    "dead_branch",
+    "branch_wood",
+    "twig"
+   ]
+  },
+  {
+   "name": "Fallen Log",
+   "kind": "Rock",
+   "keywords": [
+    "fallen_log",
+    "fallen_trunk",
+    "dead_log",
+    "rotten_log",
+    "log_"
+   ]
+  },
+  {
    "name": "Fern",
    "kind": "Shrub",
    "keywords": [
@@ -203,6 +224,16 @@
    "keywords": [
     "forest_grass",
     "grass"
+   ]
+  },
+  {
+   "name": "Forest Mushroom",
+   "kind": "Fungus",
+   "keywords": [
+    "mushroom",
+    "fly_agaric",
+    "toadstool",
+    "boletus"
    ]
   },
   {
@@ -411,6 +442,14 @@
     "thorn",
     "bramble",
     "blackthorn"
+   ]
+  },
+  {
+   "name": "Tree Stump",
+   "kind": "Rock",
+   "keywords": [
+    "tree_stump",
+    "stump"
    ]
   },
   {
