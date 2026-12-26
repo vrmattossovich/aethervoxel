@@ -446,12 +446,12 @@ float AltM = length(Pp) * 0.01;
         {
             float Light = clamp(dot(a, float3(0.3, 0.6, 0.1)) / max(dot(Mean[id], float3(0.3, 0.6, 0.1)), 0.01), 0.55, 1.6);
             float3 Blades = TurfCol[id] * Light * lerp(float3(1.12, 1.0, 0.85), float3(0.92, 1.02, 1.0), Mid);
-            // Between the tufts lies their own shade, which no longer shows where they end. Without it the bare spots
+            // Between the tufts lies their own shade, less of it seen from afar. Without it the bare spots
             // came out four times as bright as the tufts, and two fifths of that was the sky mirrored in the soil: pale
             // mint (Kanpeki). Blades scatter that mirror, so it goes too.
             float Away = smoothstep(20.0, 95.0, Depth * 0.01);
-            a = lerp(a, Blades * lerp(0.3, 1.0, Away), lerp(TurfNear[id], TurfFar[id], Away));
-            Matt += TurfNear[id] * (1.0 - Away) * w;
+            a = lerp(a, Blades * lerp(0.3, 0.5, Away), lerp(TurfNear[id], TurfFar[id], Away));
+            Matt += lerp(TurfNear[id], TurfFar[id], Away) * w;
         }
         // Bedding: rock on cliffs shows level layers, wandering a little, thick and thin.
         [branch] if (Strata[id] > 0.0 && Steep > 0.0)
@@ -758,11 +758,8 @@ def build_terrain_material(name, layers, ground, arrays, is_near):
     link(wp, "", w, "WP")
     link(centre, "", w, "Centre")
     link(weather, "", w, "Weather")
-    # Turf is matt, but a puddle in it mirrors the sky like any other.
-    sheen = custom(mat, 0, 700, "AV turf sheen", "return lerp(Spec, 0.5, saturate((0.5 - Rough) / 0.3));", ["Spec", "Rough"], F1)
-    link(c, "Spec", sheen, "Spec")
-    link(w, "RoughOut", sheen, "Rough")
-    to_prop(sheen, "", unreal.MaterialProperty.MP_SPECULAR)
+    link(c, "Spec", w, "Spec")
+    to_prop(c, "Spec", unreal.MaterialProperty.MP_SPECULAR)
 
     # Footprints, wheel tracks and scour in snow and sand (UAVSurfaceTrailSubsystem). Needs the
     # render targets from av_setup_trails.py; without them the terrain is built as before.

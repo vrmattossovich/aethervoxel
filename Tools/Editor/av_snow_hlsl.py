@@ -44,7 +44,7 @@ struct AVNoise
 # Rain and snow on the terrain. Weather = (wetness, snow cover, falling now, dust); cover 1 is 25 cm deep.
 # Snow lies first in hollows and between stones, then closes over them, and takes the ground's fine relief
 # with it: the normal goes over to the smooth shape of the land, with soft waves of its own.
-TERRAIN_WEATHER_INPUTS = ["BaseColor", "Rough", "NormalWS", "AO", "VN", "LocalCm", "Org", "WP", "Centre", "Weather", "Depth"]
+TERRAIN_WEATHER_INPUTS = ["BaseColor", "Rough", "NormalWS", "AO", "VN", "LocalCm", "Org", "WP", "Centre", "Weather", "Depth", "Spec"]
 TERRAIN_WEATHER_HLSL = NOISE_HLSL + r"""
 float3 Up = normalize(WP - Centre.xyz);
 float3 N = normalize(NormalWS);
@@ -53,7 +53,8 @@ float Wet = Weather.x;
 // Porous (rough) ground darkens more when wet; smooth rock mostly turns glossy.
 float Porous = saturate(Rough);
 float3 C = BaseColor * lerp(1.0, lerp(0.75, 0.5, Porous), Wet * (0.4 + 0.6 * Flat));
-RoughOut = lerp(Rough, lerp(0.35, 0.08, Flat), Wet);
+// Water runs down between blades of grass and lies there out of sight: turf (Spec 0.1 to 0.5 = bare ground) gets dark, not glossy.
+RoughOut = lerp(Rough, lerp(lerp(0.35, 0.08, Flat), 0.7, saturate((0.5 - Spec) / 0.4)), Wet);
 NormalOut = N;
 AOOut = AO;
 [branch] if (Weather.y > 0.002)
