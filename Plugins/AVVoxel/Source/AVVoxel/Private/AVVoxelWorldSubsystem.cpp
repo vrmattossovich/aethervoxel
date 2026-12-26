@@ -7,6 +7,7 @@
 #include "AVTerrainLayer.h"
 #include "AVTerrainMeshComponent.h"
 #include "Pure/AVHeightShell.h"
+#include "Pure/AVStreamBudget.h"
 #include "Pure/AVSurfaceNets.h"
 #include "Pure/AVVoxelField.h"
 #include "AVCoreConversions.h"
@@ -1140,7 +1141,7 @@ int32 UAVVoxelWorldSubsystem::CurrentNewChunkBudget() const
 	{
 		return Base;
 	}
-	return FMath::Clamp(NewChunkBudget, Base, CVarMaxNewChunksBurst.GetValueOnGameThread());
+	return FMath::Clamp(NewChunkBudget, FMath::Max(1, Base / 3), CVarMaxNewChunksBurst.GetValueOnGameThread());
 }
 
 void UAVVoxelWorldSubsystem::StartSettleEpoch(double Now, const TCHAR* Why)
@@ -1313,12 +1314,20 @@ void UAVVoxelWorldSubsystem::MaybeStartSelection(double Now)
 	// replace it before it is shown. Every replacement re-rings its neighbours and moves the goal
 	// again; while settling, 13k leaves stayed pending and nothing swapped for 59 s (Kanpeki,
 	// PR 29 round 3). Select again once the target is committing (against the committing tree)
-	// or shown, after a teleport, or when a target is taking longer than AV.Voxel.RetargetSeconds.
-	if (!Target.IsEmpty() && !bTargetShown && !CommittingTree.IsValid() && !bForceSelect &&
-		Now - StepAdoptTime < CVarRetargetSeconds.GetValueOnGameThread())
+	// or shown, after a teleport, or when the player has left a target behind that takes longer than
+	// AV.Voxel.RetargetSeconds. The one after that asks for less (AVStreamBudget.h).
+	const bool bUnfinished = !Target.IsEmpty() && !bTargetShown && !CommittingTree.IsValid();
+	if (bUnfinished && !bForceSelect)
 	{
-		return;
+		const double Age = Now - StepAdoptTime, Retarget = CVarRetargetSeconds.GetValueOnGameThread();
+		if (!AV::Voxel::StreamBudget::MayReplace(Age, (Foci[0].Position - StepFocus).Length(), Retarget))
+		{
+			return;
+		}
+		NewChunkBudget = AV::Voxel::StreamBudget::AfterUnfinished(CurrentNewChunkBudget(), StepMeshes, Age, Retarget, FMath::Max(1, CVarMaxNewChunks.GetValueOnGameThread()));
+		++TargetsReplaced;
 	}
+	bReplacesUnfinished = bUnfinished && !bForceSelect;
 	bForceSelect = false;
 	LastSelectionTime = Now;
 	bSelectSoon = false;
@@ -1431,6 +1440,10 @@ void UAVVoxelWorldSubsystem::AdoptSelection()
 		return;
 	}
 	TargetTree = MoveTemp(R->Tree);
+	const int32 LastMeshes = StepMeshes; // of the target before this one, in LastSeconds
+	const double LastSeconds = FMath::Max(0.0, (StepMeshedTime >= 0.0 ? StepMeshedTime : FPlatformTime::Seconds()) - StepAdoptTime);
+	StepFocus = Foci.empty() ? LastFocusPosition : Foci[0].Position;
+	StepMeshes = 0;
 	bVoxelScheduleDirty = bVoxelCommitDirty = bVoxelFullScan = true;
 	bTargetShown = false;
 	StepAdoptTime = FPlatformTime::Seconds();
@@ -1441,13 +1454,19 @@ void UAVVoxelWorldSubsystem::AdoptSelection()
 	LastSelectionNewNodes = R->Stats.NewNodes;
 	WaitingMerges = R->Stats.WaitingMerges;
 	// Settling burst: a selection that ran out of budget on top of a complete display means
-	// the far field is still converging. Selections are adopted once per commit, so this
-	// doubles the budget per commit, up to the burst cap.
+	// the far field is still converging: double the budget per commit, up to the burst cap. Not
+	// after a target that was too much to finish, and at most what this PC can mesh in time while
+	// the player moves (AVStreamBudget.h).
 	const int32 Base = FMath::Max(1, CVarMaxNewChunks.GetValueOnGameThread());
 	const int32 Burst = CVarMaxNewChunksBurst.GetValueOnGameThread();
-	if (bAdoptedLimited && VoxelLayer->HasDisplayed() && Burst > Base && FocusSpeed < CVarBurstMaxSpeed.GetValueOnGameThread())
+	if (bReplacesUnfinished)
 	{
-		NewChunkBudget = FMath::Min(FMath::Max(NewChunkBudget, Base) * 2, Burst);
+		// keeps the budget it was given
+	}
+	else if (bAdoptedLimited && VoxelLayer->HasDisplayed() && Burst > Base && FocusSpeed < CVarBurstMaxSpeed.GetValueOnGameThread())
+	{
+		NewChunkBudget = AV::Voxel::StreamBudget::AfterFinished(CurrentNewChunkBudget(), LastMeshes, LastSeconds, FocusSpeed,
+			CVarRetargetSeconds.GetValueOnGameThread(), Base, Burst);
 		PeakNewChunkBudget = FMath::Max(PeakNewChunkBudget, NewChunkBudget);
 	}
 	else if (!bAdoptedLimited)
@@ -1635,6 +1654,7 @@ void UAVVoxelWorldSubsystem::DrainResults(double Deadline)
 		{
 			UE_LOG(LogAetherVoxel, Warning, TEXT("AVVoxel: chunk %llx dropped %d seam polygons (unbalanced neighbour ring?)"), R->Key, R->MissingCells);
 		}
+		++StepMeshes;
 		FCachedMesh& C = MeshCache.FindOrAdd(R->Key);
 		MeshCacheBytes -= C.Bytes;
 		C.RingHash = R->RingHash;
@@ -2169,9 +2189,9 @@ void UAVVoxelWorldSubsystem::CollectOverlay(TArray<FString>& Lines) const
 	const FString State = bSettled ? FString(TEXT("settled"))
 		: FString::Printf(TEXT("converging %.0f s (budget %d, last asked %d%s)"), SettleEpochStart >= 0.0 ? FPlatformTime::Seconds() - SettleEpochStart : 0.0,
 			CurrentNewChunkBudget(), LastSelectionNewNodes, bAdoptedLimited ? TEXT(", limited") : TEXT(""));
-	Lines.Add(FString::Printf(TEXT("voxel: %d chunks in %d batches (%s), %d target, %d pending, %d jobs, commits %d (%d merged / %d kept clusters), layer %s, %s, %d collision timeouts"),
+	Lines.Add(FString::Printf(TEXT("voxel: %d chunks in %d batches (%s), %d target, %d pending, %d jobs, commits %d (%d merged / %d kept clusters), %d targets given up, layer %s, %s, %d collision timeouts"),
 		V.NumChunks(), V.NumBatches(), V.GetSettings().Renderer == EAVTerrainRenderer::Proxy ? TEXT("proxy") : TEXT("ProcMesh"), Target.Num(), PendingMeshes,
-		Context->InFlight.load(), CommitsDone, V.LastMergedClusters(), V.LastKeptClusters(), V.PhaseName(), *State, V.CollisionTimeouts()));
+		Context->InFlight.load(), CommitsDone, V.LastMergedClusters(), V.LastKeptClusters(), TargetsReplaced, V.PhaseName(), *State, V.CollisionTimeouts()));
 	if (Context->SeaRadius > 0.0)
 	{
 		Lines.Add(FString::Printf(TEXT("voxel shore: sea r %.1f m, clamp band %.2f vox, %lld verts moved, priority x%.1f"), Context->SeaRadius,

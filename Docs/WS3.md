@@ -236,11 +236,12 @@ needs DX12 with SM6 and an editor restart. GPUs without ray tracing fall back to
 | `AV.Water.Enable` / `AV.Water.Lakes` | 1 / 1 | ocean and lakes |
 | `AV.Water.LakeSearchKm` | 12 | lake search radius on the ground (grows with altitude) |
 | `AV.Vegetation.Enable` | 1 | vegetation streaming |
-| `AV.Vegetation.MaxJobs` | 8 | scatter jobs in flight |
+| `AV.Vegetation.MaxJobs` | 8 | scatter jobs in flight when a new place fills; half of them on a walk |
+| `AV.Vegetation.SettleMs` | 150 | a cluster is rebuilt once its chunks stopped changing for this long |
 | `AV.Vegetation.InstancesPerFrame` | 40000 | adoption budget |
 | `AV.Vegetation.CullScale` | 1.0 | scales every cull distance |
 | `AV.Vegetation.CollisionMaxLod` | 1 | coarsest chunk LOD with vegetation collision |
-| `AV.Vegetation.HoldSeconds` | 1.5 | longest no-pop handover |
+| `AV.Vegetation.HoldSeconds` | 2.5 | longest no-pop handover |
 | `AV.Vegetation.Thinning` | 0.35 | share kept per LOD step past full density |
 | `AV.Vegetation.ShadowMaxLod` | 4 | coarsest chunk LOD whose vegetation casts shadows |
 | `AV.Vegetation.ShadowCache` | 2 | 0 engine default (swaying foliage re-renders its cached shadow pages every frame), 1 rigid everywhere (shadows stop swaying), 2 rigid outside a ring round the camera |

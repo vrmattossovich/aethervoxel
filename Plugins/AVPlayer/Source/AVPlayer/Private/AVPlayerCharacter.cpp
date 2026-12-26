@@ -50,6 +50,9 @@ namespace
 
 	TAutoConsoleVariable<bool> CVarSoftGround(TEXT("AV.Player.SoftGround"), true,
 		TEXT("Snow, sand and mud: the boots sink in and walking slows down. 0 = every ground is firm."));
+
+	TAutoConsoleVariable<float> CVarFixedGroundPace(TEXT("AV.Player.FixedGroundPace"), 0.0f,
+		TEXT("For comparing builds: walk and run at this share of full speed on every ground (0.3..1). 0 = the ground decides."));
 }
 
 AAVPlayerCharacter::AAVPlayerCharacter(const FObjectInitializer& ObjectInitializer)
@@ -665,7 +668,9 @@ void AAVPlayerCharacter::UpdateGroundFeel(const IAVSurfaceTrails* Trails, const 
 			Feel = AV::Player::WalkOn(G.SnowDepthM, G.GranularDepthM, G.TraceDepthM, G.Material == uint8(AV::Mat::Mud), PressureKPa);
 		}
 	}
-	GravityMovement->SetGroundSpeedFactor(float(Feel.SpeedFactor));
+	// Two builds compared on a walk must go the same way at the same pace, whatever ground each has under the feet.
+	const float Fixed = CVarFixedGroundPace.GetValueOnGameThread();
+	GravityMovement->SetGroundSpeedFactor(Fixed > 0.0f ? Fixed : float(Feel.SpeedFactor));
 	if (CameraRig)
 	{
 		CameraRig->SetGroundSink(float(Feel.SinkM * 100.0));
@@ -1476,6 +1481,11 @@ bool AAVPlayerCharacter::GotoLake(bool bPond, bool bShore)
 				const double A = UE_DOUBLE_TWO_PI * K / 16.0;
 				const AV::DVec3 T = T1 * FMath::Cos(A) + T2 * FMath::Sin(A);
 				if (Point((Middle * R + T * Arc).Normalized()).bUnderwater)
+				{
+					continue;
+				}
+				// The water's edge, not dry land some way behind it.
+				if (!Point((Middle * R + T * (Arc - FMath::Max(4.0, Arc * 0.012))).Normalized()).bUnderwater)
 				{
 					continue;
 				}

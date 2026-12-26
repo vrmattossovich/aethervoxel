@@ -79,6 +79,11 @@ namespace AV::Render::PlantSizes
 			{"Sulphur Crystal", 0.2f, 0.7f, false},
 			{"Ice Shard", 0.7f, 3.0f, false},
 			{"Penitente Spike", 0.7f, 3.0f, false},
+			{"Forest Mushroom", 0.07f, 0.2f, false},
+			// Dead wood
+			{"Fallen Log", 2.5f, 6.5f, true},
+			{"Fallen Branch", 1.5f, 3.5f, true},
+			{"Tree Stump", 0.35f, 0.9f, false},
 			// Rocks
 			{"Mossy Boulder", 0.6f, 2.8f, true},
 			{"Sea Boulder", 0.6f, 3.0f, true},
@@ -104,6 +109,12 @@ namespace AV::Render::PlantSizes
 		}
 		return nullptr;
 	}
+
+	/** Dead wood rests on the ground, wherever a scan keeps its pivot. */
+	inline bool RestsOnGround(const char* Name) { return Name && (std::strcmp(Name, "Fallen Log") == 0 || std::strcmp(Name, "Tree Stump") == 0); }
+
+	/** Lies down, also when the scan stands on end. */
+	inline bool LiesDown(const char* Name) { return Name && std::strcmp(Name, "Fallen Log") == 0; }
 
 	/**
 	 * Uniform scale of one plant.

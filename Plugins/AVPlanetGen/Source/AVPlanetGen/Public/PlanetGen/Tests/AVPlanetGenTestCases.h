@@ -47,8 +47,9 @@ namespace AV::PlanetGen::Tests
 		// Re-pinned 2026-12-23: sand and silt blend on the sea floor (Ocean and Beach altitude fades). Heights
 		// moved in 62 of 300,000 sampled places, by at most 0.35 m; elsewhere only the material changed.
 		// Re-pinned 2026-12-24: tunnels keep their cover under beaches and the sea bed.
+		// Home re-pinned 2026-12-26: turf and soft rock edges from the ecology (materials only, distances identical).
 		// Home and DuneWorld re-pinned 2026-12-25: tunnel mouths show soil and weathered rock (materials only).
-		{Presets::Id::TemperateHome, Presets::HomePlanetSeed, 0x3e455a09ba5b5cdfull},
+		{Presets::Id::TemperateHome, Presets::HomePlanetSeed, 0x8e56505ad0e1632bull},
 		// The moon, DuneWorld and the volcanic world re-pinned 2026-12-24: every biome altitude limit fades (SoftenBiomeBorders).
 		{Presets::Id::AirlessMoon, Presets::MoonSeed, 0xa98ff1f2869dd8f0ull},
 		{Presets::Id::DuneWorld, Presets::HomePlanetSeed, 0x9efd15f9735ca20eull},
@@ -889,6 +890,8 @@ namespace AV::PlanetGen::Tests
 		Out[3] = (D + T1 * -A + T2 * A).Normalized();
 	}
 
+	inline DVec3 Lerp3(const DVec3& A, const DVec3& B, double T) { return A * (1.0 - T) + B * T; }
+
 	inline void ScatterDeterministicAndOnGround(Reporter& R)
 	{
 		const PlanetGenerator G = MakePlanet(Presets::Id::TemperateHome, Presets::HomePlanetSeed);
@@ -918,13 +921,9 @@ namespace AV::PlanetGen::Tests
 		R.True("Scatter: type ids index the catalogue", bTypesOk);
 		R.Near("Scatter: instances sit on the voxel ground (m)", WorstOff, 1e-3);
 
-		// Density: flat, pure temperate-forest quads hold ~ total density * area / 100.
+		// Density: flat, pure temperate-forest quads hold what the ecology promises at their centre.
 		const int Forest = BiomeIndex(G.Archetype(), "Temperate Forest");
 		double Want = 0.0;
-		for (const VegetationEntry& V : G.Archetype().Biomes[static_cast<size_t>(Forest)].Vegetation)
-		{
-			Want += V.DensityPer100m2;
-		}
 		int Quads = 0;
 		size_t Instances = 0;
 		for (int I = 0; I < 20000 && Quads < 40; ++I)
@@ -941,10 +940,140 @@ namespace AV::PlanetGen::Tests
 			ScatterQuad(G, Cat, Q, 0, Out);
 			Instances += Out.size();
 			++Quads;
+			for (int Y = 0; Y < 4; ++Y)
+			{
+				for (int X = 0; X < 4; ++X)
+				{
+					const DVec3 P = Lerp3(Lerp3(Q[0], Q[1], (X + 0.5) / 4.0), Lerp3(Q[3], Q[2], (X + 0.5) / 4.0), (Y + 0.5) / 4.0).Normalized();
+					const SurfaceInfo Sp = G.InterpolatedSurface(P, ScatterDecisionLod);
+					for (const VegetationEntry& V : G.Archetype().Biomes[static_cast<size_t>(Forest)].Vegetation)
+					{
+						Want += V.DensityPer100m2 * PatchCoverAt(G, V, P) * Ecology::Niche(G.Archetype().Ecology, V, Sp.Open, Sp.Light, Sp.Soil, Sp.Slope) / 16.0;
+					}
+				}
+			}
 		}
 		const double Got = Quads > 0 ? static_cast<double>(Instances) / Quads : 0.0;
-		const double Expected = Want * 32.0 * 32.0 / 100.0;
-		R.True("Scatter: forest density within 0.6x..1.15x of the archetype value", Quads > 10 && Got > 0.6 * Expected && Got < 1.15 * Expected);
+		const double Expected = Quads > 0 ? Want / Quads * 32.0 * 32.0 / 100.0 : 0.0;
+		R.True("Scatter: forest density within 0.9x..1.1x of the ecology's value", Quads > 10 && Got > 0.9 * Expected && Got < 1.1 * Expected);
+	}
+
+	/** Ground cover follows light, soil and slope smoothly, and the ground's material follows the plants. */
+	inline void EcologyShapesTheGround(Reporter& R)
+	{
+		const PlanetGenerator G = MakePlanet(Presets::Id::TemperateHome, Presets::HomePlanetSeed);
+		const PlanetArchetype& A = G.Archetype();
+		const VegetationCatalog Cat(A);
+		R.True("Ecology: on at home, off elsewhere", A.Ecology.bEnabled && !Presets::Make(Presets::Id::DuneWorld).Ecology.bEnabled);
+
+		// Walks of 150 m in steps of a quarter metre, on land, far from water.
+		double WorstTurf = 0.0, WorstSoil = 0.0;
+		bool bRange = true;
+		int Walks = 0;
+		for (int I = 0; I < 3000 && Walks < 120; ++I)
+		{
+			const DVec3 D = Fibonacci(I, 3000);
+			const SurfaceInfo S0 = G.QuerySurface(D, 0);
+			if (S0.bUnderwater || S0.Height < 10.0 || S0.LakeT < 2.0)
+			{
+				continue;
+			}
+			++Walks;
+			const DVec3 Side = Cross(std::fabs(D.Z) < 0.9 ? DVec3{0, 0, 1} : DVec3{1, 0, 0}, D).Normalized();
+			SurfaceInfo Last = S0;
+			for (int K = 0; K <= 600; ++K)
+			{
+				const SurfaceInfo S = G.InterpolatedSurface((D * G.GetRadius() + Side * (0.25 * K)).Normalized(), 0);
+				bRange = bRange && S.Soil >= 0.0 && S.Soil <= 1.0 && S.Light >= 0.0 && S.Light <= 1.0 && S.Open >= 0.0 && S.Open <= 1.0 && S.Turf >= 0.0 && S.Turf <= 1.0;
+				if (K > 0 && S.Biome == Last.Biome && S.Biome2 == Last.Biome2 && S.Slope < 0.45)
+				{
+					WorstTurf = std::fmax(WorstTurf, std::fabs(S.Turf - Last.Turf));
+					WorstSoil = std::fmax(WorstSoil, std::fabs(S.Soil - Last.Soil));
+				}
+				Last = S;
+			}
+		}
+		R.True("Ecology: fields stay in 0..1", bRange && Walks > 60);
+		R.Near("Ecology: turf has no edges (worst change per 0.25 m)", WorstTurf, 0.1);
+		R.Near("Ecology: soil has no edges (worst change per 0.25 m)", WorstSoil, 0.1);
+
+		// Counts of plants against the light and the soil where they stand, over many forest quads.
+		const int Forest = BiomeIndex(A, "Temperate Forest"), Wet = BiomeIndex(A, "Wetland");
+		double Ground[2] = {}, Turf[2] = {}, Shade[2] = {}; // [0] dark, [1] bright; points, plants
+		int Reeds = 0, DryReeds = 0, Quads = 0, OnCliff = 0;
+		double Sx = 0, Sy = 0, Sxx = 0, Syy = 0, Sxy = 0;
+		for (int I = 0; I < 12000 && Quads < 160; ++I)
+		{
+			const DVec3 D = Fibonacci((I * 5003) % 12000, 12000);
+			const SurfaceInfo S = G.QuerySurface(D, 0);
+			if ((S.Biome != Forest && S.Biome != Wet) || S.bUnderwater || S.Slope > 0.4 || S.LakeT < 2.0)
+			{
+				continue;
+			}
+			++Quads;
+			DVec3 Q[4];
+			QuadAround(D, 8.0, G.GetRadius(), Q);
+			std::vector<ScatterInstance> Out;
+			ScatterQuad(G, Cat, Q, 0, Out);
+			double Here = 0.0;
+			for (const ScatterInstance& P : Out)
+			{
+				const VegetationEntry& V = *Cat.Types[static_cast<size_t>(P.Type)].Entry;
+				const SurfaceInfo At = G.InterpolatedSurface(P.Position.Normalized(), ScatterDecisionLod);
+				Here += V.bTurf ? 1.0 : 0.0;
+				OnCliff += At.Slope > V.MaxSlope ? 1 : 0;
+				const bool bReed = V.Name == "Reeds";
+				Reeds += bReed ? 1 : 0;
+				DryReeds += bReed && At.Soil < 0.83 ? 1 : 0;
+				if (S.Biome == Forest && (At.Light < 0.4 || At.Light > 0.8))
+				{
+					const int Bright = At.Light > 0.8 ? 1 : 0;
+					Turf[Bright] += V.bTurf ? 1.0 : 0.0;
+					Shade[Bright] += V.Name == "Fern" || V.Name == "Forest Mushroom" ? 1.0 : 0.0;
+				}
+			}
+			double Mean = 0.0;
+			for (int K = 0; K < 64; ++K)
+			{
+				const DVec3 P = Lerp3(Lerp3(Q[0], Q[1], ((K & 7) + 0.5) / 8.0), Lerp3(Q[3], Q[2], ((K & 7) + 0.5) / 8.0), ((K >> 3) + 0.5) / 8.0).Normalized();
+				const SurfaceInfo At = G.InterpolatedSurface(P, ScatterDecisionLod);
+				if (S.Biome == Forest && At.Light < 0.4) Ground[0] += 1.0;
+				if (S.Biome == Forest && At.Light > 0.8) Ground[1] += 1.0;
+				// Share of grass in what the mesh really shows.
+				const VoxelSample V = G.Sample(P * (G.GetRadius() + G.InterpolatedSurface(P, 0).Height - 0.1), 0);
+				Mean += ((V.Material == Mat::Grass ? 255.0 - V.Blend : 0.0) + (V.SecondaryMaterial == Mat::Grass ? V.Blend : 0.0)) / (64.0 * 255.0);
+			}
+			Sx += Here; Sy += Mean; Sxx += Here * Here; Syy += Mean * Mean; Sxy += Here * Mean;
+		}
+		const double N = Quads;
+		const double Agree = (Sxy / N - Sx / N * Sy / N) / std::sqrt((Sxx / N - Sx / N * Sx / N) * (Syy / N - Sy / N * Sy / N));
+		R.True("Ecology: sampled dark and bright forest", Ground[0] > 200.0 && Ground[1] > 200.0);
+		R.True("Ecology: turf is at least three times denser in light", Turf[1] / Ground[1] > 3.0 * Turf[0] / Ground[0]);
+		R.True("Ecology: ferns and mushrooms keep to the shade", Shade[0] / Ground[0] > 5.0 * Shade[1] / Ground[1]);
+		// They are rare, so look where the ground is soaked as well.
+		for (int I = 0, Soaked = 0; I < 200000 && Soaked < 3; ++I)
+		{
+			const DVec3 D = Fibonacci(I, 200000);
+			const SurfaceInfo S = G.InterpolatedSurface(D, ScatterDecisionLod);
+			if (S.Biome != Wet || S.bUnderwater || S.Soil < 0.93)
+			{
+				continue;
+			}
+			++Soaked;
+			DVec3 Q[4];
+			QuadAround(D, 8.0, G.GetRadius(), Q);
+			std::vector<ScatterInstance> Out;
+			ScatterQuad(G, Cat, Q, 0, Out);
+			for (const ScatterInstance& P : Out)
+			{
+				const bool bReed = P.Biome == Wet && Cat.Types[static_cast<size_t>(P.Type)].Entry->Name == "Reeds";
+				Reeds += bReed ? 1 : 0;
+				DryReeds += bReed && G.InterpolatedSurface(P.Position.Normalized(), ScatterDecisionLod).Soil < 0.83 ? 1 : 0;
+			}
+		}
+		R.True("Ecology: reeds stand in soaked soil only", Reeds > 20 && DryReeds == 0);
+		R.True("Ecology: no plant past its slope limit", OnCliff == 0);
+		R.Near("Ecology: grass on the ground is where grass stands (1 - correlation)", 1.0 - Agree, 0.2);
 	}
 
 	inline void ScatterTilesWithoutDuplicates(Reporter& R)
@@ -1687,6 +1816,7 @@ namespace AV::PlanetGen::Tests
 		CaveMouthsWearSoil(R);
 		GasGiantIslands(R);
 		ScatterDeterministicAndOnGround(R);
+		EcologyShapesTheGround(R);
 		ScatterTilesWithoutDuplicates(R);
 		ScatterStableAcrossLods(R);
 		SeaFloorLife(R);

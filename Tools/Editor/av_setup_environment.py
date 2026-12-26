@@ -416,6 +416,7 @@ float Wsum = 0.0;
 float3 Alb = 0, FarAlb = 0, Nsum = 0;
 float Can = 0;
 float Rgh = 0, Occ = 0, PatA = 0, PatP = 0;
+float Matt = 0;
 float3 Up = normalize(Pp);
 float Steep = saturate((0.8 - abs(dot(Nv, Up))) / 0.35);
 float AltM = length(Pp) * 0.01;
@@ -438,6 +439,20 @@ float AltM = length(Pp) * 0.01;
         }
         // Brighter, darker, drier and lusher patches tens of metres wide.
         a *= (0.84 + 0.32 * Macro) * lerp(float3(1.05, 1.0, 0.9), float3(0.95, 1.01, 1.05), F1);
+        // Grass covers the grass layer up close and is no longer drawn from 40 to 90 m on. The scan under it is
+        // half dry earth, so seen from the air every meadow was tan. The layer takes the colour of the grass that
+        // stands on it: a little at the feet, nearly all of it where the last tufts end. Its light and dark stay.
+        [branch] if (TurfNear[id] + TurfFar[id] > 0.0)
+        {
+            float Light = clamp(dot(a, float3(0.3, 0.6, 0.1)) / max(dot(Mean[id], float3(0.3, 0.6, 0.1)), 0.01), 0.55, 1.6);
+            float3 Blades = TurfCol[id] * Light * lerp(float3(1.12, 1.0, 0.85), float3(0.92, 1.02, 1.0), Mid);
+            // Between the tufts lies their own shade, less of it seen from afar. Without it the bare spots
+            // came out four times as bright as the tufts, and two fifths of that was the sky mirrored in the soil: pale
+            // mint (Kanpeki). Blades scatter that mirror, so it goes too.
+            float Away = smoothstep(20.0, 95.0, Depth * 0.01);
+            a = lerp(a, Blades * lerp(0.3, 0.5, Away), lerp(TurfNear[id], TurfFar[id], Away));
+            Matt += lerp(TurfNear[id], TurfFar[id], Away) * w;
+        }
         // Bedding: rock on cliffs shows level layers, wandering a little, thick and thin.
         [branch] if (Strata[id] > 0.0 && Steep > 0.0)
         {
@@ -508,6 +523,7 @@ float3 Alb = 0;
 float3 FarAlb = 0;
 float Can = 0;
 float Rgh = 0;
+float Matt = 0;
 float Bmp = 0;
 float Occ = 0;
 float PatA = 0;
@@ -544,6 +560,12 @@ def terrain_hlsl(layers, ground=None):
                          lambda v: "float3(%.4f, %.4f, %.4f)" % tuple(v))
     tables += hlsl_array("float3", "FarCol", [[srgb_to_linear(c) for c in L.get("far_color_srgb", L["color_srgb"])] for L in layers],
                          lambda v: "float3(%.4f, %.4f, %.4f)" % tuple(v))
+    # turf: colour of the low plants that hide the layer, and how much of it they hide at the feet and past their reach
+    turf = [L.get("turf", {}) for L in layers]
+    tables += hlsl_array("float3", "TurfCol", [[srgb_to_linear(c) for c in t.get("color_srgb", [0, 0, 0])] for t in turf],
+                         lambda v: "float3(%.4f, %.4f, %.4f)" % tuple(v))
+    tables += hlsl_array("float", "TurfNear", [float(t.get("near", 0.0)) for t in turf], lambda v: "%.2f" % v)
+    tables += hlsl_array("float", "TurfFar", [float(t.get("far", 0.0)) for t in turf], lambda v: "%.2f" % v)
     tables += hlsl_array("float", "Canopy", [float(L.get("canopy", 0.0)) for L in layers], lambda v: "%.2f" % v)
     tables += hlsl_array("float", "Rough", [L["roughness"] for L in layers], lambda v: "%.3f" % v)
     tables += hlsl_array("float", "Bump", [L["bumpiness"] for L in layers], lambda v: "%.3f" % v)
@@ -611,6 +633,7 @@ Occ = lerp(Occ, 1.0, FarK);
 Roughness = Rgh;
 NormalWS = Nw;
 AO = Occ;
+Spec = lerp(0.5, 0.1, saturate(Matt / Wsum));
 return Alb;
 """
     return code
@@ -687,7 +710,7 @@ def build_terrain_material(name, layers, ground, arrays, is_near):
     if ground:
         inputs += ["TexCH", "TexNR", "CamV", "Parallax"]
     c = custom(mat, -900, 200, "AV terrain (triplanar, palette blend)", terrain_hlsl(layers, ground), inputs, F3,
-               [("Roughness", F1), ("NormalWS", F3), ("AO", F1)])
+               [("Roughness", F1), ("NormalWS", F3), ("AO", F1), ("Spec", F1)])
     link(local, "", c, "LocalCm")
     link(org, "", c, "Org")
     link(nrm, "", c, "N")
@@ -735,6 +758,8 @@ def build_terrain_material(name, layers, ground, arrays, is_near):
     link(wp, "", w, "WP")
     link(centre, "", w, "Centre")
     link(weather, "", w, "Weather")
+    link(c, "Spec", w, "Spec")
+    to_prop(c, "Spec", unreal.MaterialProperty.MP_SPECULAR)
 
     # Footprints, wheel tracks and scour in snow and sand (UAVSurfaceTrailSubsystem). Needs the
     # render targets from av_setup_trails.py; without them the terrain is built as before.
@@ -1254,6 +1279,15 @@ def load_ground_scans(layers):
     return scans, "+" + hashlib.sha1(used.encode("utf-8")).hexdigest()[:10]
 
 
+def keep_loaded(arrays):
+    """The ground is on screen from the first frame. Streamed in, its layers were flat grey for the first second."""
+    for t in arrays:
+        if not t.get_editor_property("never_stream"):
+            t.set_editor_property("never_stream", True)
+            EAL.save_loaded_asset(t)
+            log("terrain: %s is always loaded" % t.get_name())
+
+
 def bake_ground(layers):
     """(info, [arrays]) with the baked arrays, reused when they are current; (None, None) without them."""
     baker = getattr(unreal, "AVGroundTextureBaker", None)
@@ -1272,6 +1306,7 @@ def bake_ground(layers):
         tags = [(EAL.get_metadata_tag(t, GROUND_TAG) or "").split("|") for t in arrays]
         if all(t[0] == stamp and len(t) == 2 for t in tags):
             log("terrain: ground textures %s are current" % stamp)
+            keep_loaded(arrays)
             return ground_info(layers, [float(v) for v in tags[0][1].split(",")]), arrays
     if not EAL.does_directory_exist(TEX_DIR):
         EAL.make_directory(TEX_DIR)
@@ -1284,6 +1319,7 @@ def bake_ground(layers):
     for t in arrays:
         EAL.set_metadata_tag(t, GROUND_TAG, stamp + "|" + ",".join("%.5f" % v for v in info))
         EAL.save_loaded_asset(t)
+    keep_loaded(arrays)
     return ground_info(layers, info), arrays
 
 

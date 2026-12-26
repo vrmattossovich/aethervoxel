@@ -999,7 +999,7 @@ namespace AV::Render::Plants
 	// Fungi and cacti
 	// ------------------------------------------------------------------------------------------
 
-	inline void Mushroom(Mesh& M, const Vec& P, float Tall, float Cap, const Rgb& Stem, const Rgb& Rim, const Rgb& Top, float Glow, uint32_t Seed)
+	inline void Mushroom(Mesh& M, const Vec& P, float Tall, float Cap, const Rgb& Stem, const Rgb& Rim, const Rgb& Top, float Glow, uint32_t Seed, float Warts = 1.0f)
 	{
 		Random R(Seed);
 		const Vec Up = Unit({R.Range(-0.12f, 0.12f), R.Range(-0.12f, 0.12f), 1.0f});
@@ -1049,7 +1049,7 @@ namespace AV::Render::Plants
 			const float LX = Dot(L, A), LY = Dot(L, B), Rd = std::sqrt(LX * LX + LY * LY), Az = std::atan2(LY, LX);
 			const float Streak = Fbm3({9.0f * std::cos(Az), 9.0f * std::sin(Az), Rd * 1.5f}, 4, Seed + 7u), Edge = Ground::Smooth(0.72f, 1.0f, Rd);
 			const float Lump = Fbm3(L * 2.2f, 4, Seed + 8u), Up01 = Saturate(Dot(N, Up));
-			const float Wart = Ground::Smooth(0.18f, 0.34f, Fbm3(L * 9.0f, 2, Seed + 9u)) * Ground::Smooth(0.1f, 0.5f, Up01);
+			const float Wart = Warts * Ground::Smooth(0.18f, 0.34f, Fbm3(L * 9.0f, 2, Seed + 9u)) * Ground::Smooth(0.1f, 0.5f, Up01);
 			C = Lerp(C * (0.88f + 0.45f * Streak + 0.25f * Lump) * (1.0f - 0.25f * Edge), Stem * 0.95f, 0.8f * Wart);
 			return Cap * (0.035f * Lump + 0.012f * Streak - 0.03f * Edge * std::fabs(std::sin(23.0f * Az + 3.0f * Streak)) + 0.022f * Wart);
 		});
@@ -1133,12 +1133,68 @@ namespace AV::Render::Plants
 		}
 	}
 
+	/**
+	 * Dead wood lying on the ground: a trunk along X with its broken ends, stubs of limbs and moss on top.
+	 * Rot 0 = freshly fallen, 1 = sunk in and bare.
+	 */
+	inline void DeadLog(Mesh& M, float Length, float Radius, float Surface, float Rot, int Stubs, uint32_t Seed)
+	{
+		Random R(Seed);
+		const float Lie = Radius * (0.72f - 0.3f * Rot);
+		std::vector<Ring> Path;
+		const int Rings = 40;
+		const float Bend = R.Range(-0.03f, 0.03f) * Length;
+		for (int K = 0; K <= Rings; ++K)
+		{
+			const float Q = float(K) / float(Rings), X = (Q - 0.5f) * Length;
+			Path.push_back({{X, Bend * std::sin(Pi * Q), Lie - 0.12f * Radius * Q}, Radius * Lerp(1.0f, 0.62f, Q), 0});
+		}
+		const Rgb Bark = Lerp(Rgb{0.86f, 0.8f, 0.74f}, Rgb{0.62f, 0.52f, 0.42f}, Rot);
+		size_t FV = M.Solid.V.size(), FI = M.Solid.I.size();
+		Limb(M.Solid, Path, 40, Surface, Bark);
+		// Splintered faces close both ends: rings that step in and out toward the heart.
+		for (int End = 0; End < 2; ++End)
+		{
+			const Ring& Tip = End ? Path.back() : Path.front();
+			const float Out = End ? 1.0f : -1.0f;
+			std::vector<Ring> Face;
+			for (int K = 0; K <= 8; ++K)
+			{
+				const float Q = float(K) / 8.0f;
+				Face.push_back({Tip.P + Vec{Out * Radius * (K == 0 ? 0.0f : R.Range(-0.05f, 0.22f) - 0.5f * Rot * Q), 0, 0}, std::max(0.004f, Tip.R * (1.0f - Q)), 0});
+			}
+			Limb(M.Solid, Face, 40, Surface, Rgb{1.05f, 0.86f, 0.62f} * (1.0f - 0.45f * Rot), 0.8f);
+		}
+		for (size_t K = FV; K < M.Solid.V.size(); ++K)
+		{
+			Vertex& X = M.Solid.V[K];
+			const float N = Fbm3(X.P * (1.6f / Radius) * 0.4f, 4, Seed + 3u), Fine = Fbm3({X.P.X * 3.0f, X.P.Y * 22.0f, X.P.Z * 22.0f}, 3, Seed + 4u);
+			X.P = X.P + X.N * (Radius * (0.12f * N + 0.05f * Fine));
+			const float Moss = Ground::Smooth(0.1f, 0.75f, X.N.Z + 0.7f * N) * (0.45f + 0.4f * Rot);
+			X.C = Lerp(X.C * (0.85f + 0.4f * Fine), Rgb{0.42f, 0.6f, 0.2f}, Moss);
+			X.Ao = std::min(X.Ao, 0.45f + 0.55f * Saturate(X.P.Z / Radius));
+		}
+		M.Solid.Smooth(FV, FI);
+		for (int K = 0; K < Stubs; ++K)
+		{
+			const float Q = R.Range(0.2f, 0.95f), Az = R.Range(0.15f, 2.9f), L = Radius * R.Range(1.2f, 4.0f), Thick = Radius * R.Range(0.1f, 0.2f);
+			const Vec From{(Q - 0.5f) * Length, 0, Lie}, D = Unit({R.Range(0.2f, 0.7f), std::cos(Az), std::sin(Az)});
+			Limb(M.Solid, {{From, Thick, 0}, {From + D * (Radius + 0.45f * L), Thick * 0.8f, 0}, {From + D * (Radius + L) + Vec{0, 0, -0.1f * L}, Thick * 0.3f, 0}}, 10, Surface, Bark, 0.9f);
+		}
+		// Bracket fungi in the shade of its side.
+		for (int K = 0; K < int(5.0f * Rot); ++K)
+		{
+			const float X = R.Range(-0.4f, 0.4f) * Length, Side = R.Next() < 0.5f ? -1.0f : 1.0f;
+			Revolve(M.Leaf, {X, Side * Radius * 0.92f, Lie + Radius * R.Range(-0.1f, 0.4f)}, Unit({0, Side * 0.15f, 1}), {{{0, 0, 0.0f}, 0.02f, 0}, {{0, 0, 0.012f}, 0.055f, 0}, {{0, 0, 0.02f}, 0.05f, 0}, {{0, 0, 0.03f}, 0.004f, 0}}, 20, Srgb(214, 190, 150), Srgb(150, 104, 66), 0, true, 0, 0.12f, Seed + uint32_t(K));
+		}
+	}
+
 	// ------------------------------------------------------------------------------------------
 	// Species (names from the planet archetypes; AVPGPresets.h)
 	// ------------------------------------------------------------------------------------------
 
 	/** Raise when any species changes: the setup script bakes the meshes again when it differs. */
-	constexpr int Version = 4;
+	constexpr int Version = 5;
 
 	struct Species
 	{
@@ -1277,6 +1333,59 @@ namespace AV::Render::Plants
 						return Rad * (0.09f * Lump + 0.035f * Wart - 0.03f * Crack);
 					});
 				}
+			}},
+			{"Forest Mushroom", 3, [](Mesh& M, uint32_t S, int F)
+			{
+				// Fly agaric, penny bun and honey fungus: a loose group on the moss.
+				const Rgb Top[3] = {Srgb(176, 34, 20), Srgb(122, 76, 42), Srgb(188, 138, 66)}, Rim[3] = {Srgb(200, 78, 40), Srgb(150, 104, 62), Srgb(206, 168, 102)};
+				const Rgb Stem = Srgb(224, 212, 188);
+				Random R(S);
+				const int Num = F == 2 ? 7 : 4;
+				for (int K = 0; K < Num; ++K)
+				{
+					const float A = 2.4f * float(K) + R.Next(), Q = (F == 2 ? 0.07f : 0.13f) * std::sqrt(float(K)), T = (F == 2 ? 0.09f : 0.14f) * R.Range(0.6f, 1.0f);
+					Mushroom(M, {std::cos(A) * Q, std::sin(A) * Q, 0.035f}, T, T * (F == 1 ? 0.5f : 0.42f), Stem, Rim[F], Top[F], 0.0f, S + uint32_t(K) * 17u, F == 0 ? 1.0f : 0.0f);
+				}
+			}},
+			// Dead wood
+			{"Fallen Log", 3, [](Mesh& M, uint32_t S, int F) { DeadLog(M, 5.4f - 0.7f * float(F), 0.24f + 0.03f * float(F), BarkRidged, 0.15f + 0.4f * float(F), 6 - 2 * F, S); }},
+			{"Fallen Branch", 3, [](Mesh& M, uint32_t S, int F)
+			{
+				Random R(S);
+				const float L = 1.7f - 0.25f * float(F);
+				std::vector<Ring> Spine;
+				for (int K = 0; K <= 12; ++K) { const float Q = float(K) / 12.0f; Spine.push_back({{(Q - 0.5f) * L, 0.09f * L * std::sin(4.0f * Q + float(F)), 0.024f + 0.03f * std::sin(5.0f * Q)}, 0.026f * (1.0f - 0.75f * Q), 0}); }
+				Limb(M.Solid, Spine, 12, BarkRidged, Rgb{0.8f, 0.72f, 0.62f});
+				for (int K = 0; K < 9; ++K)
+				{
+					const Ring& B = Spine[size_t(2 + K)];
+					const float Side = K % 2 ? 1.0f : -1.0f, T = L * R.Range(0.12f, 0.32f);
+					const Vec D = Unit({0.8f, Side * R.Range(0.6f, 1.1f), R.Range(-0.05f, 0.35f)});
+					const Vec Mid = B.P + D * (0.5f * T), Tip = Mid + Unit(D + Vec{0.3f, 0, -0.35f}) * (0.5f * T);
+					Limb(M.Solid, {{B.P, B.R * 0.6f, 0}, {Mid, B.R * 0.42f, 0}, {{Tip.X, Tip.Y, std::max(0.008f, Tip.Z)}, 0.002f, 0}}, 7, BarkRidged, Rgb{0.76f, 0.68f, 0.58f});
+				}
+			}},
+			{"Tree Stump", 3, [](Mesh& M, uint32_t S, int F)
+			{
+				Random R(S);
+				const float H = 0.55f + 0.12f * float(F), W = 0.24f + 0.03f * float(F);
+				std::vector<Ring> P;
+				for (int K = 0; K <= 24; ++K) { const float Q = float(K) / 24.0f; P.push_back({{0, 0, -0.12f + (H + 0.12f) * Q}, W * (1.0f - 0.12f * Q), 0}); }
+				const size_t FV = M.Solid.V.size(), FI = M.Solid.I.size();
+				Limb(M.Solid, P, 64, BarkRidged, Rgb{0.78f, 0.7f, 0.62f}, 1.0f, 0.8f, R.Range(0.0f, 6.0f));
+				// The top: weathered wood, torn where the trunk gave way.
+				std::vector<Ring> Cut;
+				for (int K = 0; K <= 10; ++K) { const float Q = float(K) / 10.0f; Cut.push_back({{0, 0, H + (K == 0 ? 0.0f : R.Range(-0.03f, 0.05f) * (1.0f + float(F)) - 0.05f * float(F) * Q)}, std::max(0.004f, W * 0.88f * (1.0f - Q)), 0}); }
+				Limb(M.Solid, Cut, 64, BarkSmooth, Rgb{0.98f, 0.8f, 0.58f}, 0.9f);
+				for (size_t K = FV; K < M.Solid.V.size(); ++K)
+				{
+					Vertex& X = M.Solid.V[K];
+					const float N = Fbm3({X.P.X * 5.0f, X.P.Y * 5.0f, X.P.Z * 2.0f}, 4, S + 3u), Fine = Fbm3({X.P.X * 30.0f, X.P.Y * 30.0f, X.P.Z * 4.0f}, 3, S + 4u);
+					X.P = X.P + X.N * (W * (0.13f * N + 0.05f * Fine));
+					X.C = Lerp(X.C * (0.85f + 0.4f * Fine), Rgb{0.42f, 0.6f, 0.2f}, Ground::Smooth(0.0f, 0.5f, N + 0.25f + 0.5f * X.N.Z) * 0.6f);
+					X.Ao = std::min(X.Ao, 0.5f + 0.5f * Saturate(X.P.Z / 0.25f));
+				}
+				M.Solid.Smooth(FV, FI);
 			}},
 			// Cacti
 			{"Saguaro", 3, [](Mesh& M, uint32_t S, int F) { Saguaro(M, 4.5f + 0.6f * float(F), F + 1, Srgb(92, 112, 70), S); }},

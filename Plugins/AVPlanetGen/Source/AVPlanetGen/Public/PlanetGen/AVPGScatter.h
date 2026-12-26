@@ -14,6 +14,9 @@
 // which keeps the expected density exact even though gnomonic cells vary in area. Around lakes a
 // shore band first offers the lake's shore vegetation (reeds, willows) the same way.
 //
+// On worlds with an ecology (AVPGEcology.h) each entry then keeps the share of its density that the
+// light, the soil and the slope at its own spot allow, so plants thin out instead of stopping.
+//
 // Survival never depends on the LOD: a coarser chunk only filters by each entry's MaxLod, and
 // places the survivors on InterpolatedSurface(dir, lod), the same ground the voxel mesher builds
 // at that LOD. So a tree keeps its spot as chunks refine and never floats over a coarse mesh.
@@ -86,6 +89,7 @@ namespace AV::PlanetGen
 		double MaxDensity = 0.0;  // highest pass density of any biome plus the shore set, per 100 m^2
 		double ShoreTotal = 0.0;  // pass density of the lake shore set
 		int32_t MaxLod = -1;      // coarsest LOD any entry of the pass reaches
+		std::vector<double> BiomeTotals; // pass density of each biome
 	};
 
 	/** LOD of the surface that decides biome, slope and water for a candidate (4 m voxels). */
@@ -128,6 +132,7 @@ namespace AV::PlanetGen
 		{
 			const double D = PassDensity(B.Vegetation, bSmall);
 			P.MaxDensity = D > P.MaxDensity ? D : P.MaxDensity;
+			P.BiomeTotals.push_back(D);
 			Visit(B.Vegetation);
 		}
 		if (A.Lakes.bEnabled)
@@ -227,6 +232,33 @@ namespace AV::PlanetGen
 	}
 
 	/**
+	 * Can candidate H grow at Lod in any biome, or on a lake shore? Its draws are known before the ground is, and the
+	 * ground is what costs: most candidates of a coarse chunk are grass, or lose their draw in every biome.
+	 */
+	inline bool CouldGrow(const PlanetArchetype& A, const ScatterPass& Pass, uint64_t H, double SurvivalScale, int32_t Lod)
+	{
+		if (Pass.ShoreTotal > 0.0 && HashToUnit(Mix64(H ^ 0x8)) < Pass.ShoreTotal * SurvivalScale)
+		{
+			return true; // rare: not worth a closer look
+		}
+		const double Draw = HashToUnit(Mix64(H ^ 0x4)), Pick = HashToUnit(Mix64(H ^ 0x5));
+		for (size_t B = 0; B < A.Biomes.size(); ++B)
+		{
+			const double Total = Pass.BiomeTotals[B];
+			if (Total <= 0.0 || Draw >= Total * SurvivalScale)
+			{
+				continue;
+			}
+			const int32_t E = PickEntry(A.Biomes[B].Vegetation, Pass.bSmall, Total, Pick);
+			if (E >= 0 && EffectiveMaxLod(A.Biomes[B].Vegetation[static_cast<size_t>(E)]) >= Lod)
+			{
+				return true;
+			}
+		}
+		return false;
+	}
+
+	/**
 	 * Append the surviving instances of cell (Face, I, J) of one pass. Rocky worlds only.
 	 * QuadEdges (optional): four plane normals; a candidate is kept only if Dot(normal, dir) >= 0
 	 * for all four (the inside of a counter-clockwise spherical quad).
@@ -263,6 +295,10 @@ namespace AV::PlanetGen
 		for (int32_t C = 0; C < K; ++C)
 		{
 			const uint64_t H = CornerHash(CellSeed, Row, J, C);
+			if (!CouldGrow(A, Pass, H, SurvivalScale, Lod))
+			{
+				continue;
+			}
 			const double JU = HashToUnit(Mix64(H ^ 0x1)), JV = HashToUnit(Mix64(H ^ 0x2));
 			const DVec3 Dir = CubeSphere::ToCube(Face, Lerp(U0, U1, JU), Lerp(V0, V1, JV)).Normalized();
 			if (QuadEdges && (Dot(QuadEdges[0], Dir) < 0.0 || Dot(QuadEdges[1], Dir) < 0.0 || Dot(QuadEdges[2], Dir) < 0.0 || Dot(QuadEdges[3], Dir) < 0.0))
@@ -300,7 +336,7 @@ namespace AV::PlanetGen
 				const bool bUseSecond = S.Biome2 >= 0 && HashToUnit(Mix64(H ^ 0x3)) < S.Blend2;
 				BiomeIndex = bUseSecond ? S.Biome2 : S.Biome;
 				const BiomeDef& B = A.Biomes[static_cast<size_t>(BiomeIndex)];
-				const double Total = PassDensity(B.Vegetation, Pass.bSmall);
+				const double Total = Pass.BiomeTotals[static_cast<size_t>(BiomeIndex)];
 				if (Total <= 0.0 || HashToUnit(Mix64(H ^ 0x4)) >= Total * SurvivalScale)
 				{
 					continue;
@@ -318,6 +354,14 @@ namespace AV::PlanetGen
 			if (EffectiveMaxLod(*V) < Lod)
 			{
 				continue;
+			}
+			if (A.Ecology.bEnabled && !bShore)
+			{
+				// Density follows light, soil and slope without a threshold (AVPGEcology.h).
+				if (HashToUnit(Mix64(H ^ 0xC)) >= Ecology::Niche(A.Ecology, *V, S.Open, S.Light, S.Soil, S.Slope))
+				{
+					continue;
+				}
 			}
 			if (S.Slope > V->MaxSlope || S.Height < V->MinAltitude || S.Height > V->MaxAltitude || S.TemperatureC < V->MinTempC || S.TemperatureC > V->MaxTempC)
 			{

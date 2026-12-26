@@ -63,8 +63,8 @@ def wrap(code: str, textured: bool) -> str:
     params = ["%s %s" % a for a in args] + ["Texture2DArray %s, SamplerState %sSampler" % (t, t) for t in textures]
     values = ["I_" + n for _, n in args] + ["I_%s, I_%sSampler" % (t, t) for t in textures]
     lines += structs
-    lines += ["float3 Custom0(%s, inout float Roughness, inout float3 NormalWS, inout float AO)\n{\n%s\n}" % (", ".join(params), code)]
-    lines += ["float4 main() : SV_Target0 { float R = 0, A = 0; float3 Nn = 0; float3 C = Custom0(%s, R, Nn, A); return float4(C * Nn, R * A); }" % ", ".join(values)]
+    lines += ["float3 Custom0(%s, inout float Roughness, inout float3 NormalWS, inout float AO, inout float Spec)\n{\n%s\n}" % (", ".join(params), code)]
+    lines += ["float4 main() : SV_Target0 { float R = 0, A = 0, Sp = 0; float3 Nn = 0; float3 C = Custom0(%s, R, Nn, A, Sp); return float4(C * Nn, R * A + Sp); }" % ", ".join(values)]
     return "\n".join(lines)
 
 

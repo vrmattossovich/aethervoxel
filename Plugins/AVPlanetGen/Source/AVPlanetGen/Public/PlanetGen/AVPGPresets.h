@@ -115,6 +115,52 @@ namespace AV::PlanetGen::Presets
 		}
 
 		/** A plant or stone of the sea bed: temperature band, patches it shares, and how tall it stands. */
+		/** Niche of a plant on a world with an ecology: light (0 deep shade .. 1 open) and soil moisture bands. */
+		inline VegetationEntry In(VegetationEntry V, double MinLight, double MaxLight, double MinSoil = 0.0, double MaxSoil = 1.0)
+		{
+			V.MinLight = MinLight;
+			V.MaxLight = MaxLight;
+			V.MinSoil = MinSoil;
+			V.MaxSoil = MaxSoil;
+			return V;
+		}
+
+		/** Turf: a grass that paints the ground under it, too. */
+		/**
+		 * Share of the nominal tufts that are planted. The presets name densities at which 0.5 m tufts close the ground;
+		 * half of them on ground in their own colour (av_terrain_layers.json, turf) look the same and cost less.
+		 */
+		constexpr double TurfShare = 0.5;
+
+		/** The same turf in the ground's material from fewer tufts (Ecology::Turf counts them against CoverDensity). */
+		inline void ThinTurf(std::vector<BiomeDef>& Biomes)
+		{
+			for (BiomeDef& B : Biomes)
+			{
+				for (VegetationEntry& V : B.Vegetation)
+				{
+					V.DensityPer100m2 *= V.bTurf ? TurfShare : 1.0;
+				}
+				B.CoverDensity *= TurfShare;
+			}
+		}
+
+		inline VegetationEntry TurfOf(const char* Name, double Density, double MaxSlope, double MinScale, double MaxScale)
+		{
+			VegetationEntry V = Veg(Name, VegetationKind::Grass, Density, MaxSlope, MinScale, MaxScale, -1.0e9, 1.0e9, true);
+			V.bTurf = true;
+			return V;
+		}
+
+		/** Grows in patches of this size (see VegetationEntry::PatchSize). */
+		inline VegetationEntry Patchy(VegetationEntry V, double Size, double Cover, int32_t Salt)
+		{
+			V.PatchSize = Size;
+			V.PatchCover = Cover;
+			V.PatchSalt = Salt;
+			return V;
+		}
+
 		inline VegetationEntry SeaVeg(VegetationEntry V, double MinTempC, double MaxTempC, double PatchSize, double PatchCover, int32_t PatchSalt, double GrowHeight)
 		{
 			V.bAquatic = true;
@@ -282,6 +328,7 @@ namespace AV::PlanetGen::Presets
 		Beach.MinAltitudeFade = 5.0;
 		Beach.MaxAltitude = 3.0;
 		Beach.Vegetation = {Veg("Beach Palm", VK::Tree, 0.08, 0.3, 0.8, 1.2, 1.0, 5.0)};
+		Beach.Vegetation[0].MinTempC = 19.0; // no palms on the cool lakes and coasts beside the forests
 		Beach.Vegetation.insert(Beach.Vegetation.end(), SeaFloor.begin(), SeaFloor.end());
 
 		A.Fauna = {
@@ -319,12 +366,19 @@ namespace AV::PlanetGen::Presets
 		Forest.MaxAltitude = 2200.0;
 		Forest.Relief = Layer(NoiseKind::Fbm, 60.0, 3, 0.5, 201);
 		Forest.ReliefHeight = 1.5;
+		Forest.CoverMaterial = Mat::Grass;
 		Forest.Vegetation = {
 			Veg("Broadleaf Tree", VK::Tree, 2.5, 0.7, 0.8, 1.4),
 			Veg("Conifer", VK::Tree, 1.2, 0.9, 0.8, 1.5),
-			Veg("Fern", VK::Shrub, 6.0, 1.0, 0.6, 1.3),
-			Veg("Forest Grass", VK::Grass, 60.0, 0.8, 0.7, 1.2, -1.0e9, 1.0e9, true),
-			Veg("Wildflowers", VK::Flower, 8.0, 0.6, 0.7, 1.1, -1.0e9, 1.0e9, true),
+			Patchy(In(Veg("Fern", VK::Shrub, 14.0, 1.0, 0.6, 1.3), 0.0, 0.6, 0.45), 16.0, 0.5, 11),
+			In(TurfOf("Forest Grass", 130.0, 0.8, 0.7, 1.2), 0.3, 1.0, 0.3),
+			In(TurfOf("Meadow Grass", 150.0, 0.8, 0.7, 1.2), 0.62, 1.0, 0.25),
+			Patchy(In(Veg("Moss Carpet", VK::Grass, 45.0, 1.2, 0.7, 1.3, -1.0e9, 1.0e9, true), 0.0, 0.55, 0.5), 9.0, 0.45, 12),
+			Patchy(In(Veg("Wildflowers", VK::Flower, 16.0, 0.6, 0.7, 1.1, -1.0e9, 1.0e9, true), 0.6, 1.0, 0.3, 0.85), 14.0, 0.5, 13),
+			Patchy(In(Veg("Forest Mushroom", VK::Fungus, 3.0, 0.7, 0.7, 1.2), 0.0, 0.6, 0.5), 7.0, 0.35, 14),
+			In(Veg("Fallen Log", VK::Rock, 0.12, 0.45, 0.8, 1.3, -1.0e9, 1.0e9, true), 0.0, 0.7),
+			In(Veg("Tree Stump", VK::Rock, 0.1, 0.6, 0.8, 1.2), 0.0, 0.8),
+			In(Veg("Fallen Branch", VK::Shrub, 2.2, 0.8, 0.7, 1.3, -1.0e9, 1.0e9, true), 0.0, 0.6),
 			Veg("Mossy Boulder", VK::Rock, 0.15, 1.2, 0.5, 2.0, -1.0e9, 1.0e9, true)};
 
 		BiomeDef Rainforest = Biome("Rainforest", {18, 96, 38}, 26.0, 5.0, 0.8, 0.2, Mat::Moss, Mat::Mud, Mat::Rock);
@@ -337,7 +391,9 @@ namespace AV::PlanetGen::Presets
 			Veg("Palm", VK::Tree, 1.5, 0.7, 0.8, 1.3),
 			Veg("Giant Fern", VK::Shrub, 10.0, 1.1, 0.7, 1.5),
 			Veg("Orchid Vine", VK::Flower, 6.0, 1.2, 0.6, 1.2),
-			Veg("Jungle Undergrowth", VK::Grass, 80.0, 1.0, 0.8, 1.4, -1.0e9, 1.0e9, true)};
+			Patchy(In(Veg("Moss Carpet", VK::Grass, 50.0, 1.2, 0.7, 1.3, -1.0e9, 1.0e9, true), 0.0, 0.6, 0.55), 9.0, 0.5, 12),
+			In(Veg("Fallen Log", VK::Rock, 0.12, 0.45, 0.8, 1.3, -1.0e9, 1.0e9, true), 0.0, 0.8),
+			Veg("Jungle Undergrowth", VK::Grass, 150.0, 1.0, 0.8, 1.4, -1.0e9, 1.0e9, true)};
 
 		BiomeDef Desert = Biome("Desert", {222, 186, 112}, 27.0, 9.0, 0.08, 0.17, Mat::Sand, Mat::Sandstone, Mat::Sandstone);
 		Desert.MinAltitude = 0.0;
@@ -349,19 +405,25 @@ namespace AV::PlanetGen::Presets
 			Veg("Dry Shrub", VK::Shrub, 0.3, 0.6, 0.6, 1.2),
 			Veg("Desert Boulder", VK::Rock, 0.1, 1.5, 0.5, 2.5, -1.0e9, 1.0e9, true)};
 
-		BiomeDef Savanna = Biome("Savanna", {170, 170, 80}, 21.0, 6.0, 0.36, 0.13, Mat::Grass, Mat::Dirt, Mat::Rock);
+		BiomeDef Savanna = Biome("Savanna", {170, 170, 80}, 21.0, 6.0, 0.36, 0.13, Mat::Dirt, Mat::Dirt, Mat::Rock);
 		Savanna.MinAltitude = 0.0;
+		Savanna.CoverMaterial = Mat::Grass;
+		Savanna.CoverDensity = 130.0;
 		Savanna.Vegetation = {
 			Veg("Acacia", VK::Tree, 0.2, 0.5, 0.8, 1.4),
-			Veg("Tall Grass", VK::Grass, 140.0, 0.7, 0.8, 1.3, -1.0e9, 1.0e9, true),
+			In(TurfOf("Tall Grass", 200.0, 0.7, 0.8, 1.3), 0.0, 1.0, 0.22),
+			In(TurfOf("Dry Grass", 90.0, 0.8, 0.7, 1.2), 0.0, 1.0, 0.0, 0.42),
 			Veg("Thorn Bush", VK::Shrub, 1.0, 0.7, 0.6, 1.2)};
 
 		BiomeDef Tundra = Biome("Tundra", {140, 150, 120}, -6.0, 6.0, 0.45, 0.4, Mat::Permafrost, Mat::Gravel, Mat::Rock);
 		Tundra.MinAltitude = 0.0;
+		Tundra.CoverMaterial = Mat::Grass;
+		Tundra.CoverDensity = 170.0;
 		Tundra.Vegetation = {
 			Veg("Lichen Boulder", VK::Rock, 0.3, 1.2, 0.5, 2.0, -1.0e9, 1.0e9, true),
 			Veg("Dwarf Birch", VK::Shrub, 2.0, 0.6, 0.5, 1.0),
-			Veg("Tussock Grass", VK::Grass, 30.0, 0.7, 0.6, 1.1, -1.0e9, 1.0e9, true)};
+			Patchy(In(Veg("Moss Carpet", VK::Grass, 40.0, 0.9, 0.7, 1.2, -1.0e9, 1.0e9, true), 0.0, 1.0, 0.45), 12.0, 0.45, 12),
+			In(TurfOf("Tussock Grass", 90.0, 0.7, 0.6, 1.1), 0.0, 1.0, 0.25)};
 
 		BiomeDef Glacier = Biome("Glacier", {236, 242, 250}, -24.0, 9.0, 0.5, 0.6, Mat::Snow, Mat::Ice, Mat::Ice);
 		Glacier.MinAltitude = -8.0;
@@ -370,52 +432,74 @@ namespace AV::PlanetGen::Presets
 		BiomeDef Alpine = Biome("Alpine", {128, 124, 118}, -2.0, 8.0, 0.5, 0.6, Mat::Gravel, Mat::Rock, Mat::Granite);
 		Alpine.MinAltitude = 1400.0;
 		Alpine.CliffSlope = 0.8;
-		Alpine.Vegetation = {Veg("Alpine Cushion", VK::Shrub, 1.0, 0.7, 0.4, 0.9)};
+		Alpine.CoverMaterial = Mat::Grass;
+		VegetationEntry AlpineTurf = In(TurfOf("Tussock Grass", 170.0, 0.6, 0.5, 0.9), 0.0, 1.0, 0.35);
+		AlpineTurf.MinTempC = -4.0; // short turf on the lower, moist ledges
+		Alpine.Vegetation = {
+			Veg("Alpine Cushion", VK::Shrub, 1.0, 0.7, 0.4, 0.9),
+			AlpineTurf};
 
 		BiomeDef Boreal = Biome("Boreal Forest", {38, 84, 60}, 1.0, 6.0, 0.6, 0.25, Mat::ForestFloor, Mat::Dirt, Mat::Granite);
 		Boreal.MinAltitude = 0.0;
 		Boreal.MaxAltitude = 1800.0;
 		Boreal.Relief = Layer(NoiseKind::Fbm, 80.0, 3, 0.5, 204);
 		Boreal.ReliefHeight = 1.2;
+		Boreal.CoverMaterial = Mat::Grass;
 		Boreal.Vegetation = {
 			Veg("Spruce", VK::Tree, 3.0, 0.9, 0.8, 1.5),
 			Veg("Birch", VK::Tree, 0.6, 0.7, 0.8, 1.2),
 			Veg("Blueberry Shrub", VK::Shrub, 5.0, 0.8, 0.6, 1.1),
-			Veg("Moss Carpet", VK::Grass, 40.0, 0.9, 0.7, 1.2, -1.0e9, 1.0e9, true),
+			In(Veg("Moss Carpet", VK::Grass, 90.0, 0.9, 0.7, 1.2, -1.0e9, 1.0e9, true), 0.0, 0.7, 0.35),
+			In(TurfOf("Forest Grass", 170.0, 0.8, 0.7, 1.2), 0.4, 1.0, 0.25),
+			Patchy(In(Veg("Forest Mushroom", VK::Fungus, 2.5, 0.7, 0.7, 1.2), 0.0, 0.6, 0.45), 7.0, 0.35, 14),
+			In(Veg("Fallen Log", VK::Rock, 0.14, 0.45, 0.8, 1.3, -1.0e9, 1.0e9, true), 0.0, 0.7),
+			In(Veg("Tree Stump", VK::Rock, 0.08, 0.6, 0.8, 1.2), 0.0, 0.8),
+			In(Veg("Fallen Branch", VK::Shrub, 2.5, 0.8, 0.7, 1.3, -1.0e9, 1.0e9, true), 0.0, 0.6),
 			Veg("Lichen Boulder", VK::Rock, 0.2, 1.2, 0.5, 2.0, -1.0e9, 1.0e9, true)};
 
-		BiomeDef Grassland = Biome("Temperate Grassland", {132, 168, 74}, 13.0, 7.0, 0.4, 0.1, Mat::Grass, Mat::Dirt, Mat::Rock);
+		BiomeDef Grassland = Biome("Temperate Grassland", {132, 168, 74}, 13.0, 7.0, 0.4, 0.1, Mat::Dirt, Mat::Dirt, Mat::Rock);
+		Grassland.CoverMaterial = Mat::Grass;
+		Grassland.CoverDensity = 110.0;
 		Grassland.MinAltitude = 0.0;
 		Grassland.MaxAltitude = 1800.0;
 		Grassland.Relief = Layer(NoiseKind::Fbm, 140.0, 3, 0.5, 205);
 		Grassland.ReliefHeight = 2.0;
 		Grassland.Vegetation = {
-			Veg("Meadow Grass", VK::Grass, 160.0, 0.8, 0.7, 1.3, -1.0e9, 1.0e9, true),
-			Veg("Wildflowers", VK::Flower, 20.0, 0.6, 0.7, 1.1, -1.0e9, 1.0e9, true),
+			In(TurfOf("Meadow Grass", 260.0, 0.9, 0.7, 1.3), 0.0, 1.0, 0.18),
+			Patchy(In(Veg("Wildflowers", VK::Flower, 34.0, 0.6, 0.7, 1.1, -1.0e9, 1.0e9, true), 0.0, 1.0, 0.2, 0.7), 18.0, 0.5, 13),
 			Veg("Lone Oak", VK::Tree, 0.04, 0.4, 0.9, 1.5),
 			Veg("Hedge Shrub", VK::Shrub, 0.5, 0.6, 0.7, 1.2)};
 
 		BiomeDef Wetland = Biome("Wetland", {64, 110, 84}, 18.0, 6.0, 0.7, 0.1, Mat::Mud, Mat::Clay, Mat::Rock);
 		Wetland.MinAltitude = 0.0;
 		Wetland.MaxAltitude = 300.0;
+		Wetland.CoverMaterial = Mat::Grass;
 		Wetland.Vegetation = {
-			Veg("Reeds", VK::Grass, 90.0, 0.4, 0.8, 1.3, -1.0e9, 1.0e9, true),
+			// Only where the ground is nearly under water. Most of a wetland is wet meadow; at 0.84 dry reeds stood
+			// all over it, far from any water. The reeds along the lakes are their own (Lakes.ShoreVegetation).
+			In(Veg("Reeds", VK::Grass, 110.0, 0.4, 0.8, 1.3, -1.0e9, 1.0e9, true), 0.0, 1.0, 0.98),
+			In(TurfOf("Meadow Grass", 230.0, 0.8, 0.8, 1.3), 0.0, 1.0, 0.3, 0.98),
+			Patchy(In(Veg("Moss Carpet", VK::Grass, 40.0, 0.9, 0.7, 1.2, -1.0e9, 1.0e9, true), 0.0, 1.0, 0.6), 9.0, 0.45, 12),
 			Veg("Swamp Cypress", VK::Tree, 0.8, 0.4, 0.8, 1.4),
 			Veg("Marsh Shrub", VK::Shrub, 4.0, 0.5, 0.6, 1.1)};
 
 		BiomeDef Scrub = Biome("Mediterranean Scrub", {150, 140, 80}, 20.0, 5.0, 0.26, 0.09, Mat::Dirt, Mat::Clay, Mat::Limestone);
 		Scrub.MinAltitude = 0.0;
 		Scrub.MaxAltitude = 1500.0;
+		Scrub.CoverMaterial = Mat::Grass;
+		Scrub.CoverDensity = 220.0;
 		Scrub.Vegetation = {
 			Veg("Olive Tree", VK::Tree, 0.3, 0.6, 0.7, 1.2),
 			Veg("Maquis Shrub", VK::Shrub, 4.0, 0.8, 0.6, 1.2),
-			Veg("Dry Grass", VK::Grass, 50.0, 0.8, 0.6, 1.1, -1.0e9, 1.0e9, true),
+			In(TurfOf("Dry Grass", 150.0, 0.8, 0.6, 1.1), 0.0, 1.0, 0.12),
 			Veg("Limestone Boulder", VK::Rock, 0.2, 1.4, 0.5, 2.2, -1.0e9, 1.0e9, true)};
 
 		A.Biomes = {Ocean, Beach, Forest, Rainforest, Desert, Savanna, Tundra, Glacier, Alpine, Boreal, Grassland, Wetland, Scrub};
+		ThinTurf(A.Biomes);
 		SoftenBiomeBorders(A);
 		A.BiomeBlendWidth = 0.35;
 		A.BiomeAltitudeSoftness = 60.0;
+		A.Ecology.bEnabled = true;
 
 		A.Strata.Layers = {{Mat::Limestone, 30.0}, {Mat::Sandstone, 60.0}, {Mat::Clay, 15.0}, {Mat::Limestone, 90.0}};
 		A.Strata.BedrockMaterial = Mat::Granite;

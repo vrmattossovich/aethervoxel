@@ -1234,6 +1234,12 @@ namespace
 		}
 		Check(Reach == 1.0 && Changes >= 8 && Changes <= 18, "climbing and landing change the reach in a few steps");
 		Check(Flips == 0, "a bumpy level flight never flips the reach");
+		Check(VG::BandReach(0, 1) == 1.0 && VG::BandReach(0, 4) == 0.5 && VG::BandReach(3, 4) == 1.0 && VG::BandReach(1, 4) < VG::BandReach(2, 4), "grass thins out over the outer half of its reach");
+		// Made before it can be seen, at any speed on foot or in low flight; kept while someone walks to and fro at the edge.
+		Check(VG::CoverMargin(0.0) == 20.0 && VG::CoverMargin(6.7) > 33.0 && VG::CoverMargin(300.0) == 150.0, "grass is made two seconds ahead of the walker");
+		Check(VG::WantsCover(false, 100.0, 90.0, 20.0) && !VG::WantsCover(false, 115.0, 90.0, 20.0) && VG::WantsCover(true, 115.0, 90.0, 20.0) && !VG::WantsCover(true, 160.0, 90.0, 20.0), "grass comes near its reach and goes well past it");
+		namespace PS = AV::Render::PlantSizes;
+		Check(PS::LiesDown("Fallen Log") && !PS::LiesDown("Tree Stump") && PS::RestsOnGround("Tree Stump") && !PS::RestsOnGround("Broadleaf Tree") && !PS::LiesDown(nullptr), "logs lie down, stumps stand");
 		Check(VG::TreeCull(1500.0, 3.0) == 4500.0 && VG::TreeCull(5000.0, 3.0) == 5000.0 && VG::TreeCull(6000.0, 2.0) == 6000.0 && VG::TreeCull(0.0, 2.0) == 0.0,
 			"the reach never shortens a draw distance nor passes the limit");
 		Check(bSafe, "a component with an instance in range is always drawn");

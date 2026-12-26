@@ -137,7 +137,27 @@ namespace AV::PlanetGen
 		bool bAquatic = false;
 		/** Height at scale 1, m. Under water the scale is limited so the tip stays below the surface (0 = no limit). */
 		double GrowHeight = 0.0;
+
+		// Niche. Read only on worlds with an ecology (EcologyDef); every band has soft edges.
+
+		/** Light it grows in: 0 = under closed crowns, 1 = open sky. 0..1 = anywhere. */
+		double MinLight = 0.0;
+		double MaxLight = 1.0;
+		/** Soil moisture it grows in: 0 = dust, 1 = waterlogged. */
+		double MinSoil = 0.0;
+		double MaxSoil = 1.0;
+		/** Turf: where it stands, the ground takes the biome's CoverMaterial. */
+		bool bTurf = false;
+		/** Crown radius at scale 1, m: the shade it casts. 0 = default for the kind (trees 3 m, others none). */
+		double CrownRadius = 0.0;
 	};
+
+	/** Shade a plant casts, m^2 of crown per plant at its mean scale. */
+	inline double CrownArea(const VegetationEntry& V)
+	{
+		const double R = (V.CrownRadius > 0.0 ? V.CrownRadius : (V.Kind == VegetationKind::Tree ? 3.0 : 0.0)) * 0.5 * (V.MinScale + V.MaxScale);
+		return 3.14159265358979 * R * R;
+	}
 
 	inline bool IsAquatic(const VegetationEntry& V)
 	{
@@ -222,11 +242,38 @@ namespace AV::PlanetGen
 		/** Slopes above this (rise/run) show CliffMaterial. */
 		double CliffSlope = 1.0;
 
+		/** Ground under dense turf (0 = the surface material). Blended in by the turf that grows there; needs an ecology. */
+		uint8_t CoverMaterial = 0;
+		/** Turf plants per 100 m^2 that hide the ground completely. */
+		double CoverDensity = 150.0;
+
 		/** Biome-local relief (dunes, karst, hummocks), blended across biome borders. */
 		NoiseLayer Relief{NoiseKind::Billow, 120.0, 3, 2.0, 0.45, 0.0, 81};
 		double ReliefHeight = 0.0;
 
 		std::vector<VegetationEntry> Vegetation;
+	};
+
+	/**
+	 * Ecological fields that decide ground cover (AVPGEcology.h): soil moisture, canopy, light and turf.
+	 * Off: plants follow biome, slope, height and temperature only, and the world is generated as before.
+	 */
+	struct EcologyDef
+	{
+		bool bEnabled = false;
+		/** Glades: openings in the canopy, where trees give way to grass. */
+		NoiseLayer Glades{NoiseKind::Fbm, 130.0, 3, 2.0, 0.5, 0.0, 301};
+		double GladeShare = 0.3;
+		/** Trees left standing in the middle of a glade, 0..1. */
+		double GladeTrees = 0.06;
+		/** Wet and dry pockets. */
+		NoiseLayer Soil{NoiseKind::Fbm, 48.0, 3, 2.0, 0.5, 0.0, 302};
+		double SoilVariation = 0.4;
+		/** Soil moisture added at a lake shore, fading out up the bank. */
+		double ShoreWetness = 0.4;
+		/** Soil moisture lost on a 45 degree slope, and on one that also faces the equator. */
+		double SlopeDrying = 0.3;
+		double SunDrying = 0.2;
 	};
 
 	struct Stratum
@@ -530,6 +577,7 @@ namespace AV::PlanetGen
 		/** Ruins and constructed landmarks (rocky worlds only). */
 		std::vector<RuinLayer> Ruins;
 		LakeDef Lakes;
+		EcologyDef Ecology;
 		GasWorldDef Gas;
 		AtmosphereDef Atmosphere;
 		WorldPossibilities World;
@@ -553,11 +601,19 @@ namespace AV::PlanetGen
 				{
 					Errors.push_back("Biome '" + B.Name + "': altitude fades must be >= 0");
 				}
+				if (B.CoverDensity <= 0.0)
+				{
+					Errors.push_back("Biome '" + B.Name + "': CoverDensity must be > 0");
+				}
 				for (const VegetationEntry& V : B.Vegetation)
 				{
 					if (V.PatchSize < 0.0 || V.PatchCover < 0.0 || V.PatchCover > 1.0 || V.GrowHeight < 0.0 || V.MinTempC > V.MaxTempC)
 					{
 						Errors.push_back("Vegetation '" + V.Name + "' in '" + B.Name + "': invalid patch, height or temperature range");
+					}
+					if (V.MinLight > V.MaxLight || V.MinSoil > V.MaxSoil || V.CrownRadius < 0.0)
+					{
+						Errors.push_back("Vegetation '" + V.Name + "' in '" + B.Name + "': invalid niche");
 					}
 				}
 			}
@@ -568,6 +624,11 @@ namespace AV::PlanetGen
 				{
 					Errors.push_back("Fauna '" + F.Species + "': invalid group, temperature, depth or affinity range");
 				}
+			}
+			if (Ecology.bEnabled && (Ecology.GladeShare < 0.0 || Ecology.GladeShare > 1.0 || Ecology.GladeTrees < 0.0 || Ecology.GladeTrees > 1.0
+				|| Ecology.Glades.Wavelength <= 0.0 || Ecology.Soil.Wavelength <= 0.0))
+			{
+				Errors.push_back("Ecology: shares must be 0..1 and wavelengths > 0");
 			}
 			int SpireLayers = 0;
 			for (const LandmarkLayer& L : Landmarks)

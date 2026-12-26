@@ -1,5 +1,5 @@
 {
- "_comment": "Terrain material layers by AV terrain material id (Plugins/AVCore/.../Pure/AVTerrainMaterials.h). Ids never change. The surfaces themselves are generated (AVRender Pure/AVGroundTextures.h); tiling_m must equal its TileMetres and divide 1024 (the texture-space wrap). color_srgb is the surface's mean colour; with roughness and bumpiness it draws the noise-only fallback. strata (0-1): level bedding on cliffs. far_color_srgb (optional, default color_srgb) is the colour a layer reads as from kilometres away, where vegetation is no longer drawn: forest floor becomes canopy green, scrub dirt olive. canopy (0-1, default 0): how much of the layer trees hide; it takes its far colour already where the trees stop being drawn. Id 29 Water is open water seen from far away (lakes smaller than a voxel at coarse LODs).",
+ "_comment": "Terrain material layers by AV terrain material id (Plugins/AVCore/.../Pure/AVTerrainMaterials.h). Ids never change. The surfaces themselves are generated (AVRender Pure/AVGroundTextures.h); tiling_m must equal its TileMetres and divide 1024 (the texture-space wrap). color_srgb is the surface's mean colour; with roughness and bumpiness it draws the noise-only fallback. strata (0-1): level bedding on cliffs. far_color_srgb (optional, default color_srgb) is the colour a layer reads as from kilometres away, where vegetation is no longer drawn: forest floor becomes canopy green, scrub dirt olive. canopy (0-1, default 0): how much of the layer trees hide; it takes its far colour already where the trees stop being drawn. turf (optional): colour of the low plants on the layer and the share of it they hide, near (at the feet) and far (past the distance they are drawn to). Id 29 Water is open water seen from far away (lakes smaller than a voxel at coarse LODs).",
  "layers": [
   {
    "id": 0,
@@ -16,6 +16,15 @@
   {
    "id": 1,
    "name": "Grass",
+   "turf": {
+    "color_srgb": [
+     76,
+     100,
+     44
+    ],
+    "near": 0.92,
+    "far": 0.85
+   },
    "color_srgb": [
     81,
     101,
@@ -164,6 +173,15 @@
   {
    "id": 11,
    "name": "ForestFloor",
+   "turf": {
+    "color_srgb": [
+     62,
+     76,
+     38
+    ],
+    "near": 0.20,
+    "far": 0.45
+   },
    "canopy": 1.0,
    "color_srgb": [
     101,
@@ -302,6 +320,15 @@
   {
    "id": 21,
    "name": "Moss",
+   "turf": {
+    "color_srgb": [
+     58,
+     80,
+     36
+    ],
+    "near": 0.75,
+    "far": 0.50
+   },
    "canopy": 0.9,
    "color_srgb": [
     71,

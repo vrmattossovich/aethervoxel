@@ -47,4 +47,30 @@ namespace AV::Vegetation
 		const double Far = CullM * Reach < MaxTreeReachM ? CullM * Reach : MaxTreeReachM;
 		return CullM <= 0.0 || Far < CullM ? CullM : Far;
 	}
+
+	/**
+	 * Ground cover is spread over Bands draw distances, evenly from half of the full one up to all of it. Every
+	 * tuft belongs to one by its hash, so the cover thins out over the outer half instead of ending at a ring.
+	 */
+	constexpr double BandReach(int Band, int Bands)
+	{
+		return Bands <= 1 ? 1.0 : 0.5 + 0.5 * double(Band) / double(Bands - 1);
+	}
+
+	/**
+	 * How far ahead of its draw distance a cluster's ground cover is made. Chunks of the finest detail reach twice as
+	 * far as grass is drawn, and a cluster is rebuilt for each of its chunks as they arrive, so making it with them cost
+	 * several times what is ever seen. Two seconds of travel, so that it is there in time.
+	 */
+	constexpr double CoverMargin(double SpeedMs)
+	{
+		const double M = 20.0 + 2.0 * SpeedMs;
+		return M < 150.0 ? M : 150.0;
+	}
+
+	/** Ground cover of a cluster whose nearest edge is this far away: made, or (well past that) given up again. */
+	constexpr bool WantsCover(bool bHasIt, double NearestM, double ReachM, double MarginM)
+	{
+		return NearestM < ReachM + MarginM + (bHasIt ? 40.0 : 0.0);
+	}
 } // namespace AV::Vegetation

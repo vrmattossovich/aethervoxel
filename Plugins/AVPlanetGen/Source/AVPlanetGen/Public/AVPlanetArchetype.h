@@ -146,6 +146,39 @@ struct AVPLANETGEN_API FAVVegetationEntry
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Vegetation") bool bAquatic = false;
 	/** Height at scale 1. Under water the scale is limited so the tip stays below the surface (0 = no limit). */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Vegetation", meta = (ClampMin = "0", Units = "m")) double GrowHeight = 0.0;
+
+	/** Light it grows in on a world with an ecology: 0 under closed crowns, 1 open sky. Soft edges. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Vegetation", meta = (ClampMin = "0", ClampMax = "1")) double MinLight = 0.0;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Vegetation", meta = (ClampMin = "0", ClampMax = "1")) double MaxLight = 1.0;
+	/** Soil moisture it grows in: 0 dust, 1 waterlogged. Soft edges. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Vegetation", meta = (ClampMin = "0", ClampMax = "1")) double MinSoil = 0.0;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Vegetation", meta = (ClampMin = "0", ClampMax = "1")) double MaxSoil = 1.0;
+	/** Turf: where it stands, the ground takes the biome's CoverMaterial. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Vegetation") bool bTurf = false;
+	/** Crown radius at scale 1, the shade it casts; 0 = default for the kind (trees 3 m, others none). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Vegetation", meta = (ClampMin = "0", Units = "m")) double CrownRadius = 0.0;
+};
+
+/** Fields that decide ground cover: soil moisture, glades, light (PlanetGen/AVPGEcology.h). */
+USTRUCT(BlueprintType)
+struct AVPLANETGEN_API FAVEcologyDef
+{
+	GENERATED_BODY()
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Ecology") bool bEnabled = false;
+	/** Openings in the canopy, where trees give way to grass. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Ecology") FAVNoiseLayer Glades;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Ecology", meta = (ClampMin = "0", ClampMax = "1")) double GladeShare = 0.3;
+	/** Trees left standing in the middle of a glade. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Ecology", meta = (ClampMin = "0", ClampMax = "1")) double GladeTrees = 0.06;
+	/** Wet and dry pockets. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Ecology") FAVNoiseLayer Soil;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Ecology") double SoilVariation = 0.4;
+	/** Soil moisture added at a lake shore. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Ecology") double ShoreWetness = 0.4;
+	/** Soil moisture lost on a 45 degree slope, and on one that also faces the equator. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Ecology") double SlopeDrying = 0.3;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Ecology") double SunDrying = 0.2;
 };
 
 namespace AV::PlanetGen
@@ -191,6 +224,10 @@ struct AVPLANETGEN_API FAVBiomeDef
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Materials") uint8 SurfaceMaterial = 1;
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Materials") uint8 SubsurfaceMaterial = 3;
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Materials") uint8 CliffMaterial = 2;
+	/** Ground under dense turf; 0 = the surface material. Needs an ecology. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Materials") uint8 CoverMaterial = 0;
+	/** Turf plants per 100 m^2 that hide the ground completely. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Materials", meta = (ClampMin = "1")) double CoverDensity = 150.0;
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Materials", meta = (Units = "m")) double TopsoilDepth = 0.75;
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Materials", meta = (Units = "m")) double SoilDepth = 4.0;
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Materials", meta = (ClampMin = "0", ClampMax = "89", Units = "deg")) double CliffSlopeDegrees = 45.0;
@@ -468,6 +505,7 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Landmarks", meta = (EditCondition = "Kind == EAVWorldKind::Rocky")) TArray<FAVLandmarkLayer> Landmarks;
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Ruins", meta = (EditCondition = "Kind == EAVWorldKind::Rocky")) TArray<FAVRuinLayer> Ruins;
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Water", meta = (EditCondition = "Kind == EAVWorldKind::Rocky")) FAVLakeDef Lakes;
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Biomes", meta = (EditCondition = "Kind == EAVWorldKind::Rocky")) FAVEcologyDef Ecology;
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Gas World", meta = (EditCondition = "Kind == EAVWorldKind::GasGiant")) FAVGasWorldDef Gas;
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Atmosphere") FAVAtmosphereDef Atmosphere;
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Possibilities") FAVWorldPossibilities World;
