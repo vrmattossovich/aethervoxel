@@ -64,6 +64,9 @@ public:
 	/** The same new hull, but hovering in Station where the wreck is, at least so many metres above land (trees) or water. */
 	void Refit(double OverLand, double OverWater);
 
+	/** Metres the centre is above open water (negative: under it); false where there is none below. */
+	bool GetHeightAboveWater(double& OutMetres) const;
+
 	AV::Saucer::SaucerControls& GetControls() { return Controls; }
 	const AV::Saucer::SaucerControls& GetControls() const { return Controls; }
 	const AV::Saucer::SaucerState& GetState() const { return Sim; }

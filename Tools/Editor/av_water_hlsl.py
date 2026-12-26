@@ -795,6 +795,9 @@ float3 C0 = TexOrigin;
 float3 Above = Scene;
 if (WetVisor > 0.001)
 {
+    // Each cell sends one drop down its height, over and over; it swells and shrinks away at the ends, where it jumps
+    // back. A drop reaches past its cell, so the neighbours' are looked at too: without that they were cut off along the
+    // cells' edges (Kanpeki, PR 56).
     float2 Offs = 0;
     float Mask = 0;
     [unroll] for (int l = 0; l < 2; ++l)
@@ -802,17 +805,31 @@ if (WetVisor > 0.001)
         float2 Grid = float2(16.0, 9.0) * (l == 0 ? 1.0 : 1.9);
         float2 G = UV * Grid;
         float2 Cell = floor(G);
-        float2 H = F.Hash2(Cell + l * 31.7);
-        float Slide = frac(H.y + Time * (0.04 + 0.06 * H.x));
-        float2 Cd = Cell + float2(0.2 + 0.6 * H.x, Slide);
-        float2 D = (G - Cd) * float2(1.0, 0.75);
-        float R = (0.16 + 0.22 * H.y) * WetVisor * step(0.35, H.x);
-        float M = saturate(1.0 - length(D) / max(R, 1e-3));
-        Offs += D * M * 0.012;
-        Mask = max(Mask, M);
+        [unroll] for (int n = 0; n < 9; ++n)
+        {
+            float2 At = Cell + float2(n % 3 - 1, n / 3 - 1);
+            float2 H = F.Hash2(At + l * 31.7);
+            float2 Hs = F.Hash2(At + l * 31.7 + 57.3);
+            float Slide = frac(H.y + Time * (0.04 + 0.06 * H.x));
+            float2 D = (G - At - float2(H.x, Slide)) * float2(1.0, 0.75);
+            float R = (0.10 + 0.22 * Hs.x * Hs.x) * WetVisor * step(0.45, Hs.y) * saturate(8.0 * min(Slide, 1.0 - Slide));
+            float M = saturate(1.0 - length(D) / max(R, 1e-3));
+            if (M > Mask)
+            {
+                Mask = M;
+                Offs = D / Grid * (5.0 - 2.5 * M); // a small lens: a wider piece of the view, upside down
+            }
+        }
     }
-    float3 Refr = F.SceneAt(UV - Offs, ViewInv, ViewEdgeClamp);
-    Above = lerp(Scene, Refr, saturate(Mask * 1.6));
+    if (Mask > 0.0)
+    {
+        // This lookup comes back about four times brighter than the Scene input (pale drops, Kanpeki PR 56; why is not
+        // known), so it is taken relative to the same lookup at this very pixel.
+        float3 Lum = float3(0.3, 0.6, 0.1);
+        float Gain = dot(Scene, Lum) / max(dot(F.SceneAt(UV, ViewInv, ViewEdgeClamp), Lum), 1e-6);
+        float3 Refr = F.SceneAt(UV - Offs, ViewInv, ViewEdgeClamp) * min(Gain, 4.0);
+        Above = lerp(Scene, Refr * (0.72 + 0.4 * saturate(Mask * 2.0)), smoothstep(0.0, 0.3, Mask));
+    }
 }
 if (CamDepth < -3.0)
 {

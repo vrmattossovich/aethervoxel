@@ -166,7 +166,8 @@ sea that cleared only when the water was hidden once.
   a bright rim at the window's edge. Wave tilt is limited by slant range and ripples fade out by
   12 m, so fine normals don't alias into dark swirls from depth. Caustic filaments are sharp in
   the shallows and blur with depth.
-* A wet visor (running drops) for five seconds after surfacing.
+* A wet visor for five seconds after surfacing: drops run down the glass, swell and shrink away, and each is a small
+  lens that shows a wider piece of the view upside down.
 
 ## Audio
 

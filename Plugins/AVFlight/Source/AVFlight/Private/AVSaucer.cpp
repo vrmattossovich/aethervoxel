@@ -1931,7 +1931,12 @@ void AAVSaucer::Tick(float DeltaSeconds)
 			// height error: the vertical loop (Kvz 1.6/s, 9 m/s^2) follows that without overshoot. The old
 			// 0.35 per metre of collective was 14 m/s per metre, far faster than the loop: 80 m overshot to
 			// ~150 m and the reversal dived at -28 m/s into the ground.
-			const double Agl = GetGroundDistance();
+			double Agl = GetGroundDistance();
+			double AboveWater = 0.0;
+			if (SaucerMovement->GetHeightAboveWater(AboveWater))
+			{
+				Agl = FMath::Min(Agl, AboveWater); // over sea the ground is its bed
+			}
 			const double MaxClimb = FMath::Max(1.0, SaucerMovement->GetPureSpec().Fbw.MaxClimb);
 			CollectiveInput = Agl < 1.0e8 ? float(FMath::Clamp(0.5 * (ScriptedHoverM - Agl) / MaxClimb, -1.0, 1.0)) : -0.3f;
 		}
