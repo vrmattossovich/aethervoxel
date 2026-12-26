@@ -237,20 +237,28 @@ void UAVSaucerMovementComponent::Repair()
 	RestSeconds = 0.0f;
 }
 
+bool UAVSaucerMovementComponent::GetHeightAboveWater(double& OutMetres) const
+{
+	const UAVFrameSubsystem* Frames = UAVFrameSubsystem::Get(this);
+	const UAVServiceRegistry* Registry = UAVServiceRegistry::Get(this);
+	const IAVWaterQuery* Water = Registry ? Registry->Get<IAVWaterQuery>() : nullptr;
+	if (!Water || !Frames)
+	{
+		return false;
+	}
+	const FAVWaterSample Sample = Water->QueryWater(Frames->FrameLocalToEngine(Sim.Position));
+	OutMetres = -Sample.MeanDepth;
+	return Sample.bHasWater;
+}
+
 void UAVSaucerMovementComponent::Refit(double OverLand, double OverWater)
 {
 	const AV::DVec3 Wreck = Sim.Position;
 	double Lift = OverLand - GroundDistance;
-	const UAVFrameSubsystem* Frames = UAVFrameSubsystem::Get(this);
-	const UAVServiceRegistry* Registry = UAVServiceRegistry::Get(this);
-	const IAVWaterQuery* Water = Registry ? Registry->Get<IAVWaterQuery>() : nullptr;
-	if (Water && Frames)
+	double AboveWater = 0.0;
+	if (GetHeightAboveWater(AboveWater))
 	{
-		const FAVWaterSample Sample = Water->QueryWater(Frames->FrameLocalToEngine(Wreck));
-		if (Sample.bHasWater)
-		{
-			Lift = OverWater + Sample.MeanDepth; // over sea the ground distance is the bed's
-		}
+		Lift = OverWater - AboveWater; // over sea the ground distance is the bed's
 	}
 	Repair();
 	Sim.Position = Wreck + Wreck.Normalized() * FMath::Max(0.0, Lift);
