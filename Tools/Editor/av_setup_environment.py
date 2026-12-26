@@ -197,34 +197,7 @@ def hlsl_array(kind, name, values, fmt):
 
 # Shared HLSL: periodic integer-hash value noise. Period P is in lattice cells; at frequency F
 # cells per metre the pattern repeats every 1024 m when P = 1024 * F.
-NOISE_HLSL = r"""
-struct AVNoise
-{
-    float Hash(float3 C, float P)
-    {
-        C = C - P * floor(C / P);
-        uint3 U = uint3(C);
-        uint H = U.x * 1597334677u ^ U.y * 3812015801u ^ U.z * 2798796415u;
-        H = (H ^ (H >> 16)) * 0x7feb352du;
-        H = (H ^ (H >> 15)) * 0x846ca68bu;
-        H ^= H >> 16;
-        return float(H & 0xffffffu) / 16777215.0;
-    }
-    float Value(float3 X, float P)
-    {
-        float3 I = floor(X);
-        float3 F = X - I;
-        float3 U = F * F * F * (F * (F * 6.0 - 15.0) + 10.0);
-        float A = lerp(Hash(I, P), Hash(I + float3(1, 0, 0), P), U.x);
-        float B = lerp(Hash(I + float3(0, 1, 0), P), Hash(I + float3(1, 1, 0), P), U.x);
-        float C = lerp(Hash(I + float3(0, 0, 1), P), Hash(I + float3(1, 0, 1), P), U.x);
-        float D = lerp(Hash(I + float3(0, 1, 1), P), Hash(I + float3(1, 1, 1), P), U.x);
-        return lerp(lerp(A, B, U.y), lerp(C, D, U.y), U.z);
-    }
-    // F must make 1024 * F a whole number.
-    float At(float3 Pm, float F) { return Value(Pm * F, 1024.0 * F); }
-};
-"""
+from av_snow_hlsl import NOISE_HLSL, TERRAIN_WEATHER_HLSL, TERRAIN_WEATHER_INPUTS  # noqa: E402  (plain Python: CI compiles it)
 
 
 # --------------------------------------------------------------------------------------------
@@ -312,6 +285,16 @@ Bw *= Bw; Bw *= Bw;
 Bw = max(Bw / dot(Bw, 1.0) - 0.06, 0.0);
 Bw /= dot(Bw, 1.0);
 
+// Weights are known only at the vertices, half a metre apart, so a border between two materials ran in
+// straight steps along the triangles (Kanpeki, 989e5cd: sand under a low sun). Noise finer than the
+// triangles breaks it up. It acts only where materials mix, and fades before it is smaller than a pixel.
+float Fray = 0.0;
+float FrayK = saturate(2.0 - Depth * 0.01 / 60.0);
+[branch] if (FrayK > 0.0 && max(max(max(W[0], W[1]), max(W[2], W[3])), max(max(W[4], W[5]), max(W[6], W[7]))) < 0.98)
+{
+    Fray = (Nz.At(Pm, 1.0) * 0.6 + Nz.At(Pm + 11.0, 4.0) * 0.4 - 0.5) * 2.4 * FrayK;
+}
+
 // The three heaviest slots.
 int Top[3] = {0, 0, 0};
 float TopW[3] = {-1.0, -1.0, -1.0};
@@ -319,6 +302,7 @@ float TopW[3] = {-1.0, -1.0, -1.0};
 {
     int idf = clamp(int(Id[k] + 0.5), 0, NUM - 1);
     float w = W[k] > 0.001 ? W[k] + (lerp(F1, F2, frac(idf * 0.618034)) - 0.5) * 0.8 * FarK : -1.0;
+    w += (idf & 1) != 0 ? Fray * max(W[k] * (1.0 - W[k]), 0.0) : -Fray * max(W[k] * (1.0 - W[k]), 0.0);
     if (w > TopW[0])      { TopW[2] = TopW[1]; Top[2] = Top[1]; TopW[1] = TopW[0]; Top[1] = Top[0]; TopW[0] = w; Top[0] = idf; }
     else if (w > TopW[1]) { TopW[2] = TopW[1]; Top[2] = Top[1]; TopW[1] = w; Top[1] = idf; }
     else if (w > TopW[2]) { TopW[2] = w; Top[2] = idf; }
@@ -729,10 +713,15 @@ def build_terrain_material(name, layers, ground, arrays, is_near):
     # on flats, snow cover on up-facing surfaces. "Up" is away from the planet centre, never +Z.
     weather = av_mpc.collection_param(MEL, mat, mpc, "Weather", -600, 1100)
     w = custom(mat, -300, 300, "AV wetness and snow cover", TERRAIN_WEATHER_HLSL,
-               ["BaseColor", "Rough", "NormalWS", "WP", "Centre", "Weather"], F3, [("RoughOut", F1)])
+               TERRAIN_WEATHER_INPUTS, F3, [("RoughOut", F1), ("NormalOut", F3), ("AOOut", F1)])
     link(c, "", w, "BaseColor")
     link(c, "Roughness", w, "Rough")
     link(c, "NormalWS", w, "NormalWS")
+    link(c, "AO", w, "AO")
+    link(nrm, "", w, "VN")
+    link(local, "", w, "LocalCm")
+    link(org, "", w, "Org")
+    link(depth, "", w, "Depth")
     link(wp, "", w, "WP")
     link(centre, "", w, "Centre")
     link(weather, "", w, "Weather")
@@ -741,7 +730,7 @@ def build_terrain_material(name, layers, ground, arrays, is_near):
     # render targets from av_setup_trails.py; without them the terrain is built as before.
     targets = av_trails.load_targets()
     if targets:
-        t = build_terrain_trails(mat, mpc, layers, targets, w, c, wp, centre, weather, local, org, vc, vca, uv0, uv1, palette, share)
+        t = build_terrain_trails(mat, mpc, layers, targets, w, wp, centre, weather, local, org, vc, vca, uv0, uv1, palette, share)
         to_prop(t, "", unreal.MaterialProperty.MP_BASE_COLOR)
         to_prop(t, "RoughOut", unreal.MaterialProperty.MP_ROUGHNESS)
         to_prop(t, "NormalOut", unreal.MaterialProperty.MP_NORMAL)
@@ -751,14 +740,14 @@ def build_terrain_material(name, layers, ground, arrays, is_near):
         warn("terrain: no trail render targets (run av_setup_trails.py first): footprints and tracks are off")
         to_prop(w, "", unreal.MaterialProperty.MP_BASE_COLOR)
         to_prop(w, "RoughOut", unreal.MaterialProperty.MP_ROUGHNESS)
-        to_prop(c, "NormalWS", unreal.MaterialProperty.MP_NORMAL)
-        to_prop(c, "AO", unreal.MaterialProperty.MP_AMBIENT_OCCLUSION)
+        to_prop(w, "NormalOut", unreal.MaterialProperty.MP_NORMAL)
+        to_prop(w, "AOOut", unreal.MaterialProperty.MP_AMBIENT_OCCLUSION)
     if is_near:
         build_near_offset(mat, mpc, layers, ground, arrays, near, targets, wp_abs, centre, weather, local, org, nrm, vca, uv0, uv1, palette)
     finish(mat)
 
 
-def build_terrain_trails(mat, mpc, layers, targets, w, c, wp, centre, weather, local, org, vc, vca, uv0, uv1, palette, share):
+def build_terrain_trails(mat, mpc, layers, targets, w, wp, centre, weather, local, org, vc, vca, uv0, uv1, palette, share):
     """The trail node after the weather node: depressions, rims, parallax, ripples (av_trails.py)."""
     inputs = (["BaseColor", "Rough", "NormalWS", "AO", "WP", "Centre", "Weather", "VC", "W45", "W67"] +
               ["P%d" % k for k in range(8)] + ["LocalCm", "Org", "CamPos", "Drift"] +
@@ -767,8 +756,8 @@ def build_terrain_trails(mat, mpc, layers, targets, w, c, wp, centre, weather, l
                [("RoughOut", F1), ("NormalOut", F3), ("AOOut", F1)])
     link(w, "", t, "BaseColor")
     link(w, "RoughOut", t, "Rough")
-    link(c, "NormalWS", t, "NormalWS")
-    link(c, "AO", t, "AO")
+    link(w, "NormalOut", t, "NormalWS")
+    link(w, "AOOut", t, "AO")
     link(wp, "", t, "WP")
     link(centre, "", t, "Centre")
     link(weather, "", t, "Weather")
@@ -787,22 +776,6 @@ def build_terrain_trails(mat, mpc, layers, targets, w, c, wp, centre, weather, l
     for i, pin in enumerate(["T0", "T1", "T2"]):
         link(node(mat, unreal.MaterialExpressionTextureObject, -300, 2100 + 120 * i, texture=targets[i]), "", t, pin)
     return t
-
-
-TERRAIN_WEATHER_HLSL = r"""
-float3 Up = normalize(WP - Centre.xyz);
-float3 N = normalize(NormalWS);
-float Flat = saturate((dot(N, Up) - 0.55) / 0.35);
-float Wet = Weather.x;
-float Snow = saturate(Weather.y * 1.3 * Flat - 0.2 * (1.0 - Flat));
-// Porous (rough) ground darkens more when wet; smooth rock mostly turns glossy.
-float Porous = saturate(Rough);
-float3 C = BaseColor * lerp(1.0, lerp(0.75, 0.5, Porous), Wet * (0.4 + 0.6 * Flat));
-RoughOut = lerp(Rough, lerp(0.35, 0.08, Flat), Wet);
-C = lerp(C, float3(0.88, 0.9, 0.94), Snow);
-RoughOut = lerp(RoughOut, 0.7, Snow);
-return C;
-"""
 
 
 # --------------------------------------------------------------------------------------------

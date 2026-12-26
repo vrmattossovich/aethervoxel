@@ -140,6 +140,12 @@ class Graph:
         self.normal = node(mat, unreal.MaterialExpressionVertexNormalWS, -2200, 700)
         self.rand = node(mat, unreal.MaterialExpressionPerInstanceRandom, -2200, 780)
         self.wp = node(mat, unreal.MaterialExpressionWorldPosition, -2200, 860)
+        # Position in the plant's own space, m (UV2, UV3.x).
+        z = node(mat, unreal.MaterialExpressionComponentMask, -2050, 260, r=True, g=False, b=False, a=False)
+        link(self.uv[3], "", z, "")
+        self.local = node(mat, unreal.MaterialExpressionAppendVector, -1900, 220)
+        link(self.uv[2], "", self.local, "A")
+        link(z, "", self.local, "B")
         self.centre = av_mpc.collection_param(MEL, mat, self.mpc, "PlanetCentre", -2200, 940)
 
     def shared(self):
@@ -151,7 +157,8 @@ class Graph:
         """Rain and snow on top of c, wired to colour and roughness."""
         w = custom(self.mat, -300, 0, "AV wetness and snow on plants", av_plant_hlsl.WEATHER,
                    {"BaseColor": (c, ""), "Rough": (c, "Roughness"), "NormalWS": (self.normal, ""), "WP": (self.wp, ""),
-                    "Centre": (self.centre, ""), "Weather": (av_mpc.collection_param(MEL, self.mat, self.mpc, "Weather", -600, 300), "")},
+                    "Centre": (self.centre, ""), "Weather": (av_mpc.collection_param(MEL, self.mat, self.mpc, "Weather", -600, 300), ""),
+                    "P": (self.local, "")},
                    F3, [("RoughOut", F1)])
         to_prop(w, "", MP.MP_BASE_COLOR)
         to_prop(w, "RoughOut", MP.MP_ROUGHNESS)

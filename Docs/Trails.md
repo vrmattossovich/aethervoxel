@@ -40,11 +40,16 @@ Loose-layer depth per terrain material (`ResponseOf`): snowfield 30 cm, fresh sn
 (weather snow cover), sand 7 cm, ash 9 cm, regolith 3.5 cm, mud 10 cm, forest floor 4 cm, turf 3 cm, rock 0.
 
 **Refill without touching texels.** Two global monotonic clocks at the camera, metres of fill:
-`SnowClock += (snowfall + drift + melt) dt` and `SandClock += (saltation + rain slump) dt`, where
+`SnowClock += (snowfall + drift + melt) dt` (snowfall at the rate the snow cover itself grows, in game
+time) and `SandClock += (saltation + rain slump) dt`, where
 drift and saltation follow Bagnold, `K (u − u_t)³` above a threshold `u_t ∝ 1/√ρ` (thin air needs
 far stronger wind; no air, no transport). A texel stores clock-at-stamp + depth, so the visible
-depth is `max(0, texel − clock)`. A blizzard fills a 25 cm track in under an hour; on an airless
+depth is `max(0, texel − clock)`. Heavy snow fills a 25 cm track in 15 minutes, a light fall in an hour or two; on an airless
 moon both clocks stand still and prints last forever. The log forgets fully refilled stamps.
+
+**Leg furrows.** In snow deeper than 10 cm a leg does not clear the surface: `MakeLegFurrow` ploughs a
+capsule, 17 cm wide and 0.6 × (depth − 10 cm) deep, from each print to the next one of the same foot, so
+a walk reads as one trail and not as a row of holes.
 
 **Grass.** Texel B = time + hold; flatten = √saturate((B − t) / 45 s). A step bends grass for
 ~8 s; a tyre keeps it flat ~75 s, then it springs back over 45 s. Pushers part grass around the
@@ -100,7 +105,9 @@ through the depth field, further out the expected shaded share of the floor, dep
 (the shape carries the print) and stronger with distance (the eye then reads prints by tone), a
 lighter loose berm, wall and floor AO. The floor occlusion grows as direct sun fades (a deep print
 sees under half the sky, and under overcast that is all the shading it gets), with a cooler tint. Untouched loose ground gets ripples (sand, 12 cm) or sastrugi (snow, 0.5 m) across the
-prevailing wind (5-minute low-pass, `TrailDrift`). Dry sand, ash and gravel do not hold a wall: their
+prevailing wind (5-minute low-pass, `TrailDrift`), each only while a wave spans at least three pixels along the
+wind, else as roughness: drawn out to 40 m regardless, they beat with the pixel grid (the likely cause of the
+herringbone on sand under a low sun). Dry sand, ash and gravel do not hold a wall: their
 prints deepen inward at the angle of repose (~34°, `ReposeSlope`), so they are shallow dishes that the
 midday sun still reaches, while mud, snow and airless regolith keep sharp walls. Trails off or nothing deformable: one branch.
 
@@ -142,8 +149,8 @@ the spot furthest from the parked vehicles, to look at its prints again (plus a 
 It sets noon (`AV.Sky.SetTime 12`) once streaming is done. Log lines start `AVTrailTest:`, shots are
 `Saved/Screenshots/<platform>/AVTrailTest_<nn>_<phase>.png`, and the run ends with a PASS/FAIL list.
 Example: `-ExecCmds="AV.Trails.SelfTest Snow"`, then `AV.Trails.SelfTest Sand DuneWorld 0`.
-`AV.Weather.ForcePrecip 1` below freezing makes snow (fresh snow cover builds in ~15 minutes;
-`AV.Sky.Warp` speeds it up). The debug overlay has a `trails` line: stamps, fill clocks,
+`AV.Weather.ForceRain 1` with `AV.Weather.ForceTemperature -8` makes snow (fresh snow cover builds in ~15
+minutes; `AV.Sky.Warp` speeds up the weather and the filling of prints alike). More in Docs/Snow.md. The debug overlay has a `trails` line: stamps, fill clocks,
 pushers/wash, upload KB per frame, tick ms, rebuild ms.
 
 ## Budget

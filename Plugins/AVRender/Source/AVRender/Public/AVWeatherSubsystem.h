@@ -77,6 +77,12 @@ public:
 	bool HasAtmosphere() const { return bHasAtmosphere; }
 	const FAVAtmosphereInfo& GetAtmosphereInfo() const { return Atmosphere; }
 	const FAVLocalWeather& GetLocal() const { return Local; }
+	/** Universal seconds the weather advanced in its last tick (0 while paused, large under time warp). */
+	double GetGameDt() const { return LastGameDt; }
+	/** Brightness factor of camera-near particles: translucent lighting knows nothing of the cloud deck. */
+	float GetParticleShade() const;
+	/** Debug: put fresh snow on the ground here (0..1, 1 = AV::Render::Snow::FullCoverDepth). */
+	void SetSnowCover(float Cover);
 	/** Whether rain shafts could be seen within DistanceM of the camera (true until the atlas exists). Game thread. */
 	bool HasRainShaftsWithin(double DistanceM) const;
 	/** Wind drift of the cloud detail noise, frame-local metres, wrapped to the noise period. */
@@ -148,10 +154,12 @@ private:
 	// Camera-local state
 	FAVLocalWeather Local;
 	double LastUniversalTime = -1.0;
+	double LastGameDt = 0.0;
+	double NaturalTemperatureC = 15.0; // ground under the camera, before any forced temperature
 	double NextLocalRealSeconds = 0.0;
 	double NextCoverCheckSeconds = 0.0;
 	FVector CloudWindOffset = FVector::ZeroVector;
-	float ForceApplied[4] = {-2.0f, -2.0f, -2.0f, -2.0f}; // rain, storm, dust, radius last applied
+	float ForceApplied[6] = {-2.0f, -2.0f, -2.0f, -2.0f, -2.0f, -2.0f}; // rain, storm, dust, radius, temperature, wind last applied
 	double ForceAnchoredAt = -1.0e30;
 	AV::DVec3 GroundAnchor;  // where the ground wetness and snow were integrated
 	bool bGroundAnchor = false;

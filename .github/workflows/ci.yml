@@ -278,6 +278,8 @@ jobs:
         run: python Tools/check_terrain_hlsl.py
       - name: Plant and rock material HLSL (compiled with glslang)
         run: python Tools/check_plant_hlsl.py
+      - name: Snow material HLSL (flakes, drifting snow, grass under snow, compiled with glslang)
+        run: python Tools/check_snow_hlsl.py
 
 # Unreal builds and AetherVoxel.Core.* automation tests need an engine install and run on a
 # self-hosted runner or the developer machine (see Docs/M0.md); they are not part of hosted CI.

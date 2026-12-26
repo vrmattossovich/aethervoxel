@@ -49,6 +49,8 @@ namespace
 
 	constexpr double LiveSeconds = 0.25;       // pushers / wash sources not refreshed for this long vanish
 	constexpr double TrackGapSeconds = 0.35;   // a wheel report older than this starts a new track
+	constexpr double LegGapSeconds = 3.0;      // a pause longer than this and the leg was lifted out
+	constexpr double LegMaxStep = 4.0;         // m between two prints of one foot; more is a jump or a teleport
 	constexpr double TrackMinStep = 0.4;       // m between joined wheel reports (rounded caps overlap smoothly)
 	constexpr double TrackMaxStep = 6.0;       // m: farther than this is a teleport, start again
 
@@ -227,6 +229,8 @@ void UAVSurfaceTrailSubsystem::UpdateBody()
 	}
 	ActiveBody = Body;
 	Tracks.Empty();
+	LegTracks.Empty();
+	LocalSnowDepth = 0.0f;
 	Washes.Empty();
 	Pushers.Empty();
 	MaterialCache.Empty();
@@ -263,10 +267,10 @@ void UAVSurfaceTrailSubsystem::UpdateClocks(float DeltaTime)
 	In.Rain = L.Rain;
 	In.WindSpeed = L.WindEngine.Size() * AV::UUToMetres;
 	In.DensityRatio = Weather->HasAtmosphere() ? Info.SeaLevelDensity / 1.225 : 0.0;
-	In.TemperatureC = L.GroundTemperatureC;
-	In.SnowCover = L.SnowCover;
-	TR::AdvanceClocks(B->Clocks, In, DeltaTime);
+	In.TemperatureC = Weather->HasAtmosphere() ? L.GroundTemperatureC : -100.0; // airless: nothing melts a print away
 	SnowCover = L.SnowCover;
+	In.LooseSnow = FMath::Clamp(double(LocalSnowDepth) / TR::FreshSnowDepthAtFullCover, 0.0, 1.0);
+	TR::AdvanceClocks(B->Clocks, In, Weather->GetGameDt(), DeltaTime);
 
 	// Prevailing wind for ripples and drifts: a ~5 minute low-pass, so dunes do not swing with gusts.
 	const float K = 1.0f - FMath::Exp(-DeltaTime / 300.0f);
@@ -435,7 +439,23 @@ void UAVSurfaceTrailSubsystem::AddContact(const FAVSurfaceContact& C)
 		const TR::Plane Pl = TR::Plane::Make(P, Up);
 		Params.Forward = Pl.AxisX;
 	}
-	AddStamp(Params, GroundAt(P, Up));
+	const TR::MaterialResponse Ground = GroundAt(P, Up);
+	AddStamp(Params, Ground);
+	if (C.Kind == EAVSurfaceContactKind::Foot && C.Key != 0)
+	{
+		// Deep snow: the leg ploughs a furrow from its last print to this one.
+		const uint64 Leg = C.Key * 2 + (C.bLeft ? 1 : 0);
+		FTrack* T = LegTracks.Find(Leg);
+		FBodyTrails* B = ActiveTrails();
+		TR::Stamp Furrow;
+		if (T && B && Now - T->Time < LegGapSeconds && (P - T->Last).Length() < LegMaxStep && TR::MakeLegFurrow(T->Last, P, Ground, B->Clocks, Furrow))
+		{
+			B->Field->Add(Furrow);
+		}
+		FTrack& Track = LegTracks.FindOrAdd(Leg);
+		Track.Last = P;
+		Track.Time = Now;
+	}
 }
 
 void UAVSurfaceTrailSubsystem::SetWashSource(uint64 Key, const FVector& GroundPosition, const FVector& Direction, float RadiusM, float SpeedMs)
@@ -731,6 +751,7 @@ void UAVSurfaceTrailSubsystem::Tick(float DeltaTime)
 			GroundR = Surface->GetMeanRadius() + GroundHeight;
 		}
 		const double Agl = Cam.Length() - GroundR;
+		LocalSnowDepth = Surface && Surface->HasSolidSurface() ? float(GroundAt(Up * GroundR, Up).SnowDepth) : 0.0f;
 		if (Surface && Surface->HasSolidSurface() && Agl < double(CVarTrailsMaxAgl.GetValueOnGameThread()))
 		{
 			const double R0 = FPlatformTime::Seconds();

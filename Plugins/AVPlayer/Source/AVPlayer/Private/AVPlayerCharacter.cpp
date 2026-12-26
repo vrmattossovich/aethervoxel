@@ -695,6 +695,7 @@ void AAVPlayerCharacter::EmitFootprint(bool bLeft, float LoadScale)
 	C.Position = GetActorLocation() - Up * HalfHeight + Right * (bLeft ? -12.0f : 12.0f);
 	C.Forward = Forward;
 	C.bLeft = bLeft;
+	C.Key = uint64(GetUniqueID());
 	C.WidthM = 0.105f;
 	// Suited explorer ~95 kg; one boot carries it at each step.
 	C.LoadN = 95.0f * GravityMovement->GetGravityMagnitudeMs2() * LoadScale;

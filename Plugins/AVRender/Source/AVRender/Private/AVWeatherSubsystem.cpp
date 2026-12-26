@@ -53,6 +53,21 @@ static TAutoConsoleVariable<float> CVarCloudWarpCap(TEXT("AV.Clouds.MaxVisualWar
 	TEXT("Cloud noise drifts at most this many times real-time speed during time warp (faster drift defeats temporal reprojection: grainy, blocky clouds)."));
 static TAutoConsoleVariable<float> CVarForceStorm(TEXT("AV.Weather.ForceStorm"), -1.0f, TEXT("Debug: force storm activity at the camera (-1 = off)."));
 
+static TAutoConsoleVariable<float> CVarForceTemperature(TEXT("AV.Weather.ForceTemperature"), 1000.0f,
+	TEXT("Debug: ground temperature in the forced-weather zone, C (1000 = off). Below 1 C precipitation is snow; below 0 C it stays."));
+static TAutoConsoleVariable<float> CVarForceWind(TEXT("AV.Weather.ForceWind"), -1.0f,
+	TEXT("Debug: surface wind speed in the forced-weather zone, m/s (-1 = off). Loose snow drifts above about 5 m/s."));
+
+static FAutoConsoleCommandWithWorldAndArgs GSnowCoverCmd(TEXT("AV.Weather.SnowCover"),
+	TEXT("AV.Weather.SnowCover <0..1>: put that much fresh snow on the ground here now (1 = 25 cm). It then grows with snowfall and melts above 0 C (see AV.Weather.ForceTemperature)."),
+	FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& Args, UWorld* World)
+	{
+		if (UAVWeatherSubsystem* Weather = World && Args.Num() > 0 ? World->GetSubsystem<UAVWeatherSubsystem>() : nullptr)
+		{
+			Weather->SetSnowCover(FCString::Atof(*Args[0]));
+		}
+	}));
+
 namespace
 {
 	constexpr int32 NumRings = 3;
@@ -526,6 +541,7 @@ void UAVWeatherSubsystem::Tick(float DeltaTime)
 		{
 			PrecipActor->SetActorHiddenInGame(true);
 		}
+		LastGameDt = 0.0;
 		return;
 	}
 	if (bBodyDirty || Frames->GetActiveFrameId() != ActiveBody)
@@ -568,6 +584,7 @@ void UAVWeatherSubsystem::Tick(float DeltaTime)
 	}
 
 	const double GameDt = LastUniversalTime < 0.0 ? 0.0 : FMath::Clamp(T - LastUniversalTime, 0.0, 3600.0);
+	LastGameDt = GameDt;
 	LastUniversalTime = T;
 	UpdateLocal(T, GameDt, DeltaTime);
 	UpdatePrecipitationVisuals(DeltaTime);
@@ -617,8 +634,10 @@ void UAVWeatherSubsystem::UpdateForceZone(const AV::DVec3& CameraDir)
 	const float Storm = CVarForceStorm.GetValueOnGameThread();
 	const float Dust = CVarForceDust.GetValueOnGameThread();
 	const float Radius = FMath::Max(1.0f, CVarForceRadius.GetValueOnGameThread()) * 1000.0f;
+	const float Temperature = CVarForceTemperature.GetValueOnGameThread();
+	const float Wind = CVarForceWind.GetValueOnGameThread();
 	W::WorldParams::ForceZone& F = Params.Force;
-	const bool bChanged = Rain != ForceApplied[0] || Storm != ForceApplied[1] || Dust != ForceApplied[2] || Radius != ForceApplied[3];
+	const bool bChanged = Temperature != ForceApplied[4] || Wind != ForceApplied[5] || Rain != ForceApplied[0] || Storm != ForceApplied[1] || Dust != ForceApplied[2] || Radius != ForceApplied[3];
 	// Startup commands run before the player is placed on the planet: a pawn exists on frame 1 but
 	// is moved to the spawn later (Kanpeki: the zone ended up 536 km away). While the anchor is young
 	// (10 s), a jump of the camera far outside the zone re-anchors it at the new position.
@@ -642,6 +661,10 @@ void UAVWeatherSubsystem::UpdateForceZone(const AV::DVec3& CameraDir)
 	ForceApplied[1] = Storm;
 	ForceApplied[2] = Dust;
 	ForceApplied[3] = Radius;
+	ForceApplied[4] = Temperature;
+	ForceApplied[5] = Wind;
+	F.TemperatureC = Temperature;
+	F.WindMs = Wind;
 	F.Rain = Rain;
 	F.Storm = Storm;
 	F.Dust = Dust;
@@ -650,8 +673,8 @@ void UAVWeatherSubsystem::UpdateForceZone(const AV::DVec3& CameraDir)
 	NextAtlasRealSeconds = 0.0; // show it in the clouds now, not at the next scheduled atlas
 	if (F.Active())
 	{
-		UE_LOG(LogAetherVoxel, Log, TEXT("AVRender: forced weather (rain %.2f storm %.2f dust %.2f) within %.0f km of the player."),
-			Rain, Storm, Dust, Radius / 1000.0f);
+		UE_LOG(LogAetherVoxel, Log, TEXT("AVRender: forced weather (rain %.2f storm %.2f dust %.2f temperature %.0f C wind %.0f m/s; 1000 and -1 = off) within %.0f km of the player."),
+			Rain, Storm, Dust, Temperature, Wind, Radius / 1000.0f);
 	}
 }
 
@@ -686,9 +709,11 @@ void UAVWeatherSubsystem::UpdateLocal(double UniversalTime, double GameDt, float
 		const FAVSurfacePoint P = S->QuerySurface(FVector3d(Dir.X, Dir.Y, Dir.Z), 0);
 		const double Alt = Cam.Length() - S->GetMeanRadius();
 		Local.bUnderCover = Alt < P.Height - 3.0 || (P.bUnderwater && Alt < P.WaterSurfaceHeight);
-		Local.GroundTemperatureC = float(P.TemperatureC);
+		NaturalTemperatureC = P.TemperatureC;
 		Local.HeightAboveGroundM = float(Alt - P.Height);
 	}
+
+	Local.GroundTemperatureC = float(W::ForcedTemperature(Params, Dir, NaturalTemperatureC));
 
 	// Smooth the visuals over a couple of seconds so cell edges never pop.
 	const float K = 1.0f - FMath::Exp(-RealDt / 1.5f);
@@ -838,6 +863,27 @@ void UAVWeatherSubsystem::EnsurePrecipitationActor()
 	}
 }
 
+float UAVWeatherSubsystem::GetParticleShade() const
+{
+	// Translucent lighting is not shadowed by the volumetric clouds: dim the streaks under overcast.
+	// Inside a gas giant's deep haze the only light is the dim diffuse field: shade them to it.
+	const UAVAtmosphereSubsystem* Atmo = GetWorld() ? GetWorld()->GetSubsystem<UAVAtmosphereSubsystem>() : nullptr;
+	const float Deep = Atmo ? Atmo->GetDeepHazeBlend() : 0.0f;
+	return float(FMath::Lerp(1.0, 0.3, FMath::SmoothStep(0.6, 1.0, Local.Cell.Coverage))) * FMath::Lerp(1.0f, 0.4f, Deep);
+}
+
+void UAVWeatherSubsystem::SetSnowCover(float Cover)
+{
+	Local.SnowCover = FMath::Clamp(Cover, 0.0f, 1.0f);
+	AV::DVec3 Cam;
+	if (CameraFrameLocal(Cam))
+	{
+		GroundAnchor = Cam; // the snow lies here, whatever was estimated for the last place
+		bGroundAnchor = true;
+	}
+	UE_LOG(LogAetherVoxel, Log, TEXT("AVRender: snow cover set to %.2f (%.0f cm), ground %.1f C."), Local.SnowCover, Local.SnowCover * 25.0f, Local.GroundTemperatureC);
+}
+
 void UAVWeatherSubsystem::UpdatePrecipitationVisuals(float RealDt)
 {
 	const float Amount = FMath::Max3(Local.Rain, Local.Snow, Local.Dust);
@@ -878,11 +924,7 @@ void UAVWeatherSubsystem::UpdatePrecipitationVisuals(float RealDt)
 	// Volcanic ash is grey-black whatever the planet's soil colour (fresh basaltic/andesitic tephra).
 	const FLinearColor AshColor(0.16f, 0.15f, 0.145f, 1.0f);
 	PrecipMID->SetVectorParameterValue(TEXT("DustColor"), FMath::Lerp(Atmosphere.DustColor, AshColor, FMath::Clamp(Local.Ash, 0.0f, 1.0f)));
-	// Translucent lighting is not shadowed by the volumetric clouds: dim the streaks under overcast.
-	// Inside a gas giant's deep haze the only light is the dim diffuse field: shade them to it.
-	const UAVAtmosphereSubsystem* Atmo = GetWorld() ? GetWorld()->GetSubsystem<UAVAtmosphereSubsystem>() : nullptr;
-	const float Deep = Atmo ? Atmo->GetDeepHazeBlend() : 0.0f;
-	PrecipMID->SetScalarParameterValue(TEXT("Shade"), float(FMath::Lerp(1.0, 0.3, FMath::SmoothStep(0.6, 1.0, Local.Cell.Coverage))) * FMath::Lerp(1.0f, 0.4f, Deep));
+	PrecipMID->SetScalarParameterValue(TEXT("Shade"), GetParticleShade());
 	(void)RealDt;
 }
 

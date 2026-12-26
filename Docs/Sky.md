@@ -201,7 +201,7 @@ Overlay (`AV.Debug.Overlay`): `sky` (local time, sun elevation, night light, clo
 1. Build, open the project, then run `Tools/Editor/av_setup_sky.py`. It creates `MPC_AVSky`, the
    cloud noise textures (baked by `Tools/Editor/Sky/gen_cloud_noise.py`), `M_AVClouds`, `M_AVStars`
    and `M_AVPrecipitation`.
-2. Re-run `Tools/Editor/av_setup_environment.py` so `M_AVTerrain` picks up wetness and snow.
+2. Re-run `Tools/Editor/av_setup_environment.py` so `M_AVTerrain` picks up wetness and snow (Docs/Snow.md).
 3. Play. Missing VolumetricCloud and night-light actors are spawned at runtime (transient).
 
 The brightest visible directional light gets `ForwardShadingPriority` 1 and the others 0, so the
