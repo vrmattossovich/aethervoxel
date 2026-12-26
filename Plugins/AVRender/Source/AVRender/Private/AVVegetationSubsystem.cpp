@@ -283,7 +283,55 @@ namespace
 		return D * C.MinRadius;
 	}
 
-	void RunScatterJob(TSharedPtr<FAVVegetationJobContext, ESPMode::ThreadSafe> Ctx, const IAVPlanetSurface* Surface, FAVTerrainChunkInfo Chunk, uint32 Epoch)
+	/** One scattered point as an instance of a mesh slot. */
+	void PlacePlant(const FAVPlantTable& Table, float Thinning, int32 Lod, const FAVScatterInstance& I, FAVVegetationJobResult& Out)
+	{
+		if (!Table.Types.IsValidIndex(I.Type) || Table.Types[I.Type].Meshes == 0)
+		{
+			return;
+		}
+		const FAVPlantTable::FType& V = Table.Types[I.Type];
+		const uint32 Hash = HashPosition(I.Position);
+		// Distance thinning: a deterministic per-instance draw, so the same trees survive every time.
+		const int32 Steps = FMath::Max(0, Lod - V.FullDensityLod);
+		const float Keep = (Steps > 0 ? FMath::Pow(Thinning, float(Steps)) : 1.0f) * (V.bGroundCover ? Table.GrassDensity : 1.0f);
+		if (Keep < 1.0f && float(Hash >> 8) * (1.0f / 16777216.0f) >= Keep)
+		{
+			return;
+		}
+		const int32 Variant = V.Meshes > 1 ? int32((Hash * 2654435761u) % uint32(V.Meshes)) : 0;
+		const FVector Up(I.Up.X, I.Up.Y, I.Up.Z);
+		const FQuat Tilt = FQuat::FindBetweenNormals(FVector::UpVector, Up);
+		const FQuat Yaw(FVector::UpVector, double(I.Yaw01) * UE_DOUBLE_TWO_PI);
+		const float Natural = V.ScaleOf(Variant, I.Scale);
+		if (V.MeshSizes.IsValidIndex(Variant))
+		{
+			const float Size = Natural * V.MeshSizes[Variant];
+			FVector3f& Planted = Out.Sizes.FindOrAdd(I.Type, FVector3f(0.0f, Size, Size));
+			Planted = FVector3f(Planted.X + 1.0f, FMath::Min(Planted.Y, Size), FMath::Max(Planted.Z, Size));
+		}
+		// Survivors grow a little so thinned distant forests keep their canopy cover.
+		const double S = double(Natural) * FMath::Min(1.0 + 0.1 * Steps, 1.3);
+		// Tufts stand a little wider than the scan, so fewer of them close the turf.
+		const double Wide = V.bGroundCover ? 1.15 : 1.0;
+		const FVector Scale = FVector(V.Size.X * Wide, V.Size.Y * Wide, V.Size.Z) * S;
+		// Sink so trunks and rocks never float on slopes; lift placeholders off their centre pivot.
+		double Lift = (double(V.PivotLift) - double(V.SinkDepth)) * S;
+		FQuat Turn = Tilt * Yaw;
+		if (V.Seats.IsValidIndex(Variant))
+		{
+			Lift += V.Seats[Variant].Lift * S;
+			Turn = Turn * V.Seats[Variant].Turn;
+		}
+		const FVector3d PosCm = (I.Position + FVector3d(Up) * Lift) * AV::MetresToUU;
+		Out.bCollides |= V.bCollision;
+		const int32 Band = V.Bands > 1 ? int32((Hash * 1597334677u) >> 16) % V.Bands : 0;
+		Out.Transforms.FindOrAdd(V.Slots[Variant * V.Bands + Band]).Emplace(Turn, PosCm, Scale);
+		++Out.Num;
+	}
+
+	void RunScatterJob(TSharedPtr<FAVVegetationJobContext, ESPMode::ThreadSafe> Ctx, const IAVPlanetSurface* Surface,
+		TSharedPtr<const FAVPlantTable, ESPMode::ThreadSafe> Table, float Thinning, FAVTerrainChunkInfo Chunk, uint32 Epoch)
 	{
 		ON_SCOPE_EXIT { Ctx->InFlight.fetch_sub(1); };
 		if (Ctx->Epoch.load() != Epoch)
@@ -301,13 +349,12 @@ namespace
 		Surface->ScatterVegetation(Chunk.Corners, Chunk.Lod, All);
 		// Chunks stack radially over one corner quad: keep what stands inside this chunk's span.
 		const double R0 = Chunk.MinRadius * Chunk.MinRadius, R1 = Chunk.MaxRadius * Chunk.MaxRadius;
-		R->Instances.Reserve(All.Num());
 		for (const FAVScatterInstance& I : All)
 		{
 			const double Rsq = I.Position.SquaredLength();
 			if (Rsq >= R0 && Rsq < R1)
 			{
-				R->Instances.Add(I);
+				PlacePlant(*Table, Thinning, Chunk.Lod, I, *R);
 			}
 		}
 		R->Milliseconds = (FPlatformTime::Seconds() - T0) * 1000.0;
@@ -524,6 +571,7 @@ void UAVVegetationSubsystem::ResetBody()
 	PackWind = nullptr;
 	PackSnow = nullptr;
 	Visuals.Reset();
+	PlantTable.Reset();
 	MaxScatterLod = -1;
 	Surface = nullptr;
 	SurfaceObject = nullptr;
@@ -815,9 +863,24 @@ void UAVVegetationSubsystem::ResolveVisuals()
 			V.SizeMin = Size->Min;
 			V.SizeMax = Size->Max;
 			V.bRock = Size->Rock;
+			const FTCHARToUTF8 PureName(*Type.Name.ToString());
+			const bool bRests = !V.bGenerated && V.PivotLift <= 0.0f && AV::Render::PlantSizes::RestsOnGround(PureName.Get());
 			for (const UStaticMesh* M : V.Meshes)
 			{
 				const FBox Box = M->GetBoundingBox();
+				if (bRests)
+				{
+					FAVPlantTable::FSeat& Seat = V.Seats.AddDefaulted_GetRef();
+					const FVector Extent = Box.GetSize();
+					const bool bOnEnd = AV::Render::PlantSizes::LiesDown(PureName.Get()) && Extent.Z > FMath::Max(Extent.X, Extent.Y);
+					Seat.Turn = bOnEnd ? FQuat(FVector::YAxisVector, UE_DOUBLE_HALF_PI) : FQuat::Identity; // +Z to +X, +X to -Z
+					Seat.Lift = (bOnEnd ? Box.Max.X : -Box.Min.Z) * 0.01;
+					V.MeshSizes.Add(float((V.bRock ? Extent.GetMax() : Extent.Z) * 0.01));
+					V.LargestMesh = FMath::Max(V.LargestMesh, V.MeshSizes.Last());
+					UE_LOG(LogAetherVoxel, Log, TEXT("AVRender: %s for %s: %.0f x %.0f x %.0f cm, %s, lifted %.0f cm to rest on the ground."), *M->GetName(), *Type.Name.ToString(),
+						Extent.X, Extent.Y, Extent.Z, bOnEnd ? TEXT("laid down") : TEXT("as authored"), Seat.Lift * 100.0);
+					continue;
+				}
 				const FVector Side = Box.GetSize() * FVector(V.PlaceholderSize) * 0.01;
 				// Packs keep a little root or stem below the pivot; a centred shape is lifted onto the ground.
 				const double Above = V.PivotLift > 0.0f ? Side.Z : FMath::Max(Box.Max.Z * 0.01, Side.Z * 0.5);
@@ -844,6 +907,34 @@ void UAVVegetationSubsystem::ResolveVisuals()
 			MaxScatterLod = FMath::Max(MaxScatterLod, Type.MaxLod);
 		}
 	}
+	const TSharedRef<FAVPlantTable, ESPMode::ThreadSafe> Table = MakeShared<FAVPlantTable, ESPMode::ThreadSafe>();
+	Table->GrassDensity = FMath::Clamp(AppliedGrassDensity, 0.0f, 1.0f);
+	Table->Types.SetNum(Types.Num());
+	CoverReachM = 0.0;
+	for (int32 T = 0; T < Types.Num(); ++T)
+	{
+		const FTypeVisual& V = Visuals[T];
+		FAVPlantTable::FType& W = Table->Types[T];
+		W.Meshes = V.Meshes.Num();
+		W.Bands = V.Bands;
+		W.Slots = V.Slots;
+		W.Seats = V.Seats;
+		W.MeshSizes = V.MeshSizes;
+		W.LargestMesh = V.LargestMesh;
+		W.SizeMin = V.SizeMin;
+		W.SizeMax = V.SizeMax;
+		W.MinScale = Types[T].MinScale;
+		W.MaxScale = Types[T].MaxScale;
+		W.ScaleMultiplier = V.ScaleMultiplier;
+		W.PivotLift = V.PivotLift;
+		W.SinkDepth = V.SinkDepth;
+		W.Size = FVector(V.PlaceholderSize);
+		W.FullDensityLod = FullDensityLod(Types[T].Kind);
+		W.bCollision = V.bCollision;
+		W.bGroundCover = V.bGroundCover;
+		CoverReachM = V.bGroundCover ? FMath::Max(CoverReachM, double(V.CullDistance)) : CoverReachM;
+	}
+	PlantTable = Table;
 	int32 NaniteSlots = 0;
 	for (const FMeshSlot& Slot : SlotMeshes)
 	{
@@ -861,14 +952,18 @@ void UAVVegetationSubsystem::ResolveVisuals()
 
 float UAVVegetationSubsystem::PlantScale(const FTypeVisual& V, int32 Type, int32 Variant, float ArchetypeScale) const
 {
-	if (V.SizeMax <= 0.0f || !V.MeshSizes.IsValidIndex(Variant) || !Surface)
+	return PlantTable.IsValid() && PlantTable->Types.IsValidIndex(Type) ? PlantTable->Types[Type].ScaleOf(Variant, ArchetypeScale) : ArchetypeScale * V.ScaleMultiplier;
+}
+
+float FAVPlantTable::FType::ScaleOf(int32 Variant, float ArchetypeScale) const
+{
+	if (SizeMax <= 0.0f || !MeshSizes.IsValidIndex(Variant))
 	{
-		return ArchetypeScale * V.ScaleMultiplier;
+		return ArchetypeScale * ScaleMultiplier;
 	}
-	const FAVVegetationType& T = Surface->GetVegetationTypes()[Type];
-	const float Span = T.MaxScale - T.MinScale;
-	const float Vary = Span > 1.0e-4f ? (ArchetypeScale - T.MinScale) / Span : 0.5f;
-	return AV::Render::PlantSizes::ScaleFor(V.SizeMin, V.SizeMax, Vary, V.MeshSizes[Variant], V.LargestMesh);
+	const float Span = MaxScale - MinScale;
+	const float Vary = Span > 1.0e-4f ? (ArchetypeScale - MinScale) / Span : 0.5f;
+	return AV::Render::PlantSizes::ScaleFor(SizeMin, SizeMax, Vary, MeshSizes[Variant], LargestMesh);
 }
 
 int32 UAVVegetationSubsystem::FindOrAddSlot(UStaticMesh* Mesh, int32 Type, float Reach)
@@ -1000,7 +1095,7 @@ void UAVVegetationSubsystem::Tick(float DeltaTime)
 
 void UAVVegetationSubsystem::LaunchJobs()
 {
-	if (PendingLaunch.IsEmpty() || MaxScatterLod < 0)
+	if (PendingLaunch.IsEmpty() || MaxScatterLod < 0 || !PlantTable.IsValid())
 	{
 		return;
 	}
@@ -1021,6 +1116,7 @@ void UAVVegetationSubsystem::LaunchJobs()
 		});
 	}
 	const uint32 Epoch = Jobs->Epoch.load();
+	const float Thinning = FMath::Clamp(CVarVegThinning.GetValueOnGameThread(), 0.01f, 1.0f);
 	while (!PendingLaunch.IsEmpty() && Jobs->InFlight.load() < MaxJobs)
 	{
 		const uint64 Key = PendingLaunch.Pop(EAllowShrinking::No);
@@ -1035,9 +1131,9 @@ void UAVVegetationSubsystem::LaunchJobs()
 		}
 		Launched.Add(Key);
 		Jobs->InFlight.fetch_add(1);
-		UE::Tasks::Launch(UE_SOURCE_LOCATION, [Ctx = Jobs, S = Surface, Chunk = *C, Epoch]()
+		UE::Tasks::Launch(UE_SOURCE_LOCATION, [Ctx = Jobs, S = Surface, Table = PlantTable, Thinning, Chunk = *C, Epoch]()
 		{
-			RunScatterJob(Ctx, S, Chunk, Epoch);
+			RunScatterJob(Ctx, S, Table, Thinning, Chunk, Epoch);
 		}, UE::Tasks::ETaskPriority::BackgroundNormal);
 	}
 }
@@ -1076,15 +1172,15 @@ void UAVVegetationSubsystem::AdoptResults()
 	int32 Built = 0;
 	for (; Built < ReadyToBuild.Num(); ++Built)
 	{
-		const FAVVegetationJobResult& Job = *ReadyToBuild[Built];
-		if (Built > 0 && (Spent + Job.Instances.Num() > Budget || FPlatformTime::Seconds() >= BuildDeadline))
+		FAVVegetationJobResult& Job = *ReadyToBuild[Built];
+		if (Built > 0 && (Spent + Job.Num > Budget || FPlatformTime::Seconds() >= BuildDeadline))
 		{
 			break;
 		}
 		if (Wanted.Contains(Job.Key) && !Chunks.Contains(Job.Key))
 		{
 			BuildChunk(Job);
-			Spent += Job.Instances.Num();
+			Spent += Job.Num;
 		}
 	}
 	ReadyToBuild.RemoveAt(0, Built, EAllowShrinking::No);
@@ -1173,7 +1269,7 @@ void UAVVegetationSubsystem::Recluster()
 		AppliedClusterChunks, AppliedClusterGrowLod, AppliedInstancer, Clusters.Num());
 }
 
-void UAVVegetationSubsystem::BuildChunk(const FAVVegetationJobResult& R)
+void UAVVegetationSubsystem::BuildChunk(FAVVegetationJobResult& R)
 {
 	const FAVTerrainChunkInfo* Info = Wanted.Find(R.Key);
 	if (!Info)
@@ -1187,50 +1283,18 @@ void UAVVegetationSubsystem::BuildChunk(const FAVVegetationJobResult& R)
 	Chunk.ChunkAngle = (Info->Corners[1] - Info->Corners[0]).Length();
 	Chunk.AnchorM = R.Anchor;
 	Chunk.Cluster = ClusterKeyFor(Chunk.Lod, Chunk.Dir, Chunk.ChunkAngle);
-	const float Thinning = FMath::Clamp(CVarVegThinning.GetValueOnGameThread(), 0.01f, 1.0f);
-	const TConstArrayView<FAVVegetationType> Types = Surface ? Surface->GetVegetationTypes() : TConstArrayView<FAVVegetationType>();
-
-	for (const FAVScatterInstance& I : R.Instances)
+	Chunk.Transforms = MoveTemp(R.Transforms); // placed on the worker
+	Chunk.Instances = R.Num;
+	Chunk.bCollides = R.bCollides;
+	for (const TPair<int32, FVector3f>& P : R.Sizes)
 	{
-		if (!Visuals.IsValidIndex(I.Type))
+		if (Visuals.IsValidIndex(P.Key))
 		{
-			continue;
+			FTypeVisual& V = Visuals[P.Key];
+			V.PlantedMin = V.Planted > 0 ? FMath::Min(V.PlantedMin, P.Value.Y) : P.Value.Y;
+			V.PlantedMax = FMath::Max(V.PlantedMax, P.Value.Z);
+			V.Planted += int32(P.Value.X);
 		}
-		FTypeVisual& V = Visuals[I.Type];
-		if (V.Meshes.IsEmpty())
-		{
-			continue;
-		}
-		const uint32 Hash = HashPosition(I.Position);
-		// Distance thinning: a deterministic per-instance draw, so the same trees survive every time.
-		const int32 Steps = Types.IsValidIndex(I.Type) ? FMath::Max(0, R.Lod - FullDensityLod(Types[I.Type].Kind)) : 0;
-		const float Keep = (Steps > 0 ? FMath::Pow(Thinning, float(Steps)) : 1.0f) * (V.bGroundCover ? FMath::Clamp(AppliedGrassDensity, 0.0f, 1.0f) : 1.0f);
-		if (Keep < 1.0f && float(Hash >> 8) * (1.0f / 16777216.0f) >= Keep)
-		{
-			continue;
-		}
-		const int32 Variant = V.Meshes.Num() > 1 ? int32((Hash * 2654435761u) % uint32(V.Meshes.Num())) : 0;
-		const FVector Up(I.Up.X, I.Up.Y, I.Up.Z);
-		const FQuat Tilt = FQuat::FindBetweenNormals(FVector::UpVector, Up);
-		const FQuat Yaw(FVector::UpVector, double(I.Yaw01) * UE_DOUBLE_TWO_PI);
-		const float Natural = PlantScale(V, I.Type, Variant, I.Scale);
-		if (V.MeshSizes.IsValidIndex(Variant))
-		{
-			const float Size = Natural * V.MeshSizes[Variant];
-			V.PlantedMin = V.Planted > 0 ? FMath::Min(V.PlantedMin, Size) : Size;
-			V.PlantedMax = FMath::Max(V.PlantedMax, Size);
-			++V.Planted;
-		}
-		// Survivors grow a little so thinned distant forests keep their canopy cover.
-		const double S = double(Natural) * FMath::Min(1.0 + 0.1 * Steps, 1.3);
-		const FVector Scale = FVector(V.PlaceholderSize.X, V.PlaceholderSize.Y, V.PlaceholderSize.Z) * S;
-		// Sink so trunks and rocks never float on slopes; lift placeholders off their centre pivot.
-		const double Lift = (double(V.PivotLift) - double(V.SinkDepth)) * S;
-		const FVector3d PosCm = (I.Position + FVector3d(Up) * Lift) * AV::MetresToUU;
-		Chunk.bCollides |= V.bCollision;
-		const int32 Band = V.Bands > 1 ? int32((Hash * 1597334677u) >> 16) % V.Bands : 0;
-		Chunk.Transforms.FindOrAdd(V.Slots[Variant * V.Bands + Band]).Emplace(Tilt * Yaw, PosCm, Scale);
-		++Chunk.Instances;
 	}
 	TotalInstances += Chunk.Instances;
 	bCollidersDirty |= Chunk.bCollides;
@@ -1292,17 +1356,49 @@ void UAVVegetationSubsystem::RebuildDirtyClusters(int32 InstanceBudget, double D
 	}
 }
 
+void UAVVegetationSubsystem::MeasureCluster(FCluster& Cluster) const
+{
+	FBox3d Box(ForceInit);
+	double Half = 0.0;
+	for (uint64 Key : Cluster.Chunks)
+	{
+		if (const FChunkVegetation* V = Chunks.Find(Key))
+		{
+			Box += V->AnchorM;
+			Half = FMath::Max(Half, V->ChunkAngle * V->AnchorM.Length() * 0.75); // half the diagonal
+		}
+	}
+	Cluster.MiddleM = Box.IsValid ? Box.GetCenter() : Cluster.AnchorM;
+	Cluster.RadiusM = (Box.IsValid ? Box.GetExtent().Length() : 0.0) + Half;
+}
+
+bool UAVVegetationSubsystem::WantsCover(const FCluster& Cluster) const
+{
+	if (!bHaveRingCamera)
+	{
+		return true;
+	}
+	const double Nearest = FMath::Max((Cluster.MiddleM - CoverEyeM).Length() - Cluster.RadiusM, 0.0);
+	return AV::Vegetation::WantsCover(Cluster.bCoverAsked, Nearest, CoverReachM * CVarVegDensity.GetValueOnGameThread(), CoverMarginM);
+}
+
 bool UAVVegetationSubsystem::RebuildCluster(uint64 ClusterKey, FCluster& Cluster, double Deadline)
 {
 	// What each component should hold: a sum over its chunks, so their order does not matter.
 	TMap<int32, uint64> Signatures;
 	int32 Instances = 0;
+	MeasureCluster(Cluster);
+	Cluster.bCoverAsked = WantsCover(Cluster);
 	for (uint64 C : Cluster.Chunks)
 	{
 		if (const FChunkVegetation* V = Chunks.Find(C))
 		{
 			for (const TPair<int32, TArray<FTransform>>& P : V->Transforms)
 			{
+				if (!Cluster.bCoverAsked && SlotMeshes.IsValidIndex(P.Key) && Visuals.IsValidIndex(SlotMeshes[P.Key].Type) && Visuals[SlotMeshes[P.Key].Type].bGroundCover)
+				{
+					continue; // too far off to be drawn: made when the camera comes near (UpdateCameraRings)
+				}
 				Signatures.FindOrAdd(P.Key) += AV::Mix64(V->Serial);
 				Instances += P.Value.Num();
 			}
@@ -1847,6 +1943,8 @@ void UAVVegetationSubsystem::GotoPlant(const FString& Name)
 	const FVector3d Eye = FVector3d(E.X, E.Y, E.Z) * AV::MetresToUU;
 	double Best = TNumericLimits<double>::Max();
 	FVector3d Found = FVector3d::ZeroVector;
+	const UStaticMesh* FoundMesh = nullptr;
+	FVector FoundScale = FVector::OneVector;
 	for (const TPair<uint64, FChunkVegetation>& Chunk : Chunks)
 	{
 		for (const TPair<int32, TArray<FTransform>>& T : Chunk.Value.Transforms)
@@ -1862,6 +1960,8 @@ void UAVVegetationSubsystem::GotoPlant(const FString& Name)
 				{
 					Best = D;
 					Found = I.GetTranslation();
+					FoundMesh = SlotMeshes[T.Key].Mesh;
+					FoundScale = I.GetScale3D();
 				}
 			}
 		}
@@ -1879,7 +1979,9 @@ void UAVVegetationSubsystem::GotoPlant(const FString& Name)
 	const FCollisionQueryParams Query(SCENE_QUERY_STAT(AVGotoPlant), true, Pawn);
 	const bool bGround = GetWorld()->LineTraceSingleByChannel(Hit, From + Up * 500.0, From - Up * 500.0, ECC_WorldStatic, Query);
 	Pawn->SetActorLocation((bGround ? Hit.ImpactPoint : From) + Up * 100.0, false, nullptr, ETeleportType::TeleportPhysics);
-	UE_LOG(LogAetherVoxel, Display, TEXT("AV.Vegetation.Goto: %s, it was %.0f m away."), *Name, FMath::Sqrt(Best) * AV::UUToMetres);
+	const FVector Size = FoundMesh ? FoundMesh->GetBoundingBox().GetSize() * FoundScale : FVector::ZeroVector;
+	UE_LOG(LogAetherVoxel, Display, TEXT("AV.Vegetation.Goto: %s, it was %.0f m away: %s, %.2f x %.2f x %.2f m as authored."), *Name, FMath::Sqrt(Best) * AV::UUToMetres,
+		*GetNameSafe(FoundMesh), Size.X * 0.01, Size.Y * 0.01, Size.Z * 0.01);
 }
 
 void UAVVegetationSubsystem::LineUp()
@@ -2246,6 +2348,12 @@ void UAVVegetationSubsystem::UpdateCameraRings()
 	{
 		const AV::DVec3 P = Frames->EngineToFrameLocal(Cam);
 		const double R = P.Length();
+		// Grass ahead is made early enough for the speed the camera moves at. A jump is no speed.
+		const FVector3d Eye(P.X, P.Y, P.Z);
+		const double Moved = (Eye - CoverEyeM).Length(), Took = Now - CoverEyeSeconds;
+		CoverMarginM = AV::Vegetation::CoverMargin(Took > 1.0e-3 && Moved < 500.0 ? Moved / Took : 0.0);
+		CoverEyeM = Eye;
+		CoverEyeSeconds = Now;
 		// The coarse surface will do: the reach moves in steps of 50 m.
 		const double Height = R > 1.0 ? R - Surface->GetMeanRadius() - Surface->QuerySurface(FVector3d(P.X / R, P.Y / R, P.Z / R), 6).Height : 0.0;
 		const double Reach = AV::Vegetation::AirReach(AirReach, Height, CVarVegAirReach.GetValueOnGameThread());
@@ -2258,6 +2366,10 @@ void UAVVegetationSubsystem::UpdateCameraRings()
 	int32 ReachBudget = 200; // components that take a new distance per frame
 	for (TPair<uint64, FCluster>& It : Clusters)
 	{
+		if (It.Value.RadiusM > 0.0 && WantsCover(It.Value) != It.Value.bCoverAsked)
+		{
+			DirtyClusters.Add(It.Key); // its grass comes or goes
+		}
 		for (TPair<int32, TObjectPtr<UInstancedStaticMeshComponent>>& P : It.Value.Components)
 		{
 			if (P.Value)

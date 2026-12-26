@@ -110,6 +110,12 @@ namespace AV::Render::PlantSizes
 		return nullptr;
 	}
 
+	/** Dead wood rests on the ground, wherever a scan keeps its pivot. */
+	inline bool RestsOnGround(const char* Name) { return Name && (std::strcmp(Name, "Fallen Log") == 0 || std::strcmp(Name, "Tree Stump") == 0); }
+
+	/** Lies down, also when the scan stands on end. */
+	inline bool LiesDown(const char* Name) { return Name && std::strcmp(Name, "Fallen Log") == 0; }
+
 	/**
 	 * Uniform scale of one plant.
 	 *   Vary01    where it stands in the range, 0 = smallest, 1 = largest

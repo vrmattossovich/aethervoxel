@@ -65,7 +65,10 @@ A cell of the scatter grid draws its candidates against the largest possible den
 sum over the biome's grasses, as a blend of two materials.
 
 Grass thins out with distance one tuft at a time. Every tuft belongs to one of four bands by its hash; the bands stop
-being drawn at 50, 67, 83 and 100 % of the draw distance (`AV.Vegetation.GrassBands`). There is no ring where grass ends.
+being drawn at 50, 67, 83 and 100 % of the draw distance (`AV.Vegetation.GrassBands`). There is no ring where grass ends. The table
+below names the densities at which tufts close the ground; `TurfShare` (AVPGPresets.h) plants 65 % of them, 15 % wider.
+Workers place the plants. A cluster gets its grass two seconds before the camera reaches its draw distance, not when its
+terrain arrives twice as far out.
 
 ### Game trails (step 2)
 

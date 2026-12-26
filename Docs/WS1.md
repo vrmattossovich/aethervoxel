@@ -348,5 +348,5 @@ New ground must also arrive in time. A target is shown only when all of it is me
 at least as large after 3 seconds; on a busy PC a walker got no new ground for 80 seconds, came to the end of what
 carries them and sank in. `AVStreamBudget.h`: a target stays until the player is 48 m from where it was chosen, the one
 that replaces an unfinished target asks for half of what this PC meshes in that time, and while the player moves no
-target asks for more. The test `WalkOnSlowPc` walks on such a PC: ground every 2.2 s, before 42 s. `AV.Debug` shows
+target asks for more. The test `WalkOnSlowPc` walks on such a PC: ground every 2.2 s, before 42 s. `AV.Debug.Overlay 1` shows
 "targets given up".

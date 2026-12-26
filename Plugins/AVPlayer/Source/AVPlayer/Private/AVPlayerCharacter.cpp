@@ -1479,6 +1479,11 @@ bool AAVPlayerCharacter::GotoLake(bool bPond, bool bShore)
 				{
 					continue;
 				}
+				// The water's edge, not dry land some way behind it.
+				if (!Point((Middle * R + T * (Arc - FMath::Max(4.0, Arc * 0.012))).Normalized()).bUnderwater)
+				{
+					continue;
+				}
 				const AV::DVec3 Bank = (Middle * R + T * (Arc + 3.0)).Normalized();
 				if (Point(Bank).bUnderwater)
 				{

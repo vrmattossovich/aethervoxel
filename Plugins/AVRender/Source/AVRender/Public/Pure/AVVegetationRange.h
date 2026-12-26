@@ -56,4 +56,21 @@ namespace AV::Vegetation
 	{
 		return Bands <= 1 ? 1.0 : 0.5 + 0.5 * double(Band) / double(Bands - 1);
 	}
+
+	/**
+	 * How far ahead of its draw distance a cluster's ground cover is made. Chunks of the finest detail reach twice as
+	 * far as grass is drawn, and a cluster is rebuilt for each of its chunks as they arrive, so making it with them cost
+	 * several times what is ever seen. Two seconds of travel, so that it is there in time.
+	 */
+	constexpr double CoverMargin(double SpeedMs)
+	{
+		const double M = 20.0 + 2.0 * SpeedMs;
+		return M < 150.0 ? M : 150.0;
+	}
+
+	/** Ground cover of a cluster whose nearest edge is this far away: made, or (well past that) given up again. */
+	constexpr bool WantsCover(bool bHasIt, double NearestM, double ReachM, double MarginM)
+	{
+		return NearestM < ReachM + MarginM + (bHasIt ? 40.0 : 0.0);
+	}
 } // namespace AV::Vegetation

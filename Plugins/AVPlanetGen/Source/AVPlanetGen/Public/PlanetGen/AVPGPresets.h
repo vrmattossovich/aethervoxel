@@ -126,6 +126,25 @@ namespace AV::PlanetGen::Presets
 		}
 
 		/** Turf: a grass that paints the ground under it, too. */
+		/**
+		 * Share of the nominal tufts that are planted. The presets name densities at which 0.5 m tufts close the ground;
+		 * two thirds of them, drawn a little wider, look the same and cost 0.5 ms less (Kanpeki, forest walk).
+		 */
+		constexpr double TurfShare = 0.65;
+
+		/** The same turf in the ground's material from fewer tufts (Ecology::Turf counts them against CoverDensity). */
+		inline void ThinTurf(std::vector<BiomeDef>& Biomes)
+		{
+			for (BiomeDef& B : Biomes)
+			{
+				for (VegetationEntry& V : B.Vegetation)
+				{
+					V.DensityPer100m2 *= V.bTurf ? TurfShare : 1.0;
+				}
+				B.CoverDensity *= TurfShare;
+			}
+		}
+
 		inline VegetationEntry TurfOf(const char* Name, double Density, double MaxSlope, double MinScale, double MaxScale)
 		{
 			VegetationEntry V = Veg(Name, VegetationKind::Grass, Density, MaxSlope, MinScale, MaxScale, -1.0e9, 1.0e9, true);
@@ -309,6 +328,7 @@ namespace AV::PlanetGen::Presets
 		Beach.MinAltitudeFade = 5.0;
 		Beach.MaxAltitude = 3.0;
 		Beach.Vegetation = {Veg("Beach Palm", VK::Tree, 0.08, 0.3, 0.8, 1.2, 1.0, 5.0)};
+		Beach.Vegetation[0].MinTempC = 19.0; // no palms on the cool lakes and coasts beside the forests
 		Beach.Vegetation.insert(Beach.Vegetation.end(), SeaFloor.begin(), SeaFloor.end());
 
 		A.Fauna = {
@@ -475,6 +495,7 @@ namespace AV::PlanetGen::Presets
 			Veg("Limestone Boulder", VK::Rock, 0.2, 1.4, 0.5, 2.2, -1.0e9, 1.0e9, true)};
 
 		A.Biomes = {Ocean, Beach, Forest, Rainforest, Desert, Savanna, Tundra, Glacier, Alpine, Boreal, Grassland, Wetland, Scrub};
+		ThinTurf(A.Biomes);
 		SoftenBiomeBorders(A);
 		A.BiomeBlendWidth = 0.35;
 		A.BiomeAltitudeSoftness = 60.0;

@@ -42,14 +42,46 @@ class UStaticMesh;
 class UMaterialInterface;
 struct FStreamableHandle;
 
-/** Scatter output of one chunk, produced on a worker. */
+/** What a worker needs to place the plants of a body: never changes once made. */
+struct FAVPlantTable
+{
+	struct FSeat
+	{
+		FQuat Turn = FQuat::Identity; // lays a scan that stands on end down
+		double Lift = 0.0;            // metres at scale 1, lowest point to the ground
+	};
+	struct FType
+	{
+		int32 Meshes = 0;
+		int32 Bands = 1;
+		TArray<int32> Slots; // [mesh * Bands + band]
+		TArray<FSeat> Seats; // per mesh; empty = as authored
+		TArray<float> MeshSizes;
+		float LargestMesh = 0.0f, SizeMin = 0.0f, SizeMax = 0.0f;
+		float MinScale = 1.0f, MaxScale = 1.0f, ScaleMultiplier = 1.0f;
+		float PivotLift = 0.0f, SinkDepth = 0.0f;
+		FVector Size = FVector::OneVector; // of a placeholder
+		int32 FullDensityLod = 0;
+		bool bCollision = false;
+		bool bGroundCover = false;
+
+		float ScaleOf(int32 Variant, float ArchetypeScale) const;
+	};
+	TArray<FType> Types; // by FAVScatterInstance::Type
+	float GrassDensity = 1.0f;
+};
+
+/** Plants of one chunk, produced on a worker. */
 struct FAVVegetationJobResult
 {
 	uint64 Key = 0;
 	uint32 Epoch = 0;
 	int32 Lod = 0;
 	FVector3d Anchor = FVector3d::ZeroVector; // frame-local metres
-	TArray<FAVScatterInstance> Instances;
+	TMap<int32, TArray<FTransform>> Transforms; // by mesh slot; translations in frame-local centimetres
+	TMap<int32, FVector3f> Sizes;               // by type: number planted, smallest and largest, metres
+	int32 Num = 0;
+	bool bCollides = false;
 	double Milliseconds = 0.0;
 };
 
@@ -117,6 +149,7 @@ private:
 		bool bGroundCover = false;                                 // grass and flowers on land
 		int32 Bands = 1;                                           // draw distances the plants are spread over
 		TArray<int32> Slots;                                       // [mesh * Bands + band], index in the slot table
+		TArray<FAVPlantTable::FSeat> Seats;                        // per mesh, for scans of dead wood
 	};
 
 	/** One mesh as drawn: what a component holds. */
@@ -156,6 +189,9 @@ private:
 		TMap<int32, uint64> Contents;              // what each component holds (see RebuildCluster)
 		FVector3d AnchorM = FVector3d::ZeroVector; // frame-local metres
 		int32 Instances = 0;
+		FVector3d MiddleM = FVector3d::ZeroVector; // of its chunks, frame-local metres
+		double RadiusM = 0.0;
+		bool bCoverAsked = false; // near enough for its grass (AV::Vegetation::WantsCover)
 	};
 
 	/** The solid plants and rocks of one chunk near the player: hidden components, bodies only. */
@@ -193,7 +229,11 @@ private:
 	void AdoptResults();
 	void ProcessDeferredRemovals(bool bForceAll);
 	void ReleaseChunk(uint64 Key);
-	void BuildChunk(const FAVVegetationJobResult& R);
+	void BuildChunk(FAVVegetationJobResult& R);
+	/** Whether the camera is near enough for this cluster's grass and flowers. */
+	bool WantsCover(const FCluster& Cluster) const;
+	/** Middle and radius of a cluster from its chunks. */
+	void MeasureCluster(FCluster& Cluster) const;
 	void RebuildDirtyClusters(int32 InstanceBudget, double Deadline);
 	/** False when Deadline came first: call again (what is done stays done). */
 	bool RebuildCluster(uint64 ClusterKey, FCluster& Cluster, double Deadline);
@@ -271,6 +311,10 @@ private:
 	double AirReach = 1.0;      // AV.Vegetation.AirReach at the camera's height
 	bool bReachPending = false; // some components still have the old distance
 	double NextRingSeconds = 0.0;
+	FVector3d CoverEyeM = FVector3d::ZeroVector; // camera, frame-local metres
+	double CoverEyeSeconds = 0.0;
+	double CoverMarginM = 20.0;
+	double CoverReachM = 0.0; // farthest any ground cover is drawn
 
 	UPROPERTY() TObjectPtr<AActor> LineUpActor;
 	UPROPERTY() TArray<TObjectPtr<UMaterialInterface>> PlaceholderMaterials;
@@ -284,6 +328,7 @@ private:
 	int32 MeshLoadCount = 0;
 
 	TArray<FTypeVisual> Visuals;      // by FAVScatterInstance::Type
+	TSharedPtr<const FAVPlantTable, ESPMode::ThreadSafe> PlantTable; // the same for workers
 	int32 MaxScatterLod = -1;         // coarsest LOD any type scatters at
 
 	TMap<uint64, FChunkVegetation> Chunks;
