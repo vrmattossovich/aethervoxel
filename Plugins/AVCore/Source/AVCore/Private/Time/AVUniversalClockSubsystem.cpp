@@ -10,14 +10,15 @@ DECLARE_CYCLE_STAT(TEXT("Clock tick"), STAT_AV_ClockTick, STATGROUP_AetherVoxel)
 
 static FAutoConsoleCommandWithWorldAndArgs GAVClockWarpCmd(
 	TEXT("AV.Clock.Warp"),
-	TEXT("AV.Clock.Warp <factor> — set universal time warp (0..100000)."),
+	TEXT("AV.Clock.Warp <factor> — hold the universal time warp (0..100000); 1 gives it back to the flight computer."),
 	FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& Args, UWorld* World)
 	{
 		if (UAVUniversalClockSubsystem* Clock = World ? World->GetSubsystem<UAVUniversalClockSubsystem>() : nullptr)
 		{
 			if (Args.Num() > 0)
 			{
-				Clock->SetWarp(FCString::Atod(*Args[0]));
+				const double Warp = FCString::Atod(*Args[0]);
+				Clock->ForceWarp(Warp == 1.0 ? -1.0 : Warp);
 			}
 		}
 	}));

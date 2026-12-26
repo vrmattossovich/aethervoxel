@@ -36,6 +36,10 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "AetherVoxel|Time")
 	void SetWarp(double Warp) { Clock.SetWarp(Warp); }
 
+	/** Hold the warp against SetWarp (consoles, tests); below 0 lets go. Anything 64 fixed steps a frame cannot follow falls behind. */
+	UFUNCTION(BlueprintCallable, Category = "AetherVoxel|Time")
+	void ForceWarp(double Warp) { Clock.ForceWarp(Warp); }
+
 	UFUNCTION(BlueprintCallable, Category = "AetherVoxel|Time")
 	void SetPaused(bool bPaused) { Clock.SetPaused(bPaused); }
 

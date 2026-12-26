@@ -115,6 +115,8 @@ private:
 	/** Rain near enough to draw shafts: checked every 2 s, kept for 20 s after the last sighting. */
 	double NextShaftCheckSeconds = 0.0;
 	double ShaftsWantedUntil = 0.0;
+	bool bUnderRain = false; // rain or snow falls on the camera from a closed deck
+	double UnderRainHoldUntil = 0.0;
 	float AppliedSampleScale = -1.0f;
 	/** 1 in the open, 0 in caves and under water (smoothed): scales the daytime shade fill. */
 	float ShadeOpenness = 1.0f;

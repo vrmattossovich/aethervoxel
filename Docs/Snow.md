@@ -55,3 +55,8 @@ After a pull: `av_setup_trails.py`, `av_setup_sky.py`, `av_setup_environment.py`
 | `AV.Weather.ForceRain <0..1>`, `AV.Weather.ForceWind <m/s>` | snowfall when cold, wind; −1 = off |
 | `AV.Snow.Blowing 0/1`, `AV.Snow.ForceBlowing <0..1>` | drifting snow |
 | `AV.Snow.SelfTest [Material=Grass] [Body=-] [Shots=1]` | the whole sequence with screenshots and PASS/FAIL, no input needed |
+
+## Checking materials
+
+`AV.Materials.Check [part of a name]` compiles every material with that name in the running game and logs the
+failures with the compiler's messages. The setup scripts cannot say this themselves when they run without a renderer.

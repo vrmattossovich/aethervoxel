@@ -226,6 +226,14 @@ namespace AV::Tests
 		Clock.SetWarp(1.0);
 		Clock.Advance(5.0); // 5 s hitch
 		R.Near("Clock: hitch clamped to MaxRealDelta", std::fabs((Clock.GetTime() - Stalled) - UniversalClock::MaxRealDelta), 1e-12);
+
+		const double Held = Clock.GetTime();
+		Clock.ForceWarp(60.0);
+		Clock.SetWarp(1.0); // flight asks for its own warp every frame
+		Clock.Advance(0.1);
+		R.Near("Clock: a forced warp outlasts SetWarp", std::fabs((Clock.GetTime() - Held) - 6.0), 1e-9);
+		Clock.ForceWarp(-1.0);
+		R.Near("Clock: letting go returns to the last SetWarp", std::fabs(Clock.GetWarp() - 1.0), 1e-12);
 	}
 
 	// --- Environment and density stubs ---------------------------------------------------

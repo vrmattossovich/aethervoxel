@@ -164,7 +164,7 @@ log and on screen. Run it at the spawn, at 2 km and from orbit.
 |---|---|---|
 | `AV.Sky.Enable` | 1 | sun, night light, stars, clouds, exposure from the frames |
 | `AV.Sky.SetTime <h>` | | advance the clock to that local solar time at the camera |
-| `AV.Sky.Warp <x>` | | clock warp (600 = a 12 h day in 72 s) |
+| `AV.Sky.Warp <x>` | | holds the clock warp (600 = a 12 h day in 72 s) against the flight computer, which sets its own every frame; 1 lets go |
 | `AV.Sky.SunStepDeg` | 0.06 | the casting light turns in steps of this size (about every 7 s on a 12 h day); each step redraws all shadows once. 0 = every frame |
 | `AV.Sky.Stars` / `AV.Sky.StarBrightness` | 1 / 1 | star field |
 | `AV.Sky.NightLight` | 0.08 | full-moon light as a fraction of the sun |
@@ -180,6 +180,7 @@ log and on screen. Run it at the spawn, at 2 km and from orbit.
 | `AV.Clouds.Extinction` | 0.035 | extinction per metre at full density |
 | `AV.Clouds.CoverOffset` | 0 | added to atlas cover in the material (tuning) |
 | `AV.Clouds.RainShafts` | 1 | rain shafts below raining clouds (layer reaches sea level) |
+| `AV.Clouds.CheapUnderRain` | 1 | under a closed, raining or snowing deck: no distant shafts, 0.6 x the cloud samples |
 | `AV.Vegetation.WindDistance` | 60 | metres past which foliage WPO (wind sway) is skipped; 0 = nowhere, below 0 = everywhere |
 | `AV.Vegetation.GeneratedStillShadows` | 1 | generated trees and shrubs keep cached shadows that do not sway (plants bound from local packs are unaffected) |
 | `AV.Vegetation.GeneratedSwayLod` | 2 | coarsest chunk LOD whose generated trees and shrubs sway; farther ones use Nanite's faster rasteriser (99 = all) |

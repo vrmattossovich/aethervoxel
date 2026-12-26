@@ -279,6 +279,12 @@ float3 Dy = ddy(Pm) * View.MaterialTextureDerivativeMultiply;
 float Foot = max(Depth * 0.01, 1.0) * 0.004;
 float3 Dx = float3(Foot, Foot, 0), Dy = float3(0, Foot, Foot);
 #endif
+// One pixel on the ground, m: between its short side and the long one of a view along the ground.
+#if PIXELSHADER
+float PixelM = sqrt(max(length(ddx(Pm)) * length(ddy(Pm)), 1e-10));
+#else
+float PixelM = Foot;
+#endif
 // Projection planes: sharp weights, so most pixels need one plane only.
 float3 Bw = abs(Nv);
 Bw *= Bw; Bw *= Bw;
@@ -392,9 +398,13 @@ float Hmax = -1.0;
                     Ns += Gs.World(p, n.xy, Nv) * bw;
                 }
             }
-            LCH[t3] = Ch;
-            LNR[t3] = Nr;
-            LN[t3] = normalize(Ns);
+            // A tile only a few pixels wide shows nothing of its grain any more, only its own slow light and
+            // dark over and over: rows of lines, turned 45 degrees where the second copy lies on top. Under a low
+            // sun that was a herringbone over the whole beach from 300 m up (Kanpeki). Fade it to the layer's mean.
+            float Keep = saturate((Tile[id] / PixelM - 12.0) / 40.0);
+            LCH[t3] = float4(lerp(max(Mean[id], 0.01), Ch.rgb, Keep), lerp(0.5, Ch.a, Keep));
+            LNR[t3] = float4(Nr.xy, Nr.z, lerp(0.95, Nr.w, Keep));
+            LN[t3] = normalize(lerp(Nv, normalize(Ns), Keep));
         }
         Hl[t3] = TopW[t3] + (LCH[t3].a - 0.5) * 0.6 * (1.0 - FarK);
         Hmax = max(Hmax, Hl[t3]);

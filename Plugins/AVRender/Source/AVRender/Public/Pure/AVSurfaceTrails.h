@@ -327,6 +327,14 @@ namespace AV::Render::Trails
 		Disc,     // pad, body or scour dish at A, HalfWidth = radius
 	};
 
+	/**
+	 * Walls of deep prints in snow run over 5 cm, two texels of the finest cascade. At the 2 cm of a crisp edge a
+	 * furrow slanting across the texels came out in even steps, like a rope laid along the trail (Kanpeki, PR 58).
+	 */
+	constexpr double DeepSnowWall = 0.025;
+	/** How far the edge of a furrow wanders in and out, m. */
+	constexpr double RaggedM = 0.014;
+
 	struct Stamp
 	{
 		Shape Kind = Shape::Disc;
@@ -340,6 +348,8 @@ namespace AV::Render::Trails
 		double Time = 0.0, GrassHold = 0.0;
 		double Bowl = 0.0;       // 0 = flat-bottomed imprint, 1 = smooth dish
 		bool bSlumps = false;    // sand walls slide to the angle of repose (Coverage)
+		double Wall = 0.0;       // half width of the soft edge, m (0 = crisp): deep snow, see DeepSnowWall
+		bool bRagged = false;    // the edge crumbles a little, no two metres alike (leg furrows)
 		bool bScour = false;     // blown out by outwash (MakeScour): deposit ring, not a pushed berm
 		uint64_t Serial = 0;     // set by Field::Add; Field::Deepen finds a stamp by it
 
@@ -366,7 +376,7 @@ namespace AV::Render::Trails
 		/** Bounding radius about the midpoint, m (shape plus soft edge). */
 		double Reach() const
 		{
-			const double Edge = 0.03 + RimWidth();
+			const double Edge = 0.03 + Wall + (bRagged ? RaggedM : 0.0) + RimWidth();
 			switch (Kind)
 			{
 			case Shape::Foot: return HalfWidth * 3.4 + Edge;
@@ -464,7 +474,7 @@ namespace AV::Render::Trails
 	 */
 	inline double Coverage(const Stamp& S, const PlaneStamp& G, double U, double V, double Texel, double* OutRim = nullptr)
 	{
-		const double Edge = std::max(0.01, 0.25 * Texel);
+		const double Edge = std::max(S.Wall > 0.01 ? S.Wall : 0.01, 0.25 * Texel);
 		// Coarse cascades: widen thin wheels and small discs to half a texel and make them
 		// shallower in proportion, so a 20 cm rut still reads (as a shallow 50 cm one) from afar.
 		const double HalfW = std::max(S.HalfWidth, 0.5 * Texel);
@@ -490,6 +500,10 @@ namespace AV::Render::Trails
 			const double Pu = G.Au + Du * T - U, Pv = G.Av + Dv * T - V;
 			const double R = std::sqrt(Pu * Pu + Pv * Pv);
 			D = R - HalfW;
+			if (S.bRagged && D < Edge + S.RimWidth() + RaggedM)
+			{
+				D += RaggedM * (0.6 * std::sin(19.0 * U + 2.1 * std::sin(13.0 * V)) + 0.4 * std::sin(41.0 * V + 1.7 * std::sin(29.0 * U)));
+			}
 			// Tyre profile: flat tread, rounded shoulders.
 			Bowl = (1.0 - 0.25 * SmoothStep(0.6, 1.0, R / std::max(HalfW, 1e-3))) * Thin;
 			break;
@@ -1277,6 +1291,7 @@ namespace AV::Render::Trails
 		const double BaseHold = P.Kind == Shape::Foot ? FootGrassHold : WheelGrassHold;
 		Out.GrassHold = Ground.Grass * BaseHold * P.GrassHoldScale;
 		Out.Bowl = P.Kind == Shape::Disc ? 0.3 : 0.0;
+		Out.Wall = Out.SnowDepth > 0.06 ? DeepSnowWall : 0.0;
 		return Out.SnowDepth > 0.002 || Out.SandDepth > 0.002 || Out.GrassHold > 0.5;
 	}
 
@@ -1304,6 +1319,8 @@ namespace AV::Render::Trails
 		Out.SandClock = C.Sand;
 		Out.Time = C.Time;
 		Out.SnowDepth = Snow::LegFurrowDepth(Ground.SnowDepth);
+		Out.Wall = DeepSnowWall;
+		Out.bRagged = true;
 		return Out.SnowDepth > 0.01;
 	}
 

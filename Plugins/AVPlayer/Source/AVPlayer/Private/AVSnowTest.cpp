@@ -22,6 +22,7 @@
 #include "HAL/IConsoleManager.h"
 #include "Misc/Paths.h"
 #include "Services/AVServiceRegistry.h"
+#include "Time/AVUniversalClockSubsystem.h"
 #include "UnrealClient.h"
 
 namespace AVSnowTestPrivate
@@ -76,6 +77,14 @@ namespace AVSnowTestPrivate
 				GEngine->Exec(Player->GetWorld(), *Cmd);
 			}
 		}
+
+		/** Universal seconds, to say how much snowfall a step really had under time warp. */
+		double GameTime() const
+		{
+			const UAVUniversalClockSubsystem* Clock = UAVUniversalClockSubsystem::Get(Player.Get());
+			return Clock ? Clock->GetUniversalTime() : 0.0;
+		}
+		double GameMinutes() const { return (GameTime() - SnowStart) / 60.0; }
 
 		void Restore() const
 		{
@@ -237,7 +246,7 @@ namespace AVSnowTestPrivate
 				if (Time > 1.8) { Enter(9); }
 				break;
 			case 9: // it snows, real time
-				if (bOn) { Face(nullptr, -20.0f); Exec(TEXT("AV.Weather.ForceRain 1")); }
+				if (bOn) { Face(nullptr, -20.0f); Exec(TEXT("AV.Weather.ForceRain 1")); SnowStart = GameTime(); }
 				if (Time > 8.0) { Shot(TEXT("snowfall")); }
 				if (Time > 8.3) { Enter(10); }
 				break;
@@ -255,7 +264,7 @@ namespace AVSnowTestPrivate
 				{
 					double Deepest = 0.0, Line = 0.0;
 					Measure(Deepest, Line);
-					Result(TEXT("snowfall fills the trail"), Deepest > 0.0 && Deepest < FreshDeepest - 0.05, FString::Printf(TEXT("deepest %.1f -> %.1f cm after about 7 minutes"), FreshDeepest * 100.0, Deepest * 100.0));
+					Result(TEXT("snowfall fills the trail"), Deepest > 0.0 && Deepest < FreshDeepest - 0.05, FString::Printf(TEXT("deepest %.1f -> %.1f cm after %.1f game minutes"), FreshDeepest * 100.0, Deepest * 100.0, GameMinutes()));
 					Exec(TEXT("AV.Sky.Warp 60"));
 					Enter(12);
 				}
@@ -269,8 +278,9 @@ namespace AVSnowTestPrivate
 				{
 					double Deepest = 0.0, Line = 0.0;
 					Measure(Deepest, Line);
-					Result(TEXT("the trail is gone"), Deepest < 0.02, FString::Printf(TEXT("deepest %.1f cm"), Deepest * 100.0));
+					Result(TEXT("the trail is gone"), Deepest < 0.02, FString::Printf(TEXT("deepest %.1f cm after %.1f game minutes"), Deepest * 100.0, GameMinutes()));
 					Exec(TEXT("AV.Weather.SnowCover 0"));
+					SnowStart = GameTime();
 					Exec(TEXT("AV.Sky.Warp 60"));
 					Enter(14);
 				}
@@ -279,7 +289,7 @@ namespace AVSnowTestPrivate
 				if (Time > 6.0)
 				{
 					Exec(TEXT("AV.Sky.Warp 1"));
-					Result(TEXT("snowfall builds up"), Cover() > 0.25f && Cover() < 0.7f, FString::Printf(TEXT("cover %.2f after about 6 minutes of heavy snow"), Cover()));
+					Result(TEXT("snowfall builds up"), Cover() > 0.25f && Cover() < 0.7f, FString::Printf(TEXT("cover %.2f after %.1f game minutes of heavy snow"), Cover(), GameMinutes()));
 					Exec(TEXT("AV.Weather.ForceRain 0"));
 					Exec(TEXT("AV.Weather.SnowCover 1"));
 					Enter(15);
@@ -325,6 +335,7 @@ namespace AVSnowTestPrivate
 		bool bShots = true, bFirst = true, bShot = false;
 		int32 Step = 0, Frames = 0, ShotIndex = 0;
 		double Time = 0.0, WorstMs = 0.0, FreshDeepest = 0.0, FreshLine = 0.0;
+		double SnowStart = 0.0; // universal time the snowfall of this check began
 		AV::DVec3 WalkStart{0, 0, 1}, WalkEnd{0, 0, 1};
 		TArray<FString> Results;
 	};

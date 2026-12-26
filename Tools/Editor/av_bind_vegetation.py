@@ -293,11 +293,17 @@ def make_look(type_name, look):
         lie_snow(mat, lib, node, link, prop, last, rgh, out)
     lib.recompile_material(mat)
     # Says whether the finished material compiled: messages above this line may come from half-built steps.
-    count = lib.get_statistics(mat).num_pixel_shader_instructions
-    if count > 0:
-        log("%s: compiles, %d pixel shader instructions" % (name, count))
+    if HERE not in sys.path:
+        sys.path.insert(0, HERE)
+    import av_usage
+    state = av_usage.describe(mat)
+    if state == "ok":
+        log("%s: compiles" % name)
+    elif state == "unknown":
+        # The shader statistics are always 0 here, which used to be reported as "does not compile".
+        log("%s: built; no shaders are compiled in this kind of run, so check it in the game: AV.Materials.Check M_AVLook_" % name)
     else:
-        warn("%s: does not compile" % name)
+        warn("%s: %s" % (name, state))
     EAL.save_loaded_asset(mat)
     return mat
 

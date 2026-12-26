@@ -1597,6 +1597,16 @@ namespace
 		F.Follow(GGround, GUp);
 		F.Add(S);
 		Check(F.Query((GGround + Next) * 0.5, C).SnowDepth > 0.08, "the furrow joins two prints of a foot");
+		// Its wall is never steeper than two texels can show, whatever its angle to them.
+		const TR::PlaneStamp G = TR::ToPlane(S, F.GetPlane());
+		double Steepest = 0.0;
+		for (int I = 0; I < 400; ++I)
+		{
+			const double A = I * 0.0157, Du = 0.0125 * std::cos(A), Dv = 0.0125 * std::sin(A);
+			const double U = 0.5 * (G.Au + G.Bu) + (I % 20 - 10) * 0.013, V = 0.5 * (G.Av + G.Bv) + (I / 20 - 10) * 0.013;
+			Steepest = std::max(Steepest, std::fabs(TR::Coverage(S, G, U + Du, V + Dv, 0.025) - TR::Coverage(S, G, U - Du, V - Dv, 0.025)));
+		}
+		Check(Steepest > 0.3 && Steepest < 0.85, "furrow walls span more than one texel");
 		TR::ClockInputs In;
 		In.Snowfall = 1.0;
 		In.TemperatureC = -5.0;

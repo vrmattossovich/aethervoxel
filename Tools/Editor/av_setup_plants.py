@@ -31,6 +31,7 @@ if _HERE not in sys.path:
 import av_mpc  # noqa: E402
 import av_plant_hlsl  # noqa: E402
 import av_trails  # noqa: E402
+import av_usage  # noqa: E402
 
 MAT_DIR = "/Game/AVRender/Materials"
 MESH_DIR = "/Game/AVRender/Vegetation/Generated"
@@ -195,7 +196,7 @@ def set_usage(mat, tree):
         if usage is None:
             warn("plants: this engine has no voxel usage flag; bake with --no-voxels")
         else:
-            MEL.set_material_usage(mat, usage)
+            av_usage.set_usage(mat, usage)
             log("plants: %s voxel flag: %s" % (mat.get_name(), MEL.has_material_usage(mat, usage)))
 
 
