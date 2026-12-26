@@ -1356,6 +1356,10 @@ void AAVSaucer::SetAssist(AV::Saucer::SaucerAssist Mode)
 
 void AAVSaucer::SetVectorSpeed(double MetresPerSecond)
 {
+	if (RefuseAsWreck())
+	{
+		return;
+	}
 	SetAssist(AV::Saucer::SaucerAssist::Vector);
 	AV::Saucer::SaucerControls& C = SaucerMovement->GetControls();
 	C.TargetSpeed = FMath::Clamp(MetresPerSecond, 0.0, SaucerMovement->GetPureSpec().Vector.MaxSpeed);
@@ -1364,6 +1368,10 @@ void AAVSaucer::SetVectorSpeed(double MetresPerSecond)
 
 void AAVSaucer::AllStop()
 {
+	if (RefuseAsWreck())
+	{
+		return;
+	}
 	SetVectorSpeed(0.0);
 	Flash(TEXT("ALL STOP - HOLDING"), 2.5f);
 }
@@ -1974,6 +1982,7 @@ void AAVSaucer::Tick(float DeltaSeconds)
 		Skirt->Raise(bLanded, Occupant.Get());
 	}
 
+	WatchHull();
 	UpdateExitHold(DeltaSeconds);
 	UpdateWormhole(DeltaSeconds);
 	UpdateVisuals(DeltaSeconds);
@@ -2106,10 +2115,11 @@ void AAVSaucer::UpdateInstruments()
 	if (St.Phase == AV::Saucer::SaucerPhase::Destroyed)
 	{
 		Warn.Add(FString::Printf(TEXT("HULL LOST: %s"), UTF8_TO_TCHAR(AV::Saucer::FailureName(H.Failure))));
+		Warn.Add(TEXT("Z NEW HULL"));
 	}
 	else if (H.Warning())
 	{
-		const double Ttf = AV::Saucer::TimeToFailure(St);
+		const double Ttf = AV::Saucer::TimeToFailure(S, St);
 		Warn.Add(Ttf > 0.0 ? FString::Printf(TEXT("HULL LIMIT - FAILURE IN %.0f s"), Ttf) : FString(TEXT("HULL LIMIT")));
 	}
 	else if (H.Caution())
@@ -2172,6 +2182,75 @@ void AAVSaucer::Repair()
 {
 	SaucerMovement->Repair();
 	Soot01 = 0.0f;
+}
+
+void AAVSaucer::Refit()
+{
+	// The tallest trees reach about 40 m, and only the nearest have collision to look for.
+	constexpr double OverLand = 50.0, OverWater = 15.0; // m
+	SaucerMovement->Refit(OverLand, OverWater);
+	Soot01 = 0.0f;
+	Flash(TEXT("NEW HULL - STATION, HOLDING"), 5.0f);
+}
+
+bool AAVSaucer::RefuseAsWreck()
+{
+	if (!IsWrecked())
+	{
+		return false;
+	}
+	Flash(TEXT("NO DRIVE: HULL LOST - PRESS Z FOR A NEW ONE"), 5.0f);
+	return true;
+}
+
+void AAVSaucer::WatchHull()
+{
+	const AV::Saucer::SaucerState& St = SaucerMovement->GetState();
+	const AV::Saucer::HullState& H = St.Hull;
+	auto Describe = [&St, &H]()
+	{
+		return FString::Printf(TEXT("load %.2f, dynamic pressure %.2f, heat %.2f, pressure %.2f of the limits, %.0f m/s through the air (Mach %.2f)"),
+			H.LoadStress, H.QbarStress, H.ThermalStress, H.PressureStress, St.Air.TrueAirspeed, St.Air.Mach);
+	};
+	// What wears it most, so the pilot knows what to do about it.
+	auto Cure = [&H]() -> const TCHAR*
+	{
+		const double Max = H.MaxStress();
+		return Max <= 1.0 ? TEXT("") : Max == H.PressureStress ? TEXT(" - CLIMB") : Max == H.ThermalStress ? TEXT(" - SHIELD (H), GET OUT OF THE HEAT") : TEXT(" - SLOW DOWN");
+	};
+	if (IsWrecked())
+	{
+		if (!bHullLossTold)
+		{
+			bHullLossTold = true;
+			UE_LOG(LogAVFlight, Warning, TEXT("%s: hull lost (%s): %s."), *GetName(), UTF8_TO_TCHAR(AV::Saucer::FailureName(H.Failure)), *Describe());
+		}
+		return;
+	}
+	bHullLossTold = false;
+	if (H.Integrity < NextHullWarning)
+	{
+		Flash(FString::Printf(TEXT("HULL %.0f %%%s"), H.Integrity * 100.0, Cure()), 4.0f);
+		UE_LOG(LogAVFlight, Warning, TEXT("%s: hull at %.0f %%: %s."), *GetName(), H.Integrity * 100.0, *Describe());
+		while (NextHullWarning > 0.0 && H.Integrity < NextHullWarning)
+		{
+			NextHullWarning -= 0.25;
+		}
+	}
+	else if (H.Integrity > 0.99)
+	{
+		NextHullWarning = 0.75;
+	}
+	// The first word comes with the first load past a limit, while the hull is still whole.
+	if (H.MaxStress() > 1.05 && !bOverLimitTold)
+	{
+		bOverLimitTold = true;
+		Flash(FString::Printf(TEXT("HULL OVER ITS LIMIT%s"), Cure()), 4.0f);
+	}
+	else if (H.MaxStress() < 0.9)
+	{
+		bOverLimitTold = false;
+	}
 }
 
 void AAVSaucer::CollectOverlay(TArray<FString>& Lines) const

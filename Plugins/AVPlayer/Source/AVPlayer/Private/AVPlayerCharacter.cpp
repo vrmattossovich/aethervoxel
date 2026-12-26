@@ -20,6 +20,7 @@
 #include "Contracts/AVWaterQuery.h"
 #include "Contracts/AVSurfaceTrails.h"
 #include "Pure/AVInlandWater.h"
+#include "Pure/AVSolar.h"
 #include "Pure/AVTerrainMaterials.h"
 #include "HAL/IConsoleManager.h"
 #include "Services/AVServiceRegistry.h"
@@ -1143,7 +1144,30 @@ bool AAVPlayerCharacter::GotoBody(FName BodyId)
 		Dir = AV::DVec3{Recommended.X, Recommended.Y, Recommended.Z}.Normalized();
 	}
 	double Air = 0.0;
-	if (!FindOuterSurface(*Density, Dir, Air))
+	if (Surface && !Surface->HasSolidSurface())
+	{
+		// A gas giant: straight down there is only its core, thousands of kilometres below any light. Arrive on an
+		// island in the clouds on the day side, a third of the way from noon to the terminator, or else above the deck.
+		AV::FrameState State;
+		if (Frames->GetFrameState(BodyId, State))
+		{
+			const AV::DVec3 Noon = AV::Solar::StarDirectionLocal(State, AV::DVec3{});
+			const AV::DVec3 Aside = AV::Cross(std::fabs(Noon.Z) < 0.9 ? AV::DVec3{0.0, 0.0, 1.0} : AV::DVec3{1.0, 0.0, 0.0}, Noon).Normalized();
+			Dir = (Noon * 0.866 + Aside * 0.5).Normalized();
+		}
+		FVector3d Island;
+		if (Surface->FindIsland(FVector3d(Dir.X, Dir.Y, Dir.Z), Island))
+		{
+			Dir = AV::DVec3{Island.X, Island.Y, Island.Z}.Normalized();
+			Air = Island.Size();
+		}
+		else
+		{
+			double MinR = 0.0;
+			Density->GetRadiusBounds(MinR, Air);
+		}
+	}
+	else if (!FindOuterSurface(*Density, Dir, Air))
 	{
 		double MinR = 0.0, MaxR = 0.0;
 		Density->GetRadiusBounds(MinR, MaxR);

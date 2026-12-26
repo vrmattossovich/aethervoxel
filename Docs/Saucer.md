@@ -95,6 +95,9 @@ Turn rates are capped at 0.8 · a_max / |v| so the velocity always keeps up with
 is released. Moving, it keeps 8 m off the ground (it lifts off a pad by itself); descending, the
 Station flare limits the sink rate.
 
+The velocity is led round with the nose (feed-forward ω × v, with the field's 0.25 s lag made up), not
+dragged after it. That matters in air: a lagging velocity is an angle between the path and the disc.
+
 **Envelope protection** (on by default, P toggles it) caps the setpoint where the hull survives —
 the field moves the mass, but the air still pushes on the skin:
 
@@ -104,6 +107,24 @@ the field moves the mass, but the air still pushes on the skin:
 | dynamic pressure | ½ρv² k ≤ 0.8 · 300 kPa | |
 | entry heating | Sutton–Graves flux · nose area · k_t ≤ 0.7 · cooling power | 40 km: 1,600 / 2,700 m/s |
 | terrain | 150 m/s + 3/s × height above the ground | 1 km up: 3,150 m/s |
+
+The first three rows are limits on the speed through the *air*, the setpoint is speed over the ground,
+so the wind counts: a headwind comes off the cap, a tailwind adds to it, and wind through the disc costs
+the lift it makes. Both are held peaks (6 s), so a gust does not find the saucer at the edge. Before,
+10 m/s of headwind took the load from 0.8 to 1.3 of the limit (the drag is steep near Mach 1) and the
+hull was gone after 20 to 30 s with nothing but `LIMIT DRAG` on the panel. The other way to lose it was
+turning: at 295 m/s 5° of incidence are the g limit, and a full pull-up made 12°. Now the pitch rate is
+held back as the incidence nears what is still free (at least 13°/s remain in the test), and where the
+flare bends the path away from the nose (diving at the ground) the speed comes down with the angle.
+Pure test: ±30 m/s of wind, gusts, full pitch and yaw at 3,000 km/h asked, worst load 1.04 of the limit
+for an instant and 0.1 % of the hull.
+
+**When the hull does wear** (protection off, the deep layers) the panel flashes `HULL OVER ITS LIMIT` with
+the first load past one, then `HULL 75 %`, `50 %` and `25 %`, each with what to do about it, and the log
+says which load it was. Wear is at most 15 % a second however hard the abuse, so there are 7 s to act
+(it was gone 0.2 s after the first warning on Kanpeki). A lost hull has no drive: it falls,
+takes no Vector, hold or jump, and says so. **Z** in the wreck gives a new one, hovering in Station at
+least 50 m above land (clear of the trees) or 15 m above water.
 
 k is the shield's **field sheath**: with the shield on the aero force and the q̄ load fall to 30 %
 (and convective/entry heating to 25 %, as before). So 30,000+ km/h is open in space and above
@@ -290,7 +311,7 @@ The debug overlay shows a `deep haze` line.
 Keys: W/S forward/back, A/D strafe, Q/E yaw, Shift/Space climb, Ctrl descend, X assist
 (STATION → DRIFT → VECTOR; hold X 1 s for DIRECT), G legs, H shield, I drive, L lights, V camera, C recentre,
 F hold to leave, LMB cockpit control, J/N/U/./, orbital. In VECTOR: W/S nose down/up, A/D roll,
-Q/E yaw, Shift/Space faster, Ctrl slower, Z all stop and hold, P envelope protection. B wormhole
+Q/E yaw, Shift/Space faster, Ctrl slower, Z all stop and hold (in a wreck: new hull), P envelope protection. B wormhole
 jump to the nav target.
 
 ## 4. Testing

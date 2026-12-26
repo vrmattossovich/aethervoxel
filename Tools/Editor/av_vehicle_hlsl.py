@@ -338,9 +338,9 @@ float bead = saturate(1.0 - dot(o, o) / (0.03 + 0.08 * bh)) * step(0.35, bh) * s
 NormalTS = normalize(float3(-o * 2.2 * step(0.02, bead) * bead + (fern - 0.5) * 0.6 * frost, 1.0));
 Opacity = saturate(0.075 + 0.55 * Fres + 0.72 * frost + 0.65 * dust + 0.95 * snow + 0.16 * bead + 0.10 * scr);
 Roughness = saturate(0.035 + 0.55 * frost + 0.7 * dust + 0.7 * snow + 0.15 * scr);
-float3 tint = float3(0.012, 0.020, 0.024);
-tint = lerp(tint, float3(0.80, 0.86, 0.92), saturate(frost + snow));
-return lerp(tint, DustColor, saturate(dust * 1.4) * (1.0 - snow));
+// Clean glass scatters nothing: a base colour would be lit like paint, a pale film with blocky shadows in the sun.
+float3 cover = float3(0.80, 0.86, 0.92) * saturate(frost + snow);
+return lerp(cover, DustColor, saturate(dust * 1.4) * (1.0 - snow));
 """
 
 PROP_INPUTS = ["UV1", "Blur"]

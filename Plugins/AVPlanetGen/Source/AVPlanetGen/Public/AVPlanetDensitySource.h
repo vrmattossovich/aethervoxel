@@ -79,6 +79,7 @@ public:
 	virtual TConstArrayView<FAVSeaLifeEntry> GetSeaLife() const override { return SeaLife; }
 	virtual void ScatterVegetation(const FVector3d (&Corners)[4], int32 Lod, TArray<FAVScatterInstance>& Out) const override;
 	virtual bool FindSpawnDirection(FVector3d& OutUnitDirection) const override;
+	virtual bool FindIsland(const FVector3d& NearDirection, FVector3d& OutGround) const override;
 
 	// IAVPlanetDescription
 	virtual const FAVPlanetDescriptionInfo& GetPlanetDescription() const override { return Description; }

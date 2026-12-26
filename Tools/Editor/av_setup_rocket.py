@@ -307,7 +307,9 @@ float frostN = AVR.fbm(UV0 * float2(40.0, 40.0));
 float frost = saturate(Frost * (frostN * 1.6 + 0.1) - 0.2);
 Opacity = saturate(0.18 + 0.5 * Fres + 0.6 * frost);
 Roughness = saturate(0.03 + 0.5 * frost);
-return lerp(float3(0.02, 0.03, 0.035), float3(0.85, 0.9, 0.95), frost);
+// Clean glass scatters nothing: any base colour is lit like paint, and in sunlight that was a pale film over the
+// view, cut into blocks by the coarse shadow map a translucent surface gets (Kanpeki, 92-125 km up).
+return float3(0.85, 0.9, 0.95) * frost;
 """
 
 PLUME_CODE = r"""

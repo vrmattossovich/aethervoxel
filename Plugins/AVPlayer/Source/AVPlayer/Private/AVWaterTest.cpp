@@ -1738,7 +1738,7 @@ namespace AVWaterTestPrivate
 				{
 					bShotTaken = false;
 					LogState(*Moving);
-					WakeStats(*Moving, WadeStep != 3);
+					WakeStats(*Moving, bSprintStep); // a walk against the water's drag (1 to 1.5 m/s) leaves next to none, by design
 					Report(*Moving);
 					Shot(*Moving);
 				}
@@ -1747,7 +1747,7 @@ namespace AVWaterTestPrivate
 					const FString Stopped = FString::Printf(TEXT("wade_%s_stopped"), Names[WadeStep]);
 					bShotTaken = false;
 					LogState(*Stopped);
-					WakeStats(*Stopped, WadeStep != 3); // a slow waist-deep walk (~1 m/s) leaves almost none
+					WakeStats(*Stopped, bSprintStep);
 					Report(*Stopped);
 					Shot(*Stopped);
 					WadeStopShotAt = PhaseTime;

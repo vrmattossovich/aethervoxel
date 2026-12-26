@@ -239,6 +239,12 @@ public:
 	 * vegetation and near water. Deterministic per body. False when there is none (gas giants).
 	 */
 	virtual bool FindSpawnDirection(FVector3d& OutUnitDirection) const = 0;
+
+	/**
+	 * Worlds without a surface: a place to stand on a floating island near a direction (frame-local metres, on
+	 * the ground). A few milliseconds: for arrivals, not for every frame. False where there is none.
+	 */
+	virtual bool FindIsland(const FVector3d& NearDirection, FVector3d& OutGround) const { return false; }
 };
 
 namespace AV::GasGiant

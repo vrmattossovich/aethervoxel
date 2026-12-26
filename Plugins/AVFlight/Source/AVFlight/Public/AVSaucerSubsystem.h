@@ -17,6 +17,7 @@
 //   AV.Saucer.Spawn             (re)place the saucer next to the player now
 //   AV.Saucer.Board             board the nearest saucer (from foot)
 //   AV.Saucer.Repair            new hull, full shield, upright
+//   AV.Saucer.Refit             the same as Z in a wreck: new hull, hovering clear of ground and water
 //   AV.Saucer.Dive [km] [body]  take the piloted saucer into a gas giant: km below the 1 bar-ish
 //                               datum (negative = above it), default 10 km into CloudGiant; it
 //                               arrives riding the local jet (Drift)

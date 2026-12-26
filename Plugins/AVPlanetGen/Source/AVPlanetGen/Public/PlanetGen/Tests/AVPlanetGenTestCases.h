@@ -1221,6 +1221,29 @@ namespace AV::PlanetGen::Tests
 		const PlanetGenerator Gas = MakePlanet(Presets::Id::CloudGiant, Presets::HomePlanetSeed);
 		DVec3 Unused;
 		R.True("Spawn: none on a gas giant", !FindSpawnDirection(Gas, Unused));
+
+		// But an island to arrive on, whatever side is lit; never the core (a visit ended there in the dark, 2026-12-26).
+		const GasWorldDef& Gw = Gas.Archetype().Gas;
+		int Found = 0, Standable = 0;
+		double Farthest = 0.0;
+		for (int I = 0; I < 12; ++I)
+		{
+			const DVec3 Near = Fibonacci(I, 12);
+			DVec3 P;
+			if (!FindIsland(Gas, Near, P))
+			{
+				continue;
+			}
+			++Found;
+			const double Alt = P.Length() - Gas.GetRadius();
+			const DVec3 Up = P.Normalized();
+			Standable += Alt > Gw.IslandAltitudeMin && Gas.Sample(P + Up * 2.0, 0).Distance > 0.0f && Gas.Sample(P - Up * 3.0, 0).Distance < 0.0f ? 1 : 0;
+			Farthest = std::fmax(Farthest, std::acos(std::fmin(1.0, Dot(Up, Near))));
+		}
+		R.True("Arrival: an island near every direction of the gas giant", Found == 12);
+		R.True("Arrival: solid underfoot, open above, up in the cloud band", Standable == Found);
+		R.True("Arrival: within 3 degrees of what was asked", Farthest < 0.0524);
+		R.True("Arrival: no islands on the home planet", !FindIsland(G, D, Unused));
 	}
 
 	// --- Preview ------------------------------------------------------------------------------

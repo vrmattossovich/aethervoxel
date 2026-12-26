@@ -619,19 +619,22 @@ void FAVTerrainLayer::Swap(FAVTerrainChunkDiff& OutDiff)
 	//
 	// Switching collision costs the physics scene 0.1 to 0.3 ms per piece: 60 ms in the swap frame after some minutes of
 	// walking (Kanpeki). So the new ground becomes solid over the next frames, nearest first, and the old ground stays
-	// solid until all of it is: there is always something to stand on. Only where there was no ground to stand on (an
-	// arrival) everything becomes solid now, because whatever is placed there next looks for it.
+	// solid until all of it is: there is always something to stand on. Only where nothing at all was solid (an arrival)
+	// everything becomes solid now, because whatever is placed there next looks for it. With solid terrain about but none
+	// of it near (a craft 50 m up or more), only what is within reach does: all of it at once took 22 to 57 ms (Kanpeki).
 	TSet<uint64> Replaced;
 	for (const FStaged& S : Staged)
 	{
 		Replaced.Add(S.Id);
 	}
-	bool bGroundNear = false;
+	bool bGroundNear = false, bAnyGround = false;
 	for (const auto& It : Displayed)
 	{
 		for (int32 I = 0; I < It.Value.Batches.Num() && !bGroundNear; ++I)
 		{
-			bGroundNear = WantsCollision(It.Value.Batches[I]->Lod) && DistanceToFocus(*It.Value.Batches[I]) < 50.0;
+			const bool bSolid = WantsCollision(It.Value.Batches[I]->Lod);
+			bAnyGround |= bSolid;
+			bGroundNear = bSolid && DistanceToFocus(*It.Value.Batches[I]) < 50.0;
 		}
 	}
 	for (auto It = Displayed.CreateIterator(); It; ++It)
@@ -684,7 +687,8 @@ void FAVTerrainLayer::Swap(FAVTerrainChunkDiff& OutDiff)
 	auto FarFirst = [](const FHandOver& A, const FHandOver& B) { return A.Distance > B.Distance; };
 	CollisionOn.Sort(FarFirst);
 	CollisionOff.Sort(FarFirst);
-	HandOverCollision(!bGroundNear || Settings.CollisionSwapSeconds <= 0.0);
+	constexpr double Reach = 150.0; // m: half a second at the fastest a saucer may fly this low
+	HandOverCollision(!bAnyGround || Settings.CollisionSwapSeconds <= 0.0, bGroundNear ? 0.0 : Reach);
 	if (TargetChunks.IsValid())
 	{
 		DisplayedChunks = MoveTemp(TargetChunks);
@@ -727,13 +731,14 @@ double FAVTerrainLayer::DistanceToFocus(const FAVTerrainBatch& B) const
 	return Nearest;
 }
 
-void FAVTerrainLayer::HandOverCollision(bool bAll)
+void FAVTerrainLayer::HandOverCollision(bool bAll, double NowWithin)
 {
 	constexpr int32 MinPerFrame = 2;
 	const double Until = FPlatformTime::Seconds() + Settings.CollisionSwapSeconds;
 	for (int32 Done = 0; !CollisionOn.IsEmpty() || !CollisionOff.IsEmpty(); ++Done)
 	{
-		if (!bAll && Done >= MinPerFrame && FPlatformTime::Seconds() >= Until)
+		const bool bNow = bAll || (!CollisionOn.IsEmpty() && CollisionOn.Last().Distance < NowWithin); // sorted far first
+		if (!bNow && Done >= MinPerFrame && FPlatformTime::Seconds() >= Until)
 		{
 			return;
 		}

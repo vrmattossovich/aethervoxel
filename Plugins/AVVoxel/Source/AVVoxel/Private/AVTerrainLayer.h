@@ -309,8 +309,9 @@ private:
 	void Swap(FAVTerrainChunkDiff& OutDiff);
 	/** Metres from the nearest streaming focus to the batch's box; 0 without a focus. */
 	double DistanceToFocus(const FAVTerrainBatch& B) const;
-	/** Collision of the last swap: new ground on, then replaced ground off, nearest first. bAll: whatever is left. */
-	void HandOverCollision(bool bAll);
+	/** Collision of the last swap: new ground on, then replaced ground off, nearest first, as much as fits in the time
+	    set. bAll: whatever is left. NowWithin: new ground nearer than this (m) whatever it takes. */
+	void HandOverCollision(bool bAll, double NowWithin = 0.0);
 	void AbortCommit();
 
 	const TCHAR* Name;

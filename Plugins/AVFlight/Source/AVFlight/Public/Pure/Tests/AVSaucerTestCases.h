@@ -359,7 +359,7 @@ namespace AV::Tests::Saucer
 		Run(S, G, C, L, 20.0);
 		R.True("Saucer: a badly damaged hull leaks (cabin pressure rises toward the outside)",
 			L.Hull.CabinPressure > 101325.0 + 0.5 * (G.Model.Pressure(L.Position) - 101325.0));
-		R.True("Saucer: time-to-failure readout when wearing", TimeToFailure(L) < 0.0 || TimeToFailure(L) > 0.0);
+		R.True("Saucer: time-to-failure readout when wearing", TimeToFailure(S, L) < 0.0 || TimeToFailure(S, L) > 0.0);
 	}
 
 	inline void VacuumAndDirect(Reporter& R)
@@ -615,8 +615,82 @@ namespace AV::Tests::Saucer
 		EnterVector(S, U, B);
 		U.TargetSpeed = 3000.0;
 		U.bEnvelope = false;
-		Run(S, W, U, B, 30.0);
+		double First = -1.0, Lost = -1.0, Quarter = -1.0;
+		for (int I = 0; I < 120 * 30; ++I)
+		{
+			Step(S, U, W.At(B.Position, B.Time), W.GroundQuery(), Dt, B);
+			if (First < 0.0 && B.Hull.MaxStress() > 1.05) { First = B.Time; }
+			if (Quarter < 0.0 && B.Hull.Integrity < 0.75) { Quarter = B.Time; }
+			if (Lost < 0.0 && B.Phase == SaucerPhase::Destroyed) { Lost = B.Time; }
+		}
+		std::printf("  vector unprotected at 2 km: over the limit at %.1f s, hull 75 %% at %.1f s, lost at %.1f s\n", First, Quarter, Lost);
+		R.True("Vector: a hull past its limits leaves 6 s from the first warning, 4 s from the second", Lost < 0.0 || (Lost - First > 6.0 && Lost - Quarter > 4.0));
 		R.True("Vector: with protection off, Mach 9 at 2 km wrecks the hull", B.Hull.Integrity < 0.5 || B.Phase == SaucerPhase::Destroyed);
+	}
+
+	/**
+	 * Full speed near the ground with protection on: neither wind, gusts nor hard turns may wear the hull.
+	 * (Played on Kanpeki, 2026-12-26: 10 m/s of headwind took the whole hull in 20 s at 800 km/h, and
+	 * turning up at that speed in still air did the same in a few seconds.)
+	 */
+	inline void VectorProtectedInWindAndTurns(Reporter& R)
+	{
+		const SaucerSpec S = MakeGasGiantSaucerSpec();
+		SaucerWorld W = Home();
+		double Worst = 0.0, LeastHull = 1.0, SlowestTurn = 1e9, LeastSpeed = 1e9;
+		for (const bool bShield : {false, true})
+		{
+			for (const double Headwind : {-20.0, 0.0, 10.0, 20.0, 30.0})
+			{
+				for (int Turn = 0; Turn < 4; ++Turn) // straight, nose up, nose down, yaw
+				{
+					SaucerState A = MakeHovering(S, W, 4000.0, 0.0);
+					SaucerControls C;
+					C.bLegsDown = false;
+					C.bShield = bShield;
+					EnterVector(S, C, A);
+					C.TargetSpeed = 3000.0 / 3.6;
+					const DVec3 Forward = A.Orientation.Rotate({1.0, 0.0, 0.0});
+					DVec3 Before;
+					for (int I = 0; I < 120 * 30; ++I)
+					{
+						SaucerEnvironment E = W.At(A.Position, A.Time);
+						const double Gust = 4.0 * (std::sin(A.Time * 3.8) + 0.6 * std::sin(A.Time * 9.2 + 1.0));
+						E.Wind = Forward * (Gust - Headwind) + A.Position.Normalized() * Gust;
+						const bool bTurning = A.Time >= 10.0 && A.Time < 13.0;
+						C.Pitch = bTurning ? (Turn == 1 ? 1.0 : (Turn == 2 ? -1.0 : 0.0)) : 0.0;
+						C.Yaw = bTurning && Turn == 3 ? 1.0 : 0.0;
+						if (I == 120 * 10)
+						{
+							Before = A.Velocity;
+							LeastSpeed = std::fmin(LeastSpeed, A.Velocity.Length());
+						}
+						Step(S, C, E, W.GroundQuery(), Dt, A);
+						Worst = std::fmax(Worst, A.Hull.LoadStress);
+						if (I == 120 * 13 && Turn > 0)
+						{
+							SlowestTurn = std::fmin(SlowestTurn, AngleDeg(Before, A.Velocity) / 3.0);
+						}
+					}
+					LeastHull = std::fmin(LeastHull, A.Hull.Integrity);
+				}
+			}
+		}
+		std::printf("  vector protected in wind and turns: worst load %.2f of the limit, hull %.3f, slowest %.0f m/s, slowest turn %.1f deg/s\n",
+			Worst, LeastHull, LeastSpeed, SlowestTurn);
+		R.True("Vector: wind, gusts and hard turns at full speed cost no hull", LeastHull > 0.98 && Worst < 1.2);
+		R.True("Vector: protection leaves it fast and able to turn", LeastSpeed > 200.0 && SlowestTurn > 5.0);
+
+		// The limits are the air's: a headwind comes off the ground speed, a tailwind adds to it, and wind through the disc costs some.
+		const SpeedEnvelope Still = VectorEnvelope(S, 1.1, 285.0, 1.0e9, false);
+		const SpeedEnvelope Head = VectorEnvelope(S, 1.1, 285.0, 1.0e9, false, 20.0);
+		const SpeedEnvelope Tail = VectorEnvelope(S, 1.1, 285.0, 1.0e9, false, -20.0);
+		const SpeedEnvelope Across = VectorEnvelope(S, 1.1, 285.0, 1.0e9, false, 0.0, 20.0);
+		R.Near("Vector: headwind comes off the speed limit (m/s)", std::fabs(Still.Speed - Head.Speed - 20.0), 1e-6);
+		R.Near("Vector: tailwind adds to it (m/s)", std::fabs(Tail.Speed - Still.Speed - 20.0), 1e-6);
+		R.True("Vector: wind across the disc lowers it", Across.Speed < Still.Speed - 1.0);
+		R.True("Vector: a storm faster than the limit leaves a crawl, not a negative speed", VectorEnvelope(S, 60.0, 300.0, 1.0e9, false, 400.0).Speed >= 1.0);
+		R.True("Vector: no wind effect in vacuum", VectorEnvelope(S, 0.0, 0.0, 1.0e9, false, 20.0).Reason == SpeedLimit::Design);
 	}
 
 	/**
@@ -709,6 +783,7 @@ namespace AV::Tests::Saucer
 		VectorThirtyThousand(R);
 		VectorSlowAndHover(R);
 		VectorHoldInJetAndProtection(R);
+		VectorProtectedInWindAndTurns(R);
 		ConsoleHeadingFollowsYaw(R);
 	}
 } // namespace AV::Tests::Saucer
