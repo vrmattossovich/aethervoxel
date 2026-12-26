@@ -660,12 +660,12 @@ void UAVVegetationSubsystem::ResolveVisuals()
 	const TConstArrayView<FAVVegetationType> Types = Surface->GetVegetationTypes();
 	const UAVRenderSettings* Settings = GetDefault<UAVRenderSettings>();
 	const UAVVegetationLibrary* Library = Settings->VegetationLibrary.LoadSynchronous();
-	if (!Library)
+	const UAVVegetationLibrary* LocalLibrary = LoadLocalLibrary();
+	if (!Library && !LocalLibrary)
 	{
 		UE_LOG(LogAetherVoxel, Warning, TEXT("AVRender: vegetation library '%s' missing (run Tools/Editor/av_bind_vegetation.py)%s."),
 			*Settings->VegetationLibrary.ToString(), Settings->bUsePlaceholderMeshes ? TEXT("; using placeholder shapes") : TEXT(""));
 	}
-	const UAVVegetationLibrary* LocalLibrary = LoadLocalLibrary();
 	if (LocalLibrary)
 	{
 		UE_LOG(LogAetherVoxel, Log, TEXT("AVRender: local vegetation library '%s' in use."), *Settings->LocalVegetationLibrary.ToString());

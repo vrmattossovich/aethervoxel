@@ -150,6 +150,10 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "AetherVoxel|Saucer")
 	void Repair();
 
+	/** The way on after a lost hull (Z in a wreck): a new hull hovering in Station where the wreck is, clear of ground and water. */
+	UFUNCTION(BlueprintCallable, Category = "AetherVoxel|Saucer")
+	void Refit();
+
 	/** Board the local player without walking up to it (debug: AV.Saucer.Board). */
 	bool BoardPawn(APawn* Pawn);
 
@@ -364,7 +368,7 @@ private:
 	void OnAutopilot(const FInputActionValue& V);
 	void OnWarpUp(const FInputActionValue& V);
 	void OnWarpDown(const FInputActionValue& V);
-	void OnHold(const FInputActionValue& V) { AllStop(); }
+	void OnHold(const FInputActionValue& V) { if (IsWrecked()) { Refit(); } else { AllStop(); } }
 	void OnJump(const FInputActionValue& V);
 	void OnProtection(const FInputActionValue& V);
 	void UpdateWormhole(float DeltaSeconds);
@@ -426,6 +430,13 @@ private:
 	double AssistPressTime = -1.0;
 	bool bAssistHoldDone = false;
 	float FlashSeconds = 0.0f;
+
+	/** Warnings as the hull wears: the next share of it to announce, and whether its loss has been. */
+	void WatchHull();
+	/** A wreck takes no commands: says so and returns true. */
+	bool RefuseAsWreck();
+	double NextHullWarning = 0.75;
+	bool bHullLossTold = false;
 
 	bool bServicesRegistered = false;
 	FDelegateHandle SteppedHandle;

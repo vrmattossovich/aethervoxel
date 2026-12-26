@@ -379,3 +379,14 @@ bool UAVPlanetDensitySource::FindSpawnDirection(FVector3d& OutUnitDirection) con
 	OutUnitDirection = SpawnDirection;
 	return true;
 }
+
+bool UAVPlanetDensitySource::FindIsland(const FVector3d& NearDirection, FVector3d& OutGround) const
+{
+	AV::DVec3 P;
+	if (!Generator || !AV::PlanetGen::FindIsland(*Generator, AV::DVec3{NearDirection.X, NearDirection.Y, NearDirection.Z}, P))
+	{
+		return false;
+	}
+	OutGround = FVector3d(P.X, P.Y, P.Z);
+	return true;
+}

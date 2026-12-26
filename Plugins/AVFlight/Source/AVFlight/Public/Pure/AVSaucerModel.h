@@ -52,6 +52,15 @@
 //     dynamic pressure  v ≤ sqrt(2 f_q q̄_max / (ρ k_sheath))
 //     entry heating     Sutton–Graves flux on the nose ≤ f_h × the cooling power
 //     terrain           v ≤ 150 m/s + 3 /s × height above the ground (streaming and reaction time)
+//   The first three are limits on the speed through the air, the setpoint is speed over the frame, so
+//   the headwind comes off them (a tailwind adds): near Mach 1 the drag is so steep that 10 m/s of
+//   headwind take the load from 0.8 to 1.3 of the limit. Wind across the disc counts as well: the
+//   incidence it makes is lift the hull carries on top of the drag. Both are held peaks (they rise at
+//   once and fall over WindMemory), so gusts do not find the saucer at the edge.
+//   Turning, the velocity is led round with the nose (a = ω × v), and the pitch rate is held back as
+//   the incidence nears what the hull can still carry on top of the drag (AllowedIncidence): 12° at
+//   300 m/s in thick air is twice the g limit. The same holds where the flare bends the path away from
+//   the nose: diving at the ground, the speed comes down with the angle between the two.
 //   The shield's field sheath parts the flow: with the shield on the aero force and q̄ load fall to
 //   AeroFactor (30 %). So 30,000 km/h is open above ~85 km of a home-like atmosphere with the shield
 //   on and anywhere in space; low in thick air the drag load keeps it near Mach 1.
@@ -206,6 +215,9 @@ namespace AV::Saucer
 		double HeatFraction = 0.7;             // of the cooling power for the nose's entry flux
 		double TerrainSpeedBase = 150.0;       // m/s at the ground
 		double TerrainSpeedPerMetre = 3.0;     // 1/s
+		double WindMemory = 6.0;               // s a gust's headwind is remembered
+		double TurnLoadFraction = 0.92;        // of the hull's g limit for drag and turning together
+		double IncidenceGain = 4.0;            // 1/s: pitch rate per rad of incidence still free
 		// Speed setpoint ladder (StepSpeedSetpoint).
 		double SetpointDecade = 2.0;           // s of full input per x10
 		double SetpointLinear = 1.0;           // m/s^2 at the bottom of the ladder (fine control)
@@ -442,6 +454,8 @@ namespace AV::Saucer
 		bool bPositionHold = false;
 		double SpeedCap = 0.0;           // m/s: Vector envelope now (diagnostics, instruments)
 		SpeedLimit SpeedCapReason = SpeedLimit::Design;
+		double Headwind = 0.0;           // m/s along the nose, held peak (Vector envelope); negative = tailwind
+		double Crosswind = 0.0;          // m/s across the disc (body Z), held peak
 		double CommandedSpeed = 0.0;     // m/s: min(setpoint, envelope)
 		ContactState Contacts[MaxContacts];
 		int LegsOnGround = 0;
@@ -607,37 +621,62 @@ namespace AV::Saucer
 	};
 
 	/**
-	 * The fastest the saucer may fly here with envelope protection on: the lowest of the design
-	 * ceiling, the dynamic-pressure limit, the entry-heating limit and the terrain limit.
+	 * The airspeed (m/s, at most Ceiling) where drag and lift together load the structure with LoadFraction
+	 * of its g limit. Incidence: of the path flown to the disc (rad); Crosswind: wind through the disc (m/s).
 	 */
-	inline SpeedEnvelope VectorEnvelope(const SaucerSpec& S, double Density, double Temperature, double GroundDistance, bool bShield)
+	inline double LoadLimitedSpeed(const SaucerSpec& S, double Density, double Temperature, bool bShield,
+		double Crosswind, double Incidence, double Ceiling)
+	{
+		const double Sheath = bShield ? S.Shield.AeroFactor : 1.0;
+		const double Sound = AV::Flight::SpeedOfSound(Temperature > 1.0 ? Temperature : 288.15);
+		const double Allowed = S.Vector.LoadFraction * S.Hull.MaxLoadFactor * StandardGravity * S.EmptyMass;
+		auto Load = [&](double Speed)
+		{
+			const double Alpha = Clamp(std::fabs(Incidence) + std::atan2(std::fabs(Crosswind), Speed), 0.0, 0.5 * Pi);
+			return 0.5 * Density * (Speed * Speed + Crosswind * Crosswind) * S.RefArea() * Sheath
+				* std::hypot(DragCoefficient(S, Alpha, Speed / Sound), LiftCoefficient(S, Alpha));
+		};
+		if (Load(Ceiling) <= Allowed)
+		{
+			return Ceiling;
+		}
+		double Lo = 0.0, Hi = Ceiling; // the load grows with speed: bisection
+		for (int I = 0; I < 48; ++I)
+		{
+			const double Mid = 0.5 * (Lo + Hi);
+			(Load(Mid) > Allowed ? Hi : Lo) = Mid;
+		}
+		return Lo;
+	}
+
+	/**
+	 * The fastest the saucer may fly here with envelope protection on: the lowest of the design
+	 * ceiling, the dynamic-pressure limit, the entry-heating limit and the terrain limit. The speed is
+	 * over the frame; Headwind (m/s against the nose, negative from behind) turns the air's limits into it,
+	 * Crosswind (m/s through the disc) adds the lift of its incidence to the drag load.
+	 */
+	inline SpeedEnvelope VectorEnvelope(const SaucerSpec& S, double Density, double Temperature, double GroundDistance, bool bShield,
+		double Headwind = 0.0, double Crosswind = 0.0)
 	{
 		const VectorSpec& V = S.Vector;
 		SpeedEnvelope E{V.MaxSpeed, SpeedLimit::Design};
 		if (Density > 0.0)
 		{
 			const double Sheath = bShield ? S.Shield.AeroFactor : 1.0;
-			// Drag load, edge-on (incidence 0) with Mach-dependent wave drag: bisection on the monotonic
-			// drag/mass(v) for the speed where it reaches the allowed load.
-			const double Sound = AV::Flight::SpeedOfSound(Temperature > 1.0 ? Temperature : 288.15);
-			const double Allowed = V.LoadFraction * S.Hull.MaxLoadFactor * StandardGravity * S.EmptyMass;
-			auto Drag = [&](double Speed) { return 0.5 * Density * Speed * Speed * S.RefArea() * DragCoefficient(S, 0.0, Speed / Sound) * Sheath; };
-			if (Drag(E.Speed) > Allowed)
-			{
-				double Lo = 0.0, Hi = E.Speed;
-				for (int I = 0; I < 48; ++I)
-				{
-					const double Mid = 0.5 * (Lo + Hi);
-					(Drag(Mid) > Allowed ? Hi : Lo) = Mid;
-				}
-				E = {Lo, SpeedLimit::DragLoad};
-			}
+			const double VL = LoadLimitedSpeed(S, Density, Temperature, bShield, Crosswind, 0.0, E.Speed);
+			if (VL < E.Speed) { E = {VL, SpeedLimit::DragLoad}; }
 			const double VQ = std::sqrt(2.0 * V.QbarFraction * S.Hull.MaxQbar / (Density * Sheath));
 			if (VQ < E.Speed) { E = {VQ, SpeedLimit::DynamicPressure}; }
 			const double Thermal = bShield ? S.Shield.ThermalFactor : 1.0;
 			const double PerV3 = SuttonGravesK * std::sqrt(Density / (S.Hull.NoseRadius > 0.1 ? S.Hull.NoseRadius : 0.1)) * S.Hull.NoseArea * Thermal;
 			const double VH = std::cbrt(V.HeatFraction * S.Hull.CoolingPower / PerV3);
 			if (VH < E.Speed) { E = {VH, SpeedLimit::Heating}; }
+			if (E.Reason != SpeedLimit::Design)
+			{
+				E.Speed -= Headwind;
+				if (E.Speed < 1.0) { E.Speed = 1.0; } // a storm faster than the limit: creep, rather than flip into a hold
+				if (E.Speed > V.MaxSpeed) { E = {V.MaxSpeed, SpeedLimit::Design}; }
+			}
 		}
 		if (GroundDistance < 1.0e8)
 		{
@@ -645,6 +684,23 @@ namespace AV::Saucer
 			if (VT < E.Speed) { E = {VT, SpeedLimit::Terrain}; }
 		}
 		return E;
+	}
+
+	/**
+	 * The incidence (rad) the hull can carry now on top of its edge-on drag before the two together reach
+	 * TurnLoadFraction of the g limit. Large where the air is thin.
+	 */
+	inline double AllowedIncidence(const SaucerSpec& S, const SaucerAir& Air, bool bShield)
+	{
+		const double PerCoefficient = Air.Qbar * S.RefArea() * (bShield ? S.Shield.AeroFactor : 1.0) / (S.EmptyMass * StandardGravity); // g
+		if (PerCoefficient < 1e-6)
+		{
+			return 0.5 * Pi;
+		}
+		const double Total = S.Vector.TurnLoadFraction * S.Hull.MaxLoadFactor / PerCoefficient;
+		const double Drag = DragCoefficient(S, 0.0, Air.Mach);
+		const double Free = Total * Total - Drag * Drag;
+		return Free > 0.0 ? Clamp(std::sqrt(Free) / S.Aero.CLalpha, 0.0, 0.5 * Pi) : 0.0;
 	}
 
 	/**
@@ -669,6 +725,8 @@ namespace AV::Saucer
 		St.bHeadingHold = false;
 		St.bPositionHold = false;
 		St.VelocityIntegrator = {};
+		St.Headwind = 0.0;
+		St.Crosswind = 0.0;
 	}
 
 	/**
@@ -741,7 +799,12 @@ namespace AV::Saucer
 		const bool bOnGround = St.HasWeightOnLegs() || St.bHullContact;
 
 		// Envelope and the speed actually flown.
-		const SpeedEnvelope E = VectorEnvelope(S, Env.Density, Env.Temperature, Env.GroundDistance, St.Hull.bShieldActive);
+		const double Forget = 1.0 - std::exp(-Dt / (V.WindMemory > 0.01 ? V.WindMemory : 0.01));
+		auto Hold = [Forget](double& Peak, double Now) { Peak = Now > Peak ? Now : Peak + (Now - Peak) * Forget; };
+		Hold(St.Headwind, -Dot(Env.Wind, Xb));
+		Hold(St.Crosswind, std::fabs(Dot(Env.Wind, Q.Rotate({0.0, 0.0, 1.0}))));
+		const SpeedEnvelope E = VectorEnvelope(S, Env.Density, Env.Temperature, Env.GroundDistance, St.Hull.bShieldActive,
+			St.Headwind, St.Crosswind);
 		St.SpeedCap = C.bEnvelope ? E.Speed : V.MaxSpeed;
 		St.SpeedCapReason = C.bEnvelope ? E.Reason : SpeedLimit::Design;
 		const double Speed = Clamp(C.TargetSpeed, 0.0, St.SpeedCap);
@@ -761,7 +824,14 @@ namespace AV::Saucer
 				PCmd = Clamp(-V.LevelGain * H.Roll, -V.MaxRollRate, V.MaxRollRate);
 			}
 		}
-		const double QCmd = C.Pitch * TurnCap; // stick back (+) = nose up
+		double QCmd = C.Pitch * TurnCap; // stick back (+) = nose up
+		if (C.bEnvelope)
+		{
+			// Nose up raises the incidence at once, the velocity follows later. Only what the stick asks for is held back.
+			const double Free = AllowedIncidence(S, St.Air, St.Hull.bShieldActive) - (QCmd > 0.0 ? St.Air.Incidence : -St.Air.Incidence);
+			const double QMax = V.IncidenceGain * (Free > 0.0 ? Free : 0.0);
+			QCmd = Clamp(QCmd, -QMax, QMax);
+		}
 		const double RCmd = C.Yaw * TurnCap;
 		const DVec3 Moments{I.X * F.AttKd * (PCmd - Pqr.X), I.Y * F.AttKd * (QCmd - Pqr.Y), I.Z * F.YawKd * (RCmd - Pqr.Z)};
 		Out.Torque = ClampTorque(AV::Flight::TorqueFromMoments(Moments.X, Moments.Y, Moments.Z) - AeroTorqueBody, S.Drive.MaxTorque);
@@ -807,12 +877,30 @@ namespace AV::Saucer
 			if (Vz < Floor)
 			{
 				VCmd += Up * (Floor - Vz);
+				// The path now leaves the nose, and the disc meets the air at that angle: at full speed 5° is the g limit.
+				// Diving at the ground therefore slows down as it levels out.
+				const double Along = VCmd.Length();
+				if (C.bEnvelope && Speed > 0.0 && Env.Density > 0.0 && Along > 1.0)
+				{
+					const double Incidence = std::asin(Clamp(Dot(VCmd, Q.Rotate({0.0, 0.0, 1.0})) / Along, -1.0, 1.0));
+					VCmd = ClampLength(VCmd, LoadLimitedSpeed(S, Env.Density, Env.Temperature, St.Hull.bShieldActive, St.Crosswind, Incidence, Along));
+				}
 			}
 		}
 
 		// Velocity loop -> field acceleration (gravity, pseudo-forces, aero and buoyancy fed forward).
 		const DVec3 Err = VCmd - St.Velocity;
 		DVec3 ACmd = Err * V.Kv + St.VelocityIntegrator;
+		if (Speed > 0.0)
+		{
+			// Turning: the velocity goes round with the nose, not after it. The field answers with a first-order lag,
+			// which this asks for ahead of time (its rate of change times the lag).
+			const DVec3 Net = Out.Torque + AeroTorqueBody;
+			const DVec3 Spin = Q.Rotate(W);
+			const DVec3 SpinRate = Q.Rotate({Net.X / I.X, Net.Y / I.Y, Net.Z / I.Z});
+			const DVec3 Round = Cross(Spin, Xb * Speed);
+			ACmd += Round + (Cross(SpinRate, Xb * Speed) + Cross(Spin, Round)) * V.FieldSpoolTime;
+		}
 		const bool bSat = ACmd.Length() > V.FieldMaxAccel;
 		ACmd = ClampLength(ACmd, V.FieldMaxAccel);
 		if (!bSat)

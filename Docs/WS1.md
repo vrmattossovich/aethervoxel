@@ -285,7 +285,9 @@ commit check 18 ms, the walk over the target 8-23 ms, plants 7-17 ms. Now:
 The two rows about merging and collision come from a 10-minute walk (Kanpeki, 80 frames over 50 ms). Hundreds of merge
 tasks at once kept the workers from the render thread's own tasks for one frame of 45 to 65 ms. Showing a commit took
 up to 60 ms, and only where it has solid terrain: under 1 ms high in the air with as many clusters. New ground becomes
-solid before old ground stops being so; for up to about a second both are.
+solid before old ground stops being so; for up to about a second both are. A craft 50 m or more above the ground used to
+skip this pacing (it counted as an arrival) and paid for all pieces in the swap frame, 22 to 57 ms: now only an arrival
+with no solid terrain at all does, and otherwise the pieces within 150 m come first and the rest are paced.
 
 Merges run on their own threads. The first version ran them as four tasks on the shared workers and took 2.5 to 3 GB
 more memory within two minutes: the allocator most likely keeps freed memory with the thread that asked for it, so every

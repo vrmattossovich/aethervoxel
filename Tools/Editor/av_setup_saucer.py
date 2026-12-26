@@ -274,7 +274,8 @@ float h = saturate((SkinHeat - 0.5) * 2.0);
 Opacity = saturate(0.10 + 0.45 * Fres + 0.6 * frost + 0.25 * drops);
 Roughness = saturate(0.04 + 0.5 * frost + 0.1 * drops);
 Emissive = float3(1.0, 0.35, 0.05) * h * h * 2.0 + float3(0.25, 0.8, 1.0) * Shield * Fres * 1.5;
-return lerp(float3(0.03, 0.06, 0.07), float3(0.85, 0.9, 0.95), frost);
+// Clean glass scatters nothing: a base colour would be lit like paint, a pale film with blocky shadows in the sun.
+return float3(0.85, 0.9, 0.95) * frost;
 """
 
 GLOW_CODE = COMMON + r"""

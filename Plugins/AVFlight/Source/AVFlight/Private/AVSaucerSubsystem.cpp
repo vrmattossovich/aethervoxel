@@ -95,6 +95,15 @@ static AAVSaucer* PilotedSaucerFor(UWorld* World, const TCHAR* Cmd)
 	return Saucer;
 }
 
+static FAutoConsoleCommandWithWorld GAVSaucerRefitCmd(TEXT("AV.Saucer.Refit"), TEXT("What Z does in a wreck: a new hull, hovering where the wreck is, clear of ground and water."),
+	FConsoleCommandWithWorldDelegate::CreateLambda([](UWorld* World)
+	{
+		if (AAVSaucer* Saucer = PilotedSaucerFor(World, TEXT("AV.Saucer.Refit")))
+		{
+			Saucer->Refit();
+		}
+	}));
+
 static FAutoConsoleCommandWithWorldAndArgs GAVSaucerVectorCmd(TEXT("AV.Saucer.Vector"),
 	TEXT("AV.Saucer.Vector <km/h>: Vector mode at that speed along the nose (0 = all stop and hold)."),
 	FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& Args, UWorld* World)

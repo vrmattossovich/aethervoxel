@@ -7,6 +7,7 @@
 #include "AVCoreConversions.h"
 #include "Contracts/AVEnvironmentQuery.h"
 #include "Contracts/AVPlanetSurface.h"
+#include "Contracts/AVWaterQuery.h"
 #include "Events/AVCoreEvents.h"
 #include "Frames/AVFrameAnchorComponent.h"
 #include "Frames/AVFrameSubsystem.h"
@@ -234,6 +235,41 @@ void UAVSaucerMovementComponent::Repair()
 	Controls.bDriveOn = true;
 	PrevSim = Sim;
 	RestSeconds = 0.0f;
+}
+
+void UAVSaucerMovementComponent::Refit(double MinHeight)
+{
+	const AV::DVec3 Wreck = Sim.Position;
+	double Height = GroundDistance; // over sea this is the bed: the water counts from its own surface
+	const UAVFrameSubsystem* Frames = UAVFrameSubsystem::Get(this);
+	const UAVServiceRegistry* Registry = UAVServiceRegistry::Get(this);
+	const IAVWaterQuery* Water = Registry ? Registry->Get<IAVWaterQuery>() : nullptr;
+	if (Water && Frames)
+	{
+		const FAVWaterSample Sample = Water->QueryWater(Frames->FrameLocalToEngine(Wreck));
+		if (Sample.bHasWater)
+		{
+			Height = FMath::Min(Height, -Sample.MeanDepth);
+		}
+	}
+	Repair();
+	Sim.Position = Wreck + Wreck.Normalized() * FMath::Max(0.0, MinHeight - Height);
+	Sim.Orientation = AV::Flight::LevelOrientation(Sim.Position, Sim.Orientation.Rotate({1.0, 0.0, 0.0}));
+	Sim.Phase = AV::Saucer::SaucerPhase::Airborne;
+	for (AV::Flight::ContactState& C : Sim.Contacts)
+	{
+		C = AV::Flight::ContactState();
+	}
+	Sim.LegsOnGround = 0;
+	Sim.bHullContact = false;
+	// The lift that carries it, so it does not sag while the drive spools up.
+	const double Weight = Spec.EmptyMass * Environment.Gravity.Size() * AV::UUToMetres;
+	Sim.LiftSpool = Spec.Drive.MaxLift > 0.0 ? FMath::Clamp(Weight / Spec.Drive.MaxLift, 0.0, 1.0) : 0.0;
+	Controls.Assist = AV::Saucer::SaucerAssist::Station;
+	Controls.TargetSpeed = 0.0;
+	Controls.bEnvelope = true;
+	PrevSim = Sim;
+	Unpark();
 }
 
 void UAVSaucerMovementComponent::SampleEnvironment(double StepSeconds, AV::Saucer::SaucerEnvironment& Out)

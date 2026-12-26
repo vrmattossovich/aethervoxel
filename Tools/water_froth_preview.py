@@ -39,28 +39,34 @@ def vor(u, v):
     return f1, f2
 
 
-def froth(u, v, foam, dist):
+def froth(u, v, foam, dist, print_a):
+    print_a = np.maximum(print_a, 1e-5)  # the pixel's length on the water, m
     # Bent cells: straight Voronoi sides read as paper scraps from a swimmer's eye.
     u0, v0 = u, v
     u, v = (u + 0.022 * np.sin(v * 31.0 + 2.0 * np.sin(u * 17.0)) + 0.009 * np.sin(v * 83.0 + u * 41.0),
             v + 0.022 * np.sin(u * 29.0 + 2.0 * np.sin(v * 19.0)) + 0.009 * np.sin(u * 79.0 - v * 47.0))
-    # Bubbles of ~1 cm: they gnaw the patches' edges and leave dark water in their middles. Seen within ~4 m.
-    micro = np.clip((4.0 - dist) / 2.5, 0, 1)
+    # Bubbles of ~1 cm: they gnaw the patches' edges and leave dark water in their middles.
+    micro = np.clip((4.0 - dist) / 2.5, 0, 1) * np.clip(1.6 - 2.4 * print_a / 0.011, 0, 1)
+    mid = np.clip(1.6 - 2.4 * print_a / 0.045, 0, 1)
     c1, c2 = vor(u0 / 0.011 + 7.9, v0 / 0.011 + 5.1)
     gnaw = micro * (c1 - 0.45)
     a1, a2 = vor(u / 0.22, v / 0.22)
     b1, b2 = vor(u / 0.045 + 3.7, v / 0.045 + 1.3)
     e = a2 - a1
-    lacy = e + 0.35 * (b1 - 0.4) + 0.3 * gnaw
-    sheet = np.clip((-0.15 + 0.85 * np.minimum(foam, 0.75) - lacy) / 0.06, 0, 1)
-    fleck = np.clip((0.12 + 0.35 * foam - b1 - 0.35 * gnaw) / 0.08, 0, 1) * np.clip((0.15 + 0.6 * foam - e) / 0.2, 0, 1)
-    fr = np.maximum(sheet, fleck) * np.clip((foam - 0.04) * 6.25, 0, 1) * (0.85 + 0.15 * np.clip((b2 - b1) * 3, 0, 1))
+    lacy = e + 0.35 * mid * (b1 - 0.4) + 0.3 * gnaw
+    full = -0.18 + 0.85 * np.minimum(foam, 0.75) - lacy
+    t = np.clip(full / np.maximum(0.10, 1.5 * print_a / 0.11) + 0.5, 0, 1)
+    sheet = np.maximum(t * t * (3 - 2 * t), 0.22 * np.clip(1 + full / 0.35, 0, 1))
+    dot = 0.08 + 0.35 * foam
+    single = np.clip(3.14 * dot * dot, 0, 1) * (1 - mid) + mid * np.clip((dot + 0.04 - b1 - 0.35 * gnaw) / 0.08, 0, 1)
+    fleck = single * np.clip((0.15 + 0.6 * foam - e) / 0.2, 0, 1)
+    fr = np.maximum(sheet, fleck) * np.clip((foam - 0.04) * 6.25, 0, 1) * (0.85 + 0.15 * (0.75 * (1 - mid) + mid * np.clip((b2 - b1) * 3, 0, 1)))
     fr = fr * (1 - micro * 0.7 * np.clip((c2 - c1) * 1.8 - 0.15, 0, 1))
     far = np.clip((dist - 8) / 20, 0, 1)
     return fr * (1 - far) + far * np.clip(foam * 0.5, 0, 1)
 
 
-def render(pitch_deg, field, w=800, h=450, eye=1.0, fov_deg=90.0):
+def render(pitch_deg, field, w=1600, h=900, eye=1.0, fov_deg=90.0):
     j, i = np.mgrid[0:h, 0:w]
     x = (i + 0.5) / w * 2 - 1
     y = 1 - (j + 0.5) / h * 2
@@ -73,7 +79,8 @@ def render(pitch_deg, field, w=800, h=450, eye=1.0, fov_deg=90.0):
     u, v = rx * tt, ry * tt
     dist = tt * np.sqrt(rx ** 2 + ry ** 2 + rz ** 2)
     foam = np.where(hit, field(u, v), 0)
-    fr = froth(u, v, foam, dist)[..., None]
+    print_b = dist * 2 * t / w
+    fr = froth(u, v, foam, dist, print_b * dist / eye)[..., None]
     water = np.array([0.10, 0.30, 0.30])
     img = water * (1 - fr) + ALBEDO * fr
     img = np.where(hit[..., None], img, np.array([0.5, 0.65, 0.9]))

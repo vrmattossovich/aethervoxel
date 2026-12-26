@@ -535,4 +535,74 @@ namespace AV::PlanetGen
 		}
 		return bFound;
 	}
+
+	/**
+	 * A place to stand on a gas giant: the flat top of a floating island near a direction, the highest of the
+	 * first few found (the higher in the clouds, the more light). OutGround is on the surface, frame-local metres.
+	 * False on worlds with ground, and where there is no island within the search (about 2 degrees).
+	 */
+	inline bool FindIsland(const PlanetGenerator& G, const DVec3& Near, DVec3& OutGround)
+	{
+		const PlanetArchetype& A = G.Archetype();
+		if (A.Kind != WorldKind::GasGiant)
+		{
+			return false;
+		}
+		const GasWorldDef& Gw = A.Gas;
+		const double Top = G.GetRadius() + Gw.IslandAltitudeMax + Gw.IslandRadiusMax + Gw.IslandNoiseAmount;
+		const double Bottom = G.GetRadius() + Gw.IslandAltitudeMin;
+		// Down along D to the first solid ground; the sampled distance is a lower bound, so it can stride.
+		auto Drop = [&](const DVec3& D, double& OutR)
+		{
+			for (double R = Top; R > Bottom;)
+			{
+				const double Distance = G.Sample(D * R, 0).Distance;
+				if (Distance < 0.05)
+				{
+					OutR = R;
+					return true;
+				}
+				R -= 0.8 * Distance + 0.02;
+			}
+			return false;
+		};
+		const DVec3 Axis = Near.Normalized();
+		const DVec3 East = Cross(std::fabs(Axis.Z) < 0.9 ? DVec3{0, 0, 1} : DVec3{1, 0, 0}, Axis).Normalized();
+		const DVec3 North = Cross(Axis, East);
+		constexpr double GoldenAngle = 2.399963229728653;
+		constexpr int32_t Tries = 1500, Enough = 6;
+		constexpr double Beside = 40.0, Uneven = 12.0; // m
+		const double Spacing = 1.2 * Gw.IslandRadiusMin / G.GetRadius() * 2.0;
+		double BestR = 0.0;
+		int32_t Found = 0;
+		for (int32_t I = 0; I < Tries && Found < Enough; ++I)
+		{
+			const double Angle = Spacing * std::sqrt(static_cast<double>(I));
+			const DVec3 Side = East * std::cos(GoldenAngle * I) + North * std::sin(GoldenAngle * I);
+			const DVec3 D = (Axis + Side * Angle).Normalized();
+			double R = 0.0;
+			if (!Drop(D, R))
+			{
+				continue;
+			}
+			bool bFlat = true;
+			for (int32_t K = 0; K < 4 && bFlat; ++K)
+			{
+				const DVec3 Step = (K < 2 ? East : North) * ((K % 2 ? -Beside : Beside) / R);
+				double Rk = 0.0;
+				bFlat = Drop((D + Step).Normalized(), Rk) && std::fabs(Rk - R) < Uneven;
+			}
+			if (!bFlat)
+			{
+				continue; // on its rim
+			}
+			++Found;
+			if (R > BestR)
+			{
+				BestR = R;
+				OutGround = D * R;
+			}
+		}
+		return Found > 0;
+	}
 } // namespace AV::PlanetGen

@@ -524,8 +524,12 @@ else if (FoamCrisp > 0.0)
     float2 Fine = Fuv; // the small bubbles stay round
     Fuv += 0.022 * sin(Fuv.yx * float2(31.0, 29.0) + 2.0 * sin(Fuv * float2(17.0, 19.0)))
          + 0.009 * sin(Fuv.yx * float2(83.0, 79.0) + Fuv * float2(41.0, -47.0));
-    // Bubbles of ~1 cm gnaw the patches' edges and leave dark water in their middles. Under a pixel past ~4 m.
-    float Micro = saturate((4.0 - Dist) / 2.5);
+    // Each size of bubble is drawn only while the pixel is small enough for it (under a quarter of it: all of it, over
+    // two thirds: its average). Finer than that they flicker from pixel to pixel, and temporal upsampling turns the
+    // flicker of a moving view into hard, stepped blocks (Kanpeki, 2026-12-26, a wader's own wake 2 to 5 m away).
+    // Bubbles of ~1 cm gnaw the patches' edges and leave dark water in their middles.
+    float Micro = saturate((4.0 - Dist) / 2.5) * saturate(1.6 - 2.4 * PrintA / 0.011);
+    float Mid = saturate(1.6 - 2.4 * PrintA / 0.045);
     float2 C = float2(0.45, 0.45);
     [branch] if (Micro > 0.0)
     {
@@ -533,17 +537,25 @@ else if (FoamCrisp > 0.0)
     }
     float Gnaw = Micro * (C.x - 0.45);
     float2 A = AVFoam.Vor(Fuv / 0.22);
-    float2 B = AVFoam.Vor(Fuv / 0.045 + float2(3.7, 1.3));
+    float2 B = float2(0.45, 0.75); // their average
+    [branch] if (Mid > 0.0)
+    {
+        B = AVFoam.Vor(Fuv / 0.045 + float2(3.7, 1.3));
+    }
     float E = A.y - A.x;
-    float Lacy = E + 0.35 * (B.x - 0.4) + 0.3 * Gnaw;
+    float Lacy = E + 0.35 * (Mid * (B.x - 0.4)) + 0.3 * Gnaw;
     // Sheets close the cells as foam thickens, but never all of them: foam is capped at 0.75 here
     // so merged patches keep holes (round 4: near the eye thick foam merged into one white mass).
-    float Sheet = saturate((-0.15 + 0.85 * min(Foam, 0.75) - Lacy) / 0.06);
-    float Fleck = saturate((0.12 + 0.35 * Foam - B.x - 0.35 * Gnaw) / 0.08) * saturate((0.15 + 0.6 * Foam - E) / 0.2);
+    // Their edge is never narrower than a pixel and a half, and thin foam runs out past it: a film, not a cut-out.
+    float Full = -0.18 + 0.85 * min(Foam, 0.75) - Lacy;
+    float Sheet = smoothstep(-0.5, 0.5, Full / max(0.10, 1.5 * PrintA / 0.11));
+    Sheet = max(Sheet, 0.22 * saturate(1.0 + Full / 0.35));
+    float Dot = 0.08 + 0.35 * Foam; // radius of the single bubbles, in cells
+    float Fleck = lerp(saturate(3.14 * Dot * Dot), saturate((Dot + 0.04 - B.x - 0.35 * Gnaw) / 0.08), Mid) * saturate((0.15 + 0.6 * Foam - E) / 0.2);
     // Dying foam (under ~0.04, the ripple field's long tail) draws nothing: it left lone flecks,
     // pale crisp ovals scattered over clear water for tens of seconds (Kanpeki PR 43: they went
     // only with foam off). Same fullness as before from 0.2 up.
-    float Froth = max(Sheet, Fleck) * saturate((Foam - 0.04) * 6.25) * (0.85 + 0.15 * saturate((B.y - B.x) * 3.0));
+    float Froth = max(Sheet, Fleck) * saturate((Foam - 0.04) * 6.25) * (0.85 + 0.15 * lerp(0.75, saturate((B.y - B.x) * 3.0), Mid));
     Froth *= 1.0 - Micro * 0.7 * saturate((C.y - C.x) * 1.8 - 0.15);
     Froth = lerp(Froth, saturate(Foam * 0.5) * saturate((Foam - 0.002) * 50.0), saturate((Dist - 8.0) / 20.0)); // from 0, so no line at 0.002
     Foam = lerp(Foam, Froth, saturate(FoamCrisp));
