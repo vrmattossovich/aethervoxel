@@ -1475,12 +1475,12 @@ bool AAVPlayerCharacter::GotoTrail(const FString& Biome)
 	};
 	// Rings outwards. Only places in the right biome are simulated (about 40 ms per cell), a few dozen at most.
 	int32 Tried = 0;
-	for (double Ring = 0.0; Ring < R * 2.5 && Tried < 40; Ring += FMath::Max(400.0, Ring * 0.12))
+	for (double Ring = 0.0; Ring < R * 2.5 && Tried < 40; Ring += FMath::Max(400.0, Ring * 0.06))
 	{
-		const int32 N = Ring > 0.0 ? 12 : 1;
+		const int32 N = Ring > 0.0 ? 48 : 1; // wetland is under one per cent of the land
 		for (int32 I = 0; I < N && Tried < 40; ++I)
 		{
-			const double A = UE_DOUBLE_TWO_PI * (I + 0.5 * (Tried & 1)) / N;
+			const double A = UE_DOUBLE_TWO_PI * (I + 0.5 * (int32(Ring) & 1)) / N;
 			const AV::DVec3 At = (Up * FMath::Cos(Ring / R) + (East * FMath::Cos(A) + North * FMath::Sin(A)) * FMath::Sin(Ring / R)).Normalized();
 			const FVector3d Dir(At.X, At.Y, At.Z);
 			if (!Fits(Dir, nullptr))

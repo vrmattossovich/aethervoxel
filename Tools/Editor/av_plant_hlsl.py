@@ -257,7 +257,8 @@ float Flat = saturate((Upward - 0.35) / 0.45);
 float Wet = saturate(Weather.x * 4.0); // wet through after a minute, as the ground is
 Wet *= 2.0 - Wet;
 float3 C = BaseColor * lerp(1.0, lerp(0.85, 0.6, saturate(Rough)), Wet * (0.4 + 0.6 * Flat));
-RoughOut = lerp(Rough, lerp(0.4, 0.15, Flat), Wet * 0.8);
+// Not a mirror: glossier than this, whole bushes turned white under a grey sky.
+RoughOut = lerp(Rough, min(Rough, lerp(0.55, 0.38, Flat)), Wet * 0.8);
 [branch] if (Weather.y > 0.002)
 {
     // Leaves and boughs carry far less than the ground: they are white early, on top first, in clumps.

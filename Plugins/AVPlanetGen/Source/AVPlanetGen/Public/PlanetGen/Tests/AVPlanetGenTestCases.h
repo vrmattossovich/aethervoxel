@@ -1141,7 +1141,7 @@ namespace AV::PlanetGen::Tests
 		}
 		return H;
 	}
-	inline constexpr uint64_t GoldenTrailHash = 0x4fa2d69d0565a6a1ull;
+	inline constexpr uint64_t GoldenTrailHash = 0x56800aab1c54edcdull;
 
 	/** Trails go where they should: gentle, dry, from place to place, the same whoever asks first. */
 	inline void TrailsConnectPlaces(Reporter& R)

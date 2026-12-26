@@ -105,7 +105,16 @@ Trails are in the voxels of LOD 0 to 2, so feet, wheels and light all meet the s
 ### Wetness and puddles (steps 1 and 2)
 
 The terrain material puts puddles with a dark wet margin on flat mud, rain or not: on bogs, shores and the wet stretches
-of trails. They stay in place, a step or two long, and snow covers them. Rain's own gloss comes on top.
+of trails. They stay in place, a step or two long, and snow covers them.
+
+Rain darkens porous ground to about half and deepens its colours; it doesn't make it shiny. A film of water reflects half
+as much as dry ground, and grains and leaves hide most of that from a low eye: with more gloss the forest floor mirrored
+the white sky and was paler wet than dry. Only standing water is a mirror. Puddles fill from the lowest spots; slope, turf
+and sand raise their shore instead of fading the water, so no straight edge of a triangle shows in it. Sand and gravel
+(`DRAINING`) drink the rain.
+
+Where the ground is bare anyway (desert, tundra, scree) a trail is trodden in the same material, and every trail is worn
+in patches: an even band of another colour looked painted from the air.
 
 ### Mountains and waterfalls (step 3)
 
@@ -133,7 +142,7 @@ Densities are per 100 m2 at the best spot of the biome. Light and soil are the b
 | Wetland, lakeshore | 12..24 / > 0.6 | 260 marsh grass, reeds only in soil > 0.85 | cattails, willows, marsh shrub | 0.7 m, mud, 15 cm, puddles; the wettest hollows, about a tenth of it, are open mud | waterfowl, dragonflies |
 | Scrub | 15..25 / 0.17..0.35 | 150 dry grass | maquis, olives, limestone | 0.5 m, dirt and pebbles, 5 cm | goats |
 | Desert | > 18 / < 0.25 | none; bunches near water only | saguaro, dry shrub, boulders | 1 m, braided sand, half filled by wind | few |
-| Tundra | -12..0 / any | 90 tussock, thins with cold | dwarf birch, lichen boulders | 0.6 m, gravel, 5 cm | reindeer-like herds |
+| Tundra | -12..0 / any | 90 tussock, thins with cold | dwarf birch, lichen boulders | 0.6 m, bare soil, 5 cm | reindeer-like herds |
 | Alpine | < 6, above 1,400 m | short turf on gentle, moist ledges | cushion plants, scree | 0.4 m along contours, scree | goats, eagles |
 
 ## 4. Budget

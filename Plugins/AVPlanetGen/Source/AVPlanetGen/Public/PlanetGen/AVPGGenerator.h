@@ -2441,7 +2441,11 @@ namespace AV::PlanetGen
 			S.Height -= Share * Shape.Depth * Bowl;
 			S.Gradient = S.Gradient + T.Away * (Share * Shape.Depth * Slope);
 			S.Gradient = S.Gradient - Dir * Dot(S.Gradient, Dir);
-			S.Trail = Share * (1.0 - SmoothStep(0.4 * Seen, 1.8 * Seen, T.Distance));
+			// Worn bare here, half grown over a few steps on, wider and narrower: an even band looks painted.
+			const NoiseLayer Patches{NoiseKind::Fbm, 7.0, 2, 2.0, 0.5, 0.0, 305};
+			const double Patch = Saturate(0.75 + 1.1 * EvalLayer(Patches, Seed, Dir * Radius, VoxelSize(Lod)).Value);
+			const double Wide = Seen * (0.7 + 0.5 * Patch);
+			S.Trail = Share * (0.35 + 0.65 * Patch) * (1.0 - SmoothStep(0.4 * Wide, 1.8 * Wide, T.Distance));
 		}
 
 		Trails::Ground SenseGround(const DVec3& Dir, SampleContext* Ctx) const
@@ -2627,6 +2631,8 @@ namespace AV::PlanetGen
 				}
 				std::vector<Trails::Point> Line = Trails::Smooth(F, Routes[K].Path, Routes[K].Wear, 3.0);
 				Trails::Meander(Line, Up, Out.Anchor, Seed, 0x3E4Dull, 22.0, [](const DVec3&) { return 0.9; });
+				// Even, open ground gives them no reason to turn, but no animal walks a ruled line.
+				Trails::Meander(Line, Up, Out.Anchor, Seed, 0x3E4Full, 45.0, [](const DVec3&) { return 2.5; });
 				Trails::Meander(Line, Up, Out.Anchor, Seed, 0x3E4Eull, 95.0, [](const DVec3&) { return 5.0; });
 				double Braid = 0.0;
 				for (const Trails::Point& P : Line)

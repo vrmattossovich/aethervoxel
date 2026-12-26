@@ -529,9 +529,10 @@ namespace AV::PlanetGen::Presets
 		Trodden("Savanna", 1.0, 0.8, 0.06, Mat::Dirt, 2.5);
 		Trodden("Wetland", 0.7, 0.7, 0.15, Mat::Mud, 0.0);
 		Trodden("Mediterranean Scrub", 0.7, 0.5, 0.05, Mat::Gravel, 0.8);
-		Trodden("Desert", 0.35, 1.0, 0.05, Mat::Dirt, 3.0);
-		Trodden("Tundra", 0.6, 0.7, 0.05, Mat::Gravel, 2.0);
-		Trodden("Alpine", 0.6, 0.45, 0.05, Mat::Dirt, 0.0);
+		// Bare ground is trodden in its own stuff: another one across it looked like a painted line from the air.
+		Trodden("Desert", 0.35, 1.0, 0.05, Mat::Sand, 3.0);
+		Trodden("Tundra", 0.6, 0.7, 0.05, Mat::Permafrost, 2.0);
+		Trodden("Alpine", 0.6, 0.45, 0.05, Mat::Gravel, 0.0);
 
 		A.Strata.Layers = {{Mat::Limestone, 30.0}, {Mat::Sandstone, 60.0}, {Mat::Clay, 15.0}, {Mat::Limestone, 90.0}};
 		A.Strata.BedrockMaterial = Mat::Granite;

@@ -38,13 +38,21 @@ struct AVNoise
     }
     // F must make 1024 * F a whole number.
     float At(float3 Pm, float F) { return Value(Pm * F, 1024.0 * F); }
+    // Where water gathers on level ground, 0..1: hollows a step or two long, bent out of round, with ragged shores.
+    float Basin(float3 Pm, float Dm)
+    {
+        float3 Q = Pm + (float3(At(Pm + 11.0, 0.5), At(Pm + 23.0, 0.5), At(Pm + 47.0, 0.5)) - 0.5) * 2.4;
+        float Low = At(Q + 37.0, 0.25) * 0.42 + At(Q, 0.5) * 0.3;
+        Low += lerp(At(Pm, 2.0), 0.5, saturate(Dm / 60.0 - 0.5)) * 0.17;
+        return Low + lerp(At(Pm, 8.0), 0.5, saturate(Dm / 20.0 - 0.5)) * 0.11;
+    }
 };
 """
 
 # Rain and snow on the terrain. Weather = (wetness, snow cover, falling now, dust); cover 1 is 25 cm deep.
 # Snow lies first in hollows and between stones, then closes over them, and takes the ground's fine relief
 # with it: the normal goes over to the smooth shape of the land, with soft waves of its own.
-TERRAIN_WEATHER_INPUTS = ["BaseColor", "Rough", "NormalWS", "AO", "VN", "LocalCm", "Org", "WP", "Centre", "Weather", "Depth", "Spec"]
+TERRAIN_WEATHER_INPUTS = ["BaseColor", "Rough", "NormalWS", "AO", "VN", "LocalCm", "Org", "WP", "Centre", "Weather", "Depth", "Spec", "Soak"]
 TERRAIN_WEATHER_HLSL = NOISE_HLSL + r"""
 float3 Up = normalize(WP - Centre.xyz);
 float3 N = normalize(NormalWS);
@@ -53,35 +61,42 @@ float Flat = saturate((dot(N, Up) - 0.55) / 0.35);
 // (In step with it, ground was 2 % darker after a minute of rain, and nobody saw that it was wet: Kanpeki.)
 float Wet = saturate(Weather.x * 4.0);
 Wet *= 2.0 - Wet;
-// Porous (rough) ground darkens more when wet; smooth rock mostly turns glossy.
-float Porous = saturate(Rough), Turf = saturate((0.5 - Spec) / 0.4);
-float3 C = BaseColor * lerp(1.0, lerp(0.75, 0.5, Porous), Wet * (0.4 + 0.6 * Flat));
-// Water runs down between blades of grass and lies there out of sight: turf (Spec 0.1 to 0.5 = bare ground) gets dark, not glossy.
-// Wet soil shines a little on every grain; only water that stands is a mirror.
-RoughOut = lerp(Rough, lerp(lerp(0.5, 0.38, Flat), 0.7, Turf), Wet);
+// Porous (rough) ground darkens more when wet and its colours deepen; smooth rock mostly turns glossy.
+float Porous = smoothstep(0.35, 0.8, Rough), Turf = saturate((0.5 - Spec) / 0.4);
+float3 C = BaseColor * lerp(1.0, lerp(0.72, 0.45, Porous), Wet * (0.7 + 0.3 * Flat));
+C = max(lerp(dot(C, float3(0.3, 0.59, 0.11)), C, 1.0 + 0.2 * Wet), 0.0);
+// A film of water has half the reflection of dry ground (Spec 0.25), and leaves, grains and blades hide most of it from a low
+// eye. With Spec 0.5 and roughness 0.4 the whole forest floor mirrored the white sky: paler wet than dry (Kanpeki).
+RoughOut = lerp(Rough, min(Rough, lerp(0.35, lerp(0.62, 0.8, Turf), Porous)), Wet);
+SpecOut = lerp(Spec, min(Spec, lerp(0.25, 0.12, Porous)), Wet);
 NormalOut = N;
 AOOut = AO;
-SpecOut = Spec;
 AVNoise Nz;
 float3 Pm = LocalCm * 0.01 + Org;
 float3 Nv = normalize(VN);
 float Dm = Depth * 0.01;
 // Puddles: from about a minute of heavy rain water gathers in the lowest spots of level ground, and it spreads while the
-// rain lasts and shrinks back into them as they dry. In turf only the deepest ones rise above the grass.
+// rain lasts and shrinks back into them as they dry. In turf only the deepest rise above the grass, and sand (Soak) drinks all.
 float Fill = saturate((Weather.x - 0.12) / 0.6);
 [branch] if (Fill > 0.0 && Dm < 250.0)
 {
-    float Level = saturate((dot(Nv, Up) - 0.965) / 0.025) * saturate(2.0 - Dm / 125.0);
-    float Low = Nz.At(Pm + 37.0, 0.25) * 0.4 + Nz.At(Pm, 0.5) * 0.35 + lerp(Nz.At(Pm, 2.0), 0.5, saturate(Dm / 60.0 - 0.5)) * 0.25;
-    Low += 0.12 * (1.0 - AO) * saturate(2.0 - Dm / 10.0);
-    float Edge = lerp(0.72, 0.545, sqrt(Fill)) + 0.05 * Turf, Bank = 0.015 + 0.06 * saturate(Dm / 100.0);
-    float Pool = smoothstep(Edge - Bank, Edge + Bank, Low) * Level;
-    // The bed shows through a few centimetres of water, darker; above it the sky.
-    C *= 1.0 - 0.45 * Pool;
-    RoughOut = lerp(RoughOut, 0.05, Pool);
-    NormalOut = normalize(lerp(N, Up, Pool));
+    // Slope, turf and sand raise the shore instead of fading the water: what changes from vertex to vertex would draw
+    // straight edges into it. Level: flat to 5 degrees, none from 13.
+    float Tilt = 1.0 - saturate((dot(Nv, Up) - 0.974) / 0.022);
+    float Low = Nz.Basin(Pm, Dm) + 0.10 * (1.0 - AO) * saturate(2.0 - Dm / 10.0);
+    float Edge = lerp(0.74, 0.58, sqrt(Fill)) + 0.35 * Tilt + 0.03 * Turf + 0.35 * Soak + 0.3 * saturate(Dm / 125.0 - 1.0);
+    float Bank = 0.02 + 0.06 * saturate(Dm / 100.0);
+    float Damp = smoothstep(Edge - 0.09, Edge, Low);
+    float Pool = smoothstep(Edge - 0.3 * Bank, Edge + Bank, Low);
+    // First the water covers the grains (their normals go), then it shines: a glossy rim over rough grains glittered white.
+    float Mirror = smoothstep(0.5, 1.0, Pool), Deep = saturate((Low - Edge) / 0.14);
+    C *= 1.0 - 0.25 * Damp;
+    // The bed shows through the first centimetres; deeper, stirred-up soil hides it.
+    C = lerp(C, C * 0.6 + float3(0.020, 0.016, 0.010) * Deep, Pool * (0.5 + 0.5 * Deep));
+    NormalOut = normalize(lerp(N, Up, smoothstep(0.0, 0.5, Pool)));
+    RoughOut = lerp(RoughOut, 0.05 + 0.08 * saturate(Weather.z), Mirror); // drops break the mirror
     AOOut = lerp(AO, 1.0, Pool);
-    SpecOut = lerp(Spec, 0.3, Pool);
+    SpecOut = lerp(SpecOut, 0.25, Mirror);
 }
 [branch] if (Weather.y > 0.002)
 {
