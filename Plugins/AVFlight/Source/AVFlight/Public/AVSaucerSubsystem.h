@@ -83,6 +83,8 @@ private:
 	UClass* ResolveSaucerClass() const;
 	bool FindPad(const APawn& Pawn, FVector& OutLocation, FQuat& OutRotation) const;
 	bool TestPad(const FVector& Centre, const FVector& Up, double& OutGroundHeight) const;
+	/** Free air beside the player, 20 m or more above whatever ground is there. */
+	FVector FindHoverPlace(const APawn& Pawn, const FVector& Ground, const FVector& Up, const FVector& Side) const;
 	bool PlaceSaucer(const FVector& Location, const FQuat& Rotation, bool bAirborne, const FString& Why);
 	void TickSoak(float DeltaTime);
 	void TickJumpTour(float DeltaTime);

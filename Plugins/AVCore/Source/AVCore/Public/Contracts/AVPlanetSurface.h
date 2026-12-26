@@ -108,6 +108,20 @@ struct AVCORE_API FAVWaterBody
 	TSharedPtr<const FAVWaterSheet> Sheet;
 };
 
+/** Animal trails around one gathering place, and the places they lead to. Plain struct: never reflected. */
+struct AVCORE_API FAVTrailGroup
+{
+	struct FTrail
+	{
+		TArray<FVector3d> Points; // frame-local metres on the mean radius (project onto the ground), about 3 m apart
+		float Wear = 0.0f;        // 0..1 in the middle of the trail
+	};
+	TArray<FTrail> Trails;
+	/** Unit directions. The hub is where water, open ground and shelter come together. */
+	FVector3d Hub = FVector3d::UnitZ();
+	TArray<FVector3d> Feeding, Bedding;
+};
+
 /** The ground and climate under one direction. */
 USTRUCT(BlueprintType)
 struct AVCORE_API FAVSurfacePoint
@@ -231,6 +245,12 @@ public:
 	 * and cache by FAVWaterBody::Id.
 	 */
 	virtual void GetLakes(const FVector3d& FrameLocalPosition, double SearchRadius, TArray<FAVWaterBody>& Out) const = 0;
+
+	/**
+	 * Animal trails whose gathering place lies near FrameLocalPosition (at least those reaching within SearchRadius
+	 * metres of it). The first call for an area simulates it, about 40 ms per half kilometre square: call from a worker.
+	 */
+	virtual void GetTrails(const FVector3d& FrameLocalPosition, double SearchRadius, TArray<FAVTrailGroup>& Out) const {}
 
 	/** Every vegetation type of this body; FAVScatterInstance::Type indexes this array. */
 	virtual TConstArrayView<FAVVegetationType> GetVegetationTypes() const = 0;

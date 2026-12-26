@@ -396,6 +396,11 @@ int32 UAVRocketSubsystem::StepPadSearch(FPadSearch& Search, double BudgetSeconds
 	}
 	Search.bActive = false;
 	Spend();
+	if (Search.FoundNoGround())
+	{
+		UE_LOG(LogAVFlight, Verbose, TEXT("Rocket pad search: no ground around the player yet."));
+		return -1;
+	}
 	UE_LOG(LogAVFlight, Warning, TEXT("Rocket pad search %.0f-%.0f m: rejected %d no ground, %d steep, %d uneven, %d obstructed overhead, %d near other craft, %d wet (%.1f ms over %d frames)."),
 		RocketSearchMin, RocketSearchMax, Search.Rejects[0], Search.Rejects[1], Search.Rejects[2], Search.Rejects[3], Search.Rejects[4], Search.Rejects[5],
 		Search.Seconds * 1000.0, Search.Frames);
@@ -1002,6 +1007,10 @@ void UAVRocketSubsystem::Tick(float DeltaTime)
 		bAutoSpawnDone = PlaceRocket(Ground, Up, Dorsal, TEXT("auto"));
 	}
 	RetrySeconds = 4.0f;
+	if (Result != 1 && AutoSearch.FoundNoGround())
+	{
+		return; // the land is still being made: that was no try
+	}
 	if (++AutoTries >= 8 && !bAutoSpawnDone)
 	{
 		UE_LOG(LogAVFlight, Log, TEXT("Rocket: no clear pad near the player after %d tries; AV.Rocket.Spawn tries again from elsewhere."), AutoTries);

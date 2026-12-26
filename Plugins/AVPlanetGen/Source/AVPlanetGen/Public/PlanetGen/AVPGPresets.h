@@ -505,6 +505,33 @@ namespace AV::PlanetGen::Presets
 		A.BiomeAltitudeSoftness = 60.0;
 		A.Ecology.bEnabled = true;
 
+		// What animals leave behind in each biome: traffic, tread width and depth (m), material, braiding (m).
+		A.Trails.bEnabled = true;
+		auto Trodden = [&A](const char* Name, double Traffic, double Width, double Depth, uint8_t Material, double Braid)
+		{
+			for (BiomeDef& B : A.Biomes)
+			{
+				if (B.Name == Name)
+				{
+					B.TrailTraffic = Traffic;
+					B.TrailWidth = Width;
+					B.TrailDepth = Depth;
+					B.TrailMaterial = Material;
+					B.TrailBraid = Braid;
+				}
+			}
+		};
+		Trodden("Temperate Forest", 0.8, 0.6, 0.08, Mat::Dirt, 0.0);
+		Trodden("Boreal Forest", 0.7, 0.55, 0.06, Mat::Dirt, 0.0);
+		Trodden("Rainforest", 0.7, 0.8, 0.12, Mat::Mud, 0.0);
+		Trodden("Temperate Grassland", 0.9, 0.6, 0.08, Mat::Dirt, 1.8);
+		Trodden("Savanna", 1.0, 0.8, 0.06, Mat::Dirt, 2.5);
+		Trodden("Wetland", 0.7, 0.7, 0.15, Mat::Mud, 0.0);
+		Trodden("Mediterranean Scrub", 0.7, 0.5, 0.05, Mat::Gravel, 0.8);
+		Trodden("Desert", 0.35, 1.0, 0.05, Mat::Dirt, 3.0);
+		Trodden("Tundra", 0.6, 0.7, 0.05, Mat::Gravel, 2.0);
+		Trodden("Alpine", 0.6, 0.45, 0.05, Mat::Dirt, 0.0);
+
 		A.Strata.Layers = {{Mat::Limestone, 30.0}, {Mat::Sandstone, 60.0}, {Mat::Clay, 15.0}, {Mat::Limestone, 90.0}};
 		A.Strata.BedrockMaterial = Mat::Granite;
 		A.Strata.Warp = Layer(NoiseKind::Fbm, 900.0, 3, 0.5, 91);

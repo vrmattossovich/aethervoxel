@@ -189,6 +189,11 @@ void UAVPlanetArchetype::ToPure(PG::PlanetArchetype& O) const
 		P.CliffMaterial = B.CliffMaterial;
 		P.CoverMaterial = B.CoverMaterial;
 		P.CoverDensity = B.CoverDensity;
+		P.TrailTraffic = B.TrailTraffic;
+		P.TrailWidth = B.TrailWidth;
+		P.TrailDepth = B.TrailDepth;
+		P.TrailMaterial = B.TrailMaterial;
+		P.TrailBraid = B.TrailBraid;
 		P.TopsoilDepth = B.TopsoilDepth;
 		P.SoilDepth = B.SoilDepth;
 		P.CliffSlope = SlopeFromDegrees(B.CliffSlopeDegrees);
@@ -286,6 +291,10 @@ void UAVPlanetArchetype::ToPure(PG::PlanetArchetype& O) const
 	Ec.SunDrying = Ecology.SunDrying;
 	Ec.Glades = ::ToPure(Ecology.Glades);
 	Ec.Soil = ::ToPure(Ecology.Soil);
+	O.Trails.bEnabled = Trails.bEnabled;
+	O.Trails.CellSize = Trails.CellSize;
+	O.Trails.MudSoil = Trails.MudSoil;
+	O.Trails.MudMaterial = Trails.MudMaterial;
 
 	PG::LakeDef& Lk = O.Lakes;
 	Lk.bEnabled = Lakes.bEnabled;
@@ -461,6 +470,11 @@ void UAVPlanetArchetype::FromPure(const PG::PlanetArchetype& In)
 		U.CliffMaterial = B.CliffMaterial;
 		U.CoverMaterial = B.CoverMaterial;
 		U.CoverDensity = B.CoverDensity;
+		U.TrailTraffic = B.TrailTraffic;
+		U.TrailWidth = B.TrailWidth;
+		U.TrailDepth = B.TrailDepth;
+		U.TrailMaterial = B.TrailMaterial;
+		U.TrailBraid = B.TrailBraid;
 		U.TopsoilDepth = B.TopsoilDepth;
 		U.SoilDepth = B.SoilDepth;
 		U.CliffSlopeDegrees = DegreesFromSlope(B.CliffSlope);
@@ -561,6 +575,10 @@ void UAVPlanetArchetype::FromPure(const PG::PlanetArchetype& In)
 	Ecology.SunDrying = Ec.SunDrying;
 	Ecology.Glades = ::FromPure(Ec.Glades);
 	Ecology.Soil = ::FromPure(Ec.Soil);
+	Trails.bEnabled = In.Trails.bEnabled;
+	Trails.CellSize = In.Trails.CellSize;
+	Trails.MudSoil = In.Trails.MudSoil;
+	Trails.MudMaterial = In.Trails.MudMaterial;
 
 	const PG::LakeDef& Lk = In.Lakes;
 	Lakes.bEnabled = Lk.bEnabled;

@@ -254,7 +254,8 @@ WEATHER = NOISE + r"""
 float3 Up = normalize(WP - Centre.xyz);
 float Upward = dot(normalize(NormalWS), Up);
 float Flat = saturate((Upward - 0.35) / 0.45);
-float Wet = Weather.x;
+float Wet = saturate(Weather.x * 4.0); // wet through after a minute, as the ground is
+Wet *= 2.0 - Wet;
 float3 C = BaseColor * lerp(1.0, lerp(0.85, 0.6, saturate(Rough)), Wet * (0.4 + 0.6 * Flat));
 RoughOut = lerp(Rough, lerp(0.4, 0.15, Flat), Wet * 0.8);
 [branch] if (Weather.y > 0.002)
