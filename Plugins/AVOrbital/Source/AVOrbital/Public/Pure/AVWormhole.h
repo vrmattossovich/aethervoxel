@@ -56,25 +56,27 @@ namespace AV::Orbital
 		const double M01 = Y.X, M11 = Y.Y, M21 = Y.Z;
 		const double M02 = Z.X, M12 = Z.Y, M22 = Z.Z;
 		const double Tr = M00 + M11 + M22;
+		// Floor for the branches not taken: MSVC folds them for constant axes and stops with C4723 (divide by 0).
+		auto Root = [](double V) { return std::sqrt(V > 1e-9 ? V : 1e-9) * 2.0; };
 		DQuat Q;
 		if (Tr > 0.0)
 		{
-			const double S = std::sqrt(Tr + 1.0) * 2.0;
+			const double S = Root(Tr + 1.0);
 			Q = {0.25 * S, (M21 - M12) / S, (M02 - M20) / S, (M10 - M01) / S};
 		}
 		else if (M00 > M11 && M00 > M22)
 		{
-			const double S = std::sqrt(1.0 + M00 - M11 - M22) * 2.0;
+			const double S = Root(1.0 + M00 - M11 - M22);
 			Q = {(M21 - M12) / S, 0.25 * S, (M01 + M10) / S, (M02 + M20) / S};
 		}
 		else if (M11 > M22)
 		{
-			const double S = std::sqrt(1.0 + M11 - M00 - M22) * 2.0;
+			const double S = Root(1.0 + M11 - M00 - M22);
 			Q = {(M02 - M20) / S, (M01 + M10) / S, 0.25 * S, (M12 + M21) / S};
 		}
 		else
 		{
-			const double S = std::sqrt(1.0 + M22 - M00 - M11) * 2.0;
+			const double S = Root(1.0 + M22 - M00 - M11);
 			Q = {(M10 - M01) / S, (M02 + M20) / S, (M12 + M21) / S, 0.25 * S};
 		}
 		return Q.Normalized();
