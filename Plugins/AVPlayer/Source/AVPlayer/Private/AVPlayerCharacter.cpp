@@ -1451,6 +1451,145 @@ bool AAVPlayerCharacter::StandFacing(const AV::DVec3& Dir, const AV::DVec3& Targ
 	return true;
 }
 
+bool AAVPlayerCharacter::GotoTrail(const FString& Biome)
+{
+	UAVFrameSubsystem* Frames = UAVFrameSubsystem::Get(this);
+	const UAVServiceRegistry* Registry = UAVServiceRegistry::Get(this);
+	const IAVPlanetSurface* Surface = Frames && Registry ? Cast<IAVPlanetSurface>(Registry->GetRaw(UAVPlanetSurface::StaticClass(), Frames->GetActiveFrameId())) : nullptr;
+	if (!Surface || !Surface->HasSolidSurface())
+	{
+		return false;
+	}
+	const double R = Surface->GetMeanRadius();
+	const AV::DVec3 Up = Frames->EngineToFrameLocal(GetActorLocation()).Normalized();
+	const AV::DVec3 East = AV::Cross(FMath::Abs(Up.Z) < 0.9 ? AV::DVec3{0, 0, 1} : AV::DVec3{1, 0, 0}, Up).Normalized();
+	const AV::DVec3 North = AV::Cross(Up, East);
+	auto Fits = [&](const FVector3d& Dir, FName* OutBiome)
+	{
+		const FAVSurfacePoint P = Surface->QuerySurface(Dir, 3);
+		if (OutBiome)
+		{
+			*OutBiome = P.Biome;
+		}
+		return !P.bUnderwater && P.Height > 5.0 && (Biome.IsEmpty() || P.Biome.ToString().Contains(Biome));
+	};
+	// Rings outwards. Only places in the right biome are simulated (about 40 ms per cell), a few dozen at most.
+	int32 Tried = 0;
+	for (double Ring = 0.0; Ring < R * 2.5 && Tried < 40; Ring += FMath::Max(400.0, Ring * 0.06))
+	{
+		const int32 N = Ring > 0.0 ? 48 : 1; // wetland is under one per cent of the land
+		for (int32 I = 0; I < N && Tried < 40; ++I)
+		{
+			const double A = UE_DOUBLE_TWO_PI * (I + 0.5 * (int32(Ring) & 1)) / N;
+			const AV::DVec3 At = (Up * FMath::Cos(Ring / R) + (East * FMath::Cos(A) + North * FMath::Sin(A)) * FMath::Sin(Ring / R)).Normalized();
+			const FVector3d Dir(At.X, At.Y, At.Z);
+			if (!Fits(Dir, nullptr))
+			{
+				continue;
+			}
+			++Tried;
+			TArray<FAVTrailGroup> Groups;
+			Surface->GetTrails(Dir * R, 100.0, Groups);
+			const FAVTrailGroup::FTrail* Best = nullptr;
+			int32 BestPoint = 0;
+			for (const FAVTrailGroup& G : Groups)
+			{
+				for (const FAVTrailGroup::FTrail& T : G.Trails)
+				{
+					const int32 Mid = T.Points.Num() / 2;
+					if (T.Points.Num() > 12 && (!Best || T.Wear > Best->Wear) && Fits(T.Points[Mid].GetSafeNormal(), nullptr))
+					{
+						Best = &T;
+						BestPoint = Mid;
+					}
+				}
+			}
+			if (Best)
+			{
+				const FVector3d Stand = Best->Points[BestPoint].GetSafeNormal(), Ahead = Best->Points[BestPoint + 4].GetSafeNormal();
+				FName Where;
+				Fits(Stand, &Where);
+				const FVector3d Target = Ahead * (R + Surface->QuerySurface(Ahead, 0).Height + 0.3);
+				UE_LOG(LogAVPlayer, Log, TEXT("AV.Player.GotoTrail: a trail of %d m in %s, wear %.2f, %.1f km from here (%d places tried)."),
+					Best->Points.Num() * 3, *Where.ToString(), Best->Wear, Ring * 0.001, Tried);
+				return StandFacing(AV::DVec3{Stand.X, Stand.Y, Stand.Z}, AV::DVec3{Target.X, Target.Y, Target.Z});
+			}
+		}
+	}
+	UE_LOG(LogAVPlayer, Warning, TEXT("AV.Player.GotoTrail: no trail found%s%s (%d places tried)."), Biome.IsEmpty() ? TEXT("") : TEXT(" in biome "), *Biome, Tried);
+	return false;
+}
+
+bool AAVPlayerCharacter::GotoPlant(const FString& Name)
+{
+	const UAVFrameSubsystem* Frames = UAVFrameSubsystem::Get(this);
+	const UAVServiceRegistry* Registry = UAVServiceRegistry::Get(this);
+	const IAVPlanetSurface* Surface = Frames && Registry ? Cast<IAVPlanetSurface>(Registry->GetRaw(UAVPlanetSurface::StaticClass(), Frames->GetActiveFrameId())) : nullptr;
+	if (!Surface || !Surface->HasSolidSurface())
+	{
+		return false;
+	}
+	const TConstArrayView<FAVVegetationType> Types = Surface->GetVegetationTypes();
+	TSet<int32> Wanted;
+	TSet<FName> Biomes;
+	int32 Lod = 3;
+	for (int32 I = 0; I < Types.Num(); ++I)
+	{
+		if (Types[I].Name.ToString().Equals(Name, ESearchCase::IgnoreCase))
+		{
+			Wanted.Add(I);
+			Biomes.Add(Types[I].Biome);
+			Lod = FMath::Clamp(Types[I].MaxLod, 0, Lod);
+		}
+	}
+	const double R = Surface->GetMeanRadius();
+	const AV::DVec3 Up = Frames->EngineToFrameLocal(GetActorLocation()).Normalized();
+	const AV::DVec3 East = AV::Cross(FMath::Abs(Up.Z) < 0.9 ? AV::DVec3{0, 0, 1} : AV::DVec3{1, 0, 0}, Up).Normalized();
+	const AV::DVec3 North = AV::Cross(Up, East);
+	// Rings outwards, a square of 128 m at each place in the right biome: a few milliseconds each.
+	int32 Tried = 0;
+	for (double Ring = 0.0; !Wanted.IsEmpty() && Ring < R * 3.0 && Tried < 200; Ring += FMath::Max(200.0, Ring * 0.12))
+	{
+		const int32 N = Ring > 0.0 ? 16 : 1;
+		for (int32 I = 0; I < N && Tried < 200; ++I)
+		{
+			const double A = UE_DOUBLE_TWO_PI * I / N;
+			const AV::DVec3 At = (Up * FMath::Cos(Ring / R) + (East * FMath::Cos(A) + North * FMath::Sin(A)) * FMath::Sin(Ring / R)).Normalized();
+			if (!Biomes.Contains(Surface->QuerySurface(FVector3d(At.X, At.Y, At.Z), 3).Biome))
+			{
+				continue;
+			}
+			++Tried;
+			const AV::DVec3 E = AV::Cross(FMath::Abs(At.Z) < 0.9 ? AV::DVec3{0, 0, 1} : AV::DVec3{1, 0, 0}, At).Normalized(), Q = AV::Cross(At, E);
+			FVector3d Corners[4]; // counter-clockwise from outside
+			for (int32 K = 0; K < 4; ++K)
+			{
+				const AV::DVec3 C = (At * R + E * (K == 1 || K == 2 ? 64.0 : -64.0) + Q * (K >= 2 ? 64.0 : -64.0)).Normalized();
+				Corners[K] = FVector3d(C.X, C.Y, C.Z);
+			}
+			TArray<FAVScatterInstance> Plants;
+			Surface->ScatterVegetation(Corners, Lod, Plants);
+			const FAVScatterInstance* Best = nullptr;
+			for (const FAVScatterInstance& P : Plants)
+			{
+				if (Wanted.Contains(P.Type) && (!Best || P.Scale > Best->Scale))
+				{
+					Best = &P;
+				}
+			}
+			if (Best)
+			{
+				const AV::DVec3 Foot{Best->Position.X, Best->Position.Y, Best->Position.Z};
+				UE_LOG(LogAVPlayer, Log, TEXT("AV.Player.GotoPlant: %s in %s, scale %.2f, %.1f km from here (%d places tried)."), *Name, *Types[Best->Type].Biome.ToString(),
+					Best->Scale, Ring * 0.001, Tried);
+				return StandFacing((Foot + E * 5.0).Normalized(), Foot + At * 0.5);
+			}
+		}
+	}
+	UE_LOG(LogAVPlayer, Warning, TEXT("AV.Player.GotoPlant: %s '%s' (%d places tried)."), Wanted.IsEmpty() ? TEXT("this world has no") : TEXT("found no"), *Name, Tried);
+	return false;
+}
+
 bool AAVPlayerCharacter::GotoLake(bool bPond, bool bShore)
 {
 	UAVFrameSubsystem* Frames = UAVFrameSubsystem::Get(this);
@@ -1782,6 +1921,30 @@ static FAutoConsoleCommandWithWorldAndArgs GAVPlayerGotoClearingCmd(
 		}
 	}));
 
+static FAutoConsoleCommandWithWorldAndArgs GAVPlayerGotoTrailCmd(
+	TEXT("AV.Player.GotoTrail"),
+	TEXT("AV.Player.GotoTrail [Biome] — debug travel: stand on the nearest well-worn animal trail, looking along it; Biome is part of a biome's name (Savanna, Tundra, Boreal, ...)."),
+	FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& Args, UWorld* World)
+	{
+		APlayerController* PC = World ? World->GetFirstPlayerController() : nullptr;
+		if (AAVPlayerCharacter* Player = PC ? Cast<AAVPlayerCharacter>(PC->GetPawn()) : nullptr)
+		{
+			Player->GotoTrail(FString::Join(Args, TEXT(" ")));
+		}
+	}));
+
+static FAutoConsoleCommandWithWorldAndArgs GAVPlayerGotoPlantCmd(
+	TEXT("AV.Player.GotoPlant"),
+	TEXT("AV.Player.GotoPlant <species> — debug travel: stand 5 m from the nearest plant or rock of that name, wherever on this world it grows (Desert Boulder, Saguaro, ...)."),
+	FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& Args, UWorld* World)
+	{
+		APlayerController* PC = World ? World->GetFirstPlayerController() : nullptr;
+		if (AAVPlayerCharacter* Player = PC ? Cast<AAVPlayerCharacter>(PC->GetPawn()) : nullptr)
+		{
+			Player->GotoPlant(FString::Join(Args, TEXT(" ")));
+		}
+	}));
+
 static FAutoConsoleCommandWithWorldAndArgs GAVPlayerGotoPoiCmd(
 	TEXT("AV.Player.GotoPOI"),
 	TEXT("AV.Player.GotoPOI [Index=0] — debug travel: stand beside the Index-th nearest ruin or landmark (see AV.POI.List), at rest."),
@@ -1844,6 +2007,28 @@ bool AAVPlayerCharacter::GotoGround(const FString& MaterialName, FName BodyId, b
 		Start = AV::DVec3{Rec.X, Rec.Y, Rec.Z}.Normalized();
 	}
 	const double MeanR = Surface->GetMeanRadius();
+	// The finest ground knows the animal trails, and finding those takes tens of milliseconds for each new place: a look at
+	// the coarser ground (LOD 3, no trails) sorts out nearly every place first. bNear: the material is there, but second.
+	auto Glance = [&](const AV::DVec3& Dir, bool& bNear) -> bool
+	{
+		constexpr int32 Lod = 3;
+		const FAVSurfacePoint P = Surface->QuerySurface(FVector3d(Dir.X, Dir.Y, Dir.Z), Lod);
+		if (P.bUnderwater || P.SlopeDegrees > 22.0)
+		{
+			return false;
+		}
+		for (const double Below : {0.25, 2.0, 6.0})
+		{
+			const AV::DVec3 Q = Dir * (MeanR + P.Height - Below);
+			const FAVVoxelSample S = Density->Sample(Q.X, Q.Y, Q.Z, Lod);
+			if (S.Material != AV::Mat::None)
+			{
+				bNear = S.SecondaryMaterial == Wanted || S.SecondaryMaterial == Alias;
+				return S.Material == Wanted || S.Material == Alias;
+			}
+		}
+		return false;
+	};
 	auto Probe = [&](const AV::DVec3& Dir) -> bool
 	{
 		const FAVSurfacePoint P = Surface->QuerySurface(FVector3d(Dir.X, Dir.Y, Dir.Z), 0);
@@ -1894,9 +2079,9 @@ bool AAVPlayerCharacter::GotoGround(const FString& MaterialName, FName BodyId, b
 		Found = Start;
 	}
 	int32 Probes = 1;
-	// Cliffs are small and rare (DuneWorld: 3 sandstone slopes in 8,600 probes), so look closer for them.
-	const double Growth = bSteep ? 1.12 : 1.5;
-	const double Step = bSteep ? 0.05 : 0.2;
+	// About 8,600 places: cliffs and mud are small and rare (DuneWorld: 3 sandstone slopes in that many).
+	const double Growth = 1.12;
+	const double Step = 0.05;
 	for (double Arc = 100.0; !bFound && Arc / MeanR < PI; Arc *= Growth)
 	{
 		const double Theta = Arc / MeanR;
@@ -1906,10 +2091,27 @@ bool AAVPlayerCharacter::GotoGround(const FString& MaterialName, FName BodyId, b
 			const double A = 2.0 * PI * (I + 0.5 * (int32(Arc) & 1)) / N;
 			const AV::DVec3 Dir = (Start * FMath::Cos(Theta) + (E1 * FMath::Cos(A) + E2 * FMath::Sin(A)) * FMath::Sin(Theta)).Normalized();
 			++Probes;
-			if (Probe(Dir))
+			bool bNear = false;
+			if (bSteep ? Probe(Dir) : Glance(Dir, bNear) && Probe(Dir))
 			{
 				bFound = true;
 				Found = Dir;
+			}
+			// Mud lies in hollows a few metres wide between the grass: where it is mixed in, look round.
+			const AV::DVec3 T1 = AV::Cross(std::fabs(Dir.Z) < 0.9 ? AV::DVec3{0, 0, 1} : AV::DVec3{1, 0, 0}, Dir).Normalized();
+			const AV::DVec3 T2 = AV::Cross(Dir, T1);
+			for (int32 K = 1; bNear && !bFound && K <= 64; ++K)
+			{
+				const double B = 2.39996323 * K;
+				const double Away = 25.0 * FMath::Sqrt(double(K)); // to 200 m
+				const AV::DVec3 D = (Dir * MeanR + (T1 * FMath::Cos(B) + T2 * FMath::Sin(B)) * Away).Normalized();
+				bool bAgain = false;
+				++Probes;
+				if (Glance(D, bAgain) && Probe(D))
+				{
+					bFound = true;
+					Found = D;
+				}
 			}
 		}
 	}

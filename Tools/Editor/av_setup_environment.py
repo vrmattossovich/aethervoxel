@@ -552,6 +552,10 @@ float3 Nw = normalize(Nv - G * (0.12 * Bmp * Detail));
 """
 
 
+# Ground that rain sinks into: it gets dark, but no puddle stays on it.
+DRAINING = ("Sand", "RedSand", "Gravel", "Ash", "Pumice", "Snow", "Regolith", "DarkRegolith")
+
+
 def terrain_hlsl(layers, ground=None):
     """ground = [(relief m, mean r, g, b)] per material id when the baked textures exist, else None."""
     n = len(layers)
@@ -570,6 +574,7 @@ def terrain_hlsl(layers, ground=None):
     tables += hlsl_array("float", "Rough", [L["roughness"] for L in layers], lambda v: "%.3f" % v)
     tables += hlsl_array("float", "Bump", [L["bumpiness"] for L in layers], lambda v: "%.3f" % v)
     tables += hlsl_array("float", "Tile", [float(L["tiling_m"]) for L in layers], lambda v: "%.1f" % v)
+    tables += hlsl_array("float", "Drains", [1.0 if L["name"] in DRAINING else 0.0 for L in layers], lambda v: "%.1f" % v)
     tables += hlsl_array("int", "Pattern", [PATTERNS.get(L.get("pattern", ""), 0) for L in layers], lambda v: "%d" % v)
     use_arrays = ground is not None
     if use_arrays:
@@ -610,7 +615,8 @@ float Big = F1 * 0.3 + F2 * 0.35 + F3 * 0.35;
 """
     code = code + (GROUND_HLSL if use_arrays else PROCEDURAL_HLSL) + CUT_STONE_HLSL + "\n"
     # Fill NUM by name: "A + B + C % n" formats only C, and CUT_STONE_HLSL may hold '%' (HLSL modulo).
-    code = code.replace("const int NUM = %d;", "const int NUM = %d;" % n, 1)
+    mud = next((L["id"] for L in layers if L["name"] == "Mud"), -1)
+    code = code.replace("const int NUM = %d;", "const int NUM = %d;\nconst int MUD = %d;" % (n, mud), 1)
 
     code += r"""
 // Trees are drawn out to 1.5 km (local packs) or 5 km (generated). Before the first of them stop, the
@@ -630,10 +636,38 @@ float CanK = smoothstep(450.0, 1200.0, Depth * 0.01) * saturate(Can / Wsum);
 }
 Alb = lerp(Alb, FarAlb, max(FarK * 0.85, CanK * 0.92));
 Occ = lerp(Occ, 1.0, FarK);
+// Mud holds water, rain or not: puddles a step or two long on its flats, with a dark wet margin. The mud of
+// shores, bogs and the wet stretches of animal trails (AVPGTrails.h) all gets them. Sand lets it through (Soak).
+float MudW = 0.0, SoakW = 0.0;
+[unroll] for (int k5 = 0; k5 < 8; ++k5)
+{
+    int id5 = clamp(int(Id[k5] + 0.5), 0, NUM - 1);
+    MudW += id5 == MUD ? W[k5] : 0.0;
+    SoakW += Drains[id5] * W[k5];
+}
+Soak = saturate(SoakW);
+Spec = lerp(0.5, 0.1, saturate(Matt / Wsum));
+float PoolD = Depth * 0.01;
+[branch] if (MudW > 0.2 && PoolD < 250.0)
+{
+    float3 Zenith = normalize(Pp);
+    // As in the rain (TERRAIN_WEATHER_HLSL): slope and the mud's edge raise the shore, they don't fade the water.
+    float Tilt = 1.0 - saturate((dot(Nv, Zenith) - 0.974) / 0.022);
+    float Low = Nz.Basin(Pm, PoolD) + 0.10 * (1.0 - Occ) * saturate(2.0 - PoolD / 10.0);
+    float Edge = 0.60 + 0.35 * Tilt + 0.35 * saturate(1.0 - (MudW - 0.2) / 0.6) + 0.3 * saturate(PoolD / 125.0 - 1.0);
+    float Bank = 0.02 + 0.06 * saturate(PoolD / 100.0);
+    float Damp = smoothstep(Edge - 0.18, Edge, Low), Pool = smoothstep(Edge - 0.3 * Bank, Edge + Bank, Low);
+    float Mirror = smoothstep(0.5, 1.0, Pool), Deep = saturate((Low - Edge) / 0.14);
+    Alb *= 1.0 - 0.35 * Damp;
+    Alb = lerp(Alb, Alb * 0.6 + float3(0.020, 0.016, 0.010) * Deep, Pool * (0.5 + 0.5 * Deep));
+    Rgh = lerp(lerp(Rgh, min(Rgh, 0.6), Damp), 0.05, Mirror);
+    Spec = lerp(lerp(Spec, min(Spec, 0.15), Damp), 0.25, Mirror);
+    Nw = normalize(lerp(Nw, Zenith, smoothstep(0.0, 0.5, Pool)));
+    Occ = lerp(Occ, 1.0, Pool);
+}
 Roughness = Rgh;
 NormalWS = Nw;
 AO = Occ;
-Spec = lerp(0.5, 0.1, saturate(Matt / Wsum));
 return Alb;
 """
     return code
@@ -710,7 +744,7 @@ def build_terrain_material(name, layers, ground, arrays, is_near):
     if ground:
         inputs += ["TexCH", "TexNR", "CamV", "Parallax"]
     c = custom(mat, -900, 200, "AV terrain (triplanar, palette blend)", terrain_hlsl(layers, ground), inputs, F3,
-               [("Roughness", F1), ("NormalWS", F3), ("AO", F1), ("Spec", F1)])
+               [("Roughness", F1), ("NormalWS", F3), ("AO", F1), ("Spec", F1), ("Soak", F1)])
     link(local, "", c, "LocalCm")
     link(org, "", c, "Org")
     link(nrm, "", c, "N")
@@ -746,7 +780,7 @@ def build_terrain_material(name, layers, ground, arrays, is_near):
     # on flats, snow cover on up-facing surfaces. "Up" is away from the planet centre, never +Z.
     weather = av_mpc.collection_param(MEL, mat, mpc, "Weather", -600, 1100)
     w = custom(mat, -300, 300, "AV wetness and snow cover", TERRAIN_WEATHER_HLSL,
-               TERRAIN_WEATHER_INPUTS, F3, [("RoughOut", F1), ("NormalOut", F3), ("AOOut", F1)])
+               TERRAIN_WEATHER_INPUTS, F3, [("RoughOut", F1), ("NormalOut", F3), ("AOOut", F1), ("SpecOut", F1)])
     link(c, "", w, "BaseColor")
     link(c, "Roughness", w, "Rough")
     link(c, "NormalWS", w, "NormalWS")
@@ -759,7 +793,8 @@ def build_terrain_material(name, layers, ground, arrays, is_near):
     link(centre, "", w, "Centre")
     link(weather, "", w, "Weather")
     link(c, "Spec", w, "Spec")
-    to_prop(c, "Spec", unreal.MaterialProperty.MP_SPECULAR)
+    link(c, "Soak", w, "Soak")
+    to_prop(w, "SpecOut", unreal.MaterialProperty.MP_SPECULAR)
 
     # Footprints, wheel tracks and scour in snow and sand (UAVSurfaceTrailSubsystem). Needs the
     # render targets from av_setup_trails.py; without them the terrain is built as before.

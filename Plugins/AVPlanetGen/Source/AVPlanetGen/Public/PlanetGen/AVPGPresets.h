@@ -482,7 +482,8 @@ namespace AV::PlanetGen::Presets
 			// Only where the ground is nearly under water. Most of a wetland is wet meadow; at 0.84 dry reeds stood
 			// all over it, far from any water. The reeds along the lakes are their own (Lakes.ShoreVegetation).
 			In(Veg("Reeds", VK::Grass, 110.0, 0.4, 0.8, 1.3, -1.0e9, 1.0e9, true), 0.0, 1.0, 0.98),
-			In(TurfOf("Meadow Grass", 230.0, 0.8, 0.8, 1.3), 0.0, 1.0, 0.3, 0.98),
+			// It drowns in the wettest hollows: a few per cent of a wetland are open mud.
+			In(TurfOf("Meadow Grass", 230.0, 0.8, 0.8, 1.3), 0.0, 1.0, 0.3, 0.78),
 			Patchy(In(Veg("Moss Carpet", VK::Grass, 40.0, 0.9, 0.7, 1.2, -1.0e9, 1.0e9, true), 0.0, 1.0, 0.6), 9.0, 0.45, 12),
 			Veg("Swamp Cypress", VK::Tree, 0.8, 0.4, 0.8, 1.4),
 			Veg("Marsh Shrub", VK::Shrub, 4.0, 0.5, 0.6, 1.1)};
@@ -504,6 +505,34 @@ namespace AV::PlanetGen::Presets
 		A.BiomeBlendWidth = 0.35;
 		A.BiomeAltitudeSoftness = 60.0;
 		A.Ecology.bEnabled = true;
+
+		// What animals leave behind in each biome: traffic, tread width and depth (m), material, braiding (m).
+		A.Trails.bEnabled = true;
+		auto Trodden = [&A](const char* Name, double Traffic, double Width, double Depth, uint8_t Material, double Braid)
+		{
+			for (BiomeDef& B : A.Biomes)
+			{
+				if (B.Name == Name)
+				{
+					B.TrailTraffic = Traffic;
+					B.TrailWidth = Width;
+					B.TrailDepth = Depth;
+					B.TrailMaterial = Material;
+					B.TrailBraid = Braid;
+				}
+			}
+		};
+		Trodden("Temperate Forest", 0.8, 0.6, 0.08, Mat::Dirt, 0.0);
+		Trodden("Boreal Forest", 0.7, 0.55, 0.06, Mat::Dirt, 0.0);
+		Trodden("Rainforest", 0.7, 0.8, 0.12, Mat::Mud, 0.0);
+		Trodden("Temperate Grassland", 0.9, 0.6, 0.08, Mat::Dirt, 1.8);
+		Trodden("Savanna", 1.0, 0.8, 0.06, Mat::Dirt, 2.5);
+		Trodden("Wetland", 0.7, 0.7, 0.15, Mat::Mud, 0.0);
+		Trodden("Mediterranean Scrub", 0.7, 0.5, 0.05, Mat::Gravel, 0.8);
+		// Bare ground is trodden in its own stuff: another one across it looked like a painted line from the air.
+		Trodden("Desert", 0.35, 1.0, 0.05, Mat::Sand, 3.0);
+		Trodden("Tundra", 0.6, 0.7, 0.05, Mat::Permafrost, 2.0);
+		Trodden("Alpine", 0.6, 0.45, 0.05, Mat::Gravel, 0.0);
 
 		A.Strata.Layers = {{Mat::Limestone, 30.0}, {Mat::Sandstone, 60.0}, {Mat::Clay, 15.0}, {Mat::Limestone, 90.0}};
 		A.Strata.BedrockMaterial = Mat::Granite;

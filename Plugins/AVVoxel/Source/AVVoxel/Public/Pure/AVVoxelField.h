@@ -34,9 +34,14 @@ namespace AV::Voxel
 	 * Out[r * NumDirs + d] = density at UnitDirections[d] * Radii[r]. The column path must be a
 	 * pure function of (direction, radius, lod): a one-element call returns the same bits as the
 	 * same (direction, radius) inside any larger call. It need not match Sample(P) bit for bit.
+	 *
+	 * Lod FarFinest is LOD 0 without features that only the levels up to NearLods show (animal trails):
+	 * cheap at any single place of the planet. A density without such features returns LOD 0.
 	 */
 	struct DensityFunction
 	{
+		static constexpr int32_t NearLods = 2;
+		static constexpr int32_t FarFinest = -1;
 		virtual ~DensityFunction() = default;
 		virtual VoxelSample Sample(const DVec3& FrameLocal, int32_t Lod) const = 0;
 

@@ -200,7 +200,7 @@ FAVPlanetSurfaceInfo UAVPlanetDensitySource::QuerySurfaceAt(const AV::DVec3& Fra
 	{
 		return Info;
 	}
-	const AV::PlanetGen::SurfaceInfo S = Generator->InterpolatedSurface(FrameLocal.Normalized(), 0);
+	const AV::PlanetGen::SurfaceInfo S = Generator->InterpolatedSurface(FrameLocal.Normalized(), 0, nullptr, AV::PlanetGen::PlanetGenerator::TrailUse::IfMade);
 	Info.Height = S.Height;
 	Info.SlopeDegrees = FMath::RadiansToDegrees(FMath::Atan(S.Slope));
 	Info.TemperatureC = S.TemperatureC;
@@ -272,7 +272,8 @@ FAVSurfacePoint UAVPlanetDensitySource::QuerySurface(const FVector3d& UnitDirect
 		return P;
 	}
 	const FVector3d U = UnitDirection.GetSafeNormal();
-	const AV::PlanetGen::SurfaceInfo S = Generator->InterpolatedSurface({U.X, U.Y, U.Z}, FMath::Max(Lod, 0));
+	const AV::PlanetGen::SurfaceInfo S = Generator->InterpolatedSurface({U.X, U.Y, U.Z}, FMath::Max(Lod, 0), nullptr,
+		AV::PlanetGen::PlanetGenerator::TrailUse::IfMade); // searches ask all over the planet
 	P.Height = S.Height;
 	P.SlopeDegrees = FMath::RadiansToDegrees(FMath::Atan(S.Slope));
 	P.TemperatureC = S.TemperatureC;
@@ -298,6 +299,39 @@ FAVSurfacePoint UAVPlanetDensitySource::QuerySurface(const FVector3d& UnitDirect
 		P.KelpCover = float(Kelp);
 	}
 	return P;
+}
+
+void UAVPlanetDensitySource::GetTrails(const FVector3d& FrameLocalPosition, double SearchRadius, TArray<FAVTrailGroup>& Out) const
+{
+	if (!HasSolidSurface() || FrameLocalPosition.IsNearlyZero())
+	{
+		return;
+	}
+	const FVector3d Up = FrameLocalPosition.GetUnsafeNormal();
+	Generator->VisitTrailCells(AV::DVec3{Up.X, Up.Y, Up.Z}, SearchRadius, [&Out](const AV::PlanetGen::Trails::Cell& Cell)
+	{
+		auto ToUE = [](const AV::DVec3& V) { return FVector3d(V.X, V.Y, V.Z); };
+		FAVTrailGroup& Group = Out.AddDefaulted_GetRef();
+		Group.Hub = ToUE(Cell.Hub);
+		for (const AV::DVec3& P : Cell.Feeding)
+		{
+			Group.Feeding.Add(ToUE(P));
+		}
+		for (const AV::DVec3& P : Cell.Bedding)
+		{
+			Group.Bedding.Add(ToUE(P));
+		}
+		for (const std::vector<AV::PlanetGen::Trails::Point>& Line : Cell.Lines)
+		{
+			FAVTrailGroup::FTrail& Trail = Group.Trails.AddDefaulted_GetRef();
+			Trail.Wear = Line[Line.size() / 2].Wear;
+			Trail.Points.Reserve(int32(Line.size()));
+			for (const AV::PlanetGen::Trails::Point& P : Line)
+			{
+				Trail.Points.Add(ToUE(Cell.Anchor + P.P));
+			}
+		}
+	});
 }
 
 void UAVPlanetDensitySource::GetLakes(const FVector3d& FrameLocalPosition, double SearchRadius, TArray<FAVWaterBody>& Out) const
