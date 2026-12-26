@@ -61,6 +61,7 @@ Not used from the package: its river strengths. Rivers are not in the game yet.
 - The start is chosen by hand (`StartLatitude` 43.07, `StartLongitude` 59.19): forest 28 m above a sandy coast, room for a
   take-off run 420 m away and a cave at 850 m. On this steeper land a quick search finds none of these. If a new map puts the
   place under water or on a slope, the search takes over and a test fails.
+- A new game begins in daylight: with the sun below 20 degrees at the start the clock is set on to `AV.Player.StartHour` (10; -1 = as it falls).
 - `AV.Player.GotoMap` over a sea or an open lake stands at the water's surface, not on the bed.
 - The map takes about 90 MB of memory and is decoded on all cores when the world starts (1.5 s of work).
 - Holes and mounds dug on the old home planet are kept in `Saved/AetherVoxel/Deltas` and turn up at the same coordinates of the new one.

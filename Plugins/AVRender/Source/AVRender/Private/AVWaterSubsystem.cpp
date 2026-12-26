@@ -490,6 +490,7 @@ void UAVWaterSubsystem::UploadCap(UProceduralMeshComponent* C, const FAVCapUploa
 	if (bCollision)
 	{
 		C->SetCollisionProfileName(UCollisionProfile::BlockAll_ProfileName);
+		C->ComponentTags.AddUnique(TEXT("AVLakeIce")); // AVPlayer: the part of it under the banks is no floor
 	}
 	C->SetMaterial(0, Material);
 	// Texture space: the material rebuilds the frame-local position as (WorldPosition -

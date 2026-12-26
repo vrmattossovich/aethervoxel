@@ -295,6 +295,8 @@ private:
 
 	/** Spawn safety: lift onto the terrain surface, then hold still until ground collision exists. */
 	bool TryPlaceOnTerrainSurface();
+	/** A new game does not begin at night: sets the clock on to AV.Player.StartHour if the sun is low there. */
+	void StartInDaylight(const AV::DVec3& Dir) const;
 	void UpdateAwaitGround(float DeltaSeconds);
 	/** Hold still and wait for ground again (handoff, teleport, or caught inside the terrain). */
 	void BeginAwaitGround(const TCHAR* Reason);

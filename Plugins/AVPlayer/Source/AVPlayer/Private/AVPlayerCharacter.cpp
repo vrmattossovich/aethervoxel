@@ -24,6 +24,7 @@
 #include "Pure/AVTerrainMaterials.h"
 #include "HAL/IConsoleManager.h"
 #include "Services/AVServiceRegistry.h"
+#include "Time/AVUniversalClockSubsystem.h"
 
 #include "Camera/CameraComponent.h"
 #include "Components/CapsuleComponent.h"
@@ -897,6 +898,8 @@ void AAVPlayerCharacter::SetAcousticOverride(bool bActive, EAVAcousticSpace Spac
 
 // --- Debug -----------------------------------------------------------------------------------
 
+static TAutoConsoleVariable<float> CVarStartHour(TEXT("AV.Player.StartHour"), 10.0f,
+	TEXT("Local solar time a new game is set on to when its start lies in the dark (sun below 20 degrees). -1 = leave the clock alone."));
 static TAutoConsoleVariable<bool> CVarSpawnAtRecommended(TEXT("AV.Player.SpawnAtRecommended"), true,
 	TEXT("On the first placement, move the player to the planet's recommended start (dry, mild, among vegetation) instead of straight below the PlayerStart."));
 
@@ -941,9 +944,48 @@ namespace
 		return true;
 	}
 
+	/**
+	 * A frozen lake's ice reaches some way under its banks, so that no gap shows at the shore. Whoever stands on that part
+	 * is under the ground: it is no floor. (Kanpeki, 2026-12-26: teleported to a shore, the player ended up on it, the land
+	 * overhead invisible from below and its plants in the air.)
+	 */
+	bool IsIceUnderLand(const FHitResult& Hit, const UAVFrameSubsystem& Frames, const IAVPlanetSurface* Surface)
+	{
+		const UPrimitiveComponent* Floor = Hit.GetComponent();
+		if (!Surface || !Floor || !Floor->ComponentHasTag(TEXT("AVLakeIce")))
+		{
+			return false;
+		}
+		const AV::DVec3 At = Frames.EngineToFrameLocal(Hit.ImpactPoint), Up = At.Normalized();
+		const FAVSurfacePoint Ground = Surface->QuerySurface(FVector3d(Up.X, Up.Y, Up.Z), 0);
+		return Surface->GetMeanRadius() + Ground.Height > At.Length() + 0.3;
+	}
+
 	/** Above the ground by more than this when placed: fall instead of hovering until collision. */
 	constexpr double FallFromAboveMetres = 30.0;
 } // namespace
+
+void AAVPlayerCharacter::StartInDaylight(const AV::DVec3& Dir) const
+{
+	const double Hour = CVarStartHour.GetValueOnGameThread();
+	UAVUniversalClockSubsystem* Clock = UAVUniversalClockSubsystem::Get(this);
+	const UAVFrameSubsystem* Frames = UAVFrameSubsystem::Get(this);
+	if (Hour < 0.0 || !Clock || !Frames)
+	{
+		return;
+	}
+	const AV::FrameState& State = Frames->GetActiveFrameState();
+	const AV::DVec3 P = Dir * 500000.0; // only its direction counts
+	const AV::DVec3 Sun = AV::Solar::StarDirectionLocal(State, P);
+	const double Now = AV::Solar::LocalSolarHours(P, Sun), High = AV::Solar::Elevation(P, Sun) * (180.0 / UE_DOUBLE_PI);
+	if (High > 20.0)
+	{
+		return; // day already
+	}
+	const double Wait = AV::Solar::SecondsUntilLocalTime(Now, FMath::Fmod(Hour, 24.0), AV::Solar::SolarDaySeconds(State));
+	Clock->SetUniversalTime(Clock->GetUniversalTime() + Wait);
+	UE_LOG(LogAVPlayer, Log, TEXT("The start lies in the dark (%.1f h, sun %.0f deg): the clock starts %.0f s later, at %.1f h."), Now, High, Wait, Hour);
+}
 
 bool AAVPlayerCharacter::TryPlaceOnTerrainSurface()
 {
@@ -976,6 +1018,7 @@ bool AAVPlayerCharacter::TryPlaceOnTerrainSurface()
 			Dir = AV::DVec3{Recommended.X, Recommended.Y, Recommended.Z};
 			bRelocated = true;
 			UE_LOG(LogAVPlayer, Log, TEXT("Spawn moved to the planet's recommended start (dir %.4f, %.4f, %.4f)."), Dir.X, Dir.Y, Dir.Z);
+			StartInDaylight(Dir);
 		}
 	}
 	double MinR = 0.0, MaxR = 0.0;
@@ -1025,10 +1068,12 @@ void AAVPlayerCharacter::UpdateAwaitGround(float DeltaSeconds)
 	const FVector End = Start + Down * (GetCapsuleComponent()->GetScaledCapsuleHalfHeight() + 300.0);
 	FCollisionQueryParams Params(SCENE_QUERY_STAT(AVAwaitGround), false, this);
 	FHitResult Hit;
-	const bool bGround = bPlacedOnSurface && GetWorld()->LineTraceSingleByChannel(Hit, Start, End, ECC_Pawn, Params);
+	const UAVServiceRegistry* Registry = UAVServiceRegistry::Get(this);
+	const UAVFrameSubsystem* Frames = UAVFrameSubsystem::Get(this);
+	const IAVPlanetSurface* Surface = Registry && Frames ? Cast<IAVPlanetSurface>(Registry->GetRaw(UAVPlanetSurface::StaticClass(), Frames->GetActiveFrameId())) : nullptr;
+	const bool bGround = bPlacedOnSurface && GetWorld()->LineTraceSingleByChannel(Hit, Start, End, ECC_Pawn, Params) && !(Frames && IsIceUnderLand(Hit, *Frames, Surface));
 	const bool bFall = bPlacedOnSurface && bFallFromAbove;
 	// In open water (or just above it) the water holds us: no need to wait for the sea bed.
-	const UAVServiceRegistry* Registry = UAVServiceRegistry::Get(this);
 	const IAVWaterQuery* WaterQuery = Registry ? Registry->Get<IAVWaterQuery>() : nullptr;
 	const FAVWaterSample WaterHere = WaterQuery ? WaterQuery->QueryWater(Start) : FAVWaterSample();
 	const bool bWater = bPlacedOnSurface && WaterHere.bHasWater && WaterHere.Depth > -4.0 && WaterHere.ColumnDepth > 1.5;
@@ -1122,7 +1167,20 @@ void AAVPlayerCharacter::CheckFallThrough(float DeltaSeconds)
 	FHitResult Hit;
 	if (GetWorld()->LineTraceSingleByChannel(Hit, Start, End, ECC_Pawn, Params))
 	{
-		return;
+		const IAVPlanetSurface* Surface = Cast<IAVPlanetSurface>(Registry->GetRaw(UAVPlanetSurface::StaticClass(), Frames->GetActiveFrameId()));
+		if (!IsIceUnderLand(Hit, *Frames, Surface))
+		{
+			return;
+		}
+		// Ice reached through a hole someone dug is a floor: then nothing lies between us and the open air.
+		const AV::DVec3 Up = Feet.Normalized();
+		const FAVSurfacePoint Ground = Surface->QuerySurface(FVector3d(Up.X, Up.Y, Up.Z), 0);
+		const FVector Above = Frames->FrameLocalToEngine(Up * (Surface->GetMeanRadius() + Ground.Height + 3.0));
+		FHitResult Roof;
+		if (!GetWorld()->LineTraceSingleByChannel(Roof, Above, Start, ECC_Pawn, Params))
+		{
+			return; // or the ground isn't there yet: asked again in a moment
+		}
 	}
 	BeginAwaitGround(TEXT("caught below the terrain surface"));
 }
