@@ -234,6 +234,10 @@ private:
 	// Per-step timing for the commit log (FPlatformTime seconds / ms).
 	double SelectionStartTime = 0.0;
 	double StepAdoptTime = 0.0;
+	AV::DVec3 StepFocus;             // where the player was then
+	int32 StepMeshes = 0;            // chunks meshed since
+	bool bReplacesUnfinished = false; // the selection in flight or adopted last
+	int32 TargetsReplaced = 0;       // unfinished, since the start
 	double StepMeshedTime = -1.0;
 	double StepCommitTime = 0.0;
 	double StepSelectMs = 0.0;

@@ -438,6 +438,15 @@ float AltM = length(Pp) * 0.01;
         }
         // Brighter, darker, drier and lusher patches tens of metres wide.
         a *= (0.84 + 0.32 * Macro) * lerp(float3(1.05, 1.0, 0.9), float3(0.95, 1.01, 1.05), F1);
+        // Grass covers the grass layer up close and is no longer drawn from 40 to 90 m on. The scan under it is
+        // half dry earth, so seen from the air every meadow was tan. The layer takes the colour of the grass that
+        // stands on it: a little at the feet, nearly all of it where the last tufts end. Its light and dark stay.
+        [branch] if (TurfNear[id] + TurfFar[id] > 0.0)
+        {
+            float Light = clamp(dot(a, float3(0.3, 0.6, 0.1)) / max(dot(Mean[id], float3(0.3, 0.6, 0.1)), 0.01), 0.55, 1.6);
+            float3 Blades = TurfCol[id] * Light * lerp(float3(1.12, 1.0, 0.85), float3(0.92, 1.02, 1.0), Mid);
+            a = lerp(a, Blades, lerp(TurfNear[id], TurfFar[id], smoothstep(20.0, 95.0, Depth * 0.01)));
+        }
         // Bedding: rock on cliffs shows level layers, wandering a little, thick and thin.
         [branch] if (Strata[id] > 0.0 && Steep > 0.0)
         {
@@ -544,6 +553,12 @@ def terrain_hlsl(layers, ground=None):
                          lambda v: "float3(%.4f, %.4f, %.4f)" % tuple(v))
     tables += hlsl_array("float3", "FarCol", [[srgb_to_linear(c) for c in L.get("far_color_srgb", L["color_srgb"])] for L in layers],
                          lambda v: "float3(%.4f, %.4f, %.4f)" % tuple(v))
+    # turf: colour of the low plants that hide the layer, and how much of it they hide at the feet and past their reach
+    turf = [L.get("turf", {}) for L in layers]
+    tables += hlsl_array("float3", "TurfCol", [[srgb_to_linear(c) for c in t.get("color_srgb", [0, 0, 0])] for t in turf],
+                         lambda v: "float3(%.4f, %.4f, %.4f)" % tuple(v))
+    tables += hlsl_array("float", "TurfNear", [float(t.get("near", 0.0)) for t in turf], lambda v: "%.2f" % v)
+    tables += hlsl_array("float", "TurfFar", [float(t.get("far", 0.0)) for t in turf], lambda v: "%.2f" % v)
     tables += hlsl_array("float", "Canopy", [float(L.get("canopy", 0.0)) for L in layers], lambda v: "%.2f" % v)
     tables += hlsl_array("float", "Rough", [L["roughness"] for L in layers], lambda v: "%.3f" % v)
     tables += hlsl_array("float", "Bump", [L["bumpiness"] for L in layers], lambda v: "%.3f" % v)

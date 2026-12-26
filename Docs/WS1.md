@@ -280,6 +280,7 @@ commit check 18 ms, the walk over the target 8-23 ms, plants 7-17 ms. Now:
 | Clearing replaced batches | within about 40 frames after the collision has changed hands, never more than 2,048 clusters waiting, memory freed on a worker |
 | Target walk, commit check | 2,048 and 4,096 leaves per frame; no check when nothing changed during a commit |
 | Plants of new terrain | `AV.Vegetation.FrameMs` (2) ms per frame; unchanged components are left alone |
+| Bodies of trees and rocks | four at a time, 3 ms per frame within 40 m of the player, 0.5 ms beyond |
 | Solid trees and rocks | bodies in separate hidden components within `AV.Vegetation.CollisionDistance` (120) m of the player and of where they will be in 1.5 s; anything within 40 m may take 3 ms of a frame |
 
 The two rows about merging and collision come from a 10-minute walk (Kanpeki, 80 frames over 50 ms). Hundreds of merge
@@ -342,3 +343,10 @@ left out of the ray tracing scene because its geometry had been evicted. Both la
 
 The commit log line gives the worst frame while staging as well as after the swap. Measure while moving
 (`csvprofile start` / `stop`) and count frames over 33 and 50 ms; standing at spawn shows none of this.
+
+New ground must also arrive in time. A target is shown only when all of it is meshed, and it used to be replaced by one
+at least as large after 3 seconds; on a busy PC a walker got no new ground for 80 seconds, came to the end of what
+carries them and sank in. `AVStreamBudget.h`: a target stays until the player is 48 m from where it was chosen, the one
+that replaces an unfinished target asks for half of what this PC meshes in that time, and while the player moves no
+target asks for more. The test `WalkOnSlowPc` walks on such a PC: ground every 2.2 s, before 42 s. `AV.Debug` shows
+"targets given up".

@@ -80,6 +80,8 @@ public:
 	void Report() const;
 	/** AV.Vegetation.Sizes: per species, its real-world range, each mesh's own size and the sizes planted now. */
 	void ReportSizes() const;
+	/** Puts the player before the nearest plant of this species (AV.Vegetation.Goto). */
+	void GotoPlant(const FString& Name);
 	/** AV.Vegetation.LineUp: one full-grown plant of every species in a row before the camera, next to a 1.8 m post. */
 	void LineUp();
 	/** AV.Vegetation.Solid: walks the player's capsule at the nearest trees and rocks of every mesh and says what stopped it, and where. */
@@ -162,6 +164,9 @@ private:
 		uint64 Serial = 0; // of the chunk
 		bool bComplete = false;
 		TSet<int32> Slots; // done
+		int32 FillingSlot = INDEX_NONE; // the one being filled, from this instance on
+		int32 FillingNext = 0;
+		UInstancedStaticMeshComponent* Filling = nullptr; // also in Components
 		TArray<TObjectPtr<UInstancedStaticMeshComponent>> Components;
 	};
 
@@ -192,7 +197,7 @@ private:
 	void RebuildDirtyClusters(int32 InstanceBudget, double Deadline);
 	/** False when Deadline came first: call again (what is done stays done). */
 	bool RebuildCluster(uint64 ClusterKey, FCluster& Cluster, double Deadline);
-	static void AppendRelative(const TArray<FTransform>& In, const FVector3d& AnchorCm, TArray<FTransform>& Out);
+	static void AppendRelative(TConstArrayView<FTransform> In, const FVector3d& AnchorCm, TArray<FTransform>& Out);
 	/** What stands in for one mesh slot in the physics scene. */
 	struct FSolidShape
 	{

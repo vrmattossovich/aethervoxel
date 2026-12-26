@@ -455,8 +455,10 @@ namespace AV::PlanetGen::Presets
 		Wetland.MaxAltitude = 300.0;
 		Wetland.CoverMaterial = Mat::Grass;
 		Wetland.Vegetation = {
-			In(Veg("Reeds", VK::Grass, 110.0, 0.4, 0.8, 1.3, -1.0e9, 1.0e9, true), 0.0, 1.0, 0.84),
-			In(TurfOf("Meadow Grass", 230.0, 0.8, 0.8, 1.3), 0.0, 1.0, 0.3, 0.84),
+			// Only where the ground is nearly under water. Most of a wetland is wet meadow; at 0.84 dry reeds stood
+			// all over it, far from any water. The reeds along the lakes are their own (Lakes.ShoreVegetation).
+			In(Veg("Reeds", VK::Grass, 110.0, 0.4, 0.8, 1.3, -1.0e9, 1.0e9, true), 0.0, 1.0, 0.98),
+			In(TurfOf("Meadow Grass", 230.0, 0.8, 0.8, 1.3), 0.0, 1.0, 0.3, 0.98),
 			Patchy(In(Veg("Moss Carpet", VK::Grass, 40.0, 0.9, 0.7, 1.2, -1.0e9, 1.0e9, true), 0.0, 1.0, 0.6), 9.0, 0.45, 12),
 			Veg("Swamp Cypress", VK::Tree, 0.8, 0.4, 0.8, 1.4),
 			Veg("Marsh Shrub", VK::Shrub, 4.0, 0.5, 0.6, 1.1)};

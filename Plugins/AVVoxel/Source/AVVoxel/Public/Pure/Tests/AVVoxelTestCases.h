@@ -18,6 +18,7 @@
 #include "Pure/AVVoxelField.h"
 #include "Pure/AVVoxelEdits.h"
 #include "Pure/AVVoxelOctree.h"
+#include "Pure/AVStreamBudget.h"
 #include "Pure/AVSurfaceNets.h"
 #include "Pure/AVGroundTessellation.h"
 #include "Pure/AVTerrainClusters.h"
@@ -383,6 +384,114 @@ namespace AV::Voxel::Tests
 		D.Model.BumpCellSize = 3.0;
 		D.Seed = 0xC0FFEEull;
 		return D;
+	}
+
+	/**
+	 * A walk on a PC that meshes slower than the walk asks for. The ground on screen has to come along: before
+	 * AVStreamBudget.h every target was replaced by a larger one before it was finished, and none was ever shown.
+	 */
+	inline void WalkOnSlowPc(Reporter& R)
+	{
+		const CubeSphereLattice L(500000.0);
+		const DVec3 Up = DVec3{0.3, 0.2, 1.0}.Normalized();
+		const DVec3 Along = DVec3{1.0, 0.0, -0.3}.Normalized();
+		constexpr double Speed = 6.7, Retarget = 3.0, Dt = 0.25;
+		constexpr int32_t Base = 48, Burst = 1536;
+		struct Outcome
+		{
+			int32_t Shown = 0;
+			double LongestWait = 0.0;
+			double WorstError = 0.0; // pixels, of a leaf on screen: at the end of the fine ground it shoots up
+		};
+		auto Walk = [&](bool bOld, double MeshesPerSecond)
+		{
+			SelectionSettings S;
+			S.ShellMin = 500000.0 - 60.0;
+			S.ShellMax = 500000.0 + 60.0;
+			StreamingFocus F;
+			F.Position = Up * 500002.0;
+			VoxelOctree Shown(&L), Target(&L);
+			std::set<uint64_t> Meshed;
+			S.MaxNewNodes = 1 << 30;
+			Shown.Select(VoxelOctree(&L), {F}, S, [](const ChunkKey&) { return false; });
+			for (uint64_t K : Shown.LeafSet())
+			{
+				Meshed.insert(K);
+			}
+			std::vector<uint64_t> Todo;
+			bool bTarget = false;
+			int32_t Budget = Base, Done = 0;
+			double Adopted = 0.0, LastShown = 0.0, Paid = 0.0, Took = 0.0;
+			DVec3 AdoptedAt = F.Position;
+			Outcome O;
+			for (double T = 0.0; T < 60.0; T += Dt)
+			{
+				F.Position = Up * 500002.0 + Along * (Speed * T);
+				const double Age = T - Adopted;
+				const bool bReplace = bTarget && (bOld ? Age >= Retarget : StreamBudget::MayReplace(Age, (F.Position - AdoptedAt).Length(), Retarget));
+				if (!bTarget || bReplace)
+				{
+					if (bReplace && !bOld)
+					{
+						Budget = StreamBudget::AfterUnfinished(Budget, Done, Age, Retarget, Base);
+					}
+					S.MaxNewNodes = Budget;
+					const SelectionStats Stats = Target.Select(Shown, {F}, S, [&Meshed](const ChunkKey& K) { return Meshed.count(K.Pack()) > 0; });
+					if (Stats.bBudgetLimited && (bOld || !bReplace))
+					{
+						Budget = bOld ? (std::min)(Budget * 2, Burst) : StreamBudget::AfterFinished(Budget, Done, Took, Speed, Retarget, Base, Burst);
+					}
+					else if (!Stats.bBudgetLimited)
+					{
+						Budget = Base;
+					}
+					Todo.clear();
+					for (uint64_t K : Target.LeafSet())
+					{
+						if (Meshed.count(K) == 0)
+						{
+							Todo.push_back(K);
+						}
+					}
+					bTarget = true;
+					Adopted = T;
+					AdoptedAt = F.Position;
+					Done = 0;
+				}
+				for (Paid += MeshesPerSecond * Dt; Paid >= 1.0 && !Todo.empty(); Paid -= 1.0)
+				{
+					Meshed.insert(Todo.back());
+					Todo.pop_back();
+					++Done;
+				}
+				if (Todo.empty())
+				{
+					Paid = 0.0;
+					std::swap(Shown, Target);
+					bTarget = false;
+					++O.Shown;
+					LastShown = T;
+					Took = T - Adopted + Dt;
+				}
+				O.LongestWait = (std::max)(O.LongestWait, T - LastShown);
+				if (std::fmod(T, 5.0) < Dt)
+				{
+					for (uint64_t K : Shown.LeafSet())
+					{
+						O.WorstError = (std::max)(O.WorstError, Shown.Error(ChunkKey::Unpack(K), {F}, S.ViewScale));
+					}
+				}
+			}
+			return O;
+		};
+		{
+			constexpr double Pace = 40.0;
+			const Outcome Old = Walk(true, Pace), New = Walk(false, Pace);
+			char Buf[260];
+			std::snprintf(Buf, sizeof(Buf), "Streaming: at %.0f chunks/s new ground at least every %.1f s (%d times, worst %.0f px; before: %.1f s, %d times, %.0f px)", Pace,
+				New.LongestWait, New.Shown, New.WorstError, Old.LongestWait, Old.Shown, Old.WorstError);
+			R.True(Buf, New.LongestWait < 6.0 && New.Shown > 2 * Old.Shown && New.WorstError * 2.0 < Old.WorstError);
+		}
 	}
 
 	inline void UniformLodClosed(Reporter& R)
@@ -1328,6 +1437,7 @@ namespace AV::Voxel::Tests
 		Codec(R);
 		Selection(R);
 		WalkMerges(R);
+		WalkOnSlowPc(R);
 		UniformLodClosed(R);
 		MixedLodClosed(R, 0.0, "Mixed LOD smooth sphere");
 		MixedLodClosed(R, 1.5, "Mixed LOD stepped terrain");

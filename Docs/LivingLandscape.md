@@ -114,7 +114,7 @@ Densities are per 100 m2 at the best spot of the biome. Light and soil are the b
 | Rainforest | 21..31 / > 0.6 | 220 undergrowth, thinner under giants | giant ferns, vines | 0.8 m, mud, 12 cm, puddles | birds, insects |
 | Grassland | 6..20 / 0.3..0.5 | 300, flowers in dry light | hedge shrubs, lone oaks | 0.6 m, dirt, 8 cm, braided | deer herds, birds of prey |
 | Savanna | 15..27 / 0.23..0.49 | 240 tall grass | acacia, thorn bush | 0.8 m, dirt, 6 cm, braided | antelope-like herds |
-| Wetland, lakeshore | 12..24 / > 0.6 | 260 marsh grass, reeds only in soil > 0.7 | cattails, willows, marsh shrub | 0.7 m, mud, 15 cm, puddles | waterfowl, dragonflies |
+| Wetland, lakeshore | 12..24 / > 0.6 | 260 marsh grass, reeds only in soil > 0.85 | cattails, willows, marsh shrub | 0.7 m, mud, 15 cm, puddles | waterfowl, dragonflies |
 | Scrub | 15..25 / 0.17..0.35 | 150 dry grass | maquis, olives, limestone | 0.5 m, dirt and pebbles, 5 cm | goats |
 | Desert | > 18 / < 0.25 | none; bunches near water only | saguaro, dry shrub, boulders | 1 m, braided sand, half filled by wind | few |
 | Tundra | -12..0 / any | 90 tussock, thins with cold | dwarf birch, lichen boulders | 0.6 m, gravel, 5 cm | reindeer-like herds |
@@ -143,7 +143,7 @@ and density have live switches (`AV.Vegetation.CullScale`, `AV.Vegetation.GrassD
 Automatic, without Unreal (`Tools/PlanetGenTests`):
 
 1. No cutoff: along random 200 m lines, ground cover changes by less than 0.35 per metre.
-2. Plants follow the fields: grass density in light is at least three times that in full shade; reeds stand only in wet soil.
+2. Plants follow the fields: grass density in light is at least three times that in full shade; reeds stand only in soaked soil.
 3. The grass texture and the grass agree: their correlation over forests and wetlands is above 0.8 (measured 0.97).
 4. Same plants at every LOD, no duplicates between chunks, none on cliffs or in deep water, all on the ground.
 5. Worlds without ecology are unchanged (golden hashes).

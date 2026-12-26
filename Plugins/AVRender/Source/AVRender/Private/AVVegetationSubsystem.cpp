@@ -167,6 +167,16 @@ namespace
 			}
 		}));
 
+	FAutoConsoleCommandWithWorldAndArgs GVegGotoCmd(TEXT("AV.Vegetation.Goto"),
+		TEXT("AV.Vegetation.Goto <species>: stand 3 m from the nearest plant of that name that is there now, with it straight ahead. For example: AV.Vegetation.Goto Fallen Log"),
+		FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& Args, UWorld* World)
+		{
+			if (UAVVegetationSubsystem* V = World ? World->GetSubsystem<UAVVegetationSubsystem>() : nullptr)
+			{
+				V->GotoPlant(FString::Join(Args, TEXT(" ")));
+			}
+		}));
+
 	FAutoConsoleCommandWithWorld GVegSolidCmd(TEXT("AV.Vegetation.Solid"),
 		TEXT("Sweep the player's capsule from 8 sides at the nearest trees and rocks of every mesh within 60 m: what stopped it, how far from the trunk, PASS/FAIL."),
 		FConsoleCommandWithWorldDelegate::CreateLambda([](UWorld* World)
@@ -1365,7 +1375,7 @@ bool UAVVegetationSubsystem::RebuildCluster(uint64 ClusterKey, FCluster& Cluster
 	return true;
 }
 
-void UAVVegetationSubsystem::AppendRelative(const TArray<FTransform>& In, const FVector3d& AnchorCm, TArray<FTransform>& Out)
+void UAVVegetationSubsystem::AppendRelative(TConstArrayView<FTransform> In, const FVector3d& AnchorCm, TArray<FTransform>& Out)
 {
 	Out.Reserve(Out.Num() + In.Num());
 	for (const FTransform& T : In)
@@ -1564,6 +1574,7 @@ void UAVVegetationSubsystem::UpdateColliders()
 		if (const FChunkColliders* Have = Colliders.Find(Key); Have && Have->Serial != V->Serial)
 		{
 			ReleaseColliders(Key);
+			++Filled; // takes its time too
 		}
 		FChunkColliders& Set = Colliders.FindOrAdd(Key);
 		Set.Serial = V->Serial;
@@ -1576,17 +1587,36 @@ void UAVVegetationSubsystem::UpdateColliders()
 			{
 				continue;
 			}
-			if (Filled > 0 && FPlatformTime::Seconds() >= Deadline)
+			// A body takes 0.1 to 0.3 ms to make, and a stand of trees is a hundred of them: a slot at a time came to 25 ms
+			// in one frame (Kanpeki). So a few bodies at a time, and the rest of the slot next frame.
+			constexpr int32 Batch = 4;
+			const FSolidShape Solid = SolidShapeFor(T.Key);
+			if (Set.FillingSlot != T.Key)
 			{
-				return; // goes on with this chunk next frame
+				Set.FillingSlot = T.Key;
+				Set.FillingNext = 0;
+				Set.Filling = nullptr;
 			}
-			++Filled;
-			Set.Slots.Add(T.Key);
-			const FSolidShape& Solid = SolidShapeFor(T.Key);
-			if (UInstancedStaticMeshComponent* C = AcquireCollider(Solid.Mesh))
+			while (Set.FillingNext < T.Value.Num())
 			{
+				if (Filled > 0 && FPlatformTime::Seconds() >= Deadline)
+				{
+					return; // goes on here next frame
+				}
+				++Filled;
+				if (!Set.Filling)
+				{
+					Set.Filling = AcquireCollider(Solid.Mesh);
+					if (!Set.Filling)
+					{
+						break;
+					}
+					Set.Filling->SetWorldLocation(Frames->FrameLocalToEngine(AV::DVec3{V->AnchorM.X, V->AnchorM.Y, V->AnchorM.Z}));
+					Set.Components.Add(Set.Filling);
+				}
+				const int32 Num = FMath::Min(Batch, T.Value.Num() - Set.FillingNext);
 				TArray<FTransform> Local;
-				AppendRelative(T.Value, AnchorCm, Local);
+				AppendRelative(MakeArrayView(T.Value).Slice(Set.FillingNext, Num), AnchorCm, Local);
 				if (Solid.bStandIn)
 				{
 					const FTransform StandIn(FQuat::Identity, Solid.Centre, Solid.Scale);
@@ -1595,10 +1625,12 @@ void UAVVegetationSubsystem::UpdateColliders()
 						L = StandIn * L;
 					}
 				}
-				C->SetWorldLocation(Frames->FrameLocalToEngine(AV::DVec3{V->AnchorM.X, V->AnchorM.Y, V->AnchorM.Z}));
-				C->AddInstances(Local, /*bShouldReturnIndices*/ false, /*bWorldSpace*/ false, /*bUpdateNavigation*/ false);
-				Set.Components.Add(C);
+				Set.Filling->AddInstances(Local, /*bShouldReturnIndices*/ false, /*bWorldSpace*/ false, /*bUpdateNavigation*/ false);
+				Set.FillingNext += Num;
 			}
+			Set.Slots.Add(T.Key);
+			Set.FillingSlot = INDEX_NONE;
+			Set.Filling = nullptr;
 		}
 		Set.bComplete = true;
 		ColliderQueue.Pop(EAllowShrinking::No);
@@ -1799,6 +1831,55 @@ void UAVVegetationSubsystem::CheckSolid()
 		}
 	}
 	UE_LOG(LogAetherVoxel, Log, TEXT("AV.Vegetation.Solid: %s, %d plants and rocks of %d meshes checked, %d not solid."), Checked > 0 && Failed == 0 ? TEXT("PASS") : TEXT("FAIL"), Checked, Near.Num(), Failed);
+}
+
+void UAVVegetationSubsystem::GotoPlant(const FString& Name)
+{
+	const UAVFrameSubsystem* Frames = UAVFrameSubsystem::Get(this);
+	const APlayerController* PC = GetWorld() ? GetWorld()->GetFirstPlayerController() : nullptr;
+	APawn* Pawn = PC ? PC->GetPawn() : nullptr;
+	if (!Frames || !Pawn || !PC->PlayerCameraManager || !Surface)
+	{
+		return;
+	}
+	const TConstArrayView<FAVVegetationType> Types = Surface->GetVegetationTypes();
+	const AV::DVec3 E = Frames->EngineToFrameLocal(PC->PlayerCameraManager->GetCameraLocation());
+	const FVector3d Eye = FVector3d(E.X, E.Y, E.Z) * AV::MetresToUU;
+	double Best = TNumericLimits<double>::Max();
+	FVector3d Found = FVector3d::ZeroVector;
+	for (const TPair<uint64, FChunkVegetation>& Chunk : Chunks)
+	{
+		for (const TPair<int32, TArray<FTransform>>& T : Chunk.Value.Transforms)
+		{
+			const int32 Type = SlotMeshes.IsValidIndex(T.Key) ? SlotMeshes[T.Key].Type : INDEX_NONE;
+			if (!Types.IsValidIndex(Type) || !Types[Type].Name.ToString().Equals(Name, ESearchCase::IgnoreCase))
+			{
+				continue;
+			}
+			for (const FTransform& I : T.Value)
+			{
+				if (const double D = FVector3d::DistSquared(I.GetTranslation(), Eye); D < Best)
+				{
+					Best = D;
+					Found = I.GetTranslation();
+				}
+			}
+		}
+	}
+	if (Best == TNumericLimits<double>::Max())
+	{
+		UE_LOG(LogAetherVoxel, Warning, TEXT("AV.Vegetation.Goto: no '%s' is planted around here now."), *Name);
+		return;
+	}
+	const FVector At = Frames->FrameLocalToEngine(AV::DVec3{Found.X, Found.Y, Found.Z} * AV::UUToMetres);
+	const FVector Up(Found.GetSafeNormal());
+	const FVector Ahead = FVector::VectorPlaneProject(PC->PlayerCameraManager->GetCameraRotation().Vector(), Up).GetSafeNormal();
+	const FVector From = At - Ahead * 300.0;
+	FHitResult Hit;
+	const FCollisionQueryParams Query(SCENE_QUERY_STAT(AVGotoPlant), true, Pawn);
+	const bool bGround = GetWorld()->LineTraceSingleByChannel(Hit, From + Up * 500.0, From - Up * 500.0, ECC_WorldStatic, Query);
+	Pawn->SetActorLocation((bGround ? Hit.ImpactPoint : From) + Up * 100.0, false, nullptr, ETeleportType::TeleportPhysics);
+	UE_LOG(LogAetherVoxel, Display, TEXT("AV.Vegetation.Goto: %s, it was %.0f m away."), *Name, FMath::Sqrt(Best) * AV::UUToMetres);
 }
 
 void UAVVegetationSubsystem::LineUp()

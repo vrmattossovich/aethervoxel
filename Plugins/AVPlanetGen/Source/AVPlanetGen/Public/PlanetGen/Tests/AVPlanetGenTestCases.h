@@ -49,7 +49,7 @@ namespace AV::PlanetGen::Tests
 		// Re-pinned 2026-12-24: tunnels keep their cover under beaches and the sea bed.
 		// Home re-pinned 2026-12-26: turf and soft rock edges from the ecology (materials only, distances identical).
 		// Home and DuneWorld re-pinned 2026-12-25: tunnel mouths show soil and weathered rock (materials only).
-		{Presets::Id::TemperateHome, Presets::HomePlanetSeed, 0x8d8bbe9c8924fe55ull},
+		{Presets::Id::TemperateHome, Presets::HomePlanetSeed, 0x8e56505ad0e1632bull},
 		// The moon, DuneWorld and the volcanic world re-pinned 2026-12-24: every biome altitude limit fades (SoftenBiomeBorders).
 		{Presets::Id::AirlessMoon, Presets::MoonSeed, 0xa98ff1f2869dd8f0ull},
 		{Presets::Id::DuneWorld, Presets::HomePlanetSeed, 0x9efd15f9735ca20eull},
@@ -1024,7 +1024,7 @@ namespace AV::PlanetGen::Tests
 				OnCliff += At.Slope > V.MaxSlope ? 1 : 0;
 				const bool bReed = V.Name == "Reeds";
 				Reeds += bReed ? 1 : 0;
-				DryReeds += bReed && At.Soil < 0.69 ? 1 : 0;
+				DryReeds += bReed && At.Soil < 0.83 ? 1 : 0;
 				if (S.Biome == Forest && (At.Light < 0.4 || At.Light > 0.8))
 				{
 					const int Bright = At.Light > 0.8 ? 1 : 0;
@@ -1050,7 +1050,28 @@ namespace AV::PlanetGen::Tests
 		R.True("Ecology: sampled dark and bright forest", Ground[0] > 200.0 && Ground[1] > 200.0);
 		R.True("Ecology: turf is at least three times denser in light", Turf[1] / Ground[1] > 3.0 * Turf[0] / Ground[0]);
 		R.True("Ecology: ferns and mushrooms keep to the shade", Shade[0] / Ground[0] > 5.0 * Shade[1] / Ground[1]);
-		R.True("Ecology: reeds stand in wet soil only", Reeds > 20 && DryReeds == 0);
+		// They are rare, so look where the ground is soaked as well.
+		for (int I = 0, Soaked = 0; I < 200000 && Soaked < 3; ++I)
+		{
+			const DVec3 D = Fibonacci(I, 200000);
+			const SurfaceInfo S = G.InterpolatedSurface(D, ScatterDecisionLod);
+			if (S.Biome != Wet || S.bUnderwater || S.Soil < 0.93)
+			{
+				continue;
+			}
+			++Soaked;
+			DVec3 Q[4];
+			QuadAround(D, 8.0, G.GetRadius(), Q);
+			std::vector<ScatterInstance> Out;
+			ScatterQuad(G, Cat, Q, 0, Out);
+			for (const ScatterInstance& P : Out)
+			{
+				const bool bReed = P.Biome == Wet && Cat.Types[static_cast<size_t>(P.Type)].Entry->Name == "Reeds";
+				Reeds += bReed ? 1 : 0;
+				DryReeds += bReed && G.InterpolatedSurface(P.Position.Normalized(), ScatterDecisionLod).Soil < 0.83 ? 1 : 0;
+			}
+		}
+		R.True("Ecology: reeds stand in soaked soil only", Reeds > 20 && DryReeds == 0);
 		R.True("Ecology: no plant past its slope limit", OnCliff == 0);
 		R.Near("Ecology: grass on the ground is where grass stands (1 - correlation)", 1.0 - Agree, 0.2);
 	}
