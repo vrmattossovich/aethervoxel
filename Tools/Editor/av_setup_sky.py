@@ -12,6 +12,7 @@ It creates or rebuilds, under /Game/AVRender:
   Materials/M_AVClouds          volumetric cloud material on a sphere (weather atlas by direction)
   Materials/M_AVStars           additive star field, fixed in the System frame
   Materials/M_AVPrecipitation   rain streaks, snow flakes and blowing dust (camera cylinders)
+  Materials/M_AVWaterfall       mountain streams and falls (UAVValleySubsystem)
   Materials/M_AVMeteor          additive meteor streaks (AVRender hazard subsystem, meteor showers)
   Textures/T_AVCloudShape       128^3 Perlin-Worley, padded tile atlas (Tools/Editor/Sky)
   Textures/T_AVCloudDetail      32^3 Worley octaves, padded tile atlas
@@ -42,6 +43,7 @@ if HERE not in sys.path:
     sys.path.insert(0, HERE)
 import av_snow_hlsl  # noqa: E402
 import av_mpc  # noqa: E402
+import av_falls_hlsl  # noqa: E402
 
 MAT_DIR = av_mpc.MAT_DIR
 TEX_DIR = "/Game/AVRender/Textures"
@@ -944,6 +946,41 @@ def build_blowing_snow(mpc):
     finish(mat)
 
 
+def build_waterfall(mpc):
+    """Mountain streams and waterfalls (UAVValleySubsystem, Pure/AVFallingWater.h)."""
+    mat = fresh_material("M_AVWaterfall")
+    mat.set_editor_property("blend_mode", unreal.BlendMode.BLEND_TRANSLUCENT)
+    mat.set_editor_property("two_sided", True)
+    try_set(mat, "translucency_lighting_mode", unreal.TranslucencyLightingMode.TLM_VOLUMETRIC_NON_DIRECTIONAL)
+    try_set(mat, "use_translucency_vertex_fog", True)
+    dist = node(mat, unreal.MaterialExpressionDistance, -1300, 620)
+    link(node(mat, unreal.MaterialExpressionWorldPosition, -1550, 600), "", dist, "A")
+    link(node(mat, unreal.MaterialExpressionCameraPositionWS, -1550, 700), "", dist, "B")
+    ins = {"UV0": node(mat, unreal.MaterialExpressionTextureCoordinate, -1300, -200, coordinate_index=0),
+           "UV1": node(mat, unreal.MaterialExpressionTextureCoordinate, -1300, -80, coordinate_index=1),
+           "T": node(mat, unreal.MaterialExpressionTime, -1300, 40),
+           "Shade": node(mat, unreal.MaterialExpressionScalarParameter, -1300, 140, parameter_name="Shade", default_value=1.0),
+           "RainGlow": av_mpc.collection_param(MEL, mat, mpc, "RainGlow", -1300, 260),
+           "AmbientScale": node(mat, unreal.MaterialExpressionScalarParameter, -1300, 380, parameter_name="AmbientScale", default_value=4.0),
+           "CamDist": dist}
+    c = custom(mat, -700, 100, "AV waterfall", av_falls_hlsl.HLSL, av_falls_hlsl.INPUTS, F3,
+               [("Opacity", F1), ("Emissive", F3), ("Roughness", F1)])
+    for n in av_falls_hlsl.INPUTS:
+        link(ins[n], "", c, n)
+    fade = node(mat, unreal.MaterialExpressionDepthFade, -300, 300)
+    link(c, "Opacity", fade, "Opacity")
+    try_set(fade, "fade_distance_default", 20.0)
+    to_prop(c, "", unreal.MaterialProperty.MP_BASE_COLOR)
+    to_prop(c, "Emissive", unreal.MaterialProperty.MP_EMISSIVE_COLOR)
+    to_prop(fade, "", unreal.MaterialProperty.MP_OPACITY)
+    to_prop(c, "Roughness", unreal.MaterialProperty.MP_ROUGHNESS)
+    near = custom(mat, -700, 700, "AV waterfall (towards the camera)", av_falls_hlsl.WPO_HLSL, av_falls_hlsl.WPO_INPUTS, F3)
+    link(node(mat, unreal.MaterialExpressionCameraVectorWS, -1300, 760), "", near, "CamV")
+    link(dist, "", near, "CamDist")
+    to_prop(near, "", unreal.MaterialProperty.MP_WORLD_POSITION_OFFSET)
+    finish(mat)
+
+
 METEOR_HLSL = r"""
 // UV.x runs tail (0) to head (1), UV.y across the ribbon. Vertex colour: rgb = hue, a = brightness.
 float U = saturate(UV.x);
@@ -1073,6 +1110,7 @@ def main(argv):
     build_stars(mpc)
     build_precipitation(mpc)
     build_blowing_snow(mpc)
+    build_waterfall(mpc)
     build_meteor()
     build_hazard_volume()
     log("sky assets ready. Re-run Tools/Editor/av_setup_environment.py so the terrain gets wetness and snow cover.")

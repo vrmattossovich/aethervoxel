@@ -35,6 +35,8 @@
 #include "Contracts/AVRadioControl.h"
 #include "Events/AVEventBus.h"
 #include "Pure/AVAcoustics.h"
+#include "Pure/AVWaterSound.h"
+#include "Tasks/Task.h"
 
 #include "AVAudioSubsystem.generated.h"
 
@@ -143,6 +145,19 @@ private:
 	/** Runs only while the listener is in or near water. */
 	UPROPERTY() TObjectPtr<UAVWaterSoundComponent> Water;
 	float WaterIdleSeconds = 0.0f;
+
+	/** The falls near the listener: middle of each drop (frame-local m) and its height (m). */
+	struct FFall
+	{
+		FVector3d Middle;
+		double Drop = 0.0;
+	};
+	void UpdateFalls(AV::Audio::WaterSoundParams& P);
+	UE::Tasks::TTask<TArray<FFall>> FallsQuery;
+	TArray<FFall> Falls;
+	FVector3d FallsAskedAt = FVector3d::ZeroVector;
+	FName FallsBody;
+	bool bFallsInFlight = false;
 	bool bWaterRunning = false;
 	float WaterDepthM = -1000.0f;
 	bool bLastDepthWarning = false;

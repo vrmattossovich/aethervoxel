@@ -1590,6 +1590,55 @@ bool AAVPlayerCharacter::GotoPlant(const FString& Name)
 	return false;
 }
 
+bool AAVPlayerCharacter::GotoValley(int32 Index, bool bFalls)
+{
+	const UAVFrameSubsystem* Frames = UAVFrameSubsystem::Get(this);
+	const UAVServiceRegistry* Registry = UAVServiceRegistry::Get(this);
+	if (!Frames || !Registry)
+	{
+		return false;
+	}
+	const FName BodyId = Frames->GetActiveFrameId();
+	const IAVPlanetSurface* Surface = Cast<IAVPlanetSurface>(Registry->GetRaw(UAVPlanetSurface::StaticClass(), BodyId));
+	const IAVPointsOfInterest* Pois = Cast<IAVPointsOfInterest>(Registry->GetRaw(UAVPointsOfInterest::StaticClass(), BodyId));
+	if (!Surface || !Pois)
+	{
+		return false;
+	}
+	// The list of places is cheap; only the chosen valley's stream is traced.
+	const AV::DVec3 Here = Frames->EngineToFrameLocal(GetActorLocation());
+	TArray<FAVPointOfInterest> List;
+	for (double Radius = 100000.0; List.Num() <= Index && Radius <= 400000.0; Radius *= 2.0)
+	{
+		List.Reset();
+		Pois->GetPointsOfInterest(FVector3d(Here.X, Here.Y, Here.Z), Radius, true, List);
+		List.RemoveAll([](const FAVPointOfInterest& P) { return P.Kind != EAVPointOfInterestKind::Valley; });
+	}
+	TArray<FAVValley> Found;
+	if (List.IsValidIndex(Index))
+	{
+		Surface->GetValleys(List[Index].Location, 10.0, Found);
+	}
+	if (Found.IsEmpty() || Found[0].Stream.IsEmpty())
+	{
+		UE_LOG(LogAVPlayer, Warning, TEXT("AV.Player.GotoValley: only %d valleys within 400 km."), List.Num());
+		return false;
+	}
+	const FAVValley& V = Found[0];
+	int32 Foot = V.Stream.Num() - 1;
+	while (Foot > 0 && !V.Stream[Foot].bFalling)
+	{
+		--Foot;
+	}
+	const FVector3d Fall = V.Stream[Foot].Position;
+	const FVector3d Stand = bFalls ? Fall - V.Axis * 35.0 + FVector3d::CrossProduct(V.Centre, V.Axis) * 28.0
+		: V.Centre * V.LakeSurface - V.Axis * (V.LakeRadius * 1.12);
+	const FVector3d Up = Stand.GetSafeNormal(), Aim = Fall + V.Centre * (bFalls ? 12.0 : 60.0);
+	UE_LOG(LogAVPlayer, Log, TEXT("AV.Player.GotoValley: %s, %.1f km from here, lake %.0f m across, falls start %.0f m above it."),
+		*List[Index].DisplayName, (List[Index].Location - FVector3d(Here.X, Here.Y, Here.Z)).Size() * 0.001, V.LakeRadius * 2.0, V.Stream[0].Position.Size() - V.LakeSurface);
+	return StandFacing(AV::DVec3{Up.X, Up.Y, Up.Z}, AV::DVec3{Aim.X, Aim.Y, Aim.Z});
+}
+
 bool AAVPlayerCharacter::GotoLake(bool bPond, bool bShore)
 {
 	UAVFrameSubsystem* Frames = UAVFrameSubsystem::Get(this);
@@ -1918,6 +1967,18 @@ static FAutoConsoleCommandWithWorldAndArgs GAVPlayerGotoClearingCmd(
 		if (AAVPlayerCharacter* Player = PC ? Cast<AAVPlayerCharacter>(PC->GetPawn()) : nullptr)
 		{
 			Player->GotoClearing();
+		}
+	}));
+
+static FAutoConsoleCommandWithWorldAndArgs GAVPlayerGotoValleyCmd(
+	TEXT("AV.Player.GotoValley"),
+	TEXT("AV.Player.GotoValley [Index=0] [falls] — debug travel: the lake shore of the Index-th nearest alpine valley, facing its falls; with falls, close to their foot."),
+	FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& Args, UWorld* World)
+	{
+		APlayerController* PC = World ? World->GetFirstPlayerController() : nullptr;
+		if (AAVPlayerCharacter* Player = PC ? Cast<AAVPlayerCharacter>(PC->GetPawn()) : nullptr)
+		{
+			Player->GotoValley(Args.Num() > 0 ? FMath::Max(FCString::Atoi(*Args[0]), 0) : 0, Args.Contains(TEXT("falls")));
 		}
 	}));
 

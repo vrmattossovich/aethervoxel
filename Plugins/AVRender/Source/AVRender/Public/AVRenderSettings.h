@@ -81,6 +81,10 @@ public:
 	UPROPERTY(Config, EditAnywhere, Category = "Weather")
 	TSoftObjectPtr<UMaterialInterface> BlowingSnowMaterial = TSoftObjectPtr<UMaterialInterface>(FSoftObjectPath(TEXT("/Game/AVRender/Materials/M_AVBlowingSnow.M_AVBlowingSnow")));
 
+	/** Mountain streams and waterfalls (UAVValleySubsystem). */
+	UPROPERTY(Config, EditAnywhere, Category = "Water")
+	TSoftObjectPtr<UMaterialInterface> WaterfallMaterial = TSoftObjectPtr<UMaterialInterface>(FSoftObjectPath(TEXT("/Game/AVRender/Materials/M_AVWaterfall.M_AVWaterfall")));
+
 	/** Meteor streaks during showers (additive, unlit; vertex colour = hue and brightness). */
 	UPROPERTY(Config, EditAnywhere, Category = "Hazards")
 	TSoftObjectPtr<UMaterialInterface> MeteorMaterial = TSoftObjectPtr<UMaterialInterface>(FSoftObjectPath(TEXT("/Game/AVRender/Materials/M_AVMeteor.M_AVMeteor")));

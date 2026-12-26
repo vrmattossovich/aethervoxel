@@ -2,6 +2,7 @@
 //
 // Tests for AVRender's pure layer (water surfaces, weather model). Built by CI without Unreal.
 
+#include "Pure/AVFallingWater.h"
 #include "Pure/AVGroundScan.h"
 #include "Pure/AVInlandWater.h"
 #include "Pure/AVGroundTextures.h"
@@ -2080,6 +2081,52 @@ namespace
 		for (int J = -6; J < 6; ++J) for (int I = -6; I < 6; ++I) CoarseRim = std::max(CoarseRim, TR::Decode(F.GetCascade(1).At(I, J), C, 0.0).SandRim);
 		Check(CoarseRim == 0.0, "a 12.5 cm cascade does not alias a 8 cm foot berm");
 	}
+
+	/** Falls stand off the rock, water only runs down and never backwards in time, mist follows the morning. */
+	void FallingWater()
+	{
+		const DVec3 Up{0, 0, 1};
+		std::vector<Falls::Point> In;
+		double X = 0.0, Z = 100.0;
+		for (int K = 0; K < 200; ++K)
+		{
+			// A bed with two cliffs of 30 m and 50 m, each over four metres of run.
+			const double Dz = (K >= 60 && K < 64) ? 7.5 : (K >= 120 && K < 124) ? 12.5 : 0.05;
+			X += 1.0;
+			Z -= Dz;
+			In.push_back({DVec3{X, 3.0 * std::sin(X * 0.05), Z}, Dz > 1.2});
+		}
+		std::vector<Falls::Foot> Feet;
+		const std::vector<Falls::Row> Rows = Falls::Trace(In, Up, 2.0, Feet);
+		Check(Feet.size() == 2 && std::fabs(Feet[0].Drop - 30.0) < 0.2 && std::fabs(Feet[1].Drop - 50.0) < 0.2, "falls: both found with their height");
+		bool bDown = true, bTime = true, bClear = true, bClose = true;
+		for (size_t K = 1; K < Rows.size(); ++K)
+		{
+			bDown = bDown && Rows[K].P.Z <= Rows[K - 1].P.Z + 1.0e-9;
+			bTime = bTime && Rows[K].Time >= Rows[K - 1].Time;
+			bClose = bClose && (Rows[K].P - Rows[K - 1].P).Length() < 6.0;
+			for (const Falls::Point& P : In)
+			{
+				// Rock at the same height must lie behind the sheet.
+				bClear = bClear && !(Rows[K].Fall >= 1.0 && std::fabs(P.P.Z - Rows[K].P.Z) < 0.5 && P.bFalling && P.P.X > Rows[K].P.X);
+			}
+		}
+		Check(bDown, "falls: water never climbs");
+		Check(bTime, "falls: time runs on");
+		Check(bClear, "falls: the sheet stands clear of the rock");
+		Check(bClose, "falls: no gaps");
+		const Falls::Mesh M = Falls::Build(Rows);
+		Check(M.Positions.size() == Rows.size() * Falls::Columns && M.Triangles.size() == (Rows.size() - 1) * (Falls::Columns - 1) * 6, "falls: mesh is whole");
+		bool bUp = true;
+		for (size_t T = 0; T + 2 < 60 * 3; T += 3)
+		{
+			const DVec3 A = M.Positions[size_t(M.Triangles[T])], B = M.Positions[size_t(M.Triangles[T + 1])], C = M.Positions[size_t(M.Triangles[T + 2])];
+			bUp = bUp && std::fabs(AV::Cross(B - A, C - A).Normalized().Z) > 0.9;
+		}
+		Check(bUp, "falls: the stream lies flat");
+		Check(Falls::ValleyMist(2.0, true, 0.8, 1.0) > 4.0 * Falls::ValleyMist(50.0, true, 0.8, 1.0), "mist: thick at dawn, thin at noon");
+		Check(Falls::ValleyMist(2.0, true, 0.8, 12.0) < 0.01, "mist: wind clears it");
+	}
 }
 
 int main()
@@ -2106,6 +2153,7 @@ int main()
 		{"LooseStones", LooseStones},
 		{"GroundScan", GroundScan},
 		{"RainShaftSearch", RainShaftSearch},
+		{"FallingWater", FallingWater},
 		{"HazardOverlay", HazardOverlay},
 		{"PrecipitationStopsAboveTheClouds", PrecipitationStopsAboveTheClouds},
 		{"TrailMaterialTable", TrailMaterialTable},

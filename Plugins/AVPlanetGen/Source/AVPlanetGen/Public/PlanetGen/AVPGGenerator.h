@@ -33,6 +33,7 @@
 #include "AVPGEcology.h"
 #include "AVPGNoise.h"
 #include "AVPGTrails.h"
+#include "AVPGValleys.h"
 #include "AVPGMaterials.h"
 #include "Pure/AVDensity.h"
 #include "Pure/AVEnvironmentModel.h"
@@ -81,6 +82,8 @@ namespace AV::PlanetGen
 		double Light = 1.0;      // light that reaches the ground
 		double Turf = 0.0;       // ground hidden by turf
 		double Trail = 0.0;      // animal trail: share of the ground trodden bare
+		double Stream = 0.0;     // bed of a valley's stream
+		double Snow = 0.0;       // ground under lasting snow
 	};
 
 	constexpr double NoWater = -1.0e30;
@@ -95,6 +98,7 @@ namespace AV::PlanetGen
 		double Level = 0.0;    // water surface, m above the mean radius
 		double Depth = 0.0;    // centre depth below the level, m
 		bool bFrozen = false;
+		double Bank = 0.6;     // width of the bank outside the shore, fraction of the radius
 	};
 
 	/**
@@ -414,6 +418,7 @@ namespace AV::PlanetGen
 		NodeCache<MacroInfo> Macro{9, true};
 		NodeCache<CavePacked> Caves{12};
 		NodeCache<LakeSite> Lakes{7, true};
+		NodeCache<ValleySite> Valleys{6, true};
 		NodeCache<RuinSite> Ruins{7, true};
 		RuinPartStates RuinStates[4];
 		uint32_t RuinStatesNext = 0;
@@ -441,6 +446,7 @@ namespace AV::PlanetGen
 			Macro.Reset(Owner);
 			Caves.Reset(Owner);
 			Lakes.Reset(Owner);
+			Valleys.Reset(Owner);
 			Ruins.Reset(Owner);
 			for (RuinPartStates& St : RuinStates)
 			{
@@ -660,8 +666,21 @@ namespace AV::PlanetGen
 			double H = Mc.BaseHeight;
 			G += Mc.BaseGrad;
 
+			// A valley replaces the relief before the climate reads it: forest on its floor, snow on its peaks.
+			ValleySite Valley;
+			Valleys::Shape Vs;
+			const bool bValley = FindValley(Q, Ctx, Valley);
+			if (bValley)
+			{
+				Vs = Valleys::Evaluate(Valley, Arch.Valleys.Reach, Seed, Q, MinWave);
+				const double Diff = Vs.Height - H;
+				G = G * (1.0 - Vs.Weight) + Vs.Gradient * Vs.Weight + Vs.WeightGradient * Diff;
+				H += Diff * Vs.Weight;
+			}
+
 			// Climate and biome from the pre-detail height (so detail does not speckle biomes).
 			Climate(Dir, Mc, H, Cv, S);
+			S.TemperatureC -= Arch.Valleys.PeakChill * Vs.Peak * Vs.Weight;
 			PickBiome(H, S);
 
 			// Biome relief, blended across the border.
@@ -678,7 +697,7 @@ namespace AV::PlanetGen
 			{
 				const NoiseSample D = EvalLayer(T.Detail, Seed, Q, MinWave);
 				const double Crags = Map ? (Mc.Rugged * 0.008 < CragsMax ? Mc.Rugged * 0.008 : CragsMax) : 0.0; // steep land is broken land
-				const double Amount = T.DetailHeight * (1.0 + Crags);
+				const double Amount = T.DetailHeight * (1.0 + Crags) * (1.0 - 0.85 * Vs.Calm); // valley floors were levelled by ice
 				H += D.Value * Amount;
 				G += D.Gradient * Amount;
 			}
@@ -712,6 +731,14 @@ namespace AV::PlanetGen
 			S.StrataOffset = Mc.StrataOffset;
 			S.CaveRegion = Mc.CaveRegion;
 			S.WaterLevel = T.bHasOcean ? 0.0 : NoWater;
+
+			if (Vs.Stream > 0.0)
+			{
+				const double Diff = Vs.Bed - H;
+				G = G * (1.0 - Vs.Stream) + Vs.BedGradient * Vs.Stream + Vs.StreamGradient * Diff;
+				H += Diff * Vs.Stream;
+				S.Stream = Vs.Stream;
+			}
 
 			// Lakes last: they flatten everything above into a bed and bank around a fixed level.
 			LakeSite Lake;
@@ -809,6 +836,8 @@ namespace AV::PlanetGen
 				S.Light += Nd.Light * W;
 				S.Turf += Nd.Turf * W;
 				S.Trail += Nd.Trail * W;
+				S.Stream += Nd.Stream * W;
+				S.Snow += Nd.Snow * W;
 				Dominant = W > Cell.W[Dominant] ? K : Dominant;
 				Wettest = Nd.WaterLevel > Nodes[Wettest]->WaterLevel ? K : Wettest;
 			}
@@ -958,6 +987,14 @@ namespace AV::PlanetGen
 			{
 				return false;
 			}
+			ValleySite Valley;
+			if (FindValley(Q, Ctx, Valley))
+			{
+				// A valley has one lake of its own; EvaluateLakeSite keeps the others out.
+				Out = LakeOf(Valley);
+				const double Edge = Valley.LakeRadius * (1.0 + Out.Bank);
+				return (Q - Valley.Centre).LengthSquared() <= Edge * Edge;
+			}
 			const double Cell = L.CellSize;
 			const int64_t CX = static_cast<int64_t>(FastFloor(Q.X / Cell));
 			const int64_t CY = static_cast<int64_t>(FastFloor(Q.Y / Cell));
@@ -1003,6 +1040,14 @@ namespace AV::PlanetGen
 				return;
 			}
 			const DVec3 Q = P.Normalized() * Radius;
+			VisitValleys(Q, SearchRadius + Arch.Valleys.LakeRadiusMax, [&](const ValleySite& V)
+			{
+				if ((V.Centre - Q).Length() <= SearchRadius + V.LakeRadius)
+				{
+					Out.push_back(LakeOf(V));
+				}
+				return true;
+			});
 			const double Reach = SearchRadius + L.InfluenceRadius();
 			const double Cell = L.CellSize;
 			const int64_t X0 = static_cast<int64_t>(std::floor((Q.X - Reach) / Cell)), X1 = static_cast<int64_t>(std::floor((Q.X + Reach) / Cell));
@@ -1032,6 +1077,104 @@ namespace AV::PlanetGen
 						}
 					}
 				}
+			}
+		}
+
+		// --- Alpine valleys -----------------------------------------------------------------
+
+		/** The valley whose influence covers reference-sphere point Q, if any. */
+		bool FindValley(const DVec3& Q, SampleContext* Ctx, ValleySite& Out) const
+		{
+			const ValleyDef& V = Arch.Valleys;
+			if (!V.bEnabled)
+			{
+				return false;
+			}
+			const int64_t CX = static_cast<int64_t>(FastFloor(Q.X / V.CellSize));
+			const int64_t CY = static_cast<int64_t>(FastFloor(Q.Y / V.CellSize));
+			const int64_t CZ = static_cast<int64_t>(FastFloor(Q.Z / V.CellSize));
+			DVec3 Centre;
+			uint64_t H = 0;
+			if (!ValleyCandidate(CX, CY, CZ, Centre, H) || (Q - Centre).LengthSquared() > V.Reach * V.Reach)
+			{
+				return false;
+			}
+			const uint64_t Name = CellKey(H, CX, CY, CZ);
+			bool bFound = false;
+			ValleySite* Slot = Ctx ? Ctx->Valleys.FindOrClaim(Name, bFound) : nullptr;
+			if (!bFound)
+			{
+				Out = EvaluateValley(H, Name, Centre);
+				if (Slot)
+				{
+					*Slot = Out;
+				}
+				return Out.bValid;
+			}
+			if (Slot->bValid)
+			{
+				Out = *Slot;
+			}
+			return Slot->bValid;
+		}
+
+		/** Calls Visit(site) for valleys whose centre lies within SearchRadius of reference-sphere point Q, until it returns false. */
+		template <typename F>
+		void VisitValleys(const DVec3& Q, double SearchRadius, F&& Visit) const
+		{
+			const ValleyDef& V = Arch.Valleys;
+			if (!V.bEnabled || Arch.Kind != WorldKind::Rocky)
+			{
+				return;
+			}
+			auto Low = [&](double X) { return static_cast<int64_t>(std::floor((X - SearchRadius) / V.CellSize)); };
+			auto High = [&](double X) { return static_cast<int64_t>(std::floor((X + SearchRadius) / V.CellSize)); };
+			for (int64_t Z = Low(Q.Z); Z <= High(Q.Z); ++Z)
+			{
+				for (int64_t Y = Low(Q.Y); Y <= High(Q.Y); ++Y)
+				{
+					for (int64_t X = Low(Q.X); X <= High(Q.X); ++X)
+					{
+						DVec3 Centre;
+						uint64_t H = 0;
+						if (!ValleyCandidate(X, Y, Z, Centre, H) || (Centre - Q).LengthSquared() > SearchRadius * SearchRadius)
+						{
+							continue;
+						}
+						const ValleySite Site = EvaluateValley(H, CellKey(H, X, Y, Z), Centre);
+						if (Site.bValid && !Visit(Site))
+						{
+							return;
+						}
+					}
+				}
+			}
+		}
+
+		/** The stream of a valley from its source to the lake, a point about every Step metres, on the finished ground. */
+		void TraceStream(const ValleySite& V, double Step, std::vector<StreamPoint>& Out) const
+		{
+			const ThreadContextLease Lease(CacheId());
+			double Last = 1.0e300;
+			for (double U = V.HeadEnd - 60.0; U > 0.0; U -= Step)
+			{
+				const DVec3 Q = V.Centre + V.Axis * U + V.Side * Valleys::StreamOffset(V, Seed, U);
+				const DVec3 D = Q.Normalized();
+				const double Ground = InterpolatedSurface(D, 0, Lease.Get()).Height;
+				StreamPoint P;
+				P.Up = D;
+				// Water never climbs: where the bed rises it stands in a pool.
+				P.Height = Ground + V.WaterDepth < Last ? Ground + V.WaterDepth : Last;
+				P.HalfWidth = V.StreamHalfWidth;
+				if (P.Height <= V.Level)
+				{
+					P.Height = V.Level;
+					Out.push_back(P);
+					return;
+				}
+				P.bFalling = Last < 1.0e200 && Last - P.Height > 1.2 * Step;
+				Last = P.Height;
+				Out.push_back(P);
 			}
 		}
 
@@ -1844,6 +1987,14 @@ namespace AV::PlanetGen
 				}
 				Lowest = Hk < Lowest ? Hk : Lowest;
 			}
+			// Valleys bring their own lake and reshape the land around it.
+			bool bValley = false;
+			VisitValleys(Centre, Arch.Valleys.Reach + L.InfluenceRadius(), [&](const ValleySite&) { bValley = true; return false; });
+			if (bValley)
+			{
+				return S;
+			}
+			S.Bank = L.BankWidth;
 			S.Level = Lowest - 0.5;
 			const double D = S.Radius * L.DepthRatio;
 			S.Depth = D < L.MaxDepth ? D : L.MaxDepth;
@@ -1887,7 +2038,7 @@ namespace AV::PlanetGen
 			else
 			{
 				double Ds = 0.0;
-				const double Sm = SmoothStep(1.0, 1.0 + L.BankWidth, Tn, &Ds);
+				const double Sm = SmoothStep(1.0, 1.0 + Lake.Bank, Tn, &Ds);
 				B = Lake.Level + L.BankHeight * Sm;
 				DBdt = L.BankHeight * Ds;
 				W = 1.0 - Sm;
@@ -2136,6 +2287,117 @@ namespace AV::PlanetGen
 			Out.push_back(std::move(S));
 		}
 
+		// --- Alpine valleys (private) -------------------------------------------------------
+
+		static LakeSite LakeOf(const ValleySite& V)
+		{
+			LakeSite L;
+			L.bValid = true;
+			L.Id = V.Id;
+			L.Centre = V.Centre;
+			L.Radius = V.LakeRadius;
+			L.Level = V.Level;
+			L.Depth = V.LakeDepth;
+			L.bFrozen = V.bFrozen;
+			L.Bank = Valleys::LakeBank;
+			return L;
+		}
+
+		bool ValleyCandidate(int64_t CX, int64_t CY, int64_t CZ, DVec3& OutCentre, uint64_t& OutHash) const
+		{
+			const ValleyDef& V = Arch.Valleys;
+			const uint64_t H = CornerHash(SubSeed(Seed, 0xA1B17Eull), CX, CY, CZ);
+			if (HashToUnit(H) >= V.Probability)
+			{
+				return false;
+			}
+			const double Span = V.CellSize - 2.0 * V.Reach;
+			const DVec3 Min{static_cast<double>(CX) * V.CellSize, static_cast<double>(CY) * V.CellSize, static_cast<double>(CZ) * V.CellSize};
+			const DVec3 C{
+				Min.X + V.Reach + Span * HashToUnit(Mix64(H ^ 0x11)),
+				Min.Y + V.Reach + Span * HashToUnit(Mix64(H ^ 0x22)),
+				Min.Z + V.Reach + Span * HashToUnit(Mix64(H ^ 0x33))};
+			const DVec3 Cs = C.Normalized() * Radius;
+			const DVec3 In = Cs - Min;
+			const double Far = V.CellSize - V.Reach;
+			if (In.X < V.Reach || In.X > Far || In.Y < V.Reach || In.Y > Far || In.Z < V.Reach || In.Z > Far)
+			{
+				return false;
+			}
+			OutCentre = Cs;
+			OutHash = H;
+			return true;
+		}
+
+		/** Site checks (height, climate, dry land around, no crater or mesa in the way) and the valley's measures. */
+		ValleySite EvaluateValley(uint64_t H, uint64_t Name, const DVec3& Centre) const
+		{
+			const ValleyDef& V = Arch.Valleys;
+			ValleySite S;
+			S.Id = Name;
+			S.Centre = Centre;
+			const DVec3 Dir = Centre / Radius;
+			const MacroInfo M = EvalMacroNode(Dir, LakeLevelLod);
+			if (M.BaseHeight < V.MinAltitude || M.BaseHeight > V.MaxAltitude)
+			{
+				return S;
+			}
+			SurfaceInfo Cl;
+			Climate(Dir, M, M.BaseHeight, M.Continentalness, Cl);
+			if (Cl.Moisture < V.MinMoisture || Cl.TemperatureC < V.MinTempC || Cl.TemperatureC > V.MaxTempC)
+			{
+				return S;
+			}
+			// The head lies uphill; on level ground anywhere.
+			const DVec3 Uphill = M.BaseGrad - Dir * Dot(M.BaseGrad, Dir);
+			if (Uphill.LengthSquared() > 1.0e-4)
+			{
+				S.Axis = Uphill.Normalized();
+			}
+			else
+			{
+				const DVec3 Any{HashToUnit(Mix64(H ^ 0x66)) - 0.5, HashToUnit(Mix64(H ^ 0x77)) - 0.5, HashToUnit(Mix64(H ^ 0x88)) - 0.5};
+				S.Axis = Cross(Dir, Any + DVec3{0.0, 0.0, 0.01}).Normalized();
+			}
+			S.Side = Cross(Dir, S.Axis);
+			double Lowest = M.BaseHeight, Highest = M.BaseHeight, Deepest = M.BaseHeight;
+			constexpr double C6[6] = {1.0, 0.5, -0.5, -1.0, -0.5, 0.5};
+			constexpr double S6[6] = {0.0, 0.8660254037844386, 0.8660254037844386, 0.0, -0.8660254037844386, -0.8660254037844386};
+			for (int32_t K = 0; K < 6; ++K)
+			{
+				const DVec3 P = Centre + (S.Axis * C6[K] + S.Side * S6[K]) * (0.6 * V.Reach);
+				const double Around = EvalMacroNode(P.Normalized(), LakeLevelLod).BaseHeight;
+				if (Around < 20.0 || MapLakeNear(P.Normalized()))
+				{
+					return S; // the sea, or a lake of the map
+				}
+				Highest = Around > Highest ? Around : Highest;
+				Deepest = Around < Deepest ? Around : Deepest;
+				const double Near = EvalMacroNode((Centre + (S.Axis * C6[K] + S.Side * S6[K]) * V.LakeRadiusMax).Normalized(), LakeLevelLod).BaseHeight;
+				Lowest = Near < Lowest ? Near : Lowest;
+				for (size_t I = 0; I < Arch.Landmarks.size(); ++I)
+				{
+					LandmarkHit Hit;
+					if (Arch.Landmarks[I].Kind != LandmarkKind::Spire && (FindLandmark(I, P, Hit) || (K == 0 && FindLandmark(I, Centre, Hit))))
+					{
+						return S;
+					}
+				}
+			}
+			if (Highest - Deepest > V.MaxDrop)
+			{
+				return S; // a mountainside: the valley would stand out of it like a balcony
+			}
+			S.Level = Lowest - 0.5;
+			S.LakeRadius = Lerp(V.LakeRadiusMin, V.LakeRadiusMax, HashToUnit(Mix64(H ^ 0x44)));
+			S.LakeDepth = V.LakeDepth;
+			S.Walls = Lerp(V.WallsMin, V.WallsMax, HashToUnit(Mix64(H ^ 0x55)));
+			S.bFrozen = Cl.TemperatureC < Arch.Lakes.FreezeBelowC;
+			Valleys::PlaceFalls(S, Lerp(V.FallsMin, V.FallsMax, HashToUnit(Mix64(H ^ 0x99))), H);
+			S.bValid = true;
+			return S;
+		}
+
 		// --- Bounds -------------------------------------------------------------------------
 
 		void ComputeBounds()
@@ -2217,6 +2479,14 @@ namespace AV::PlanetGen
 					Hi += L.HeightMax;
 					break;
 				}
+			}
+			if (Arch.Valleys.bEnabled)
+			{
+				const ValleyDef& V = Arch.Valleys;
+				const double Top = V.MaxAltitude + V.FallsMax + Valleys::HighestWall * V.WallsMax + 250.0 + NoisePeak * (ReliefHi + T.DetailHeight);
+				Hi = Top > Hi ? Top : Hi;
+				const double Bed = -V.LakeDepth - 10.0;
+				Lo = Bed < Lo ? Bed : Lo;
 			}
 			double RuinTop = 0.0;
 			for (const RuinLayerRt& Rt : RuinRt)
@@ -2737,7 +3007,13 @@ namespace AV::PlanetGen
 					S.Turf += Weights[K] * Ecology::Turf(E, B, S.Open, S.Light, S.Soil, S.Slope, S.Height, S.TemperatureC);
 				}
 			}
-			S.Turf *= 1.0 - S.Trail;
+			if (S.Height > E.SnowAltitude && S.TemperatureC < E.SnowFromC)
+			{
+				// Patchy at its lower edge, off the steepest rock, not on water.
+				const double Cold = (E.SnowFromC - S.TemperatureC) / (E.SnowFromC - E.SnowFullC) + 0.35 * (S.Soil - 0.5);
+				S.Snow = SmoothStep(0.0, 1.0, Cold) * (1.0 - SmoothStep(0.9, 1.6, S.Slope)) * SmoothStep(E.SnowAltitude, E.SnowAltitude + 200.0, S.Height);
+			}
+			S.Turf *= (1.0 - S.Trail) * (1.0 - S.Stream) * (1.0 - S.Snow);
 		}
 
 		void PickBiome(double H, SurfaceInfo& S) const
@@ -3535,8 +3811,8 @@ namespace AV::PlanetGen
 		 */
 		void AssignEcologyGround(const SurfaceInfo& S, const BiomeDef& B1, const BiomeDef& B2, VoxelSample& Out) const
 		{
-			uint8_t Ids[8] = {};
-			double Weights[8] = {};
+			uint8_t Ids[10] = {};
+			double Weights[10] = {};
 			int32_t Num = 0;
 			auto Add = [&](uint8_t Material, double W)
 			{
@@ -3551,6 +3827,14 @@ namespace AV::PlanetGen
 				Ids[Num] = Material;
 				Weights[Num++] = W;
 			};
+			if (S.Stream > 0.02)
+			{
+				Add(Arch.Valleys.StreamMaterial, 1.5 * S.Stream);
+			}
+			if (S.Snow > 0.02)
+			{
+				Add(Arch.Ecology.SnowMaterial, 1.5 * S.Snow);
+			}
 			// Where only one of the two biomes has turf, S.Turf already carries that biome's weight.
 			const bool bT1 = B1.CoverMaterial != Mat::None, bT2 = B2.CoverMaterial != Mat::None;
 			const double WithTurf = (bT1 ? 1.0 - S.Blend2 : 0.0) + (bT2 ? S.Blend2 : 0.0);

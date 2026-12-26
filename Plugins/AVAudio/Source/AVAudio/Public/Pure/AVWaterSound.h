@@ -10,6 +10,8 @@
 //                 (~3.3 kHz for a 1 mm bubble at 1 atm) with a short decay and a slight upward chirp
 //                 as it rises; deeper water (higher p) raises the pitch a little.
 //   Slosh         swimming at the surface: water slapping and churning in stroke rhythm.
+//   Falls         a waterfall: a deep roar that swells slowly, and the hiss of the spray that distance
+//                 takes away first.
 //   Splashes      entering water: an impact crack, a bubble cloud and spray pattering back down;
 //                 heard from under water it is a dull thump and a roar of bubbles. Size from the
 //                 splash energy (AV::Water::PlanSplash), level and darkness from distance.
@@ -51,6 +53,10 @@ namespace AV::Audio
 		/** Breathing rate scale (1 rest, ~2 hard swimming). */
 		float Exertion = 1.0f;
 		float MasterGain = 1.0f;
+		/** Falling water near by: level after distance 0..1, direction -1..1, and how much of its hiss arrives. */
+		float Falls = 0.0f;
+		float FallsPan = 0.0f;
+		float FallsLowpassHz = 20000.0f;
 	};
 
 	struct SplashSound
@@ -81,6 +87,10 @@ namespace AV::Audio
 			ThumpLp.Set(Biquad::Type::LowPass, 160.0f, 0.8f, Sr);
 			SplashRoarLp.Set(Biquad::Type::LowPass, 280.0f, 0.7f, Sr);
 			SplashFallBp.Set(Biquad::Type::BandPass, 1400.0f, 0.7f, Sr);
+			FallsLow.Set(Biquad::Type::LowPass, 420.0f, 0.6f, Sr);
+			FallsMid.Set(Biquad::Type::BandPass, 1100.0f, 0.5f, Sr);
+			FallsGain.SetTime(0.4f, Sr);
+			FallsSide.SetTime(0.4f, Sr);
 			for (auto* S : {&SubSmooth, &SloshSmooth, &DepthSmooth})
 			{
 				S->SetTime(0.12f, Sr);
@@ -133,6 +143,25 @@ namespace AV::Audio
 					const float SurfLevel = Sub * 0.16f * std::exp(-Depth / 12.0f) * (0.5f + 0.5f * static_cast<float>(Surf.At(T)));
 					L += SurfBp.Process(PinkL) * SurfLevel;
 					R += SurfBpR.Process(PinkR) * SurfLevel;
+				}
+
+				// Falls: one source, so one signal panned, with a little of the other channel's noise for width.
+				const float Falls = FallsGain.Process(Clamp01(Params.Falls));
+				const float Side = FallsSide.Process(Params.FallsPan);
+				if (Falls > 1.0e-4f)
+				{
+					if ((Counter & 255) == 0)
+					{
+						const float Lp = std::clamp(Params.FallsLowpassHz, 200.0f, 18000.0f);
+						FallsAirL.Set(Biquad::Type::LowPass, Lp, 0.707f, Sr);
+						FallsAirR.Set(Biquad::Type::LowPass, Lp, 0.707f, Sr);
+					}
+					const float Swell = 0.8f + 0.2f * static_cast<float>(Surf.At(0.37 * T));
+					const float Body = FallsLow.Process(FallsBrown.Process(WhiteL)) * 0.22f * Swell + FallsMid.Process(PinkL) * 0.9f;
+					float GL = 0.7f, GR = 0.7f;
+					PanGains(std::clamp(Side, -1.0f, 1.0f) * 0.8f, GL, GR);
+					L += FallsAirL.Process(Body + WhiteL * 0.035f) * GL * Falls;
+					R += FallsAirR.Process(Body * 0.85f + PinkR * 0.12f + WhiteR * 0.035f) * GR * Falls;
 				}
 
 				// Regulator: inhale hiss, then exhale bubbles.
@@ -294,6 +323,9 @@ namespace AV::Audio
 		PinkNoise PinkL_, PinkR_;
 		BrownNoise BrownL, BrownR, SplashBrown;
 		Biquad RumbleLp, RumbleLpR, SurfBp, SurfBpR, SloshBp, SloshBpR, HissBp, CrackHp, ThumpLp, SplashRoarLp, SplashFallBp, SplashLpL, SplashLpR;
+		BrownNoise FallsBrown;
+		Biquad FallsLow, FallsMid, FallsAirL, FallsAirR;
+		OnePole FallsGain, FallsSide;
 		OnePole SubSmooth, SloshSmooth, DepthSmooth;
 		ValueNoise Surf;
 		Bubble Bubbles[NumBubbles];

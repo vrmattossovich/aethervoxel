@@ -108,6 +108,24 @@ struct AVCORE_API FAVWaterBody
 	TSharedPtr<const FAVWaterSheet> Sheet;
 };
 
+/** An alpine valley: its lake, and the stream that falls over its headwall into it. Plain struct: never reflected. */
+struct AVCORE_API FAVValley
+{
+	struct FStreamPoint
+	{
+		FVector3d Position = FVector3d::ZeroVector; // frame-local metres, on the water, about 1 m apart
+		bool bFalling = false;                      // the water falls from the point before to this one
+	};
+	uint64 Id = 0;
+	FVector3d Centre = FVector3d::UnitZ(); // unit direction of the lake's centre
+	FVector3d Axis = FVector3d::UnitX();   // unit, up the valley
+	double LakeRadius = 0.0;               // m
+	double LakeSurface = 0.0;              // m from the body's centre
+	double Reach = 0.0;                    // m, half the width of the whole landform
+	double StreamHalfWidth = 0.0;          // m
+	TArray<FStreamPoint> Stream;           // from the source down to the lake
+};
+
 /** Animal trails around one gathering place, and the places they lead to. Plain struct: never reflected. */
 struct AVCORE_API FAVTrailGroup
 {
@@ -251,6 +269,12 @@ public:
 	 * metres of it). The first call for an area simulates it, about 40 ms per half kilometre square: call from a worker.
 	 */
 	virtual void GetTrails(const FVector3d& FrameLocalPosition, double SearchRadius, TArray<FAVTrailGroup>& Out) const {}
+
+	/**
+	 * Alpine valleys whose lake lies within SearchRadius metres of FrameLocalPosition. The first call for a valley
+	 * traces its stream (about 20 ms): call from a worker. Later ones are answered from memory.
+	 */
+	virtual void GetValleys(const FVector3d& FrameLocalPosition, double SearchRadius, TArray<FAVValley>& Out) const {}
 
 	/** Every vegetation type of this body; FAVScatterInstance::Type indexes this array. */
 	virtual TConstArrayView<FAVVegetationType> GetVegetationTypes() const = 0;

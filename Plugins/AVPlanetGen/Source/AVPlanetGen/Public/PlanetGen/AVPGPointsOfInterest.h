@@ -27,6 +27,7 @@ namespace AV::PlanetGen
 		Mesa,
 		Spire,
 		Volcano,
+		Valley,
 	};
 
 	struct PointOfInterest
@@ -126,6 +127,26 @@ namespace AV::PlanetGen
 				Poi.Distance = (Poi.Location - P).Length();
 				Out.push_back(Poi);
 			}
+		}
+
+		if (bIncludeNatural && P.LengthSquared() > 1.0)
+		{
+			G.VisitValleys(P.Normalized() * R, SearchRadius, [&](const ValleySite& V)
+			{
+				PointOfInterest Poi;
+				Poi.Id = V.Id;
+				Poi.bNatural = true;
+				Poi.Kind = PoiKind::Valley;
+				Poi.Layer = "Alpine valleys";
+				Poi.Name = FormatRuinName("% Valley", V.Id);
+				Poi.Up = V.Centre / R;
+				Poi.Radius = V.LakeRadius;
+				Poi.Height = V.Walls;
+				Poi.Location = Poi.Up * (R + V.Level);
+				Poi.Distance = (Poi.Location - P).Length();
+				Out.push_back(Poi);
+				return true;
+			});
 		}
 
 		std::sort(Out.begin() + static_cast<std::ptrdiff_t>(First), Out.end(), [](const PointOfInterest& X, const PointOfInterest& Y)

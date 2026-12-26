@@ -301,6 +301,51 @@ FAVSurfacePoint UAVPlanetDensitySource::QuerySurface(const FVector3d& UnitDirect
 	return P;
 }
 
+void UAVPlanetDensitySource::GetValleys(const FVector3d& FrameLocalPosition, double SearchRadius, TArray<FAVValley>& Out) const
+{
+	if (!HasSolidSurface() || FrameLocalPosition.IsNearlyZero())
+	{
+		return;
+	}
+	const double R = Generator->GetRadius();
+	const FVector3d Q = FrameLocalPosition.GetUnsafeNormal() * R;
+	Generator->VisitValleys(AV::DVec3{Q.X, Q.Y, Q.Z}, SearchRadius, [&](const AV::PlanetGen::ValleySite& V)
+	{
+		{
+			const FScopeLock Lock(&ValleyLock);
+			if (const FAVValley* Known = ValleyCache.Find(V.Id))
+			{
+				Out.Add(*Known);
+				return true;
+			}
+		}
+		FAVValley Valley;
+		Valley.Id = V.Id;
+		Valley.Centre = FVector3d(V.Centre.X, V.Centre.Y, V.Centre.Z) / R;
+		Valley.Axis = FVector3d(V.Axis.X, V.Axis.Y, V.Axis.Z);
+		Valley.LakeRadius = V.LakeRadius;
+		Valley.LakeSurface = R + V.Level;
+		Valley.Reach = Generator->Archetype().Valleys.Reach;
+		Valley.StreamHalfWidth = V.StreamHalfWidth;
+		std::vector<AV::PlanetGen::StreamPoint> Stream;
+		Generator->TraceStream(V, 1.0, Stream);
+		Valley.Stream.Reserve(int32(Stream.size()));
+		for (const AV::PlanetGen::StreamPoint& P : Stream)
+		{
+			const AV::DVec3 At = P.Up * (R + P.Height);
+			Valley.Stream.Add({FVector3d(At.X, At.Y, At.Z), P.bFalling});
+		}
+		const FScopeLock Lock(&ValleyLock);
+		if (ValleyCache.Num() >= 32)
+		{
+			ValleyCache.Reset();
+		}
+		ValleyCache.Add(V.Id, Valley);
+		Out.Add(MoveTemp(Valley));
+		return true;
+	});
+}
+
 void UAVPlanetDensitySource::GetTrails(const FVector3d& FrameLocalPosition, double SearchRadius, TArray<FAVTrailGroup>& Out) const
 {
 	if (!HasSolidSurface() || FrameLocalPosition.IsNearlyZero())

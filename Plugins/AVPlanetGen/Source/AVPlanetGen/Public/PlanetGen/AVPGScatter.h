@@ -364,7 +364,8 @@ namespace AV::PlanetGen
 			if (A.Ecology.bEnabled && !bShore)
 			{
 				// Density follows light, soil and slope without a threshold (AVPGEcology.h).
-				if (HashToUnit(Mix64(H ^ 0xC)) >= Ecology::Niche(A.Ecology, *V, S.Open, S.Light, S.Soil, S.Slope) * (Lod <= TrailScatterLod ? G.TrailSurvival(*V, S, Dir, Ctx) : 1.0))
+				const double Beside = (Lod <= TrailScatterLod ? G.TrailSurvival(*V, S, Dir, Ctx) : 1.0) * (1.0 - S.Stream) * (1.0 - S.Snow);
+				if (HashToUnit(Mix64(H ^ 0xC)) >= Ecology::Niche(A.Ecology, *V, S.Open, S.Light, S.Soil, S.Slope) * Beside)
 				{
 					continue;
 				}

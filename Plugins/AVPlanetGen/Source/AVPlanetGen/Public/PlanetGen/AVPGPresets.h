@@ -599,6 +599,8 @@ namespace AV::PlanetGen::Presets
 			Veg("Cattails", VK::Flower, 25.0, 0.35, 0.8, 1.2, -1.0e9, 1.0e9, true),
 			Veg("Willow", VK::Tree, 0.8, 0.3, 0.8, 1.3)};
 
+		A.Valleys.bEnabled = true;
+
 		A.Atmosphere = AtmosphereDef{};
 		A.Atmosphere.CloudCoverage = 0.45;    // fair-weather cumulus is the usual sky
 		A.Atmosphere.CloudBase = 1400.0;      // cumulus over temperate land

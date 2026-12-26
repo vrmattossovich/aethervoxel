@@ -7,7 +7,7 @@ pull request, tested on the test PC before the next one starts.
 |---|---|---|
 | 1 | Continuous grass, undergrowth and forest floor from one set of ecological fields | in progress |
 | 2 | Animal trails worn by simulated animals, puddles and mud on them | built, to be tested in Unreal |
-| 3 | Alpine valleys with lakes, waterfalls and valley mist | planned |
+| 3 | Alpine valleys with lakes, waterfalls and valley mist | built, to be tested in Unreal |
 | 4 | Herds, birds and insects that use the trails and the water | planned |
 
 ## 1. Architecture and data contracts
@@ -18,7 +18,7 @@ AVPGNoise ─► macro fields (continents, ranges, climate)            Pure/Plan
                  ▼
              SurfaceInfo  ◄── AVPGEcology: soil moisture, glades, light, turf              (step 1)
                  │        ◄── AVPGTrails:  distance to trail, wear, trail kind             (step 2)
-                 │        ◄── AVPGAlpine:  valley, basin lake and waterfall sites          (step 3)
+                 │        ◄── AVPGValleys: valley walls, peaks, lake, stream bed and falls  (step 3)
       ┌──────────┼─────────────────────┐
       ▼          ▼                     ▼
  voxel height  material + blend     scatter (plants, logs, stones)
@@ -118,9 +118,25 @@ in patches: an even band of another colour looked painted from the air.
 
 ### Mountains and waterfalls (step 3)
 
-A valley landmark carves a U-shaped trough into the ranges: floor, lake basin, steep walls, a hanging valley above. Where
-the hanging valley meets the wall there is a waterfall site (top, foot, width, flow). The renderer draws the sheet, the
-spray and its mist; the lake is an ordinary `LakeSite`. Valley mist is height fog bounded to the valley, strongest at dawn.
+One valley may lie in each 13.6 km cell of the cube-sphere lattice, where the climate is cool and damp enough and the
+land is 150 to 1,800 m high (`ValleyDef`, `AVPGValleys.h`). It replaces the terrain within its reach of 3.4 km and
+fades into it along an uneven outline: a lake of 170 to 320 m radius, meadows, walls of 650 to 1,000 m with cliff bands
+and terraces, snow on the peaks, and a hanging valley over the headwall. A stream leaves the hanging valley, drops
+70 to 160 m in three falls and runs into the lake. On the home planet's map (`Docs/HomeMap.md`)
+valleys keep away from the map's lakes and from mountainsides (`MaxDrop`); the nearest is 31 km from the start.
+
+* **Bed and water agree.** `TraceStream` walks the finished ground, so the water lies in the bed that the terrain has.
+* **Falls leave the rock** (`Pure/AVFallingWater.h`): from each lip the water keeps 2.4 m/s and falls freely, x = v t,
+  y = g t^2 / 2, but never closer than 0.35 m to the rock behind. The mesh carries the travel time of the water, and
+  the material moves its pattern by (travel time - clock), so it speeds up in falls and slows in pools by itself.
+* **Mist** is one local fog volume per valley and one where each fall lands. Valley mist follows the sun (thickest
+  around dawn, gone by late morning), damp ground and rain, and wind clears it.
+* **Sound**: AVAudio adds the powers of all falls within 4 km; distance takes the hiss first, then the roar.
+* **Lasting snow** (`EcologyDef.SnowFromC` and on) lies on high cold ground that is not too steep; plants stop there.
+
+`IAVPlanetSurface::GetValleys` is the contract for all of them. The first call for a valley takes about 20 ms, so it is
+always made from a worker. Look at one with `AV.Player.GotoValley [Index] [falls]`; `AV.Valley.Mist`, `AV.Valley.ForceMist`,
+`AV.Valley.Spray` and `AV.Valley.Falls` are live.
 
 ### Wildlife (step 4)
 
@@ -174,6 +190,8 @@ Automatic, without Unreal (`Tools/PlanetGenTests`):
 5. Worlds without ecology are unchanged (golden hashes).
 6. Trails: no step steeper than 30 degrees, no dead ends without a reason, every trail reaches water, same result alone
    and in a batch, hub time under budget.
+7. Valleys: the lake holds its water, the stream only runs down and into the lake, falls are free of the rock, walls are
+   at least 350 m high, snow lies on the peaks, the ground's slope agrees with the reported slope.
 
 On the test PC:
 
@@ -182,3 +200,4 @@ On the test PC:
 3. `AV.Vegetation.Sizes`, `AV.Vegetation.Solid`, `AV.Nanite.Audit`: PASS.
 4. Standing, walking and sprinting speed against main on the same path; frames over 33 and 50 ms.
 5. Trails: follow one from cover to water, side view for floating plants, wheel and foot contact.
+6. Valleys: lake shore, foot of the falls, from the air and at dawn; water in its bed at every distance; mist without edges.

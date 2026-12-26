@@ -106,6 +106,12 @@ public:
 	/** Debug travel: stand 5 m from the nearest plant or rock of a species, anywhere on this world. Console: AV.Player.GotoPlant <species>. */
 	bool GotoPlant(const FString& Name);
 
+	/**
+	 * Debug travel: the Index-th nearest alpine valley within 400 km, on the lake shore opposite the falls and facing them,
+	 * or (bFalls) 45 m from the foot of the lowest fall. Console: AV.Player.GotoValley [Index] [falls].
+	 */
+	bool GotoValley(int32 Index, bool bFalls);
+
 	/** Stand at Dir (frame axes) on the active body, facing the frame-local point Target. */
 	bool StandFacing(const AV::DVec3& Dir, const AV::DVec3& Target);
 

@@ -76,6 +76,7 @@ public:
 	virtual FAVSurfacePoint QuerySurface(const FVector3d& UnitDirection, int32 Lod) const override;
 	virtual void GetLakes(const FVector3d& FrameLocalPosition, double SearchRadius, TArray<FAVWaterBody>& Out) const override;
 	virtual void GetTrails(const FVector3d& FrameLocalPosition, double SearchRadius, TArray<FAVTrailGroup>& Out) const override;
+	virtual void GetValleys(const FVector3d& FrameLocalPosition, double SearchRadius, TArray<FAVValley>& Out) const override;
 	virtual TConstArrayView<FAVVegetationType> GetVegetationTypes() const override { return VegetationTypes; }
 	virtual TConstArrayView<FAVSeaLifeEntry> GetSeaLife() const override { return SeaLife; }
 	virtual void ScatterVegetation(const FVector3d (&Corners)[4], int32 Lod, TArray<FAVScatterInstance>& Out) const override;
@@ -98,5 +99,7 @@ private:
 	UPROPERTY() TArray<FAVSeaLifeEntry> SeaLife;
 	UPROPERTY() FAVPlanetDescriptionInfo Description;
 	FVector3d SpawnDirection = FVector3d::UnitZ();
+	mutable FCriticalSection ValleyLock;
+	mutable TMap<uint64, FAVValley> ValleyCache; // with their streams
 	bool bHasSpawn = false;
 };
