@@ -1612,6 +1612,7 @@ namespace
 		In.TemperatureC = -5.0;
 		TR::AdvanceClocks(C, In, 900.0);
 		Check(F.Query((GGround + Next) * 0.5, C).SnowDepth == 0.0, "and fills in again");
+		Check(C.Sand > 0.2, "what the boot pressed into the soil under the snow fills with it");
 	}
 
 	void SnowForcedWeather()

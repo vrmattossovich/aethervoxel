@@ -195,7 +195,9 @@ namespace AV::Render::Trails
 
 	inline double SandFillRate(const ClockInputs& In)
 	{
-		double R = Sat(In.Rain) * RainOnSandRate;
+		// Snow settles in a print whatever it was pressed into: without this the 2.4 cm a boot had pushed into the
+		// turf under the snow never filled again (Kanpeki, 89960c9).
+		double R = Sat(In.Rain) * RainOnSandRate + Sat(In.Snowfall) * SnowfallRate;
 		const double Ut = SaltationThreshold(In.DensityRatio);
 		if (In.WindSpeed > Ut)
 		{
@@ -332,8 +334,8 @@ namespace AV::Render::Trails
 	 * furrow slanting across the texels came out in even steps, like a rope laid along the trail (Kanpeki, PR 58).
 	 */
 	constexpr double DeepSnowWall = 0.025;
-	/** How far the edge of a furrow wanders in and out, m. */
-	constexpr double RaggedM = 0.014;
+	/** How far the edge of a furrow wanders in and out, m, over a third of a metre and more: shorter waves read as beads. */
+	constexpr double RaggedM = 0.012;
 
 	struct Stamp
 	{
@@ -502,7 +504,7 @@ namespace AV::Render::Trails
 			D = R - HalfW;
 			if (S.bRagged && D < Edge + S.RimWidth() + RaggedM)
 			{
-				D += RaggedM * (0.6 * std::sin(19.0 * U + 2.1 * std::sin(13.0 * V)) + 0.4 * std::sin(41.0 * V + 1.7 * std::sin(29.0 * U)));
+				D += RaggedM * (0.7 * std::sin(9.0 * U + 1.9 * std::sin(5.3 * V)) + 0.3 * std::sin(19.0 * V + 2.3 * std::sin(7.1 * U)));
 			}
 			// Tyre profile: flat tread, rounded shoulders.
 			Bowl = (1.0 - 0.25 * SmoothStep(0.6, 1.0, R / std::max(HalfW, 1e-3))) * Thin;

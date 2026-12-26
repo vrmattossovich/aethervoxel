@@ -439,16 +439,21 @@ float Buried = saturate(Weather.y * FRESH * saturate((dot(Nv, normalize(WP - Cen
     float2 uv = float2(dot(Rel, Tr.X), dot(Rel, Tr.Y));
     float h = dot(Rel, Tr.U);
     float D = 0.0;
-    float2 g = uv / Tr.TexelOf(0) - 0.5;
-    int2 i = int2(floor(g));
-    float2 f = g - floor(g);
     float In = Tr.Inside(0, uv);
+    // Averaged over about one triangle. Read at the vertices alone, a wall narrower than a triangle was hit by
+    // some and missed by others, and its shadow lay along the trail like a string of beads (Kanpeki, 89960c9).
+    float Half = 0.5 * max(0.04, 0.022 * NearD);             // half a triangle edge, m (AV.Ground.NearEdge*)
+    const float2 Tap[5] = {float2(0, 0), float2(0.9, 0.35), float2(-0.35, 0.9), float2(-0.9, -0.35), float2(0.35, -0.9)};
     [branch] if (In > 0.0)
+    [loop] for (int s = 0; s < 5; ++s)
     {
+        float2 g = (uv + Tap[s] * Half) / Tr.TexelOf(0) - 0.5;
+        int2 i = int2(floor(g));
+        float2 f = g - floor(g);
         float4 a = Tr.Decode(AV_FETCH(T0, i), h), b = Tr.Decode(AV_FETCH(T0, i + int2(1, 0)), h);
         float4 c = Tr.Decode(AV_FETCH(T0, i + int2(0, 1)), h), d = Tr.Decode(AV_FETCH(T0, i + int2(1, 1)), h);
         float4 m = lerp(lerp(a, b, f.x), lerp(c, d, f.x), f.y);
-        D = (min(m.x, SnowM) * SnowF + min(m.y, max(GranM, 0.0)) * GranF) * In;
+        D += (min(m.x, SnowM) * SnowF + min(m.y, max(GranM, 0.0)) * GranF) * In * (s == 0 ? 0.28 : 0.18);
     }
     Move -= Tr.U * (D * Kt);                                 // berms are negative depth: they rise
     Pressed = saturate(D / 0.02);
