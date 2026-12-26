@@ -28,6 +28,7 @@ private:
 	bool bDone = false;
 	bool bDown = false;
 	double StartedAt = 0.0;  // real seconds
-	double ReadySince = 0.0; // real seconds, 0 = not ready
+	double ReadySince = 0.0; // real seconds the near ground and plants stand since, 0 = not yet
+	double LoggedAt = 0.0;   // real seconds
 	double NextLook = 0.0;
 };

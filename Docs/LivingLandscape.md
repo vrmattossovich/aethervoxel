@@ -130,7 +130,7 @@ Densities are per 100 m2 at the best spot of the biome. Light and soil are the b
 | Rainforest | 21..31 / > 0.6 | 220 undergrowth, thinner under giants | giant ferns, vines | 0.8 m, mud, 12 cm, puddles | birds, insects |
 | Grassland | 6..20 / 0.3..0.5 | 300, flowers in dry light | hedge shrubs, lone oaks | 0.6 m, dirt, 8 cm, braided | deer herds, birds of prey |
 | Savanna | 15..27 / 0.23..0.49 | 240 tall grass | acacia, thorn bush | 0.8 m, dirt, 6 cm, braided | antelope-like herds |
-| Wetland, lakeshore | 12..24 / > 0.6 | 260 marsh grass, reeds only in soil > 0.85 | cattails, willows, marsh shrub | 0.7 m, mud, 15 cm, puddles | waterfowl, dragonflies |
+| Wetland, lakeshore | 12..24 / > 0.6 | 260 marsh grass, reeds only in soil > 0.85 | cattails, willows, marsh shrub | 0.7 m, mud, 15 cm, puddles; the wettest hollows, about a tenth of it, are open mud | waterfowl, dragonflies |
 | Scrub | 15..25 / 0.17..0.35 | 150 dry grass | maquis, olives, limestone | 0.5 m, dirt and pebbles, 5 cm | goats |
 | Desert | > 18 / < 0.25 | none; bunches near water only | saguaro, dry shrub, boulders | 1 m, braided sand, half filled by wind | few |
 | Tundra | -12..0 / any | 90 tussock, thins with cold | dwarf birch, lichen boulders | 0.6 m, gravel, 5 cm | reindeer-like herds |

@@ -1113,7 +1113,7 @@ void UAVVegetationSubsystem::LaunchJobs()
 		return;
 	}
 	const int32 AllJobs = FMath::Max(1, CVarVegMaxJobs.GetValueOnGameThread());
-	const int32 MaxJobs = FMath::Clamp(PendingLaunch.Num() / 100, (AllJobs + 1) / 2, AllJobs);
+	const int32 MaxJobs = bHurry ? AllJobs : FMath::Clamp(PendingLaunch.Num() / 100, (AllJobs + 1) / 2, AllJobs);
 	if (Jobs->InFlight.load() >= MaxJobs)
 	{
 		return;
@@ -1179,7 +1179,7 @@ void UAVVegetationSubsystem::AdoptResults()
 	// And under a time budget: 40,000 instances can take 17 ms. It grows with the backlog, so an
 	// arrival in a new place still fills in quickly.
 	const float FrameMs = CVarVegFrameMs.GetValueOnGameThread();
-	const double Boost = FMath::Clamp(double(ReadyToBuild.Num() + DirtyClusters.Num()) / 100.0, 1.0, 4.0);
+	const double Boost = bHurry ? 10.0 : FMath::Clamp(double(ReadyToBuild.Num() + DirtyClusters.Num()) / 100.0, 1.0, 4.0);
 	const double BuildDeadline = FrameMs > 0.0f ? T0 + FrameMs * Boost * 0.0005 : 1e30;
 	const double Deadline = FrameMs > 0.0f ? T0 + FrameMs * Boost * 0.001 : 1e30;
 	int32 Spent = 0;
@@ -2160,31 +2160,34 @@ void UAVVegetationSubsystem::LineUp()
 	UE_LOG(LogAetherVoxel, Log, TEXT("AVPlantSizes: line-up of %d species, posts are 1.8 m; the other plants are hidden until the command is run again"), Row.Num());
 }
 
-bool UAVVegetationSubsystem::IsPlaceReady() const
+bool UAVVegetationSubsystem::IsPlaceReady(int32 MaxLod, FString* OutMissing) const
 {
-	constexpr int32 NearLods = 2; // to about 700 m
 	const bool bPlants = CVarVegEnable.GetValueOnGameThread();
 	if (bPlants && MaxScatterLod < 0)
 	{
-		return false; // meshes still load
+		if (OutMissing)
+		{
+			*OutMissing = TEXT("the plants' meshes");
+		}
+		return false;
 	}
 	bool bFine = false;
+	int32 Bare = 0;
+	int32 Unbuilt = 0;
 	for (const TPair<uint64, FAVTerrainChunkInfo>& C : Wanted)
 	{
 		bFine |= C.Value.Lod == 0;
-		if (bPlants && C.Value.Lod <= FMath::Min(NearLods, MaxScatterLod) && !Chunks.Contains(C.Key))
-		{
-			return false;
-		}
+		Bare += bPlants && C.Value.Lod <= FMath::Min(MaxLod, MaxScatterLod) && !Chunks.Contains(C.Key) ? 1 : 0;
 	}
 	for (const uint64 Key : DirtyClusters)
 	{
-		if (int32(Key >> 56) <= NearLods)
-		{
-			return false;
-		}
+		Unbuilt += int32(Key >> 56) <= MaxLod ? 1 : 0;
 	}
-	return bFine;
+	if (OutMissing)
+	{
+		*OutMissing = FString::Printf(TEXT("%s, plants of %d chunks to scatter and %d clusters to build"), bFine ? TEXT("ground stands") : TEXT("no fine ground"), Bare, Unbuilt);
+	}
+	return bFine && Bare == 0 && Unbuilt == 0;
 }
 
 void UAVVegetationSubsystem::Report() const

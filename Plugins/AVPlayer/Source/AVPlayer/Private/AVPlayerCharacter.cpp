@@ -2007,6 +2007,28 @@ bool AAVPlayerCharacter::GotoGround(const FString& MaterialName, FName BodyId, b
 		Start = AV::DVec3{Rec.X, Rec.Y, Rec.Z}.Normalized();
 	}
 	const double MeanR = Surface->GetMeanRadius();
+	// The finest ground knows the animal trails, and finding those takes tens of milliseconds for each new place: a look at
+	// the coarser ground (LOD 3, no trails) sorts out nearly every place first. bNear: the material is there, but second.
+	auto Glance = [&](const AV::DVec3& Dir, bool& bNear) -> bool
+	{
+		constexpr int32 Lod = 3;
+		const FAVSurfacePoint P = Surface->QuerySurface(FVector3d(Dir.X, Dir.Y, Dir.Z), Lod);
+		if (P.bUnderwater || P.SlopeDegrees > 22.0)
+		{
+			return false;
+		}
+		for (const double Below : {0.25, 2.0, 6.0})
+		{
+			const AV::DVec3 Q = Dir * (MeanR + P.Height - Below);
+			const FAVVoxelSample S = Density->Sample(Q.X, Q.Y, Q.Z, Lod);
+			if (S.Material != AV::Mat::None)
+			{
+				bNear = S.SecondaryMaterial == Wanted || S.SecondaryMaterial == Alias;
+				return S.Material == Wanted || S.Material == Alias;
+			}
+		}
+		return false;
+	};
 	auto Probe = [&](const AV::DVec3& Dir) -> bool
 	{
 		const FAVSurfacePoint P = Surface->QuerySurface(FVector3d(Dir.X, Dir.Y, Dir.Z), 0);
@@ -2057,9 +2079,9 @@ bool AAVPlayerCharacter::GotoGround(const FString& MaterialName, FName BodyId, b
 		Found = Start;
 	}
 	int32 Probes = 1;
-	// Cliffs are small and rare (DuneWorld: 3 sandstone slopes in 8,600 probes), so look closer for them.
-	const double Growth = bSteep ? 1.12 : 1.5;
-	const double Step = bSteep ? 0.05 : 0.2;
+	// About 8,600 places: cliffs and mud are small and rare (DuneWorld: 3 sandstone slopes in that many).
+	const double Growth = 1.12;
+	const double Step = 0.05;
 	for (double Arc = 100.0; !bFound && Arc / MeanR < PI; Arc *= Growth)
 	{
 		const double Theta = Arc / MeanR;
@@ -2069,10 +2091,27 @@ bool AAVPlayerCharacter::GotoGround(const FString& MaterialName, FName BodyId, b
 			const double A = 2.0 * PI * (I + 0.5 * (int32(Arc) & 1)) / N;
 			const AV::DVec3 Dir = (Start * FMath::Cos(Theta) + (E1 * FMath::Cos(A) + E2 * FMath::Sin(A)) * FMath::Sin(Theta)).Normalized();
 			++Probes;
-			if (Probe(Dir))
+			bool bNear = false;
+			if (bSteep ? Probe(Dir) : Glance(Dir, bNear) && Probe(Dir))
 			{
 				bFound = true;
 				Found = Dir;
+			}
+			// Mud lies in hollows a few metres wide between the grass: where it is mixed in, look round.
+			const AV::DVec3 T1 = AV::Cross(std::fabs(Dir.Z) < 0.9 ? AV::DVec3{0, 0, 1} : AV::DVec3{1, 0, 0}, Dir).Normalized();
+			const AV::DVec3 T2 = AV::Cross(Dir, T1);
+			for (int32 K = 1; bNear && !bFound && K <= 64; ++K)
+			{
+				const double B = 2.39996323 * K;
+				const double Away = 25.0 * FMath::Sqrt(double(K)); // to 200 m
+				const AV::DVec3 D = (Dir * MeanR + (T1 * FMath::Cos(B) + T2 * FMath::Sin(B)) * Away).Normalized();
+				bool bAgain = false;
+				++Probes;
+				if (Glance(D, bAgain) && Probe(D))
+				{
+					bFound = true;
+					Found = D;
+				}
 			}
 		}
 	}

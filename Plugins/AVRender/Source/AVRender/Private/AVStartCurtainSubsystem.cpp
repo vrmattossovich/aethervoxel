@@ -15,6 +15,7 @@ static TAutoConsoleVariable<float> CVarStartCurtain(TEXT("AV.Render.StartCurtain
 namespace
 {
 	constexpr double SettleSeconds = 0.4; // ready for this long: a late change of the ground would pop in plain view
+	constexpr double MiddleSeconds = 2.0; // the plants 350 to 700 m off get this long after the near ones
 	constexpr float FadeSeconds = 0.8f;
 }
 
@@ -52,8 +53,13 @@ void UAVStartCurtainSubsystem::Tick(float DeltaTime)
 		return;
 	}
 	NextLook = Now + 0.1;
-	const UAVVegetationSubsystem* Vegetation = World->GetSubsystem<UAVVegetationSubsystem>();
-	if (!Vegetation || !Vegetation->IsPlaceReady())
+	UAVVegetationSubsystem* Vegetation = World->GetSubsystem<UAVVegetationSubsystem>();
+	FString Missing = TEXT("no plants subsystem");
+	if (Vegetation)
+	{
+		Vegetation->SetHurry(true);
+	}
+	if (!Vegetation || !Vegetation->IsPlaceReady(1, &Missing))
 	{
 		ReadySince = 0.0;
 	}
@@ -61,11 +67,21 @@ void UAVStartCurtainSubsystem::Tick(float DeltaTime)
 	{
 		ReadySince = Now;
 	}
-	const bool bReady = ReadySince > 0.0 && Now - ReadySince >= SettleSeconds;
+	const double Stood = ReadySince > 0.0 ? Now - ReadySince : 0.0;
+	const bool bReady = Stood >= SettleSeconds && (Stood >= MiddleSeconds || Vegetation->IsPlaceReady(2));
+	if (Now - LoggedAt >= 1.0)
+	{
+		LoggedAt = Now;
+		UE_LOG(LogAetherVoxel, Log, TEXT("AVRender: start curtain, %.1f s: %s."), Now - StartedAt, *Missing);
+	}
 	if (bReady || Now - StartedAt >= Longest)
 	{
+		if (Vegetation)
+		{
+			Vegetation->SetHurry(false);
+		}
 		Camera->StartCameraFade(1.0f, 0.0f, FadeSeconds, FLinearColor::Black, /*bShouldFadeAudio*/ false, /*bHoldWhenFinished*/ false);
-		UE_LOG(LogAetherVoxel, Log, TEXT("AVRender: the first picture after %.1f s (%s)."), Now - StartedAt, bReady ? TEXT("ground and plants stand") : TEXT("gave up waiting for the ground"));
+		UE_LOG(LogAetherVoxel, Log, TEXT("AVRender: the first picture after %.1f s (%s)."), Now - StartedAt, bReady ? TEXT("ground and plants stand") : *(TEXT("gave up waiting: ") + Missing));
 		bDone = true;
 	}
 }

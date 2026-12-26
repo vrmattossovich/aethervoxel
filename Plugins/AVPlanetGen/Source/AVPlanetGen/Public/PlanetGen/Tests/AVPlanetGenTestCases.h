@@ -51,7 +51,7 @@ namespace AV::PlanetGen::Tests
 		// Re-pinned 2026-12-24: tunnels keep their cover under beaches and the sea bed.
 		// Home re-pinned 2026-12-26: turf and soft rock edges from the ecology (materials only, distances identical).
 		// Home and DuneWorld re-pinned 2026-12-25: tunnel mouths show soil and weathered rock (materials only).
-		{Presets::Id::TemperateHome, Presets::HomePlanetSeed, 0x8e56505ad0e1632bull},
+		{Presets::Id::TemperateHome, Presets::HomePlanetSeed, 0x7555114940ab69cdull},
 		// The moon, DuneWorld and the volcanic world re-pinned 2026-12-24: every biome altitude limit fades (SoftenBiomeBorders).
 		{Presets::Id::AirlessMoon, Presets::MoonSeed, 0xa98ff1f2869dd8f0ull},
 		{Presets::Id::DuneWorld, Presets::HomePlanetSeed, 0x9efd15f9735ca20eull},
