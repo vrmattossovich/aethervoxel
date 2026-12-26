@@ -2296,7 +2296,7 @@ namespace AV::PlanetGen
 		/** Sorts a cell's segments into buckets, each segment into all it comes within Reach of. */
 		void IndexTrailCell(int32_t, int64_t I, int64_t J, Trails::Cell& C) const
 		{
-			constexpr int32_t B = Trails::Cell::Buckets;
+			static constexpr int32_t B = Trails::Cell::Buckets;
 			const double Half = 0.5 * static_cast<double>(CubeSphere::Resolution(Radius, Arch.Trails.CellSize));
 			std::vector<std::vector<Trails::Cell::Segment>> Sorted(static_cast<size_t>(B * B));
 			auto Bucket = [&](const DVec3& P, double& OutU, double& OutV)
