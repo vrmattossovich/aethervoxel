@@ -1,6 +1,7 @@
 // Copyright AetherVoxel. All rights reserved.
 
 #include "AVPlanetPreviewLibrary.h"
+#include "AVTerrainMapLoader.h"
 #include "AVPlanetArchetype.h"
 #include "PlanetGen/AVPGPreview.h"
 #include "Engine/Texture2D.h"
@@ -45,6 +46,7 @@ namespace
 		{
 			return false;
 		}
+		Desc.Map = AV::PlanetGen::LoadTerrainMap(Desc.Archetype);
 		Out = MakeUnique<AV::PlanetGen::PlanetGenerator>(Desc);
 		return true;
 	}

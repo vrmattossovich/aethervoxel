@@ -8,7 +8,8 @@
 //              above sea level hides it by depth, so coastlines come from the voxel mesh for free.
 //   Lakes      queried on a worker (IAVPlanetSurface::GetLakes) around the camera with a radius
 //              that grows with altitude, one small cap per lake at its own level, kept by lake id.
-//              Frozen lakes are ice with collision (you walk on them).
+//              Frozen lakes are ice with collision (you walk on them). Lakes of a terrain map are not
+//              round: they come as square sheets (FAVWaterSheet), drawn a few per frame.
 //   Waves      AV::Water::SampleWaves: the material displaces the surface (WPO) and shades it with
 //              the same six waves the physics samples, so swimmers ride the crests you see. The
 //              sea state follows the wind at the camera (IAVEnvironmentQuery), lakes are calmer.
@@ -164,6 +165,11 @@ private:
 	int32 LakeTrianglesTrimmed = 0;
 	void UpdateLakeTrims();
 	TMap<uint64, FLakeEntry> Lakes;
+	/** What the last search found and isn't drawn yet, the nearest last; then what it no longer found goes. */
+	TArray<FAVWaterBody> LakesToBuild;
+	TSet<uint64> LakesToKeep;
+	bool bLakesToDrop = false;
+	void BuildLake(const FAVWaterBody& W);
 
 	double SeaRadius = 0.0;
 	/** r.Lumen.HardwareRayTracing.LightingMode before this subsystem changed it; -1 = untouched. */

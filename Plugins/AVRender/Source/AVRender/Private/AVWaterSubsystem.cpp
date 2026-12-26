@@ -46,6 +46,7 @@ static TAutoConsoleVariable<float> CVarLakeRadius(TEXT("AV.Water.LakeSearchKm"),
 static TAutoConsoleVariable<bool> CVarRipples(TEXT("AV.Water.Ripples"), true, TEXT("Interactive ripples, wakes and foam around the camera."));
 static TAutoConsoleVariable<float> CVarSprayVisualScale(TEXT("AV.Water.SprayVisualScale"), 10.0f,
 	TEXT("Each simulated spray drop is drawn this many times its radius (a clump of spray, visible at a distance); clumps are at least 6 cm."));
+static TAutoConsoleVariable<int32> CVarLakesPerFrame(TEXT("AV.Water.LakesPerFrame"), 2, TEXT("New lakes, or sheets of a large one, drawn per frame."));
 static TAutoConsoleVariable<int32> CVarLakeTrim(TEXT("AV.Water.LakeTrim"), 48,
 	TEXT("Clip lake discs where they would spill over ground lower than the lake outside its basin (a sea beach next to a lake above sea level): ")
 	TEXT("surface queries per frame for the check; 0 = off."));
@@ -384,6 +385,9 @@ void UAVWaterSubsystem::ResetBody()
 		}
 	}
 	Lakes.Reset();
+	LakesToBuild.Reset();
+	LakesToKeep.Reset();
+	bLakesToDrop = false;
 	if (Ocean)
 	{
 		Ocean->ClearAllMeshSections();
@@ -486,6 +490,7 @@ void UAVWaterSubsystem::UploadCap(UProceduralMeshComponent* C, const FAVCapUploa
 	if (bCollision)
 	{
 		C->SetCollisionProfileName(UCollisionProfile::BlockAll_ProfileName);
+		C->ComponentTags.AddUnique(TEXT("AVLakeIce")); // AVPlayer: the part of it under the banks is no floor
 	}
 	C->SetMaterial(0, Material);
 	// Texture space: the material rebuilds the frame-local position as (WorldPosition -
@@ -641,18 +646,9 @@ FAVWaterSample UAVWaterSubsystem::QueryWater(const FVector& EnginePosition) cons
 		return S;
 	}
 	// A frozen lake is ice (with collision), not water.
-	for (const auto& It : Lakes)
+	if (C.bFrozenOver)
 	{
-		const FAVWaterBody& B = It.Value.Body;
-		if (B.bFrozen)
-		{
-			const FVector3d& D = B.CentreDirection;
-			const double CosA = Dir.X * D.X + Dir.Y * D.Y + Dir.Z * D.Z;
-			if (CosA > FMath::Cos(B.ShoreRadius / FMath::Max(B.SurfaceRadius, 1.0)))
-			{
-				return S;
-			}
-		}
+		return S;
 	}
 	const double Mean = Surface->GetMeanRadius();
 	const double SurfaceR = Mean + C.WaterSurfaceHeight;
@@ -960,6 +956,55 @@ void UAVWaterSubsystem::UpdateLakeTrims()
 	}
 }
 
+void UAVWaterSubsystem::BuildLake(const FAVWaterBody& W)
+{
+	const AV::DVec3 Centre = AV::DVec3{W.CentreDirection.X, W.CentreDirection.Y, W.CentreDirection.Z};
+	AV::Render::SphereCapMesh Mesh;
+	if (W.Sheet.IsValid())
+	{
+		const int32 Points = (W.Sheet->Steps + 1) * (W.Sheet->Steps + 1);
+		if (W.Sheet->Offsets.Num() == Points && W.Sheet->Wet.Num() == Points)
+		{
+			AV::Render::BuildWaterSheet(Centre.Normalized(), W.SurfaceRadius, W.Sheet->Steps, &W.Sheet->Offsets.GetData()->X, W.Sheet->Wet.GetData(), Mesh);
+		}
+		if (Mesh.Indices.empty())
+		{
+			Lakes.Add(W.Id, FLakeEntry{W, nullptr}); // nothing to draw, and known, so not tried again
+			return;
+		}
+	}
+	else
+	{
+		AV::Render::SphereCapParams P;
+		P.Centre = Centre;
+		P.Radius = W.SurfaceRadius;
+		P.Extent = W.ShoreRadius * 1.12; // a little past the shore: the bank hides the rest
+		P.InnerSpacing = FMath::Max(1.0, W.ShoreRadius / 24.0);
+		P.Rings = 24;
+		P.Segments = 48;
+		AV::Render::BuildSphereCap(P, Mesh);
+	}
+	FAVCapUpload Up;
+	ToUpload(Mesh, Up);
+	UProceduralMeshComponent* C = NewWaterComponent(TEXT("Lake")); // always a new one: see Render/AVRestingPool.h
+	if (!C)
+	{
+		return;
+	}
+	UMaterialInterface* Open = LakeMID ? static_cast<UMaterialInterface*>(LakeMID) : WaterMaterial.Get();
+	UploadCap(C, Up, W.bFrozen ? IceMaterial.Get() : Open, W.bFrozen, Up.Origin);
+	C->SetVisibility(!bWaterHidden && !bLakesHidden);
+	FLakeEntry& Entry = Lakes.Add(W.Id, FLakeEntry{W, C});
+	Entry.Body.Sheet.Reset(); // the points are in the mesh now
+	if (!W.Sheet.IsValid() && CVarLakeTrim.GetValueOnGameThread() > 0)
+	{
+		FLakeTrim& T = LakeTrims.AddDefaulted_GetRef();
+		T.Id = W.Id;
+		T.Mesh = MoveTemp(Mesh);
+		T.Keep.assign(static_cast<size_t>(T.Mesh.NumVertices()), 1);
+	}
+}
+
 void UAVWaterSubsystem::UpdateLakes(const AV::DVec3& Cam)
 {
 	const bool bLakesOn = CVarWaterLakes.GetValueOnGameThread();
@@ -986,43 +1031,34 @@ void UAVWaterSubsystem::UpdateLakes(const AV::DVec3& Cam)
 	{
 		bLakeQueryInFlight = false;
 		const TArray<FAVWaterBody>& Found = LakeQuery.GetResult();
-		TSet<uint64> Keep;
+		LakesToKeep.Reset();
+		LakesToBuild.Reset();
 		for (const FAVWaterBody& W : Found)
 		{
-			Keep.Add(W.Id);
-			if (Lakes.Contains(W.Id))
+			LakesToKeep.Add(W.Id);
+			if (!Lakes.Contains(W.Id))
 			{
-				continue;
-			}
-			AV::Render::SphereCapParams P;
-			P.Centre = AV::DVec3{W.CentreDirection.X, W.CentreDirection.Y, W.CentreDirection.Z};
-			P.Radius = W.SurfaceRadius;
-			P.Extent = W.ShoreRadius * 1.12; // a little past the shore: the bank hides the rest
-			P.InnerSpacing = FMath::Max(1.0, W.ShoreRadius / 24.0);
-			P.Rings = 24;
-			P.Segments = 48;
-			AV::Render::SphereCapMesh Mesh;
-			AV::Render::BuildSphereCap(P, Mesh);
-			FAVCapUpload Up;
-			ToUpload(Mesh, Up);
-			UProceduralMeshComponent* C = NewWaterComponent(TEXT("Lake")); // always a new one: see Render/AVRestingPool.h
-			if (C)
-			{
-				UMaterialInterface* Open = LakeMID ? static_cast<UMaterialInterface*>(LakeMID) : WaterMaterial.Get();
-				UploadCap(C, Up, W.bFrozen ? IceMaterial.Get() : Open, W.bFrozen, Up.Origin);
-				Lakes.Add(W.Id, FLakeEntry{W, C});
-				if (CVarLakeTrim.GetValueOnGameThread() > 0)
-				{
-					FLakeTrim& T = LakeTrims.AddDefaulted_GetRef();
-					T.Id = W.Id;
-					T.Mesh = MoveTemp(Mesh);
-					T.Keep.assign(static_cast<size_t>(T.Mesh.NumVertices()), 1);
-				}
+				LakesToBuild.Add(W);
 			}
 		}
+		const FVector3d Here(Cam.X, Cam.Y, Cam.Z);
+		LakesToBuild.Sort([&Here](const FAVWaterBody& A, const FAVWaterBody& B)
+		{
+			return (A.CentreDirection * A.SurfaceRadius - Here).SizeSquared() > (B.CentreDirection * B.SurfaceRadius - Here).SizeSquared();
+		});
+		bLakesToDrop = true;
+	}
+	for (int32 N = FMath::Max(CVarLakesPerFrame.GetValueOnGameThread(), 1); N > 0 && LakesToBuild.Num() > 0; --N)
+	{
+		BuildLake(LakesToBuild.Pop());
+	}
+	// Only once the new ones stand: a large sheet and the four by four small ones that replace it swap without a hole.
+	if (bLakesToDrop && LakesToBuild.Num() == 0)
+	{
+		bLakesToDrop = false;
 		for (auto It = Lakes.CreateIterator(); It; ++It)
 		{
-			if (!Keep.Contains(It.Key()))
+			if (!LakesToKeep.Contains(It.Key()))
 			{
 				if (It.Value().Component)
 				{

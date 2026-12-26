@@ -16,6 +16,7 @@ Specification: [Foundation Architecture (Phases 1–3)](https://claude.ai/artifa
 | `Source/AetherVoxel` | Game module: the composition root |
 | `Tools/CoreMathTests` | Runs the pure test cases without Unreal (CI) |
 | `Tools/PlanetGenTests` | AVPlanetGen tests, benchmark and preview renderer without Unreal (CI); see `Docs/WS2.md` |
+| `Tools/PlanetMap` | Makes the home planet's terrain map (`Content/AVPlanets/Aster.avmap`); see `Docs/HomeMap.md` |
 | `Tools/check_plugin_deps.py` | Fails CI if a feature plugin depends on another |
 | `Docs/M0.md` | M0 gate and editor bring-up steps |
 | `Docs/THREADS.md` | Parallel workstream split and what each one starts from |

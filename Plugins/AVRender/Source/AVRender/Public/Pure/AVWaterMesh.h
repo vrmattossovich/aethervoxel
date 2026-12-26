@@ -131,6 +131,37 @@ namespace AV::Render
 		}
 	}
 
+	/**
+	 * A sheet of water given as a grid of (Steps + 1)^2 points, rows and columns such that column direction x
+	 * row direction points out of the sphere. Offsets: xyz per point, metres from Centre * Radius. Triangles
+	 * with a point where Wet is 0 are left out.
+	 */
+	inline void BuildWaterSheet(const DVec3& Centre, double Radius, int32_t Steps, const float* Offsets, const uint8_t* Wet, SphereCapMesh& Out)
+	{
+		const size_t Num = static_cast<size_t>(Steps + 1) * static_cast<size_t>(Steps + 1);
+		Out.Origin = Centre * Radius;
+		Out.Positions.assign(Offsets, Offsets + 3 * Num);
+		Out.Normals.resize(3 * Num);
+		Out.Indices.clear();
+		for (size_t I = 0; I < Num; ++I)
+		{
+			const DVec3 N = (Out.Origin + DVec3{Offsets[3 * I], Offsets[3 * I + 1], Offsets[3 * I + 2]}).Normalized();
+			Out.Normals[3 * I] = static_cast<float>(N.X);
+			Out.Normals[3 * I + 1] = static_cast<float>(N.Y);
+			Out.Normals[3 * I + 2] = static_cast<float>(N.Z);
+		}
+		const uint32_t Row = static_cast<uint32_t>(Steps + 1);
+		for (uint32_t J = 0; J + 1 < Row; ++J)
+		{
+			for (uint32_t I = 0; I + 1 < Row; ++I)
+			{
+				const uint32_t A = J * Row + I, B = A + 1, C = A + Row + 1, D = A + Row;
+				if (Wet[A] && Wet[B] && Wet[C]) Out.Indices.insert(Out.Indices.end(), {A, B, C});
+				if (Wet[A] && Wet[C] && Wet[D]) Out.Indices.insert(Out.Indices.end(), {A, C, D});
+			}
+		}
+	}
+
 	/** Distance to the horizon from altitude H above a sphere of radius R. */
 	/**
 	 * Drop every triangle that touches a vertex with Keep[v] == 0 (vertices stay, so indices and

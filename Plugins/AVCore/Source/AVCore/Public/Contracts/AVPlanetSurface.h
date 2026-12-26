@@ -77,6 +77,14 @@ enum class EAVWaterKind : uint8
 	Lake,
 };
 
+/** The surface of a piece of a lake that isn't round: a grid of points, row by row. Along a row x down the rows points up. */
+struct AVCORE_API FAVWaterSheet
+{
+	int32 Steps = 0;            // (Steps + 1)^2 points
+	TArray<FVector3f> Offsets;  // m from the body's CentreDirection * SurfaceRadius, frame-local axes
+	TArray<uint8> Wet;          // 0: no part of the lake here, drop the triangles that touch it
+};
+
 /** A body of still water. The ocean is a sphere; a lake is a cap of a sphere (flat to the eye). */
 USTRUCT(BlueprintType)
 struct AVCORE_API FAVWaterBody
@@ -96,6 +104,8 @@ struct AVCORE_API FAVWaterBody
 	UPROPERTY(BlueprintReadOnly, Category = "AetherVoxel|Water") double MaxDepth = 0.0;
 	/** Frozen over (ice sheet instead of open water). */
 	UPROPERTY(BlueprintReadOnly, Category = "AetherVoxel|Water") bool bFrozen = false;
+	/** Set for a lake of irregular shape, which comes as several bodies side by side; ShoreRadius is then half a side. */
+	TSharedPtr<const FAVWaterSheet> Sheet;
 };
 
 /** The ground and climate under one direction. */
@@ -117,6 +127,8 @@ struct AVCORE_API FAVSurfacePoint
 	UPROPERTY(BlueprintReadOnly, Category = "AetherVoxel|Surface") bool bUnderwater = false;
 	UPROPERTY(BlueprintReadOnly, Category = "AetherVoxel|Surface") double WaterSurfaceHeight = 0.0;
 	UPROPERTY(BlueprintReadOnly, Category = "AetherVoxel|Surface") EAVWaterKind WaterKind = EAVWaterKind::Ocean;
+	/** The lake here is frozen over: ice to walk on, not water. */
+	UPROPERTY(BlueprintReadOnly, Category = "AetherVoxel|Surface") bool bFrozenOver = false;
 	/** Coral reef and kelp forest cover of the bed here, 0..1 (0 on land). */
 	UPROPERTY(BlueprintReadOnly, Category = "AetherVoxel|Surface") float ReefCover = 0.0f;
 	UPROPERTY(BlueprintReadOnly, Category = "AetherVoxel|Surface") float KelpCover = 0.0f;

@@ -306,6 +306,39 @@ namespace
 		Check(Ground::FromScan(S, M).N == 0, "scan: incomplete input is refused");
 	}
 
+	/** A lake's square sheet: on the sphere, facing out, without the triangles that touch a dry point. */
+	void SheetFacesOutward()
+	{
+		constexpr int32_t Steps = 4;
+		constexpr double R = 500100.0;
+		const DVec3 Centre = DVec3{0.5, 0.6, -0.4}.Normalized();
+		const DVec3 East = DVec3{-Centre.Y, Centre.X, 0.0}.Normalized(), South = AV::Cross(Centre, East);
+		std::vector<float> Offsets;
+		std::vector<uint8_t> Wet;
+		for (int32_t J = 0; J <= Steps; ++J)
+		{
+			for (int32_t I = 0; I <= Steps; ++I)
+			{
+				const DVec3 P = (Centre * R + East * ((I - 2) * 95.0) + South * ((J - 2) * 95.0)).Normalized() * R - Centre * R;
+				Offsets.insert(Offsets.end(), {static_cast<float>(P.X), static_cast<float>(P.Y), static_cast<float>(P.Z)});
+				Wet.push_back(I == 0 && J == 0 ? 0 : 1);
+			}
+		}
+		SphereCapMesh M;
+		AV::Render::BuildWaterSheet(Centre, R, Steps, Offsets.data(), Wet.data(), M);
+		Check(M.Indices.size() == 3 * (2 * Steps * Steps - 2), "sheet: only the dry corner's two triangles are left out");
+		int Inward = 0;
+		double Worst = 0.0;
+		for (size_t T = 0; T + 2 < M.Indices.size(); T += 3)
+		{
+			const DVec3 A = Vertex(M, M.Indices[T]), B = Vertex(M, M.Indices[T + 1]), C = Vertex(M, M.Indices[T + 2]);
+			Inward += AV::Dot(AV::Cross(B - A, C - A), A) <= 0.0 ? 1 : 0;
+			Worst = std::max(Worst, std::fabs(A.Length() - R));
+		}
+		Check(Inward == 0, "sheet: triangles face away from the planet, as the caps do");
+		Check(Worst < 0.01, "sheet: points on the lake's level");
+	}
+
 	void CapIsOnSphereAndWoundOutward(const SphereCapParams& P, const char* Name)
 	{
 		SphereCapMesh M;
@@ -2054,6 +2087,7 @@ int main()
 	const std::pair<const char*, std::function<void()>> Tests[] = {
 		{"OceanCoversHorizon", OceanCoversHorizon},
 		{"LakeCap", LakeCap},
+		{"SheetFacesOutward", SheetFacesOutward},
 		{"DropTrianglesClipsOnlyFlaggedVertices", DropTrianglesClipsOnlyFlaggedVertices},
 		{"PolarCentre", PolarCentre},
 		{"AtlasMapping", AtlasMapping},

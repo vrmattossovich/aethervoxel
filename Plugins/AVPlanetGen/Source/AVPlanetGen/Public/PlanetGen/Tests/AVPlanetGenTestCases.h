@@ -1788,6 +1788,271 @@ namespace AV::PlanetGen::Tests
 		R.True("Hazards: vents are deterministic", bSame);
 	}
 
+	/** A small map: two continents, a deep sea, two lakes at different levels, one across the date line. */
+	inline std::shared_ptr<const TerrainMap> MakeSmallMap(std::vector<int16_t>& OutCodes)
+	{
+		constexpr int32_t W = 512, H = 256;
+		OutCodes.assign(static_cast<size_t>(W) * H, 0);
+		uint64_t Rng = 12345;
+		for (int32_t Y = 0; Y < H; ++Y)
+		{
+			for (int32_t X = 0; X < W; ++X)
+			{
+				Rng = Mix64(Rng + 1);
+				const int32_t A = (X & 255) - 128, B = Y - 128;
+				int32_t V = 6000 - (A * A + B * B) + static_cast<int32_t>(Rng % 400);
+				if (Y == 0 || Y == H - 1) V = -9000;
+				if (Y == 40 && X == 77) V = 32767;  // spikes: the coder's escape
+				if (Y == 41 && X == 77) V = -32768;
+				OutCodes[static_cast<size_t>(Y) * W + static_cast<size_t>(X)] = static_cast<int16_t>(V);
+			}
+		}
+		std::vector<TerrainMap::LakeRun> Runs;
+		const int16_t Levels[2] = {5000, 3000};
+		for (int32_t Y = 118; Y < 126; ++Y)
+		{
+			for (int32_t X = 110; X < 124; ++X) OutCodes[static_cast<size_t>(Y) * W + static_cast<size_t>(X)] = 4800;
+			for (int32_t X = 0; X < 6; ++X) OutCodes[static_cast<size_t>(Y) * W + static_cast<size_t>(X)] = OutCodes[static_cast<size_t>(Y) * W + static_cast<size_t>(W - 1 - X)] = 2900;
+			Runs.push_back({static_cast<uint16_t>(Y), 0, 6, 1});
+			Runs.push_back({static_cast<uint16_t>(Y), 110, 14, 0});
+			Runs.push_back({static_cast<uint16_t>(Y), W - 6, 6, 1});
+		}
+		const std::vector<uint8_t> Moist(16 * 8, 150);
+		TerrainMap::Header Hd{};
+		std::memcpy(Hd.Magic, "AVTM", 4);
+		Hd.Version = 1;
+		Hd.Width = W;
+		Hd.Height = H;
+		Hd.Strips = 4;
+		Hd.Lakes = 2;
+		Hd.Runs = static_cast<uint32_t>(Runs.size());
+		Hd.MoistureWidth = 16;
+		Hd.MoistureHeight = 8;
+		std::vector<uint8_t> Body, File;
+		std::vector<uint32_t> Sizes;
+		for (size_t S = 0; S < 4; ++S)
+		{
+			const size_t Before = Body.size();
+			MapCodec::Encode(OutCodes.data() + S * 64 * W, W, 64, Body);
+			Sizes.push_back(static_cast<uint32_t>(Body.size() - Before));
+		}
+		auto Add = [&File](const void* Data, size_t Size)
+		{
+			const uint8_t* Bytes = static_cast<const uint8_t*>(Data);
+			File.insert(File.end(), Bytes, Bytes + Size);
+		};
+		Add(&Hd, sizeof(Hd));
+		Add(Sizes.data(), 16);
+		Add(Levels, 4);
+		Add(Runs.data(), Runs.size() * sizeof(TerrainMap::LakeRun));
+		Add(Moist.data(), Moist.size());
+		Add(Body.data(), Body.size());
+		return TerrainMap::Load(File.data(), File.size());
+	}
+
+	inline void TerrainMapReadsBack(Reporter& R)
+	{
+		std::vector<int16_t> Codes;
+		const std::shared_ptr<const TerrainMap> M = MakeSmallMap(Codes);
+		R.True("Map: opens", M != nullptr);
+		if (!M)
+		{
+			return;
+		}
+		bool bSame = true;
+		double Centre = 0.0, Slope = 0.0, Seam = 0.0, Pole = 0.0;
+		for (int32_t Y = 0; Y < M->Height(); ++Y)
+		{
+			for (int32_t X = 0; X < M->Width(); ++X)
+			{
+				bSame &= M->Code(X, Y) == Codes[static_cast<size_t>(Y) * static_cast<size_t>(M->Width()) + static_cast<size_t>(X)];
+				if ((X * 7 + Y) % 13 == 0)
+				{
+					const double E = M->HeightAt(TerrainMap::Locate(M->DirectionAt(X + 0.5, Y + 0.5))).Value - M->Code(X, Y) * TerrainMap::MetresPerCode;
+					Centre = std::fmax(Centre, std::fabs(E));
+				}
+			}
+		}
+		R.True("Map: every height survives the coder", bSame);
+		R.Near("Map: a texel's centre has the texel's height", Centre, 1.0e-5);
+		for (int I = 1; I < 200; ++I)
+		{
+			const double Y = 20.0 + I * 1.07;
+			const double A = M->HeightAt(TerrainMap::Locate(M->DirectionAt(1.0e-7, Y))).Value, B = M->HeightAt(TerrainMap::Locate(M->DirectionAt(512.0 - 1.0e-7, Y))).Value;
+			Seam = std::fmax(Seam, std::fabs(A - B));
+			// The gradient against a difference quotient.
+			const DVec3 D = M->DirectionAt(100.0 + I * 1.31, Y), T = Cross(DVec3{0.3, 0.2, 0.9}, D).Normalized();
+			const TerrainMap::Sample S = M->HeightAt(TerrainMap::Locate(D));
+			const double H = 1.0e-6;
+			const double Q = (M->HeightAt(TerrainMap::Locate((D + T * H).Normalized())).Value - M->HeightAt(TerrainMap::Locate((D - T * H).Normalized())).Value) / (2.0 * H);
+			Slope = std::fmax(Slope, std::fabs(Q - Dot(S.Gradient, T)) / (1.0 + std::fabs(Q)));
+			const double Lon = I * 0.0314;
+			for (const double Z : {-1.0, 1.0})
+			{
+				const DVec3 P = DVec3{1.0e-6 * std::cos(Lon), 1.0e-6 * std::sin(Lon), Z}.Normalized();
+				Pole = std::fmax(Pole, std::fabs(M->HeightAt(TerrainMap::Locate(P)).Value - M->HeightAt(TerrainMap::Locate(DVec3{0, 0, Z})).Value));
+			}
+		}
+		R.Near("Map: no step at the date line", Seam, 0.05);
+		R.Near("Map: no step at the poles", Pole, 0.05);
+		R.Near("Map: gradients match differences", Slope, 2.0e-3);
+		std::string Error;
+		const uint8_t Pointer[80] = {'v', 'e', 'r', 's', 'i', 'o', 'n'};
+		R.True("Map: refuses what isn't a map", !TerrainMap::Load(Pointer, sizeof(Pointer), &Error) && !Error.empty());
+	}
+
+	/** Water never stands against open air, and every sheet covers the water it is for. */
+	inline void MapLakesHold(Reporter& R, const PlanetGenerator& G, const char* Name, size_t Stride)
+	{
+		const TerrainMap& M = *G.GetMap();
+		int Shores = 0, Walls = 0, Jumps = 0, Uncovered = 0, Wet = 0, Overlaps = 0;
+		for (size_t K = 0; K < M.LakeRuns().size(); K += Stride)
+		{
+			const TerrainMap::LakeRun Run = M.LakeRuns()[K];
+			for (int End = 0; End < 2; ++End)
+			{
+				const double X0 = End ? Run.First + Run.Count : Run.First;
+				SurfaceInfo Prev;
+				for (int I = 0; I <= 60; ++I)
+				{
+					const SurfaceInfo S = G.QuerySurface(M.DirectionAt(X0 + (I - 30) / 15.0, Run.Row + 0.5 + 0.3 * std::sin(I * 0.2)), 3);
+					if (I > 0)
+					{
+						const bool bA = S.bUnderwater && S.WaterLevel > 0.0, bB = Prev.bUnderwater && Prev.WaterLevel > 0.0;
+						if (bA != bB)
+						{
+							++Shores;
+							const double Level = bA ? S.WaterLevel : Prev.WaterLevel, Bank = bA ? Prev.Height : S.Height;
+							Walls += Bank < Level - 1.0 ? 1 : 0;
+						}
+						Jumps += bA && bB && S.WaterLevel != Prev.WaterLevel ? 1 : 0;
+					}
+					Prev = S;
+				}
+			}
+			if (K % (Stride * 16) == 0)
+			{
+				// Sheets around the run's middle against the ground on a grid of points.
+				const double Cx = Run.First + 0.5 * Run.Count, Cy = Run.Row + 0.5;
+				std::vector<PlanetGenerator::LakeSheet> Sheets;
+				G.MapLakesNear(M.DirectionAt(Cx, Cy) * G.GetRadius(), 6000.0, (K / (Stride * 16)) % 2 ? 3000.0 : 0.0, Sheets);
+				for (int I = 0; I < 64; ++I)
+				{
+					const DVec3 D = M.DirectionAt(Cx + (I % 8 - 3.5) * 0.7113 + 0.0171, Cy + (I / 8 - 3.5) * 0.6931);
+					const SurfaceInfo S = G.QuerySurface(D, 0);
+					if (!S.bUnderwater || S.WaterLevel <= 0.0)
+					{
+						continue;
+					}
+					++Wet;
+					int Over = 0;
+					for (const PlanetGenerator::LakeSheet& L : Sheets)
+					{
+						if (L.LakeId != S.LakeId) continue;
+						const size_t Row = static_cast<size_t>(L.Steps) + 1;
+						for (size_t J = 0; J + 1 < Row; ++J)
+						{
+							for (size_t C = 0; C + 1 < Row; ++C)
+							{
+								const size_t A = J * Row + C;
+								auto Inside = [&](size_t P, size_t Q, size_t T)
+								{
+									return L.Wet[P] && L.Wet[Q] && L.Wet[T] && Dot(Cross(L.Points[P], L.Points[Q]), D) >= 0.0 && Dot(Cross(L.Points[Q], L.Points[T]), D) >= 0.0
+										&& Dot(Cross(L.Points[T], L.Points[P]), D) >= 0.0;
+								};
+								Over += Inside(A, A + 1, A + Row + 1) || Inside(A, A + Row + 1, A + Row) ? 1 : 0;
+							}
+						}
+					}
+					Uncovered += Over == 0 ? 1 : 0;
+					Overlaps += Over > 1 ? 1 : 0;
+				}
+			}
+		}
+		const std::string N = Name;
+		R.True((N + ": lakes have shores and water").c_str(), Shores > 20 && Wet > 20);
+		R.True((N + ": no lake stands above open ground").c_str(), Walls == 0);
+		R.True((N + ": one level per water").c_str(), Jumps == 0);
+		R.True((N + ": the sheets cover the water").c_str(), Uncovered == 0);
+		R.True((N + ": the sheets do not overlap").c_str(), Overlaps == 0);
+		if (Walls + Jumps + Uncovered + Overlaps > 0)
+		{
+			std::printf("      shores %d walls %d jumps %d wet %d uncovered %d overlaps %d\n", Shores, Walls, Jumps, Wet, Uncovered, Overlaps);
+		}
+	}
+
+	inline PlanetGenerator MakeMapPlanet(const std::shared_ptr<const TerrainMap>& Map)
+	{
+		PlanetDesc D;
+		D.Archetype = Presets::Make(Presets::Id::TemperateHome);
+		D.Seed = Presets::HomePlanetSeed;
+		D.Map = Map;
+		return PlanetGenerator(D);
+	}
+
+	inline void MapShapesThePlanet(Reporter& R)
+	{
+		std::vector<int16_t> Codes;
+		const PlanetGenerator G = MakeMapPlanet(MakeSmallMap(Codes));
+		double Lo = 0.0, Hi = 0.0;
+		G.GetRadiusBounds(Lo, Hi);
+		bool bInside = true;
+		for (int I = 0; I < 4000; ++I)
+		{
+			const SurfaceInfo S = G.QuerySurface(Fibonacci(I, 4000), 0);
+			bInside &= G.GetRadius() + S.Height > Lo && G.GetRadius() + S.Height < Hi && S.Biome >= 0;
+		}
+		R.True("Map planet: the ground stays inside the bounds", bInside);
+		MapLakesHold(R, G, "Map planet", 1);
+	}
+
+	/** The home planet's own map (Content/AVPlanets/Aster.avmap), for runners that can read the file. */
+	inline constexpr uint64_t GoldenMapHash = 0x9c146b3056c9d6c0ull;
+	inline void HomeMap(Reporter& R, const std::shared_ptr<const TerrainMap>& Map)
+	{
+		// The calibration points that came with the map: column, row (from the north-west), sample code.
+		constexpr int32_t Points[7][3] = {{4096, 2048, 32579}, {640, 730, 24742}, {8046, 806, 33270}, {100, 0, 36102}, {100, 4095, 19541}, {7432, 2828, 4795}, {382, 1035, 59467}};
+		bool bExact = Map->Width() == 8192 && Map->Height() == 4096;
+		for (const auto& P : Points)
+		{
+			bExact = bExact && Map->Code(P[0], P[1]) == P[2] - 32768;
+			const double H = Map->HeightAt(TerrainMap::Locate(Map->DirectionAt(P[0] + 0.5, P[1] + 0.5))).Value;
+			bExact = bExact && std::fabs(H - (P[2] - 32768) * 0.3125) < 1.0e-3;
+		}
+		R.True("Home map: the seven calibration points", bExact);
+		// North is the -Z pole, 90 degrees east is +Y: the north pole of the map is land, 1,042 m high.
+		R.Near("Home map: the north pole is at -Z", std::fabs(Map->HeightAt(TerrainMap::Locate({0.0, 0.0, -1.0})).Value - 1041.875), 1.0);
+
+		const PlanetGenerator G = MakeMapPlanet(Map);
+		const uint64_t Hash = GoldenHash(G);
+		R.True("Home map: golden hash matches", Hash == GoldenMapHash);
+		if (Hash != GoldenMapHash)
+		{
+			std::printf("      GoldenMapHash = 0x%016llxull\n", static_cast<unsigned long long>(Hash));
+		}
+		int Land = 0, Forest = 0;
+		constexpr int N = 20000;
+		for (int I = 0; I < N; ++I)
+		{
+			const SurfaceInfo S = G.QuerySurface(Fibonacci(I, N), 5);
+			Land += S.bUnderwater ? 0 : 1;
+			const std::string& B = G.Archetype().Biomes[static_cast<size_t>(S.Biome)].Name;
+			Forest += !S.bUnderwater && (B == "Temperate Forest" || B == "Boreal Forest" || B == "Rainforest") ? 1 : 0;
+		}
+		R.True("Home map: about a third is land", Land > N * 30 / 100 && Land < N * 36 / 100);
+		R.True("Home map: a sixth of the land or more is forest", Forest * 6 >= Land);
+		DVec3 Start;
+		const bool bStart = FindSpawnDirection(G, Start);
+		const SurfaceInfo S = G.QuerySurface(Start, 0);
+		R.True("Home map: the start is dry, gentle and in a forest", bStart && !S.bUnderwater && S.Slope < 0.3 && S.Height < 1500.0
+			&& G.Archetype().Biomes[static_cast<size_t>(S.Biome)].Name == "Temperate Forest");
+		// A new map or seed can put the chosen start under water or on a slope; the search then quietly takes over.
+		const TerrainMapDef& Def = G.Archetype().Terrain.Map;
+		R.True("Home map: it is the start chosen by hand", std::abs(std::asin(-Start.Z) * 57.29577951308232 - Def.StartLatitude) < 1e-6
+			&& std::abs(std::atan2(Start.Y, Start.X) * 57.29577951308232 - Def.StartLongitude) < 1e-6);
+		MapLakesHold(R, G, "Home map", 97);
+	}
+
 	inline void RunAll(Reporter& R)
 	{
 		NoiseRangeAndDerivatives(R);
@@ -1830,5 +2095,7 @@ namespace AV::PlanetGen::Tests
 		VegetationAvoidsRuins(R);
 		PreviewRenders(R);
 		HazardProfiles(R);
+		TerrainMapReadsBack(R);
+		MapShapesThePlanet(R);
 	}
 } // namespace AV::PlanetGen::Tests

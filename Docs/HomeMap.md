@@ -1,0 +1,68 @@
+# The home planet's map (Aster)
+
+The home planet's continents, ranges, sea floor and lakes come from a map of 8192 x 4096 heights, not from noise. The
+radius stays 500 km and the heights are the map's own: peaks to 8,343 m, seas to 8,742 m deep. The map was drawn for a
+planet of Earth's size, so slopes are about 13 times steeper here: half of the land is steeper than 16 degrees.
+
+## Layers
+
+    map (383 m a texel)     continents, ranges, sea floor, lake floors     AVPGTerrainMap.h, Catmull-Rom
+    + bend, 130 m           coastlines and ridges lose the texels' smooth curves
+    + spurs, up to 170 m    where the map is rugged (local relief x 0.5)    1600 m and finer
+    + hills, 26 m           everywhere, a fifth of it along the coasts      1800 m and finer
+    + detail                8 m on flat land, up to 21 m on rugged land     300 m and finer
+    + biome relief, mesas, caves, ruins, small lakes                        as before
+    lakes of the map        last: water, bed and rim
+
+Everything that asks for the ground gets this one function: mesh, collision, plants, water and ruins.
+
+## Axes
+
+Longitude 0 is +X, 90 degrees east is +Y, and the map's north is **-Z**: Unreal's frame is left-handed and the game's
+compass has its north at the -Z pole (`Pure/AVGeographic.h`). With north at +Z the continents would be mirrored.
+
+## Climate
+
+Temperature: latitude and 6.5 C per km, from 28 C at the equator; mild to the 45th parallel, polar past the 65th.
+Moisture: read from the greens and tans of the map's picture, so deserts and forests lie where it shows them. Plants,
+soils, animals and snow follow from both as before. Low, level land of the middle latitudes that isn't dry is made
+wetter (`MarshMoisture`), otherwise the map would leave no place for the wetlands.
+
+Checked on 24,000 points (plants per hectare as before in the same biome, none in water; ruins on 8 degrees of slope in
+the mean, none in water):
+
+| Biome | share of land before | on Aster | mean slope |
+| --- | --- | --- | --- |
+| Desert | 8.3 % | 23.3 % | 18 deg |
+| Glacier | 11.1 % | 15.3 % | 27 deg |
+| Tundra | 14.2 % | 12.8 % | 19 deg |
+| Alpine | 0.5 % | 10.1 % | 35 deg |
+| Rainforest | 10.5 % | 9.0 % | 14 deg |
+| Savanna | 16.4 % | 9.0 % | 16 deg |
+| Boreal forest | 7.8 % | 7.0 % | 13 deg |
+| Temperate forest | 8.4 % | 4.5 % | 16 deg |
+| Mediterranean scrub | 3.5 % | 3.0 % | 18 deg |
+| Beach | 10.1 % | 2.9 % | 4 deg |
+| Temperate grassland | 7.4 % | 2.6 % | 18 deg |
+| Wetland | 1.6 % | 0.4 % | 5 deg |
+
+## Lakes
+
+4,549 inland waters of three texels (about 1 km) or more, each with one level. Smaller ones in the package stay dry
+hollows; 1,843 texels of those that lay below the sea are filled to their rim. A lake's rim is at least 2 m above its
+water, whatever the added relief does. The water is drawn in square sheets around the camera (6 km a side, 1.5 km
+near by), a few per frame (`AV.Water.LakesPerFrame`); from about 40 km on the ground itself is coloured as water.
+
+Not used from the package: its river strengths. Rivers are not in the game yet.
+
+## Limits and switches
+
+- `AV.PlanetGen.TerrainMap 0` before BeginPlay brings the old noise continents back. So does a missing file, with an error in the log.
+- The start is chosen by hand (`StartLatitude` 43.07, `StartLongitude` 59.19): forest 28 m above a sandy coast, room for a
+  take-off run 420 m away and a cave at 850 m. On this steeper land a quick search finds none of these. If a new map puts the
+  place under water or on a slope, the search takes over and a test fails.
+- A new game begins in daylight: with the sun below 20 degrees at the start the clock is set on to `AV.Player.StartHour` (10; -1 = as it falls).
+- `AV.Player.GotoMap` over a sea or an open lake stands at the water's surface, not on the bed.
+- The map takes about 90 MB of memory and is decoded on all cores when the world starts (1.5 s of work).
+- Holes and mounds dug on the old home planet are kept in `Saved/AetherVoxel/Deltas` and turn up at the same coordinates of the new one.
+- Impact basins of the archetype are off on a world with a map: they would redraw it.
