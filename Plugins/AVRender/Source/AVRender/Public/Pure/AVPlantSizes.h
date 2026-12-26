@@ -82,7 +82,7 @@ namespace AV::Render::PlantSizes
 			{"Forest Mushroom", 0.07f, 0.2f, false},
 			// Dead wood
 			{"Fallen Log", 2.5f, 6.5f, true},
-			{"Fallen Branch", 0.7f, 2.0f, true},
+			{"Fallen Branch", 1.5f, 3.5f, true},
 			{"Tree Stump", 0.35f, 0.9f, false},
 			// Rocks
 			{"Mossy Boulder", 0.6f, 2.8f, true},

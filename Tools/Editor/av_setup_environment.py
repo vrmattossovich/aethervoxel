@@ -445,7 +445,9 @@ float AltM = length(Pp) * 0.01;
         {
             float Light = clamp(dot(a, float3(0.3, 0.6, 0.1)) / max(dot(Mean[id], float3(0.3, 0.6, 0.1)), 0.01), 0.55, 1.6);
             float3 Blades = TurfCol[id] * Light * lerp(float3(1.12, 1.0, 0.85), float3(0.92, 1.02, 1.0), Mid);
-            a = lerp(a, Blades, lerp(TurfNear[id], TurfFar[id], smoothstep(20.0, 95.0, Depth * 0.01)));
+            // Between the tufts lies their own shade, which no longer shows where they end.
+            float Away = smoothstep(20.0, 95.0, Depth * 0.01);
+            a = lerp(a, Blades * lerp(0.7, 1.0, Away), lerp(TurfNear[id], TurfFar[id], Away));
         }
         // Bedding: rock on cliffs shows level layers, wandering a little, thick and thin.
         [branch] if (Strata[id] > 0.0 && Steep > 0.0)
@@ -1269,6 +1271,15 @@ def load_ground_scans(layers):
     return scans, "+" + hashlib.sha1(used.encode("utf-8")).hexdigest()[:10]
 
 
+def keep_loaded(arrays):
+    """The ground is on screen from the first frame. Streamed in, its layers were flat grey for the first second."""
+    for t in arrays:
+        if not t.get_editor_property("never_stream"):
+            t.set_editor_property("never_stream", True)
+            EAL.save_loaded_asset(t)
+            log("terrain: %s is always loaded" % t.get_name())
+
+
 def bake_ground(layers):
     """(info, [arrays]) with the baked arrays, reused when they are current; (None, None) without them."""
     baker = getattr(unreal, "AVGroundTextureBaker", None)
@@ -1287,6 +1298,7 @@ def bake_ground(layers):
         tags = [(EAL.get_metadata_tag(t, GROUND_TAG) or "").split("|") for t in arrays]
         if all(t[0] == stamp and len(t) == 2 for t in tags):
             log("terrain: ground textures %s are current" % stamp)
+            keep_loaded(arrays)
             return ground_info(layers, [float(v) for v in tags[0][1].split(",")]), arrays
     if not EAL.does_directory_exist(TEX_DIR):
         EAL.make_directory(TEX_DIR)
@@ -1299,6 +1311,7 @@ def bake_ground(layers):
     for t in arrays:
         EAL.set_metadata_tag(t, GROUND_TAG, stamp + "|" + ",".join("%.5f" % v for v in info))
         EAL.save_loaded_asset(t)
+    keep_loaded(arrays)
     return ground_info(layers, info), arrays
 
 

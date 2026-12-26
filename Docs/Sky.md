@@ -182,6 +182,7 @@ log and on screen. Run it at the spawn, at 2 km and from orbit.
 | `AV.Clouds.RainShafts` | 1 | rain shafts below raining clouds (layer reaches sea level) |
 | `AV.Clouds.CheapUnderRain` | 1 | under a closed, raining or snowing deck: no distant shafts, 0.6 x the cloud samples |
 | `AV.Vegetation.WindDistance` | 60 | metres past which foliage WPO (wind sway) is skipped; 0 = nowhere, below 0 = everywhere |
+| `AV.Vegetation.GrassWindDistance` | 40 | the same for grass and flowers, where it is shorter |
 | `AV.Vegetation.GeneratedStillShadows` | 1 | generated trees and shrubs keep cached shadows that do not sway (plants bound from local packs are unaffected) |
 | `AV.Vegetation.GeneratedSwayLod` | 2 | coarsest chunk LOD whose generated trees and shrubs sway; farther ones use Nanite's faster rasteriser (99 = all) |
 | `AV.Vegetation.MaskDistance` | 0 | metres past which Nanite plants skip their leaf masks (0 = never); `AV.Perf.Bench` prices it |

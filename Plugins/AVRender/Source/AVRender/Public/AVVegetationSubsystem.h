@@ -69,6 +69,7 @@ struct FAVPlantTable
 	};
 	TArray<FType> Types; // by FAVScatterInstance::Type
 	float GrassDensity = 1.0f;
+	float TuftWidth = 1.0f;
 };
 
 /** Plants of one chunk, produced on a worker. */
@@ -192,6 +193,8 @@ private:
 		FVector3d MiddleM = FVector3d::ZeroVector; // of its chunks, frame-local metres
 		double RadiusM = 0.0;
 		bool bCoverAsked = false; // near enough for its grass (AV::Vegetation::WantsCover)
+		double ChangedFirst = 0.0; // a chunk came or went, since the last rebuild (AV.Vegetation.SettleMs)
+		double ChangedLast = 0.0;
 	};
 
 	/** The solid plants and rocks of one chunk near the player: hidden components, bodies only. */
@@ -234,6 +237,7 @@ private:
 	bool WantsCover(const FCluster& Cluster) const;
 	/** Middle and radius of a cluster from its chunks. */
 	void MeasureCluster(FCluster& Cluster) const;
+	void MarkChanged(uint64 Key, FCluster& Cluster);
 	void RebuildDirtyClusters(int32 InstanceBudget, double Deadline);
 	/** False when Deadline came first: call again (what is done stays done). */
 	bool RebuildCluster(uint64 ClusterKey, FCluster& Cluster, double Deadline);
@@ -305,6 +309,7 @@ private:
 	int32 AppliedTreeFullDensityLod = -1;
 	int32 AppliedGrassBands = 4;
 	float AppliedGrassDensity = 1.0f;
+	float AppliedTuftWidth = 1.0f;
 	int32 AppliedShadowCacheMode = -1;
 	FVector RingCamera = FVector::ZeroVector;
 	bool bHaveRingCamera = false;

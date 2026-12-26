@@ -60,7 +60,12 @@ static TAutoConsoleVariable<bool> CVarVegHideOutOfRange(TEXT("AV.Vegetation.Hide
 	TEXT("still pays for each one in view, shadow and ray-tracing setup. 0 = keep them all (for comparison)."));
 static TAutoConsoleVariable<bool> CVarVegSeaPlants(TEXT("AV.Vegetation.SeaPlants"), true,
 	TEXT("Draw what grows under water (corals, kelp, seagrass, sea boulders). Live, so one run can price the reef on its own."));
-static TAutoConsoleVariable<int32> CVarVegMaxJobs(TEXT("AV.Vegetation.MaxJobs"), 8, TEXT("Scatter jobs in flight at once."));
+static TAutoConsoleVariable<int32> CVarVegMaxJobs(TEXT("AV.Vegetation.MaxJobs"), 8,
+	TEXT("Scatter jobs in flight at once, when a new place has to fill. While walking half of them do: all eight at once took the processor\n")
+	TEXT("from the threads that make the frame, and the long frames of a walk fell together with them (Kanpeki)."));
+static TAutoConsoleVariable<float> CVarVegSettleMs(TEXT("AV.Vegetation.SettleMs"), 150.0f,
+	TEXT("A cluster is rebuilt once no chunk of it has come or gone for this long (ms), after four times as long at the latest. One change of the\n")
+	TEXT("terrain brings a cluster's chunks one by one, and each rebuilt all the others. The plants they replace stay until then. 0 = at once."));
 static TAutoConsoleVariable<float> CVarVegFrameMs(TEXT("AV.Vegetation.FrameMs"), 2.0f,
 	TEXT("Game-thread time per frame for building plants of new terrain (ms), at least one chunk and one cluster; up to 4x this while a lot is waiting. ")
 	TEXT("0 = only AV.Vegetation.InstancesPerFrame limits it (10-17 ms spikes in flight)."));
@@ -68,6 +73,9 @@ static TAutoConsoleVariable<int32> CVarVegFrameBudget(TEXT("AV.Vegetation.Instan
 	TEXT("Instances added to components per frame (at least one chunk is always adopted)."));
 static TAutoConsoleVariable<float> CVarWindDistance(TEXT("AV.Vegetation.WindDistance"), 60.0f,
 	TEXT("Vegetation sways in the weather wind within this distance (m); 0 = nowhere, below 0 = everywhere."));
+static TAutoConsoleVariable<float> CVarGrassWindDistance(TEXT("AV.Vegetation.GrassWindDistance"), 40.0f,
+	TEXT("The same for grass and flowers, where AV.Vegetation.WindDistance reaches farther. A tuft that sways is drawn the slow way, and from 40 m\n")
+	TEXT("on its blades move less than two pixels. Below 0 = AV.Vegetation.WindDistance."));
 static TAutoConsoleVariable<bool> CVarVegGeneratedStillShadows(TEXT("AV.Vegetation.GeneratedStillShadows"), true,
 	TEXT("Generated trees and shrubs keep cached shadows that do not sway; which of them sway is set by GeneratedSwayLod, not by distance. An instance that\n")
 	TEXT("starts or stops swaying redraws the shadow pages it touches: at spawn without local packs the shadows took 67 ms,\n")
@@ -128,11 +136,14 @@ static TAutoConsoleVariable<int32> CVarVegTreeFullDensityLod(TEXT("AV.Vegetation
 	TEXT("Finest chunk LOD at which trees thin nothing; past it each LOD keeps AV.Vegetation.Thinning of them. Changing it re-scatters."));
 static TAutoConsoleVariable<float> CVarVegGrassDensity(TEXT("AV.Vegetation.GrassDensity"), 1.0f,
 	TEXT("Share of the grass and flowers that is planted (0..1). Changing it re-scatters."));
+static TAutoConsoleVariable<float> CVarVegTuftWidth(TEXT("AV.Vegetation.TuftWidth"), 1.0f,
+	TEXT("Width of the tufts of grass and flowers, times the scan's. Wider closes the turf with fewer of them, but the cost follows the\n")
+	TEXT("ground they cover: 1.15 took 0.5 ms more than 1 (Kanpeki). Changing it re-scatters."));
 static TAutoConsoleVariable<int32> CVarVegGrassBands(TEXT("AV.Vegetation.GrassBands"), 4,
 	TEXT("Grass thins out toward its draw distance in this many steps, tufts picked at random. 1 = all of it ends at one ring. Changing it re-scatters."));
 static TAutoConsoleVariable<bool> CVarVegGenerated(TEXT("AV.Vegetation.Generated"), true,
 	TEXT("Draw the baked generated plants and rocks (av_setup_plants.py) for species with no scan bound. 0 = placeholder shapes."));
-static TAutoConsoleVariable<float> CVarVegHoldSeconds(TEXT("AV.Vegetation.HoldSeconds"), 1.5f,
+static TAutoConsoleVariable<float> CVarVegHoldSeconds(TEXT("AV.Vegetation.HoldSeconds"), 2.5f,
 	TEXT("Longest time a replaced chunk keeps its vegetation while the new chunks scatter."));
 
 namespace
@@ -312,8 +323,7 @@ namespace
 		}
 		// Survivors grow a little so thinned distant forests keep their canopy cover.
 		const double S = double(Natural) * FMath::Min(1.0 + 0.1 * Steps, 1.3);
-		// Tufts stand a little wider than the scan, so fewer of them close the turf.
-		const double Wide = V.bGroundCover ? 1.15 : 1.0;
+		const double Wide = V.bGroundCover ? double(Table.TuftWidth) : 1.0;
 		const FVector Scale = FVector(V.Size.X * Wide, V.Size.Y * Wide, V.Size.Z) * S;
 		// Sink so trunks and rocks never float on slopes; lift placeholders off their centre pivot.
 		double Lift = (double(V.PivotLift) - double(V.SinkDepth)) * S;
@@ -909,6 +919,7 @@ void UAVVegetationSubsystem::ResolveVisuals()
 	}
 	const TSharedRef<FAVPlantTable, ESPMode::ThreadSafe> Table = MakeShared<FAVPlantTable, ESPMode::ThreadSafe>();
 	Table->GrassDensity = FMath::Clamp(AppliedGrassDensity, 0.0f, 1.0f);
+	Table->TuftWidth = FMath::Clamp(AppliedTuftWidth, 0.5f, 2.0f);
 	Table->Types.SetNum(Types.Num());
 	CoverReachM = 0.0;
 	for (int32 T = 0; T < Types.Num(); ++T)
@@ -1077,11 +1088,13 @@ void UAVVegetationSubsystem::Tick(float DeltaTime)
 			return;
 		}
 	}
-	if (CVarVegGrassBands.GetValueOnGameThread() != AppliedGrassBands || CVarVegGrassDensity.GetValueOnGameThread() != AppliedGrassDensity)
+	if (CVarVegGrassBands.GetValueOnGameThread() != AppliedGrassBands || CVarVegGrassDensity.GetValueOnGameThread() != AppliedGrassDensity
+		|| CVarVegTuftWidth.GetValueOnGameThread() != AppliedTuftWidth)
 	{
 		AppliedGrassBands = CVarVegGrassBands.GetValueOnGameThread();
 		AppliedGrassDensity = CVarVegGrassDensity.GetValueOnGameThread();
-		UE_LOG(LogAetherVoxel, Log, TEXT("AVRender: grass density %.2f in %d distance bands; re-scattering vegetation."), AppliedGrassDensity, AppliedGrassBands);
+		AppliedTuftWidth = CVarVegTuftWidth.GetValueOnGameThread();
+		UE_LOG(LogAetherVoxel, Log, TEXT("AVRender: grass density %.2f, width %.2f, in %d distance bands; re-scattering vegetation."), AppliedGrassDensity, AppliedTuftWidth, AppliedGrassBands);
 		bResetRequested = true;
 		return;
 	}
@@ -1099,7 +1112,8 @@ void UAVVegetationSubsystem::LaunchJobs()
 	{
 		return;
 	}
-	const int32 MaxJobs = FMath::Max(1, CVarVegMaxJobs.GetValueOnGameThread());
+	const int32 AllJobs = FMath::Max(1, CVarVegMaxJobs.GetValueOnGameThread());
+	const int32 MaxJobs = FMath::Clamp(PendingLaunch.Num() / 100, (AllJobs + 1) / 2, AllJobs);
 	if (Jobs->InFlight.load() >= MaxJobs)
 	{
 		return;
@@ -1305,18 +1319,35 @@ void UAVVegetationSubsystem::BuildChunk(FAVVegetationJobResult& R)
 		Cluster.AnchorM = R.Anchor;
 	}
 	Cluster.Chunks.Add(R.Key);
-	DirtyClusters.Add(Chunk.Cluster);
+	MarkChanged(Chunk.Cluster, Cluster);
+}
+
+void UAVVegetationSubsystem::MarkChanged(uint64 Key, FCluster& Cluster)
+{
+	bool bKnown = false;
+	DirtyClusters.Add(Key, &bKnown);
+	Cluster.ChangedLast = FPlatformTime::Seconds();
+	if (!bKnown)
+	{
+		Cluster.ChangedFirst = Cluster.ChangedLast;
+	}
 }
 
 void UAVVegetationSubsystem::RebuildDirtyClusters(int32 InstanceBudget, double Deadline)
 {
 	int32 Spent = 0;
+	const double Now = FPlatformTime::Seconds();
+	const double Settle = FMath::Max(0.0, double(CVarVegSettleMs.GetValueOnGameThread())) * 0.001;
 	for (auto It = DirtyClusters.CreateIterator(); It; ++It)
 	{
 		const uint64 Key = *It;
 		FCluster* Cluster = Clusters.Find(Key);
 		if (Cluster)
 		{
+			if (Now - Cluster->ChangedLast < Settle && Now - Cluster->ChangedFirst < 4.0 * Settle)
+			{
+				continue; // more of its chunks are on their way
+			}
 			int32 Cost = 0;
 			for (uint64 C : Cluster->Chunks)
 			{
@@ -2254,7 +2285,11 @@ void UAVVegetationSubsystem::ApplyRenderSettings(UInstancedStaticMeshComponent* 
 	C->SetCastShadow(V.bCastShadow && bShadowLod);
 	// Foliage sway (weather wind) only near the camera.
 	// (The engine reads 0 as "never stop swaying", so nowhere is a distance of one centimetre.)
-	const float WindM = CVarWindDistance.GetValueOnGameThread();
+	float WindM = CVarWindDistance.GetValueOnGameThread();
+	if (const float GrassM = CVarGrassWindDistance.GetValueOnGameThread(); V.bGroundCover && GrassM >= 0.0f)
+	{
+		WindM = WindM < 0.0f ? GrassM : FMath::Min(WindM, GrassM);
+	}
 	const bool bEverywhere = WindM < 0.0f || (WindM > 0.0f && HasStillShadows(V));
 	// Per component, not by distance: a component never crosses the limit, so nothing starts or stops and shadow pages stay.
 	C->SetEvaluateWorldPositionOffset(!HasStillShadows(V) || ClusterLod <= CVarVegGeneratedSwayLod.GetValueOnGameThread());
@@ -2396,6 +2431,7 @@ uint32 UAVVegetationSubsystem::RenderSettingsHash() const
 	uint32 H = GetTypeHash(CVarVegShadowLod.GetValueOnGameThread());
 	H = HashCombine(H, GetTypeHash(CVarVegDensity.GetValueOnGameThread()));
 	H = HashCombine(H, GetTypeHash(CVarWindDistance.GetValueOnGameThread()));
+	H = HashCombine(H, GetTypeHash(CVarGrassWindDistance.GetValueOnGameThread()));
 	H = HashCombine(H, GetTypeHash(CVarVegGeneratedStillShadows.GetValueOnGameThread()));
 	H = HashCombine(H, GetTypeHash(CVarVegGeneratedSwayLod.GetValueOnGameThread()));
 	H = HashCombine(H, GetTypeHash(CVarVegMaskDistance.GetValueOnGameThread()));
@@ -2510,7 +2546,7 @@ void UAVVegetationSubsystem::ReleaseChunk(uint64 Key)
 	if (FCluster* Cluster = Clusters.Find(Chunk.Cluster))
 	{
 		Cluster->Chunks.Remove(Key);
-		DirtyClusters.Add(Chunk.Cluster);
+		MarkChanged(Chunk.Cluster, *Cluster);
 	}
 }
 
