@@ -437,6 +437,7 @@ private:
 	bool RefuseAsWreck();
 	double NextHullWarning = 0.75;
 	bool bHullLossTold = false;
+	bool bOverLimitTold = false;
 
 	bool bServicesRegistered = false;
 	FDelegateHandle SteppedHandle;

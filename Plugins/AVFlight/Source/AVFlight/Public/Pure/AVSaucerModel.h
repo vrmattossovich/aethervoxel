@@ -71,7 +71,8 @@
 //             (forced + natural convection); the shield also cuts h by ThermalShieldFactor.
 //             Entry: Sutton–Graves q = k √(ρ/r_n) V³.
 //   structure s_q = q̄ / q̄_max,  s_n = |n| / n_max
-//   Integrity falls at 0.08 (s−1) + 0.5 (s−1)² per second for each stress above 1; s_p ≥ 1.3 or
+//   Integrity falls at 0.08 (s−1) + 0.5 (s−1)² per second for each stress above 1, together at most
+//   MaxWearRate (a full hull lasts 7 s at worst: time to read the warning and slow down); s_p ≥ 1.3 or
 //   integrity 0 destroys the craft (implosion / breach). Below 35 % integrity the cabin leaks.
 //   Shield energy drains while the shield is on and recharges while it is off.
 
@@ -138,6 +139,7 @@ namespace AV::Saucer
 		double SkinEmissivity = 0.8;
 		double MaxQbar = 3.0e5;                // Pa structural dynamic pressure
 		double MaxLoadFactor = 8.0;            // g
+		double MaxWearRate = 0.15;             // 1/s of integrity, however far past the limits
 		double LeakBelowIntegrity = 0.35;
 		double LeakRate = 0.25;                // 1/s fraction of the pressure difference
 	};
@@ -537,6 +539,13 @@ namespace AV::Saucer
 		return X > 0.0 ? 0.08 * X + 0.5 * X * X : 0.0;
 	}
 
+	/** Integrity lost per second to all of the hull's stresses together. */
+	inline double WearRate(const HullSpec& S, const HullState& H)
+	{
+		const double Wear = DamageRate(H.PressureStress) + DamageRate(H.ThermalStress) + DamageRate(H.QbarStress) + DamageRate(H.LoadStress);
+		return Wear < S.MaxWearRate ? Wear : S.MaxWearRate;
+	}
+
 	// --- Hull ----------------------------------------------------------------------------------------
 
 	/**
@@ -590,8 +599,7 @@ namespace AV::Saucer
 		{
 			return;
 		}
-		const double Wear = DamageRate(H.PressureStress) + DamageRate(H.ThermalStress) + DamageRate(H.QbarStress) + DamageRate(H.LoadStress);
-		H.Integrity -= Wear * Dt;
+		H.Integrity -= WearRate(HS, H) * Dt;
 		if (H.PressureStress >= HS.ImplosionStress)
 		{
 			H.Integrity = 0.0;
@@ -1304,10 +1312,9 @@ namespace AV::Saucer
 	}
 
 	/** Seconds until integrity reaches zero at the current wear (negative = not wearing). */
-	inline double TimeToFailure(const SaucerState& St)
+	inline double TimeToFailure(const SaucerSpec& S, const SaucerState& St)
 	{
-		const HullState& H = St.Hull;
-		const double Wear = DamageRate(H.PressureStress) + DamageRate(H.ThermalStress) + DamageRate(H.QbarStress) + DamageRate(H.LoadStress);
-		return Wear > 1e-9 ? H.Integrity / Wear : -1.0;
+		const double Wear = WearRate(S.Hull, St.Hull);
+		return Wear > 1e-9 ? St.Hull.Integrity / Wear : -1.0;
 	}
 } // namespace AV::Saucer

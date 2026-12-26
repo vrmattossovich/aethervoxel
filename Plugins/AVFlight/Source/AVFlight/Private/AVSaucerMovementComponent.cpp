@@ -237,10 +237,10 @@ void UAVSaucerMovementComponent::Repair()
 	RestSeconds = 0.0f;
 }
 
-void UAVSaucerMovementComponent::Refit(double MinHeight)
+void UAVSaucerMovementComponent::Refit(double OverLand, double OverWater)
 {
 	const AV::DVec3 Wreck = Sim.Position;
-	double Height = GroundDistance; // over sea this is the bed: the water counts from its own surface
+	double Lift = OverLand - GroundDistance;
 	const UAVFrameSubsystem* Frames = UAVFrameSubsystem::Get(this);
 	const UAVServiceRegistry* Registry = UAVServiceRegistry::Get(this);
 	const IAVWaterQuery* Water = Registry ? Registry->Get<IAVWaterQuery>() : nullptr;
@@ -249,11 +249,11 @@ void UAVSaucerMovementComponent::Refit(double MinHeight)
 		const FAVWaterSample Sample = Water->QueryWater(Frames->FrameLocalToEngine(Wreck));
 		if (Sample.bHasWater)
 		{
-			Height = FMath::Min(Height, -Sample.MeanDepth);
+			Lift = OverWater + Sample.MeanDepth; // over sea the ground distance is the bed's
 		}
 	}
 	Repair();
-	Sim.Position = Wreck + Wreck.Normalized() * FMath::Max(0.0, MinHeight - Height);
+	Sim.Position = Wreck + Wreck.Normalized() * FMath::Max(0.0, Lift);
 	Sim.Orientation = AV::Flight::LevelOrientation(Sim.Position, Sim.Orientation.Rotate({1.0, 0.0, 0.0}));
 	Sim.Phase = AV::Saucer::SaucerPhase::Airborne;
 	for (AV::Flight::ContactState& C : Sim.Contacts)

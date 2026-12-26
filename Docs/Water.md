@@ -299,7 +299,9 @@ shot, and in one cycle glowing red-orange blobs sat along the frame's bottom edg
 - **Only bubbles the pixel can show.** The 1 cm and 4.5 cm bubbles fade to their average between a quarter and two
   thirds of a pixel's length on the water, sheet edges are at least 1.5 pixels wide, and a thin film runs out past
   them. Before, a wader's own wake 2 to 5 m away flickered below the pixel, and in a moving view temporal upsampling
-  most likely made hard, stepped blocks of it (Kanpeki check of 989e5cd). `Tools/water_froth_preview.py` draws it.
+  most likely made hard, stepped blocks of it (Kanpeki check of 989e5cd). The strongest
+  blocks, in WaterTest's `elim_*` pictures, belong to the test: it holds the world at 2 % speed there, and the same
+  foam shot a moment earlier at normal speed (`cycle_0_*_wake`) has round bubbles and no vertical grain. `Tools/water_froth_preview.py` draws it.
 - **Narrow trail.** A body's froth is laid under a narrower Gaussian than its push
   (`AV.Water.WakeFoamWidth`, 0.45 of the push radius), with the same foam per metre of track,
   so the strip is as white but narrower; the rings still spread from the full push.

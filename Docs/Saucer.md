@@ -119,10 +119,12 @@ flare bends the path away from the nose (diving at the ground) the speed comes d
 Pure test: ±30 m/s of wind, gusts, full pitch and yaw at 3,000 km/h asked, worst load 1.04 of the limit
 for an instant and 0.1 % of the hull.
 
-**When the hull does wear** (protection off, the deep layers) the panel flashes `HULL 75 %`, `50 %` and
-`25 %` with what to do about it, and the log says which load it was. A lost hull has no drive: it falls,
+**When the hull does wear** (protection off, the deep layers) the panel flashes `HULL OVER ITS LIMIT` with
+the first load past one, then `HULL 75 %`, `50 %` and `25 %`, each with what to do about it, and the log
+says which load it was. Wear is at most 15 % a second however hard the abuse, so there are 7 s to act
+(it was gone 0.2 s after the first warning on Kanpeki). A lost hull has no drive: it falls,
 takes no Vector, hold or jump, and says so. **Z** in the wreck gives a new one, hovering in Station at
-least 15 m clear of ground and water.
+least 50 m above land (clear of the trees) or 15 m above water.
 
 k is the shield's **field sheath**: with the shield on the aero force and the q̄ load fall to 30 %
 (and convective/entry heating to 25 %, as before). So 30,000+ km/h is open in space and above

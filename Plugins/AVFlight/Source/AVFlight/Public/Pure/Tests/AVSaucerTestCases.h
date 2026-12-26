@@ -359,7 +359,7 @@ namespace AV::Tests::Saucer
 		Run(S, G, C, L, 20.0);
 		R.True("Saucer: a badly damaged hull leaks (cabin pressure rises toward the outside)",
 			L.Hull.CabinPressure > 101325.0 + 0.5 * (G.Model.Pressure(L.Position) - 101325.0));
-		R.True("Saucer: time-to-failure readout when wearing", TimeToFailure(L) < 0.0 || TimeToFailure(L) > 0.0);
+		R.True("Saucer: time-to-failure readout when wearing", TimeToFailure(S, L) < 0.0 || TimeToFailure(S, L) > 0.0);
 	}
 
 	inline void VacuumAndDirect(Reporter& R)
@@ -615,7 +615,16 @@ namespace AV::Tests::Saucer
 		EnterVector(S, U, B);
 		U.TargetSpeed = 3000.0;
 		U.bEnvelope = false;
-		Run(S, W, U, B, 30.0);
+		double First = -1.0, Lost = -1.0, Quarter = -1.0;
+		for (int I = 0; I < 120 * 30; ++I)
+		{
+			Step(S, U, W.At(B.Position, B.Time), W.GroundQuery(), Dt, B);
+			if (First < 0.0 && B.Hull.MaxStress() > 1.05) { First = B.Time; }
+			if (Quarter < 0.0 && B.Hull.Integrity < 0.75) { Quarter = B.Time; }
+			if (Lost < 0.0 && B.Phase == SaucerPhase::Destroyed) { Lost = B.Time; }
+		}
+		std::printf("  vector unprotected at 2 km: over the limit at %.1f s, hull 75 %% at %.1f s, lost at %.1f s\n", First, Quarter, Lost);
+		R.True("Vector: a hull past its limits leaves 6 s from the first warning, 4 s from the second", Lost < 0.0 || (Lost - First > 6.0 && Lost - Quarter > 4.0));
 		R.True("Vector: with protection off, Mach 9 at 2 km wrecks the hull", B.Hull.Integrity < 0.5 || B.Phase == SaucerPhase::Destroyed);
 	}
 

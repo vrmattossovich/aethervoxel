@@ -61,8 +61,8 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "AetherVoxel|Saucer")
 	void Repair();
 
-	/** The same new hull, but hovering in Station where the wreck is, at least MinHeight metres above ground and water. */
-	void Refit(double MinHeight);
+	/** The same new hull, but hovering in Station where the wreck is, at least so many metres above land (trees) or water. */
+	void Refit(double OverLand, double OverWater);
 
 	AV::Saucer::SaucerControls& GetControls() { return Controls; }
 	const AV::Saucer::SaucerControls& GetControls() const { return Controls; }
