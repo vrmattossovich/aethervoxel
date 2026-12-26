@@ -40,6 +40,7 @@ import unreal
 HERE = os.path.dirname(os.path.abspath(__file__))
 if HERE not in sys.path:
     sys.path.insert(0, HERE)
+import av_snow_hlsl  # noqa: E402
 import av_mpc  # noqa: E402
 
 MAT_DIR = av_mpc.MAT_DIR
@@ -802,8 +803,9 @@ struct AVPrecipFns
     {
         float2 I = floor(P), F = frac(P);
         float2 U = F * F * (3.0 - 2.0 * F);
-        float A = Unit(Hash(int2(I))), B = Unit(Hash(int2(I) + int2(1, 0)));
-        float C = Unit(Hash(int2(I) + int2(0, 1))), D = Unit(Hash(int2(I) + int2(1, 1)));
+        int2 Ii = int2(I);
+        uint Ha = Hash(Ii), Hb = Hash(Ii + int2(1, 0)), Hc = Hash(Ii + int2(0, 1)), Hd = Hash(Ii + int2(1, 1));
+        float A = Unit(Ha), B = Unit(Hb), C = Unit(Hc), D = Unit(Hd);
         return lerp(lerp(A, B, U.x), lerp(C, D, U.x), U.y);
     }
 };
@@ -827,16 +829,21 @@ float Streak = smoothstep(0.0, 0.04, Fy) * (1.0 - smoothstep(0.24, 0.33, Fy));
 Streak *= 1.0 - smoothstep(0.05, 0.16, abs(frac(P.x / Cw) - 0.5) * 2.0);
 float RainA = Streak * step(H2, saturate(Rain * 1.3)) * 0.22;
 
-// Snow: flakes in cells, drifting and wobbling.
-float Cs = 0.28 * Scale;
-float2 Qs = float2(P.x + T * Wind * 0.6 + sin(T * 1.3 + P.y * 0.7) * 0.15 * Scale, P.y + T * Fall);
-float2 Cc = floor(Qs / Cs);
-float2 Fq = frac(Qs / Cs);
-uint Hs = Fn.Hash(int2(Cc) + int2(0, int(Ring) * 4099));
-float2 Off = 0.2 + 0.6 * float2(Fn.Unit(Hs), Fn.Unit(Hs * 22695477u + 1u));
-float Sz = 0.05 + 0.07 * Fn.Unit(Hs * 134775813u + 7u);
-float Flake = 1.0 - smoothstep(Sz * 0.45, Sz, length(Fq - Off));
-float SnowA = Flake * step(Fn.Unit(Hs * 2891336453u), saturate(Snow * 1.2)) * 0.85;
+// Snow: flakes in cells, drifting and wobbling. Two sizes at once: a few big clusters, many small flakes.
+float SnowA = 0.0;
+[loop] for (int Sl = 0; Sl < 2; ++Sl)
+{
+    float Cs = (Sl == 0 ? 0.24 : 0.11) * Scale;
+    float Slow = Sl == 0 ? 1.0 : 0.8;               // small flakes fall slower
+    float2 Qs = float2(P.x + T * Wind * 0.6 + sin(T * 1.3 + P.y * 0.7 + Sl * 2.0) * 0.15 * Scale, P.y + T * Fall * Slow);
+    float2 Cc = floor(Qs / Cs);
+    float2 Fq = frac(Qs / Cs);
+    uint Hs = Fn.Hash(int2(Cc) + int2(Sl * 7919, int(Ring) * 4099));
+    float2 Off = 0.2 + 0.6 * float2(Fn.Unit(Hs), Fn.Unit(Hs * 22695477u + 1u));
+    float Sz = 0.035 + 0.05 * Fn.Unit(Hs * 134775813u + 7u);
+    float Flake = 1.0 - smoothstep(Sz * 0.35, Sz, length(Fq - Off));
+    SnowA = max(SnowA, Flake * step(Fn.Unit(Hs * 2891336453u), saturate(Snow * 1.2)) * 0.85);
+}
 
 // Dust: sheets of noise blown across.
 float2 Qd = float2(P.x + T * max(Wind, 3.0), P.y * 1.6) / (5.0 * Scale);
@@ -893,6 +900,47 @@ def build_precipitation(mpc):
     to_prop(fade, "", unreal.MaterialProperty.MP_OPACITY)
     rough = node(mat, unreal.MaterialExpressionConstant, -300, 450, r=0.4)
     to_prop(rough, "", unreal.MaterialProperty.MP_ROUGHNESS)
+    finish(mat)
+
+
+def build_blowing_snow(mpc):
+    """Snow the wind carries over the ground (UAVBlowingSnowSubsystem): bands around the camera that stand on the terrain."""
+    mat = fresh_material("M_AVBlowingSnow")
+    mat.set_editor_property("blend_mode", unreal.BlendMode.BLEND_TRANSLUCENT)
+    mat.set_editor_property("two_sided", True)
+    try_set(mat, "translucency_lighting_mode", unreal.TranslucencyLightingMode.TLM_VOLUMETRIC_NON_DIRECTIONAL)
+    try_set(mat, "use_translucency_vertex_fog", True)
+    uv0 = node(mat, unreal.MaterialExpressionTextureCoordinate, -1300, -200, coordinate_index=0)
+    uv1 = node(mat, unreal.MaterialExpressionTextureCoordinate, -1300, -80, coordinate_index=1)
+    ins = {"UV0": uv0, "UV1": uv1,
+           "SnowWd": av_mpc.collection_param(MEL, mat, mpc, "SnowWind", -1300, 40),
+           "SnowSt": av_mpc.collection_param(MEL, mat, mpc, "SnowStream", -1300, 140),
+           "Shade": node(mat, unreal.MaterialExpressionScalarParameter, -1300, 240, parameter_name="Shade", default_value=1.0),
+           "Low": node(mat, unreal.MaterialExpressionScalarParameter, -1300, 540, parameter_name="Low", default_value=1.0),
+           "RainGlow": av_mpc.collection_param(MEL, mat, mpc, "RainGlow", -1300, 340),
+           "AmbientScale": node(mat, unreal.MaterialExpressionScalarParameter, -1300, 440, parameter_name="AmbientScale", default_value=4.0)}
+    c = custom(mat, -700, 100, "AV drifting snow", av_snow_hlsl.BLOWING_HLSL, av_snow_hlsl.BLOWING_INPUTS, F3, [("Opacity", F1), ("Emissive", F3)])
+    for n in av_snow_hlsl.BLOWING_INPUTS:
+        link(ins[n], "", c, n)
+    fade = node(mat, unreal.MaterialExpressionDepthFade, -300, 300)
+    link(c, "Opacity", fade, "Opacity")
+    try_set(fade, "fade_distance_default", 35.0)
+    to_prop(c, "", unreal.MaterialProperty.MP_BASE_COLOR)
+    to_prop(c, "Emissive", unreal.MaterialProperty.MP_EMISSIVE_COLOR)
+    to_prop(fade, "", unreal.MaterialProperty.MP_OPACITY)
+    to_prop(node(mat, unreal.MaterialExpressionConstant, -300, 450, r=0.6), "", unreal.MaterialProperty.MP_ROUGHNESS)
+    lift = custom(mat, -700, 700, "AV drifting snow (stands on the ground)", av_snow_hlsl.BLOWING_WPO_HLSL, av_snow_hlsl.BLOWING_WPO_INPUTS, F3)
+    link(uv0, "", lift, "UV0")
+    link(uv1, "", lift, "UV1")
+    vectors = [("RA%d" % i, "RingA%d" % i, 0.0) for i in range(4)] + [("RB%d" % i, "RingB%d" % i, 0.0) for i in range(4)] + [("UpAxis", "UpAxis", 1.0)]
+    for i, (pin, param, z) in enumerate(vectors):
+        v = node(mat, unreal.MaterialExpressionVectorParameter, -1300, 700 + 110 * i, parameter_name=param,
+                 default_value=unreal.LinearColor(0.0, 0.0, z, 0.0))
+        rgba = node(mat, unreal.MaterialExpressionAppendVector, -1000, 700 + 110 * i)
+        link(v, "", rgba, "A")
+        link(v, "A", rgba, "B")
+        link(rgba, "", lift, pin)
+    to_prop(lift, "", unreal.MaterialProperty.MP_WORLD_POSITION_OFFSET)
     finish(mat)
 
 
@@ -1024,6 +1072,7 @@ def main(argv):
         warn("cloud textures missing: M_AVClouds not built")
     build_stars(mpc)
     build_precipitation(mpc)
+    build_blowing_snow(mpc)
     build_meteor()
     build_hazard_volume()
     log("sky assets ready. Re-run Tools/Editor/av_setup_environment.py so the terrain gets wetness and snow cover.")

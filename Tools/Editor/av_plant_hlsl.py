@@ -248,15 +248,24 @@ return Off + (Height < 1.6 ? Press : 0.0);
 """
 
 # Rain and snow, as on the terrain (TERRAIN_WEATHER_HLSL in av_setup_environment.py).
-WEATHER_INPUTS = ["BaseColor", "Rough", "NormalWS", "WP", "Centre", "Weather"]
-WEATHER = r"""
+# P: any coordinates fixed to the plant, about a unit per metre (patches of snow must not swim as it sways).
+WEATHER_INPUTS = ["BaseColor", "Rough", "NormalWS", "WP", "Centre", "Weather", "P"]
+WEATHER = NOISE + r"""
 float3 Up = normalize(WP - Centre.xyz);
-float Flat = saturate((dot(normalize(NormalWS), Up) - 0.35) / 0.45);
+float Upward = dot(normalize(NormalWS), Up);
+float Flat = saturate((Upward - 0.35) / 0.45);
 float Wet = Weather.x;
-float Snow = saturate(Weather.y * 1.3 * Flat - 0.2 * (1.0 - Flat));
 float3 C = BaseColor * lerp(1.0, lerp(0.85, 0.6, saturate(Rough)), Wet * (0.4 + 0.6 * Flat));
 RoughOut = lerp(Rough, lerp(0.4, 0.15, Flat), Wet * 0.8);
-C = lerp(C, float3(0.86, 0.88, 0.92), Snow);
-RoughOut = lerp(RoughOut, 0.7, Snow);
+[branch] if (Weather.y > 0.002)
+{
+    // Leaves and boughs carry far less than the ground: they are white early, on top first, in clumps.
+    AVPlantNoise Nz;
+    float Clump = Nz.At(P * 5.0 + 3.0) * 0.6 + Nz.At(P * 17.0) * 0.4;
+    float Lay = saturate(Weather.y * 1.6) * smoothstep(-0.05, 0.65, Upward);
+    float Snow = smoothstep(Clump * 0.75 - 0.10, Clump * 0.75 + 0.10, Lay) * saturate(Lay * 20.0);
+    C = lerp(C, float3(0.86, 0.88, 0.92), Snow * 0.95);
+    RoughOut = lerp(RoughOut, 0.75, Snow);
+}
 return C;
 """

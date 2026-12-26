@@ -74,6 +74,8 @@ static TAutoConsoleVariable<float> CVarCloudShadowMaxKm(TEXT("AV.Clouds.ShadowEx
 	TEXT("at the engine's fixed 150 km the shadowed ground ended in a straight-edged square seen from orbit."));
 static TAutoConsoleVariable<bool> CVarRainShafts(TEXT("AV.Clouds.RainShafts"), true,
 	TEXT("Grey rain shafts below raining clouds (the traced layer extends to sea level on worlds that rain)."));
+static TAutoConsoleVariable<bool> CVarUnderRain(TEXT("AV.Clouds.CheapUnderRain"), true,
+	TEXT("While it rains or snows on the camera from a closed deck: no distant rain shafts and fewer cloud samples."));
 static TAutoConsoleVariable<bool> CVarStars(TEXT("AV.Sky.Stars"), true, TEXT("Star field at night (and always on airless bodies)."));
 static TAutoConsoleVariable<float> CVarStarBrightness(TEXT("AV.Sky.StarBrightness"), 1.0f, TEXT("Star field brightness scale."));
 static TAutoConsoleVariable<float> CVarNightLight(TEXT("AV.Sky.NightLight"), 0.08f,
@@ -184,12 +186,13 @@ namespace
 		}));
 
 	FAutoConsoleCommandWithWorldAndArgs GWarpCmd(TEXT("AV.Sky.Warp"),
-		TEXT("AV.Sky.Warp <factor>: universal clock warp (1 = real time; 600 = a 12 h day in 72 s)."),
+		TEXT("AV.Sky.Warp <factor>: holds the universal clock warp (600 = a 12 h day in 72 s); 1 = back to the flight computer's."),
 		FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& Args, UWorld* World)
 		{
 			if (UAVUniversalClockSubsystem* Clock = UAVUniversalClockSubsystem::Get(World))
 			{
-				Clock->SetWarp(Args.Num() > 0 ? FCString::Atod(*Args[0]) : 1.0);
+				const double Warp = Args.Num() > 0 ? FCString::Atod(*Args[0]) : 1.0;
+				Clock->ForceWarp(Warp == 1.0 ? -1.0 : Warp);
 			}
 		}));
 
@@ -674,7 +677,18 @@ void UAVSkySubsystem::UpdateClouds(const FVector& CamEngine, double AltitudeM, d
 			ShaftsWantedUntil = Now + 20.0;
 		}
 	}
-	const bool bShafts = CVarRainShafts.GetValueOnGameThread() && Info.Precipitation > 0.0 && BottomKm > 0.2 && Now < ShaftsWantedUntil;
+	// Rain or snow falls on the camera from a closed deck: the storm's own curtains are lost in it, and the deck
+	// is even and close. So leave out the empty air below it and take fewer samples: in heavy snowfall the clouds
+	// cost 5.1 ms, against 1.8 without (Kanpeki, 4ab3a10). Each state holds a while, so showers don't flip it.
+	const FAVLocalWeather& Here = Weather->GetLocal();
+	const bool bDeckOver = CVarUnderRain.GetValueOnGameThread() && AltitudeM < Info.CloudBase
+		&& Here.Cell.Precipitation > (bUnderRain ? 0.25 : 0.45) && Here.Cell.Coverage > (bUnderRain ? 0.75 : 0.85);
+	if (bDeckOver != bUnderRain && Now >= UnderRainHoldUntil)
+	{
+		bUnderRain = bDeckOver;
+		UnderRainHoldUntil = Now + 10.0;
+	}
+	const bool bShafts = !bUnderRain && CVarRainShafts.GetValueOnGameThread() && Info.Precipitation > 0.0 && BottomKm > 0.2 && Now < ShaftsWantedUntil;
 	// Disaster volumes (eruption columns, cryo plumes, haboob walls) are raymarched in this layer
 	// too: while one is live the traced layer reaches the ground and up past its top. The top is
 	// stepped in 2 km so a rising column does not re-dirty the component every frame.
@@ -713,7 +727,7 @@ void UAVSkySubsystem::UpdateClouds(const FVector& CamEngine, double AltitudeM, d
 	const double LayerTopM = (BottomKm + HeightKm) * 1000.0;
 	const bool bAbove = AltitudeM > LayerTopM + 2000.0;
 	const int32 Key = Q * 2 + (bAbove ? 1 : 0);
-	const float SampleScale = FMath::Clamp(CVarCloudSampleScale.GetValueOnGameThread(), 0.1f, 4.0f);
+	const float SampleScale = FMath::Clamp(CVarCloudSampleScale.GetValueOnGameThread(), 0.1f, 4.0f) * (bUnderRain ? 0.6f : 1.0f);
 	if (AppliedQuality != Key || AppliedSampleScale != SampleScale)
 	{
 		AppliedQuality = Key;

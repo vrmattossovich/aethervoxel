@@ -102,12 +102,15 @@ def trail_nodes(setup: dict, layers: list, info: list) -> list:
     pixel = [("float3", "BaseColor"), ("float", "Rough"), ("float3", "NormalWS"), ("float", "AO")] + base
     pixel += [("float3", "CamPos"), ("float4", "Drift"), ("float", "NearK")] + [("float4", p) for p, _ in trails.TERRAIN_MPC_INPUTS]
     vertex = base + [("float3", "N"), ("float4", "NearC")] + [("float4", p) for p, _ in trails.TRAIL_MPC_INPUTS]
+    vec3 = {"BaseColor", "NormalWS", "VN", "LocalCm", "Org", "WP"}
+    weather = [("float3" if n in vec3 else "float4" if n in ("Centre", "Weather") else "float", n) for n in setup["TERRAIN_WEATHER_INPUTS"]]
     arrays = setup["hlsl_array"]
     relief = (arrays("float", "ReliefM", [g[0] for g in info], lambda v: "%.4f" % v) +
               arrays("float", "Tile", [float(L["tiling_m"]) for L in layers], lambda v: "%.1f" % v))
     structs = setup["NOISE_HLSL"] + setup["GROUND_STRUCT_HLSL"]
     near = [("float3", "LocalCm"), ("float4", "NearC")]
     return [
+        ("weather", "frag", wrap_node(setup["TERRAIN_WEATHER_HLSL"], weather, [], [("float", "RoughOut"), ("float3", "NormalOut"), ("float", "AOOut")], "float3", "frag")),
         ("footprints", "frag", wrap_node(trails.terrain_trail_hlsl(layers), pixel, maps, [("float", "RoughOut"), ("float3", "NormalOut"), ("float", "AOOut")], "float3", "frag")),
         ("near ground share", "frag", wrap_node(trails.NEAR_SHARE_HLSL, near, [], [("float", "Relief")], "float", "frag")),
         ("near ground, no baked relief", "vert", wrap_node(trails.near_wpo_hlsl(layers), vertex, maps[:1], [], "float3", "vert")),

@@ -52,7 +52,8 @@ struct AVCORE_API FAVSurfaceContact
 	UPROPERTY(BlueprintReadWrite, Category = "AetherVoxel|Trails") float LengthM = 0.0f;
 	/** Feet: which sole (the print is mirrored). */
 	UPROPERTY(BlueprintReadWrite, Category = "AetherVoxel|Trails") bool bLeft = false;
-	/** Wheels and skids: a stable id per wheel (owner unique id x 64 + index). 0 = one-off. */
+	/** A stable id: per wheel or skid (owner unique id x 64 + index), per walker for feet (joins the steps
+	 *  of one leg in deep snow). 0 = one-off. */
 	uint64 Key = 0;
 };
 

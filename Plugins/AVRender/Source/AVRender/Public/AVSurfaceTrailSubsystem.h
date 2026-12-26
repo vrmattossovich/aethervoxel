@@ -118,6 +118,7 @@ private:
 	TMap<FName, FBodyTrails> Bodies;
 	FName ActiveBody;
 	TMap<uint64, FTrack> Tracks;
+	TMap<uint64, FTrack> LegTracks; // the last print of each foot
 	TMap<uint64, FWash> Washes;
 	TMap<uint64, FPusher> Pushers;
 	mutable TMap<FIntVector, uint8> MaterialCache;
@@ -127,6 +128,7 @@ private:
 	bool bWarnedAssets = false;
 	FVector CameraEngine = FVector::ZeroVector;
 	float SnowCover = 0.0f;
+	float LocalSnowDepth = 0.0f; // m of loose snow under the camera, fresh or a snowfield (last frame)
 	FVector DriftDirection = FVector::ZeroVector; // engine axes, slow (minutes) low-pass of the surface wind
 	FVector RippleDirection = FVector::ZeroVector; // what the ripples follow: held until the wind has really turned
 	float RippleShow = 0.0f;                       // 0..1, ripples fade out and back in around a change

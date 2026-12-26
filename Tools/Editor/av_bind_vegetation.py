@@ -155,6 +155,44 @@ def sampler_type(tex):
     return getattr(unreal.MaterialSamplerType, "SAMPLERTYPE_" + name)
 
 
+def lie_snow(mat, lib, node, link, prop, colour, rough, rough_out):
+    """Snow and rain on a scan's own material: the generated rocks' weather node between its textures and the outputs."""
+    if HERE not in sys.path:
+        sys.path.insert(0, HERE)
+    import av_mpc
+    import av_plant_hlsl
+    f1, f3 = unreal.CustomMaterialOutputType.CMOT_FLOAT1, unreal.CustomMaterialOutputType.CMOT_FLOAT3
+    mpc = av_mpc.ensure_sky_mpc()
+    w = node(unreal.MaterialExpressionCustom, 400, 0, description="AV snow and rain on a scan", code=av_plant_hlsl.WEATHER, output_type=f3)
+    pins = []
+    for n in av_plant_hlsl.WEATHER_INPUTS:
+        i = unreal.CustomInput()
+        i.set_editor_property("input_name", n)
+        pins.append(i)
+    w.set_editor_property("inputs", pins)
+    o = unreal.CustomOutput()
+    o.set_editor_property("output_name", "RoughOut")
+    o.set_editor_property("output_type", f1)
+    w.set_editor_property("additional_outputs", [o])
+    link(colour, "", w, "BaseColor")
+    if rough:
+        link(rough, "R" if rough_out == "RGB" else rough_out, w, "Rough")
+    else:
+        link(node(unreal.MaterialExpressionConstant, 150, 300, r=0.85), "", w, "Rough")
+    link(node(unreal.MaterialExpressionVertexNormalWS, 150, 380), "", w, "NormalWS")
+    link(node(unreal.MaterialExpressionWorldPosition, 150, 460), "", w, "WP")
+    link(av_mpc.collection_param(lib, mat, mpc, "PlanetCentre", 150, 540), "", w, "Centre")
+    link(av_mpc.collection_param(lib, mat, mpc, "Weather", 150, 620), "", w, "Weather")
+    # Patches from the scan's own UVs (about a metre or two per repeat on a boulder).
+    uv = node(unreal.MaterialExpressionTextureCoordinate, 0, 700, u_tiling=2.0, v_tiling=2.0)
+    p = node(unreal.MaterialExpressionAppendVector, 150, 700)
+    link(uv, "", p, "A")
+    link(node(unreal.MaterialExpressionConstant, 0, 780, r=0.5), "", p, "B")
+    link(p, "", w, "P")
+    prop(w, "", unreal.MaterialProperty.MP_BASE_COLOR)
+    prop(w, "RoughOut", unreal.MaterialProperty.MP_ROUGHNESS)
+
+
 def make_look(type_name, look):
     """
     Material for a type whose scans show another stone: {"colour", "normal", "roughness": texture paths
@@ -251,13 +289,21 @@ def make_look(type_name, look):
         prop(rgh, "R" if out == "RGB" else out, unreal.MaterialProperty.MP_ROUGHNESS)
     else:
         prop(node(unreal.MaterialExpressionConstant, -300, 750, r=float(look.get("rough", 0.85))), "", unreal.MaterialProperty.MP_ROUGHNESS)
+    if col and "glow_through" not in look:
+        lie_snow(mat, lib, node, link, prop, last, rgh, out)
     lib.recompile_material(mat)
     # Says whether the finished material compiled: messages above this line may come from half-built steps.
-    count = lib.get_statistics(mat).num_pixel_shader_instructions
-    if count > 0:
-        log("%s: compiles, %d pixel shader instructions" % (name, count))
+    if HERE not in sys.path:
+        sys.path.insert(0, HERE)
+    import av_usage
+    state = av_usage.describe(mat)
+    if state == "ok":
+        log("%s: compiles" % name)
+    elif state == "unknown":
+        # The shader statistics are always 0 here, which used to be reported as "does not compile".
+        log("%s: built; no shaders are compiled in this kind of run, so check it in the game: AV.Materials.Check M_AVLook_" % name)
     else:
-        warn("%s: does not compile" % name)
+        warn("%s: %s" % (name, state))
     EAL.save_loaded_asset(mat)
     return mat
 

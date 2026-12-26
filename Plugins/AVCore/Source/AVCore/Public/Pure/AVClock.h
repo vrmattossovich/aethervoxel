@@ -26,7 +26,7 @@ namespace AV
 		int32_t Advance(double RealDelta)
 		{
 			const double Clamped = std::clamp(RealDelta, 0.0, MaxRealDelta);
-			const double Scaled = Paused ? 0.0 : Clamped * Warp;
+			const double Scaled = Paused ? 0.0 : Clamped * GetWarp();
 			Time += Scaled;
 			Accumulator += Scaled;
 			int32_t Steps = 0;
@@ -45,12 +45,17 @@ namespace AV
 
 		double GetTime() const { return Time; }
 		double GetFixedStep() const { return Step; }
-		double GetWarp() const { return Warp; }
+		double GetWarp() const { return Forced >= 0.0 ? Forced : Warp; }
 		uint64_t GetTotalSteps() const { return TotalSteps; }
 		/** Fraction of a substep left over, for interpolating rendered state. */
 		double GetAlpha() const { return Accumulator / Step; }
 
 		void SetWarp(double InWarp) { Warp = std::clamp(InWarp, 0.0, MaxWarp); }
+		/**
+		 * Hold the warp at a value whatever SetWarp asks for: flight sets the warp every frame, so a test or a
+		 * console command would last one frame. Below 0 = let go; the last SetWarp counts again.
+		 */
+		void ForceWarp(double InWarp) { Forced = InWarp < 0.0 ? -1.0 : std::min(InWarp, MaxWarp); }
 		void SetPaused(bool bInPaused) { Paused = bInPaused; }
 		void SetTime(double InTime) { Time = InTime; Accumulator = 0.0; }
 
@@ -62,6 +67,7 @@ namespace AV
 		double Step = 1.0 / 120.0;
 		double Accumulator = 0.0;
 		double Warp = 1.0;
+		double Forced = -1.0;
 		bool Paused = false;
 		uint64_t TotalSteps = 0;
 	};
