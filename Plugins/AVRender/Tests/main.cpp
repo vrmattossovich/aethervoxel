@@ -11,6 +11,7 @@
 #include "Pure/AVTrunk.h"
 #include "Pure/AVWaterMesh.h"
 #include "Pure/AVWeatherModel.h"
+#include "Pure/AVSnow.h"
 #include "Pure/AVSurfaceTrails.h"
 #include "Pure/AVUnderwaterLook.h"
 #include "Pure/AVVegetationRange.h"
@@ -1288,7 +1289,7 @@ namespace
 		StormIn.TemperatureC = -8.0;
 		StormIn.Snowfall = 1.0;
 		StormIn.WindSpeed = 15.0;
-		StormIn.SnowCover = 1.0;
+		StormIn.LooseSnow = 1.0;
 		for (int I = 0; I < 3600; ++I)
 		{
 			TR::AdvanceClocks(Calm, CalmIn, 1.0);
@@ -1301,7 +1302,27 @@ namespace
 		SnowIn.Snowfall = 1.0;
 		SnowIn.TemperatureC = -3.0;
 		TR::AdvanceClocks(Snowing, SnowIn, 3600.0);
-		Check(Snowing.Snow > 0.05 && Snowing.Snow < 0.1, "heavy snowfall without wind adds 5-10 cm per hour");
+		double Cover = 0.0, Prints = 0.0;
+		TR::Clocks Both;
+		for (int I = 0; I < 600; ++I)
+		{
+			Cover = W::StepSnow(Cover, 0.8, -3.0, 1.0);
+			TR::ClockInputs In = SnowIn;
+			In.Snowfall = 0.8;
+			TR::AdvanceClocks(Both, In, 1.0);
+			Prints = Both.Snow;
+		}
+		Check(std::fabs(Cover * TR::FreshSnowDepthAtFullCover - Prints) < 1e-6, "prints fill as fast as the ground around them");
+		Check(Snowing.Snow > TR::FreshSnowDepthAtFullCover, "an hour of heavy snow buries any footprint");
+		TR::ClockInputs Field = CalmIn;
+		Field.WindSpeed = 14.0;
+		Field.LooseSnow = 1.0;
+		Check(TR::SnowFillRate(Field) > 0.0, "wind drifts a snowfield into its tracks without a snowfall");
+		Field.TemperatureC = 0.5;
+		Check(std::fabs(TR::SnowFillRate(Field) - 0.5 * TR::MeltRate) < 1e-12, "wet snow does not drift");
+		TR::Clocks Warp;
+		TR::AdvanceClocks(Warp, SnowIn, 100.0, 1.0);
+		Check(std::fabs(Warp.Snow - 100.0 * TR::SnowfallRate) < 1e-12 && Warp.Time == 1.0, "time warp speeds the snow up, not the grass");
 		TR::Clocks Thaw;
 		TR::ClockInputs ThawIn;
 		ThawIn.TemperatureC = 4.0;
@@ -1513,6 +1534,91 @@ namespace
 		Check(bSame, "scrolling incrementally gives exactly the texels of a rebuild");
 	}
 
+	void SnowDrift()
+	{
+		namespace SN = AV::Render::Snow;
+		Check(SN::DriftAmount(0.3, 4.0, 1.0, -8.0) == 0.0, "a light breeze lifts nothing");
+		Check(SN::DriftAmount(0.3, 8.0, 1.0, -8.0) > 0.05 && SN::DriftAmount(0.3, 8.0, 1.0, -8.0) < 0.5, "8 m/s: snakes of snow over the ground");
+		Check(SN::DriftAmount(0.3, 16.0, 1.0, -8.0) == 1.0, "16 m/s: a ground blizzard");
+		Check(SN::DriftAmount(0.0, 20.0, 1.0, -8.0) == 0.0 && SN::DriftAmount(0.3, 20.0, 1.0, 2.0) == 0.0, "no snow or wet snow: no drift");
+		Check(SN::DriftAmount(0.3, 50.0, 0.0, -80.0) == 0.0, "no air: no drift");
+		double Prev = 0.0;
+		bool bMono = true;
+		for (double U = 0.0; U < 30.0; U += 0.25)
+		{
+			const double A = SN::DriftAmount(0.2, U, 1.0, -5.0);
+			bMono = bMono && A >= Prev && A <= 1.0;
+			Prev = A;
+		}
+		Check(bMono, "drift grows with the wind and stays within 0..1");
+		double Stream = 0.0;
+		for (int I = 0; I < 100000; ++I)
+		{
+			Stream = SN::WrapStream(Stream - 0.37);
+			if (!(Stream >= 0.0 && Stream < SN::StreamPeriod)) { Check(false, "stream offset stays inside its period"); break; }
+		}
+	}
+
+	void SnowRingFollowsGround()
+	{
+		namespace SN = AV::Render::Snow;
+		// A 20 degree slope around the camera, any direction: the ring lies on it exactly.
+		double H[SN::RingSamples], Worst = 0.0;
+		for (int K = 0; K < SN::RingSamples; ++K)
+		{
+			const double A = 6.283185307179586 * K / SN::RingSamples;
+			H[K] = -1.7 + 18.0 * 0.364 * std::cos(A - 0.7);
+		}
+		const SN::RingProfile R = SN::FitRing(H);
+		for (double A = 0.0; A < 6.28; A += 0.05)
+		{
+			Worst = std::max(Worst, std::fabs(R.At(A) - (-1.7 + 18.0 * 0.364 * std::cos(A - 0.7))));
+		}
+		Check(Worst < 1e-9, "a drift ring lies on a slope");
+		// On a ball: the ground falls away evenly, so only the constant changes.
+		for (double& X : H) { X = -40.0 * 40.0 / (2.0 * 3.0e5); }
+		const SN::RingProfile B = SN::FitRing(H);
+		Check(std::fabs(B.At(1.0) - H[0]) < 1e-12 && std::fabs(B.A1) + std::fabs(B.B1) + std::fabs(B.A2) + std::fabs(B.B2) < 1e-12, "a drift ring follows the planet's curve");
+		SN::RingProfile E;
+		for (int I = 0; I < 200; ++I) { E.Toward(R, 0.1); }
+		Check(std::fabs(E.At(0.3) - R.At(0.3)) < 1e-6, "eased profile arrives");
+	}
+
+	void SnowLegFurrow()
+	{
+		TR::Clocks C;
+		TR::Stamp S;
+		const DVec3 T = DVec3{0, 0, 1};
+		const DVec3 Next = GGround + AV::Cross(GUp, T).Normalized() * 1.4;
+		Check(!TR::MakeLegFurrow(GGround, Next, TR::GroundResponse(AV::Mat::Rock, 0.3), C, S), "a dusting: prints only");
+		Check(!TR::MakeLegFurrow(GGround, Next, TR::GroundResponse(AV::Mat::Sand, 0.0), C, S), "sand: prints only");
+		Check(TR::MakeLegFurrow(GGround, Next, TR::GroundResponse(AV::Mat::Snow, 0.0), C, S) && S.SnowDepth > 0.08 && S.SnowDepth < 0.2, "a snowfield: legs plough a furrow, shallower than the print");
+		TR::Field F = MakeField();
+		F.Follow(GGround, GUp);
+		F.Add(S);
+		Check(F.Query((GGround + Next) * 0.5, C).SnowDepth > 0.08, "the furrow joins two prints of a foot");
+		TR::ClockInputs In;
+		In.Snowfall = 1.0;
+		In.TemperatureC = -5.0;
+		TR::AdvanceClocks(C, In, 900.0);
+		Check(F.Query((GGround + Next) * 0.5, C).SnowDepth == 0.0, "and fills in again");
+	}
+
+	void SnowForcedWeather()
+	{
+		W::WorldParams P = TemperateParams();
+		const DVec3 D = LatDir(-35.0, 120.0);
+		W::Climate C;
+		P.Force.Dir = D;
+		P.Force.Rain = 0.8;
+		Check(!W::Evaluate(P, D, C, 7.0e5).bSnow, "force: rain at 15 C");
+		P.Force.TemperatureC = -8.0;
+		P.Force.WindMs = 12.0;
+		const W::Cell Snow = W::Evaluate(P, D, C, 7.0e5);
+		Check(Snow.bSnow && std::fabs(std::hypot(Snow.WindEast, Snow.WindNorth) - 12.0) < 1e-9, "force: cold and wind turn it into driving snow");
+		Check(std::fabs(W::ForcedTemperature(P, D, 15.0) + 8.0) < 1e-9 && W::ForcedTemperature(P, D * -1.0, 15.0) == 15.0, "force: only inside the zone");
+	}
+
 	void TrailRefillAndPrune()
 	{
 		TR::Field F = MakeField();
@@ -1523,9 +1629,9 @@ namespace
 		TR::ClockInputs Snow;
 		Snow.Snowfall = 1.0;
 		Snow.TemperatureC = -5.0;
-		TR::AdvanceClocks(C, Snow, 1800.0);
+		TR::AdvanceClocks(C, Snow, 300.0);
 		const double D1 = F.Query(GGround, C).SnowDepth;
-		Check(std::fabs((D0 - D1) - 1800.0 * TR::SnowfallRate) < 1e-4, "print refills by exactly the snow that fell");
+		Check(std::fabs((D0 - D1) - 300.0 * TR::SnowfallRate) < 1e-4, "print refills by exactly the snow that fell");
 		Check(F.Prune(C) == 0, "a part-filled print is kept");
 		TR::AdvanceClocks(C, Snow, 4.0 * 3600.0 * 3.0);
 		Check(F.Query(GGround, C).SnowDepth == 0.0, "a long snowfall buries it");
@@ -1965,6 +2071,10 @@ int main()
 		{"TrailWheelTrack", TrailWheelTrack},
 		{"TrailScrollEqualsRebuild", TrailScrollEqualsRebuild},
 		{"TrailRefillAndPrune", TrailRefillAndPrune},
+		{"SnowDrift", SnowDrift},
+		{"SnowRingFollowsGround", SnowRingFollowsGround},
+		{"SnowLegFurrow", SnowLegFurrow},
+		{"SnowForcedWeather", SnowForcedWeather},
 		{"TrailHeightTolerance", TrailHeightTolerance},
 		{"TrailReanchorKeepsLog", TrailReanchorKeepsLog},
 		{"TrailDirtyRects", TrailDirtyRects},

@@ -37,6 +37,7 @@
 #include "Pure/AVHash.h"
 #include "Pure/AVHazards.h"
 #include "Pure/AVMath.h"
+#include "Pure/AVSnow.h"
 
 #include <cmath>
 #include <cstdint>
@@ -235,7 +236,10 @@ namespace AV::Render::Weather
 			DVec3 Dir{0, 0, 1};
 			double RadiusM = 20000.0;
 			double Rain = -1.0, Storm = -1.0, Dust = -1.0;
-			bool Active() const { return Rain >= 0.0 || Storm >= 0.0 || Dust >= 0.0; }
+			double WindMs = -1.0;       // surface wind speed; the direction stays the weather's
+			double TemperatureC = 1e3;  // ground temperature (snow below 1 C); 1000 = off
+			bool HasTemperature() const { return TemperatureC < 999.0; }
+			bool Active() const { return Rain >= 0.0 || Storm >= 0.0 || Dust >= 0.0 || WindMs >= 0.0 || HasTemperature(); }
 		} Force;
 	};
 
@@ -389,17 +393,30 @@ namespace AV::Render::Weather
 		return Out;
 	}
 
-	/** Blend a cell toward the debug force zone (smooth edge over the outer 40% of the radius). */
-	inline void ApplyForce(const WorldParams& P, const DVec3& Dir, Cell& Out)
+	/** Share of the debug force zone here, 0..1 (smooth edge over the outer 40% of the radius). */
+	inline double ForceWeight(const WorldParams& P, const DVec3& Dir)
 	{
 		const WorldParams::ForceZone& F = P.Force;
 		if (!F.Active())
 		{
-			return;
+			return 0.0;
 		}
 		const double CosA = Dot(Dir, F.Dir);
 		const double Dist = std::acos(CosA > 1.0 ? 1.0 : (CosA < -1.0 ? -1.0 : CosA)) * P.Radius;
-		const double Wt = 1.0 - SmoothStep(0.6 * F.RadiusM, F.RadiusM, Dist);
+		return 1.0 - SmoothStep(0.6 * F.RadiusM, F.RadiusM, Dist);
+	}
+
+	/** Ground temperature with the debug zone's, C. */
+	inline double ForcedTemperature(const WorldParams& P, const DVec3& Dir, double TemperatureC)
+	{
+		return P.Force.HasTemperature() ? TemperatureC + (P.Force.TemperatureC - TemperatureC) * ForceWeight(P, Dir) : TemperatureC;
+	}
+
+	/** Blend a cell toward the debug force zone. */
+	inline void ApplyForce(const WorldParams& P, const DVec3& Dir, Cell& Out)
+	{
+		const WorldParams::ForceZone& F = P.Force;
+		const double Wt = ForceWeight(P, Dir);
 		if (Wt <= 0.0)
 		{
 			return;
@@ -422,6 +439,17 @@ namespace AV::Render::Weather
 		if (F.Dust >= 0.0)
 		{
 			Out.Dust = Toward(Out.Dust, Saturate(F.Dust));
+		}
+		if (F.HasTemperature() && Wt > 0.5)
+		{
+			Out.bSnow = F.TemperatureC < 1.0;
+		}
+		if (F.WindMs >= 0.0)
+		{
+			const double Speed = std::sqrt(Out.WindEast * Out.WindEast + Out.WindNorth * Out.WindNorth);
+			const double East = Speed > 0.01 ? Out.WindEast / Speed : 1.0, North = Speed > 0.01 ? Out.WindNorth / Speed : 0.0;
+			Out.WindEast = Toward(Out.WindEast, East * F.WindMs);
+			Out.WindNorth = Toward(Out.WindNorth, North * F.WindMs);
 		}
 	}
 
@@ -664,10 +692,10 @@ namespace AV::Render::Weather
 	/** Metres the camera may move before ground wetness integrated at the old spot no longer applies. */
 	constexpr double GroundStateRadius = 3000.0;
 
-	/** Snow cover, 0..1: full in ~15 minutes of heavy snow; melts above 0 C in ~30 minutes at 10 C. */
-	inline double StepSnow(double S, double Snow, double TemperatureC, double Dt)
+	/** Snow cover, 0..1 (a depth, Pure/AVSnow.h): full in ~15 minutes of heavy snow; melts above 0 C in ~30 minutes at 10 C. */
+	inline double StepSnow(double S, double Snowfall, double TemperatureC, double Dt)
 	{
-		const double Accum = Snow / 900.0;
+		const double Accum = Snowfall / Snow::FullCoverSeconds;
 		const double Melt = TemperatureC > 0.0 ? TemperatureC / 18000.0 : 0.0;
 		return Saturate(S + (Accum - Melt) * Dt);
 	}

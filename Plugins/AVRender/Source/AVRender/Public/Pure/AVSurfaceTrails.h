@@ -43,6 +43,7 @@
 #pragma once
 
 #include "Pure/AVMath.h"
+#include "Pure/AVSnow.h"
 #include "Pure/AVTerrainMaterials.h"
 
 #include <algorithm>
@@ -115,7 +116,7 @@ namespace AV::Render::Trails
 	}
 
 	/** Fresh snow (weather snow cover 0..1) lies this deep on flat ground at full cover, metres. */
-	constexpr double FreshSnowDepthAtFullCover = 0.25;
+	constexpr double FreshSnowDepthAtFullCover = Snow::FullCoverDepth;
 
 	/** The ground under a contact: its material plus the weather's fresh snow. */
 	inline MaterialResponse GroundResponse(uint8_t MaterialId, double SnowCover01)
@@ -161,11 +162,11 @@ namespace AV::Render::Trails
 		double WindSpeed = 0.0;     // m/s at the surface
 		double DensityRatio = 1.0;  // air density / 1.225 (0 on airless bodies)
 		double TemperatureC = -5.0; // ground temperature
-		double SnowCover = 0.0;     // 0..1 (drifting needs loose snow)
+		double LooseSnow = 0.0;     // 0..1 of FreshSnowDepthAtFullCover lying here, fresh or a snowfield (drifting needs it)
 	};
 
-	/** Heavy snowfall (intensity 1) adds about 7 cm of snow per hour. */
-	constexpr double SnowfallRate = 2.0e-5;      // m/s at intensity 1
+	/** Prints fill at the rate at which the ground around them does (Pure/AVSnow.h), m/s at intensity 1. */
+	constexpr double SnowfallRate = Snow::FallRate;
 	/** Bagnold-style transport: fill rate = K (u - u_t)^3, capped. */
 	constexpr double DriftK = 1.5e-7;
 	constexpr double MaxDriftRate = 1.0e-3;      // m/s
@@ -173,17 +174,17 @@ namespace AV::Render::Trails
 	constexpr double RainOnSandRate = 3.0e-6;    // m/s at intensity 1 (rain slumps loose prints)
 
 	/** Wind speed at which loose snow / sand starts to move; thin air needs much stronger wind. */
-	inline double SnowDriftThreshold(double DensityRatio) { return DensityRatio > 1e-3 ? 5.0 / std::sqrt(DensityRatio) : 1e30; }
+	inline double SnowDriftThreshold(double DensityRatio) { return Snow::DriftThreshold(DensityRatio); }
 	inline double SaltationThreshold(double DensityRatio) { return DensityRatio > 1e-3 ? 5.5 / std::sqrt(DensityRatio) : 1e30; }
 
 	inline double SnowFillRate(const ClockInputs& In)
 	{
 		double R = Sat(In.Snowfall) * SnowfallRate;
 		const double Ut = SnowDriftThreshold(In.DensityRatio);
-		if (In.WindSpeed > Ut && In.SnowCover > 0.05)
+		if (In.WindSpeed > Ut && In.LooseSnow > 0.05)
 		{
 			const double X = In.WindSpeed - Ut;
-			R += std::min(MaxDriftRate, DriftK * X * X * X) * Sat(In.SnowCover * 1.5);
+			R += std::min(MaxDriftRate, DriftK * X * X * X) * Sat(In.LooseSnow * 1.5) * Snow::Looseness(In.TemperatureC);
 		}
 		if (In.TemperatureC > 0.0)
 		{
@@ -204,16 +205,20 @@ namespace AV::Render::Trails
 		return R;
 	}
 
-	inline void AdvanceClocks(Clocks& C, const ClockInputs& In, double Dt)
+	/** Weather fills prints in game time (time warp speeds it up); grass springs back in real time. */
+	inline void AdvanceClocks(Clocks& C, const ClockInputs& In, double GameDt, double RealDt)
 	{
-		if (Dt <= 0.0)
+		if (GameDt > 0.0)
 		{
-			return;
+			C.Snow += SnowFillRate(In) * GameDt;
+			C.Sand += SandFillRate(In) * GameDt;
 		}
-		C.Snow += SnowFillRate(In) * Dt;
-		C.Sand += SandFillRate(In) * Dt;
-		C.Time += Dt;
+		if (RealDt > 0.0)
+		{
+			C.Time += RealDt;
+		}
 	}
+	inline void AdvanceClocks(Clocks& C, const ClockInputs& In, double Dt) { AdvanceClocks(C, In, Dt, Dt); }
 
 	/** Grass flattened with hold H recovers over this long once H has run out (shader constant). */
 	constexpr double GrassRecoverSeconds = 45.0;
@@ -1273,6 +1278,33 @@ namespace AV::Render::Trails
 		Out.GrassHold = Ground.Grass * BaseHold * P.GrassHoldScale;
 		Out.Bowl = P.Kind == Shape::Disc ? 0.3 : 0.0;
 		return Out.SnowDepth > 0.002 || Out.SandDepth > 0.002 || Out.GrassHold > 0.5;
+	}
+
+	/** Half width of the furrow a leg ploughs, m. */
+	constexpr double LegHalfWidth = 0.085;
+
+	/**
+	 * In deep snow a leg does not clear the surface between steps: it ploughs a furrow from one print to
+	 * the next one of the same foot. That joins the prints into a trail. False in shallow snow.
+	 */
+	inline bool MakeLegFurrow(const DVec3& From, const DVec3& To, const MaterialResponse& Ground, const Clocks& C, Stamp& Out)
+	{
+		Out = Stamp();
+		Out.Kind = Shape::Capsule;
+		Out.A = From;
+		Out.B = To;
+		const DVec3 D = To - From;
+		if (D.LengthSquared() < 1e-6)
+		{
+			return false;
+		}
+		Out.Forward = D.Normalized();
+		Out.HalfWidth = LegHalfWidth;
+		Out.SnowClock = C.Snow;
+		Out.SandClock = C.Sand;
+		Out.Time = C.Time;
+		Out.SnowDepth = Snow::LegFurrowDepth(Ground.SnowDepth);
+		return Out.SnowDepth > 0.01;
 	}
 
 	/** Seconds of steady outwash for a scour to reach 63 % of its final depth. */
