@@ -657,7 +657,8 @@ float PoolD = Depth * 0.01;
     float Edge = 0.60 + 0.35 * Tilt + 0.35 * saturate(1.0 - (MudW - 0.2) / 0.6) + 0.3 * saturate(PoolD / 125.0 - 1.0);
     float Bank = 0.02 + 0.06 * saturate(PoolD / 100.0);
     float Damp = smoothstep(Edge - 0.18, Edge, Low), Pool = smoothstep(Edge - 0.3 * Bank, Edge + Bank, Low);
-    float Mirror = smoothstep(0.5, 1.0, Pool), Deep = saturate((Low - Edge) / 0.14);
+    // A spot is water or ground, never half of each: a roughness between the two spreads the sun's glint into a white rim.
+    float Mirror = step(0.6, Pool), Deep = saturate((Low - Edge) / 0.14);
     Alb *= 1.0 - 0.35 * Damp;
     Alb = lerp(Alb, Alb * 0.6 + float3(0.020, 0.016, 0.010) * Deep, Pool * (0.5 + 0.5 * Deep));
     Rgh = lerp(lerp(Rgh, min(Rgh, 0.6), Damp), 0.05, Mirror);

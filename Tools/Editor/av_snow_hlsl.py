@@ -88,13 +88,13 @@ float Fill = saturate((Weather.x - 0.12) / 0.6);
     float Bank = 0.02 + 0.06 * saturate(Dm / 100.0);
     float Damp = smoothstep(Edge - 0.09, Edge, Low);
     float Pool = smoothstep(Edge - 0.3 * Bank, Edge + Bank, Low);
-    // First the water covers the grains (their normals go), then it shines: a glossy rim over rough grains glittered white.
-    float Mirror = smoothstep(0.5, 1.0, Pool), Deep = saturate((Low - Edge) / 0.14);
+    // A spot is water or ground, never half of each: a roughness between the two spreads the sun's glint into a white rim.
+    float Mirror = step(0.6, Pool), Deep = saturate((Low - Edge) / 0.14);
     C *= 1.0 - 0.25 * Damp;
     // The bed shows through the first centimetres; deeper, stirred-up soil hides it.
     C = lerp(C, C * 0.6 + float3(0.020, 0.016, 0.010) * Deep, Pool * (0.5 + 0.5 * Deep));
     NormalOut = normalize(lerp(N, Up, smoothstep(0.0, 0.5, Pool)));
-    RoughOut = lerp(RoughOut, 0.05 + 0.08 * saturate(Weather.z), Mirror); // drops break the mirror
+    RoughOut = lerp(RoughOut, 0.05 + 0.03 * saturate(Weather.z), Mirror); // drops ruffle it
     AOOut = lerp(AO, 1.0, Pool);
     SpecOut = lerp(SpecOut, 0.25, Mirror);
 }
