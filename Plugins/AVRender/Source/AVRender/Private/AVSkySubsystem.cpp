@@ -99,6 +99,12 @@ static TAutoConsoleVariable<float> CVarSnowExposureBias(TEXT("AV.Sky.SnowExposur
 static TAutoConsoleVariable<float> CVarShadeFill(TEXT("AV.Sky.ShadeFill"), 0.12f,
 	TEXT("Sky light added where Lumen rays hit something, as a fraction of the sky. Stands in for sunlight bounced off the ground:\n")
 	TEXT("the voxel terrain has no surface cache, so Lumen sees it black and daytime shade had no bounce at all. Off in caves, 0 = off."));
+static TAutoConsoleVariable<bool> CVarRainGrading(TEXT("AV.Sky.RainGrading"), true,
+	TEXT("Darker exposure and fuller colour on rainy days (AV.Sky.OvercastExposureBias, WetExposureBias). 0 = as before: auto exposure alone, a quarter less colour."));
+static TAutoConsoleVariable<float> CVarOvercastExposureBias(TEXT("AV.Sky.OvercastExposureBias"), -0.4f,
+	TEXT("Exposure compensation by day under a closed cloud deck (stops): auto exposure alone makes a rainy day as bright as a sunny one."));
+static TAutoConsoleVariable<float> CVarWetExposureBias(TEXT("AV.Sky.WetExposureBias"), -0.6f,
+	TEXT("Exposure compensation by day on soaked ground (stops): auto exposure alone takes back what the rain darkens."));
 static TAutoConsoleVariable<float> CVarShadowContrast(TEXT("AV.Sky.LocalExposureShadows"), 0.7f,
 	TEXT("Local exposure by day: contrast kept between shade and its surroundings (1 = none, lower = lighter shade)."));
 static TAutoConsoleVariable<float> CVarHighlightContrast(TEXT("AV.Sky.LocalExposureHighlights"), 0.85f,
@@ -896,7 +902,13 @@ void UAVSkySubsystem::UpdatePostProcess(double Daylight)
 		SnowUnderfoot = FMath::Clamp(Depth / 0.15f, 0.0f, 1.0f);
 	}
 	SnowExposure += (SnowUnderfoot * ShadeOpenness - SnowExposure) * FMath::Clamp(GetWorld()->GetDeltaSeconds(), 0.0f, 1.0f);
-	S.AutoExposureBias = FMath::Lerp(CVarNightExposureBias.GetValueOnGameThread(), CVarSnowExposureBias.GetValueOnGameThread() * SnowExposure, float(Daylight));
+	// The ground is wet through at a quarter of the scale (TERRAIN_WEATHER_HLSL). Low over it only, as for snow.
+	const float Soaked = Weather && Weather->GetLocal().HeightAboveGroundM < 200.0f ? FMath::Clamp(Weather->GetLocal().Wetness * 4.0f, 0.0f, 1.0f) * (1.0f - SnowExposure) : 0.0f;
+	WetExposure += (Soaked * ShadeOpenness - WetExposure) * FMath::Clamp(GetWorld()->GetDeltaSeconds(), 0.0f, 1.0f);
+	const bool bRainGrading = CVarRainGrading.GetValueOnGameThread();
+	const float RainBias = CVarWetExposureBias.GetValueOnGameThread() * WetExposure + CVarOvercastExposureBias.GetValueOnGameThread() * Overcast * (1.0f - SnowExposure);
+	const float DayBias = CVarSnowExposureBias.GetValueOnGameThread() * SnowExposure + (bRainGrading ? RainBias : 0.0f);
+	S.AutoExposureBias = FMath::Lerp(CVarNightExposureBias.GetValueOnGameThread(), DayBias, float(Daylight));
 	// Daytime shade: eased back to the plain image at night (which must stay dark) and in caves.
 	// The camera going under cover is a switch, so follow it over about a second.
 	const float Open = Weather && Weather->GetLocal().bUnderCover ? 0.0f : 1.0f;
@@ -913,7 +925,7 @@ void UAVSkySubsystem::UpdatePostProcess(double Daylight)
 		S.LensFlareIntensity = FMath::Max(Flare, 0.0f);
 	}
 	S.bOverride_ColorSaturation = true;
-	S.ColorSaturation = FVector4(1.0, 1.0, 1.0, 1.0 - 0.18 * Overcast - 0.07 * Wet);
+	S.ColorSaturation = FVector4(1.0, 1.0, 1.0, bRainGrading ? 1.0 - 0.08 * Overcast - 0.03 * Wet : 1.0 - 0.18 * Overcast - 0.07 * Wet);
 	S.bOverride_WhiteTemp = true;
 	S.WhiteTemp = 6500.0f + 600.0f * Overcast;
 	// Motion blur off for a moment after camera jumps (teleports, rebases, respawns) and while the
