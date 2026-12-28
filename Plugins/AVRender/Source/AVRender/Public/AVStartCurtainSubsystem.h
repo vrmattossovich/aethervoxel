@@ -5,6 +5,9 @@
 // The first seconds of a world are a bare plain: coarse ground in flat colours, then its textures, then the plants. This
 // holds the player's picture black until the fine ground and its plants stand, and fades it in. Picture only: the
 // simulation, the streaming and the sound run as always, so nothing waits for it. AV.Render.StartCurtain.
+//
+// The first start after an update compiles shaders: without them the ground is flat grey and freezes on its way in. The
+// curtain waits longer for that (AV.Render.StartCurtainShaders) and says so on the black picture.
 
 #pragma once
 
@@ -20,6 +23,7 @@ class AVRENDER_API UAVStartCurtainSubsystem : public UTickableWorldSubsystem
 
 public:
 	virtual bool DoesSupportWorldType(const EWorldType::Type WorldType) const override;
+	virtual void Deinitialize() override;
 	virtual void Tick(float DeltaTime) override;
 	virtual bool IsTickable() const override { return !bDone && Super::IsTickable(); }
 	virtual TStatId GetStatId() const override;
@@ -31,4 +35,15 @@ private:
 	double ReadySince = 0.0; // real seconds the near ground and plants stand since, 0 = not yet
 	double LoggedAt = 0.0;   // real seconds
 	double NextLook = 0.0;
+
+	/** Compile jobs and pipeline states still on their way; asks once for all shaders of the loaded materials. */
+	void CountShaders(double Now, bool bSubmit);
+	void ShowNotice(bool bShow);
+	int32 Jobs = 0;               // shader compile jobs left (development builds)
+	int32 Pipelines = 0;          // pipeline states being built
+	double JobsMovedAt = 0.0;     // real seconds either count last changed: a count that is stuck is not waited for
+	double PipelinesMovedAt = 0.0;
+	double BusyAt = 0.0;          // last time first-start work was under way
+	bool bSubmitted = false;
+	TSharedPtr<class SWidget> Notice;
 };
