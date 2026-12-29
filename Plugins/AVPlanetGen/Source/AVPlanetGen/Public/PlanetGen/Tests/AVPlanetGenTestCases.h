@@ -2420,7 +2420,7 @@ namespace AV::PlanetGen::Tests
 		R.True("Home map: golden hash matches", Hash == GoldenMapHash);
 		if (Hash != GoldenMapHash)
 		{
-			std::printf("      GoldenMapHash = 0x3f976e11dd2dcc03%016llxull\n", static_cast<unsigned long long>(Hash));
+			std::printf("      GoldenMapHash = 0x%016llxull\n", static_cast<unsigned long long>(Hash));
 		}
 		int Land = 0, Forest = 0;
 		constexpr int N = 20000;

@@ -84,7 +84,7 @@ namespace AV::Render::Vapour
 		{
 			for (int X = 0; X < N; ++X)
 			{
-				const size_t I = size_t(Y) * N + X;
+				const size_t I = size_t(Y) * N + size_t(X);
 				Out[2 * I] = One[I];
 				Out[2 * I + 1] = One[size_t((Y + 17) % N) * N + size_t((X + 37) % N)];
 			}
