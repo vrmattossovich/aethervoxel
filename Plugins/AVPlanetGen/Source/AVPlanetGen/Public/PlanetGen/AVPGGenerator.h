@@ -1559,6 +1559,15 @@ namespace AV::PlanetGen
 		 * Where the columns Dirs cross the surface at Lod: SampleColumns gives solid at every radius <= SolidBelow and
 		 * air at every radius >= AirAbove, for each of these directions. Between SolidBelow and TunnelBelow only a
 		 * tunnel can open the rock. Costs one ground evaluation per column; false when the world has no such ground.
+		 *
+		 * AVVoxel leaves chunks out on the strength of this, so whoever adds terrain must keep it true:
+		 *  - A layer that changes the ground's height (in QuerySurface or below it) is covered here by itself, because the
+		 *    ground is evaluated exactly. It must still widen Lo and Hi in ComputeBounds: outside those the planet is
+		 *    plain air or bedrock and gets no chunks at all.
+		 *  - A 3D shape in SampleRockyColumn that adds solid above the ground (like a spire) must raise Air here and Hi
+		 *    there. One that takes solid away (like a tunnel) must lower Solid and Tunnel here down to its deepest point,
+		 *    or be looked for in NoTunnel, and must lie above Lo - Caves.MaxDepth.
+		 * The test ColumnBoundsHoldEverywhere checks it: give it places where the new feature stands.
 		 */
 		bool ColumnBounds(const DVec3* Dirs, int32_t NumDirs, int32_t Lod, ColumnRange& Out) const
 		{
@@ -3568,7 +3577,7 @@ namespace AV::PlanetGen
 			return SampleRockyColumn(P, R, Lod, Ctx, *Column);
 		}
 
-		/** The volume at P = Dir * R inside the radius bounds, given its prepared column. */
+		/** The volume at P = Dir * R inside the radius bounds, given its prepared column. A new shape here also belongs in ColumnBounds. */
 		VoxelSample SampleRockyColumn(const DVec3& P, double R, int32_t Lod, SampleContext* Ctx, const ColumnGround& Col) const
 		{
 			VoxelSample Out;
