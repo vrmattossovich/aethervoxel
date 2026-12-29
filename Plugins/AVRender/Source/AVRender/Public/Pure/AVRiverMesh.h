@@ -26,6 +26,7 @@ namespace AV::Render::River
 		double HalfWidth = 0.0, Depth = 0.0, Speed = 0.0, Slope = 0.0;
 		bool bFalling = false;         // falls from the row before to this one
 		bool bHidden = false;
+		double SkewLeft = 0.0, SkewRight = 0.0; // m the water at the banks is ahead of the middle
 	};
 
 	struct Surface
@@ -85,6 +86,8 @@ namespace AV::Render::River
 		DVec3 P, Across;
 		double Left = 0.0, Right = 0.0, Depth = 0.0;
 		bool bFalling = false;
+		double Behind = 0.0; // m from where a fall lands back to the rock that closes the pool
+		double SkewLeft = 0.0, SkewRight = 0.0;
 	};
 
 	inline void Build(const std::vector<Row>& Rows, const DVec3& Up, int Layers, Water& Out);
@@ -117,38 +120,35 @@ namespace AV::Render::River
 			for (size_t I = Top + 1; I <= K; ++I) L.Rock.push_back(In[I].P);
 			Landed.push_back(Falls::AddFall(L, Layers, Out.Falling));
 		}
-		// The banks are read from the ground a metre at a time: even out the steps.
+		// How far the water reaches, a little into the ground on both sides: the ground itself cuts the waterline. Where it
+		// stands level, small steps from row to row are evened out, never to less than the row's own reach. A narrower pool
+		// above each sill left its bed dry behind a straight edge (Kanpeki, 2026-12-29).
 		auto Bank = [&](size_t K, bool bLeft)
 		{
-			// Over a sill the ground falls away beside the water too: as wide as the narrowest place there, or its corners
-			// would hang in the air.
-			double Least = bLeft ? In[K].Left : In[K].Right;
-			bool bSill = false;
-			for (size_t J = K > 2 ? K - 2 : 0; J <= K + 2 && J < In.size(); ++J)
-			{
-				if (J != K && !In[J].bFalling && !In[K].bFalling && std::fabs(Dot(In[J].P - In[K].P, Up)) > 0.12)
-				{
-					bSill = true;
-					Least = std::fmin(Least, bLeft ? In[J].Left : In[J].Right);
-				}
-			}
-			if (bSill)
-			{
-				return Least + 0.1;
-			}
+			const double Own = bLeft ? In[K].Left : In[K].Right;
 			double Sum = 0.0, Weight = 0.0;
 			for (int I = -2; I <= 2; ++I)
 			{
 				const ptrdiff_t J = static_cast<ptrdiff_t>(K) + I;
-				if (J >= 0 && J < static_cast<ptrdiff_t>(In.size()) && !In[size_t(J)].bFalling)
+				if (J >= 0 && J < static_cast<ptrdiff_t>(In.size()) && !In[size_t(J)].bFalling && std::fabs(Dot(In[size_t(J)].P - In[K].P, Up)) < 0.08)
 				{
 					const double W = 3.0 - (I < 0 ? -I : I);
 					Sum += W * (bLeft ? In[size_t(J)].Left : In[size_t(J)].Right);
 					Weight += W;
 				}
 			}
-			const double Mean = Weight > 0.0 ? Sum / Weight : 1.0, Own = bLeft ? In[K].Left : In[K].Right;
-			return std::fmax(Mean, Own) + 0.35; // under the bank, so that no gap shows
+			const double Mean = Weight > 0.0 ? Sum / Weight : Own;
+			return std::fmax(Mean, Own) + 0.3;
+		};
+		// Fall of the water per metre, over two metres and a half: a sill is steep as a whole, not from one half metre to the next.
+		auto Slope = [&](size_t K)
+		{
+			size_t A = K, B = K;
+			while (A > 0 && !In[A].bFalling && !In[A - 1].bFalling && (In[A - 1].P - In[K].P).Length() < 1.3) --A;
+			while (B + 1 < In.size() && !In[B + 1].bFalling && (In[B + 1].P - In[K].P).Length() < 1.3) ++B;
+			const DVec3 Way = In[B].P - In[A].P;
+			const double Drop = -Dot(Way, Up), Run = (Way + Up * Drop).Length();
+			return Run > 0.1 && Drop > 0.0 ? Drop / Run : 0.0;
 		};
 		std::vector<Row> Rows;
 		auto Flush = [&]()
@@ -169,7 +169,8 @@ namespace AV::Render::River
 				if (K + 1 < In.size() && !In[K + 1].bFalling)
 				{
 					Row Behind;
-					Behind.P = In[K + 1].P + (In[K].P - In[K + 1].P) - Up * Dot(In[K].P - In[K + 1].P, Up);
+					const double Back = In[K + 1].Behind > 0.0 ? In[K + 1].Behind : (In[K].P - In[K + 1].P + Up * Dot(In[K + 1].P - In[K].P, Up)).Length();
+					Behind.P = In[K + 1].P + Cross(Up, In[K + 1].Across) * Back;
 					Behind.Across = In[K + 1].Across;
 					Behind.Left = Bank(K + 1, true);
 					Behind.Right = Bank(K + 1, false);
@@ -185,11 +186,11 @@ namespace AV::Render::River
 			R.Left = Bank(K, true);
 			R.Right = Bank(K, false);
 			R.Depth = P.Depth;
-			const size_t Next = K + 1 < In.size() && !In[K + 1].bFalling ? K + 1 : K, Prev = K > 0 && !P.bFalling && !In[K - 1].bFalling ? K - 1 : K;
-			const double Run = (In[Next].P - In[Prev].P).Length();
-			R.Slope = Run > 0.0 ? std::fmax(-Dot(In[Next].P - In[Prev].P, Up) / Run, 0.0) : 0.0;
+			R.SkewLeft = P.SkewLeft;
+			R.SkewRight = P.SkewRight;
+			R.Slope = Slope(K);
 			// Shallow and steep runs fast, deep pools hardly move.
-			R.Speed = 0.35 + 2.2 * std::sqrt(R.Slope / 0.06) / (1.0 + 1.2 * P.Depth);
+			R.Speed = std::fmin(0.35 + 2.2 * std::sqrt(R.Slope / 0.06) / (1.0 + 1.2 * P.Depth), 2.4);
 			Rows.push_back(R);
 		}
 		Flush();
@@ -206,6 +207,9 @@ namespace AV::Render::River
 		Out.Feet.insert(Out.Feet.end(), Landed.begin(), Landed.end());
 	}
 
+	/** The most the speed may change from metre to metre: the pattern is carried by it, and where it changes faster it is drawn out into lines. */
+	inline constexpr double MostShear = 0.30;
+
 	/** One river's rows, downstream. Up: the vertical there. */
 	inline void Build(const std::vector<Row>& Rows, const DVec3& Up, int Layers, Water& Out)
 	{
@@ -214,6 +218,37 @@ namespace AV::Render::River
 		double Along = 0.0, Churn = 0.0, Fade = 12.0, Froth = 0.0;
 		int32_t Before = -1; // first vertex of the row before; -1: none to go on from
 		int32_t ColumnsBefore = 0;
+		// White water comes and goes with the slope at once, the speed of the pattern does not: it speeds up well before a sill. Stripes
+		// a metre long lay on every step of the first streams (Kanpeki, 2026-12-29).
+		std::vector<double> Pace(Rows.size());
+		for (size_t K = 0; K < Rows.size(); ++K) Pace[K] = Rows[K].Speed;
+		for (int Way = 0; Way < 2; ++Way)
+		{
+			for (size_t I = 1; I < Rows.size(); ++I)
+			{
+				const size_t K = Way == 0 ? I : Rows.size() - 1 - I, From = Way == 0 ? K - 1 : K + 1;
+				const double Gap = (Rows[K].P - Rows[From].P).Length();
+				if (Gap < 60.0 && !Rows[K].bFalling && !Rows[From].bFalling) Pace[K] = std::fmax(Pace[K], Pace[From] - MostShear * Gap);
+			}
+		}
+		// How high the middle of the water stands Ahead metres farther down, against here; as far as the rows hang together.
+		auto Lower = [&](size_t K, double Ahead)
+		{
+			const bool bDown = Ahead > 0.0;
+			double Left = bDown ? Ahead : -Ahead;
+			size_t At = K;
+			while (Left > 1.0e-6)
+			{
+				if (bDown ? At + 1 >= Rows.size() || Rows[At + 1].bFalling || Rows[At + 1].bHidden : At == 0 || Rows[At].bFalling || Rows[At - 1].bHidden) break;
+				const size_t To = bDown ? At + 1 : At - 1;
+				const DVec3 Way = Rows[To].P - Rows[At].P;
+				const double Run = Way.Length();
+				if (Run > Left) return Dot(Rows[At].P + Way * (Left / Run) - Rows[K].P, Up);
+				Left -= Run;
+				At = To;
+			}
+			return Dot(Rows[At].P - Rows[K].P, Up);
+		};
 		for (size_t K = 0; K < Rows.size(); ++K)
 		{
 			const Row& R = Rows[K];
@@ -242,20 +277,24 @@ namespace AV::Render::River
 			const double Rise = (Next - Prev).Length();
 			const DVec3 Down = Rise > 0.05 ? (Next - Prev) / Rise : Flow;
 			const DVec3 Normal = Cross(Down, R.Across).Normalized();
-			Flow = Down;
+			// Level, also over a sill: a way that tips over within a metre draws the pattern out as well.
+			const double Drag = std::fmin(0.75, MostShear * std::fmin(R.Left, R.Right) / std::fmax(Pace[K], 0.1));
 			// The next texel's piece starts without knowing of a fall in this one.
 			Froth = std::fmax(Froth, RapidFoam(R.Slope));
 			const double Foam = std::fmax(Froth, Churn * Smooth(0.0, 30.0, Length - Along));
 			const double Wide = R.Left + R.Right;
-			const int32_t Columns = Wide < 24.0 ? 7 : (Wide < 60.0 ? 9 : 13);
+			// The outermost column on either side hangs down into the ground: where that dips under the water between two rows, the
+			// water is seen to run over it, not to end.
+			const int32_t Columns = 2 + (Wide < 24.0 ? 7 : (Wide < 60.0 ? 9 : 13));
 			const int32_t First = static_cast<int32_t>(Out.Flat.Positions.size());
 			for (int32_t C = 0; C < Columns; ++C)
 			{
-				const double A = 2.0 * C / (Columns - 1) - 1.0, AbsA = A < 0.0 ? -A : A;
-				Out.Flat.Positions.push_back(R.P + R.Across * (A < 0.0 ? A * R.Left : A * R.Right));
+				const bool bSkirt = C == 0 || C == Columns - 1;
+				const double A = bSkirt ? (C == 0 ? -1.0 : 1.0) : 2.0 * (C - 1) / (Columns - 3) - 1.0, AbsA = A < 0.0 ? -A : A;
+				Out.Flat.Positions.push_back(R.P + R.Across * (A < 0.0 ? A * R.Left : A * R.Right) + (bSkirt ? R.Across * (0.25 * A) - Up * 0.4 : DVec3{}) + Up * Lower(K, A < 0.0 ? -A * R.SkewLeft : A * R.SkewRight));
 				Out.Flat.Normals.push_back(Dot(Normal, Up) < 0.0 ? Normal * -1.0 : Normal);
 				Out.Flat.Flow.push_back(Flow);
-				Out.Flat.Speed.push_back(static_cast<float>(R.Speed * (1.0 - 0.75 * AbsA * AbsA)));
+				Out.Flat.Speed.push_back(static_cast<float>(Pace[K] * (1.0 - Drag * AbsA * AbsA)));
 				Out.Flat.Foam.push_back(static_cast<float>(Foam));
 				Out.Flat.Edge.push_back(static_cast<float>(AbsA));
 				Out.Flat.Depth.push_back(static_cast<float>(R.Depth * (1.0 - A * A)));

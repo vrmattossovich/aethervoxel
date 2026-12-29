@@ -93,7 +93,7 @@ namespace AV::Render::Falls
 		std::vector<double> Out01(Ys.size(), 0.0); // how far out the water is, the mean of all sheets
 		for (int Layer = 0; Layer < Layers; ++Layer)
 		{
-			const double Speed = L.Speed * (1.0 + 0.22 * Layer), Narrow = 1.0 - 0.14 * Layer;
+			const double Speed = L.Speed * (1.0 + 0.22 * Layer), Narrow = 1.0 - 0.08 * Layer;
 			size_t Rock = 0;
 			double Reach = 0.0;
 			const int32_t First = static_cast<int32_t>(Out.Positions.size());

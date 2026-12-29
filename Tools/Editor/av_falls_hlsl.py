@@ -40,7 +40,7 @@ HLSL = av_snow_hlsl.NOISE_HLSL.replace("};\n", r"""
 """) + r"""
 AVNoise Nz;
 // Closer than NearEnd (cm; 0 = never) clumps of torn water take over: M_AVFallDrops, av_drops_hlsl.py.
-float Shown = NearEnd > 0.0 ? smoothstep(0.62 * NearEnd, NearEnd, CamDist) : 1.0;
+float Shown = NearEnd > 0.0 ? smoothstep(0.58 * NearEnd, 0.82 * NearEnd, CamDist) : 1.0;
 [branch] if (Shown <= 0.0)
 {
     Opacity = 0.0;
@@ -94,7 +94,7 @@ else
     White = lerp(Sheet, Plume, Torn);
     float Thick = lerp(lerp(0.22, 0.85, Sheet), 1.0 - (1.0 - 0.95 * Plume) * (1.0 - Veil), Torn);
     // The outline frays: strong water reaches further out than weak.
-    float Edge = 1.0 - smoothstep(0.45 + 0.4 * lerp(Sheet, Plume, Torn), 0.62 + 0.38 * lerp(Sheet, Plume, Torn), abs(A));
+    float Edge = 1.0 - smoothstep(0.52 + 0.42 * lerp(Sheet, Plume, Torn), 0.74 + 0.36 * lerp(Sheet, Plume, Torn), abs(A));
     Opacity = saturate(Thick * Edge) * smoothstep(-0.02, 0.25, Y);
     White = saturate(0.12 + 0.95 * White + 0.25 * Spray * Haze);
 }

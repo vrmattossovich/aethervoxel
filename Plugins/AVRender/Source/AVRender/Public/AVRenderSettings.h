@@ -95,11 +95,9 @@ public:
 	UPROPERTY(Config, EditAnywhere, Category = "Water")
 	TSoftObjectPtr<UMaterialInterface> FallSprayMaterial = TSoftObjectPtr<UMaterialInterface>(FSoftObjectPath(TEXT("/Game/AVRender/Materials/M_AVFallSpray.M_AVFallSpray")));
 
-	/** Falling water from close by, clumps on cards: solid and lit, or soft and see-through (AV.Valley.FallDrops 1, 2). */
+	/** Falling water from close by, clumps on soft cards (AV.Valley.FallNear). */
 	UPROPERTY(Config, EditAnywhere, Category = "Water")
 	TSoftObjectPtr<UMaterialInterface> FallDropsMaterial = TSoftObjectPtr<UMaterialInterface>(FSoftObjectPath(TEXT("/Game/AVRender/Materials/M_AVFallDrops.M_AVFallDrops")));
-	UPROPERTY(Config, EditAnywhere, Category = "Water")
-	TSoftObjectPtr<UMaterialInterface> FallDropsSoftMaterial = TSoftObjectPtr<UMaterialInterface>(FSoftObjectPath(TEXT("/Game/AVRender/Materials/M_AVFallDropsSoft.M_AVFallDropsSoft")));
 
 	/** Meteor streaks during showers (additive, unlit; vertex colour = hue and brightness). */
 	UPROPERTY(Config, EditAnywhere, Category = "Hazards")

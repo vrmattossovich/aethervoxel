@@ -46,10 +46,8 @@ static TAutoConsoleVariable<float> CVarSprayDensity(TEXT("AV.Valley.SprayDensity
 	TEXT("How thick the spray of falls is: about the extinction on a way as long as it is high."));
 static TAutoConsoleVariable<float> CVarSprayLight(TEXT("AV.Valley.SprayLight"), 0.55f,
 	TEXT("Share of the sky's light that reaches falls and their spray in their gorge, 0 to 1."));
-static TAutoConsoleVariable<float> CVarFallNear(TEXT("AV.Valley.FallNear"), 40.0f,
+static TAutoConsoleVariable<float> CVarFallNear(TEXT("AV.Valley.FallNear"), 25.0f,
 	TEXT("Metres within which falls are clumps of torn water instead of sheets, up to 200 (0 = always sheets)."));
-static TAutoConsoleVariable<int32> CVarFallDrops(TEXT("AV.Valley.FallDrops"), 2,
-	TEXT("How those clumps are drawn: 1 = solid, lit by the scene; 2 = soft and see-through; 0 = not, sheets only."));
 static TAutoConsoleVariable<float> CVarDropCount(TEXT("AV.Valley.DropCount"), 1.0f,
 	TEXT("Share of the clumps that are drawn, 0 to 1."));
 static TAutoConsoleVariable<float> CVarDropSize(TEXT("AV.Valley.DropSize"), 1.0f,
@@ -177,7 +175,7 @@ TArray<UAVValleySubsystem::FBuilt> UAVValleySubsystem::Build(const IAVPlanetSurf
 		Points.reserve(size_t(B.Valley.Stream.Num()));
 		for (const FAVValley::FStreamPoint& P : B.Valley.Stream)
 		{
-			Points.push_back({ToPure(P.Position - Lake), ToPure(FVector3d(P.Across)), P.Left, P.Right, P.Depth, P.bFalling});
+			Points.push_back({ToPure(P.Position - Lake), ToPure(FVector3d(P.Across)), P.Left, P.Right, P.Depth, P.bFalling, P.Behind, P.SkewLeft, P.SkewRight});
 		}
 		RV::BuildStream(Points, ToPure(B.Valley.Centre), B.Valley.StreamHalfWidth, Layers, B.Water);
 	}
@@ -365,7 +363,6 @@ void UAVValleySubsystem::Show(const FBuilt& Built)
 		MistMaterial = LoadVapour(GetDefault<UAVRenderSettings>()->ValleyMistMaterial);
 		SprayMaterial = LoadVapour(GetDefault<UAVRenderSettings>()->FallSprayMaterial);
 		DropsMaterial = LoadVapour(GetDefault<UAVRenderSettings>()->FallDropsMaterial);
-		SoftDropsMaterial = LoadVapour(GetDefault<UAVRenderSettings>()->FallDropsSoftMaterial);
 		Noise = MakeMap(VP::NoiseCells, PF_B8G8R8A8, TA_Wrap, TEXT("AV_VapourNoise"));
 		const std::vector<uint8_t> Two = VP::NoiseBytes();
 		TArray<uint8> Four;
@@ -395,8 +392,7 @@ void UAVValleySubsystem::Show(const FBuilt& Built)
 		{
 			M->SetVectorParameterValue(TEXT("Size"), FLinearColor(float(R.X), float(R.Y), float(R.Z), float(F.HalfWidth)));
 		}
-		S.Falling[0].Add(MakeDrops(DropsMaterial, F, Up));
-		S.Falling[1].Add(MakeDrops(SoftDropsMaterial, F, Up));
+		S.Falling.Add(MakeDrops(DropsMaterial, F, Up));
 	}
 	UE_LOG(LogAetherVoxel, Log, TEXT("AVRender: valley %016llx shown, lake %.0f m across, %d falls, %d triangles."),
 		S.Id, S.LakeRadius * 2.0, int32(S.Feet.size()), int32((Built.Water.Flat.Triangles.size() + Built.Water.Falling.Triangles.size()) / 3));
@@ -412,7 +408,7 @@ void UAVValleySubsystem::Remove(FShown& Shown)
 	{
 		Box->DestroyComponent();
 	}
-	for (const TArray<FVapour>* Boxes : {&Shown.Spray, &Shown.Falling[0], &Shown.Falling[1]})
+	for (const TArray<FVapour>* Boxes : {&Shown.Spray, &Shown.Falling})
 	{
 		for (const FVapour& V : *Boxes)
 		{
@@ -462,9 +458,7 @@ void UAVValleySubsystem::UpdateVapour(const IAVPlanetSurface* Surface, const AV:
 	const double MistDensity = FMath::Max(CVarMistDensity.GetValueOnGameThread(), 0.0f), SprayDensity = FMath::Max(CVarSprayDensity.GetValueOnGameThread(), 0.0f);
 	const float MistLift = FMath::Clamp(CVarMistHeight.GetValueOnGameThread(), 0.1f, 4.0f);
 	// Without its material the sheets stay all the way.
-	const int32 Drops = FMath::Clamp(CVarFallDrops.GetValueOnGameThread(), 0, 2);
-	const bool bDrops = Drops == 1 ? DropsMaterial != nullptr : Drops == 2 && SoftDropsMaterial != nullptr;
-	const double FallNear = bDrops ? FMath::Clamp(double(CVarFallNear.GetValueOnGameThread()), 0.0, 200.0) : 0.0;
+	const double FallNear = DropsMaterial ? FMath::Clamp(double(CVarFallNear.GetValueOnGameThread()), 0.0, 200.0) : 0.0;
 	if (Material)
 	{
 		Material->SetScalarParameterValue(TEXT("NearEnd"), float(FallNear * AV::MetresToUU));
@@ -537,20 +531,16 @@ void UAVValleySubsystem::UpdateVapour(const IAVPlanetSurface* Surface, const AV:
 			const AV::DVec3 To = Camera - S.Lake - F.P;
 			const double Up = FMath::Clamp(AV::Dot(To, S.Up), 0.0, F.Drop);
 			const bool bClose = FallNear > 0.0 && (To - S.Up * Up).Length() < FallNear + 2.0 * F.HalfWidth + 10.0;
-			for (int32 Kind = 0; Kind < 2; ++Kind)
+			const FVapour& Water = S.Falling[I];
+			LightUp(Water, 1.0f, FMath::Min(InGorge * 1.6f, 1.0f), bClose); // it stands clear of the rock: as bright as the foam it falls on
+			if (UMaterialInstanceDynamic* M = Water.Material.Get(); M && bClose)
 			{
-				const FVapour& Water = S.Falling[Kind][I];
-				const bool bDraw = bClose && Drops == Kind + 1;
-				LightUp(Water, 1.0f, FMath::Min(InGorge * 1.6f, 1.0f), bDraw); // it stands clear of the rock: as bright as the foam it falls on
-				if (UMaterialInstanceDynamic* M = Water.Material.Get(); M && bDraw)
-				{
-					M->SetVectorParameterValue(TEXT("Size"), FLinearColor(float(F.Drop), float(F.LipHalfWidth), float(F.HalfWidth), float(FallNear)));
-					M->SetScalarParameterValue(TEXT("DropCount"), FMath::Clamp(CVarDropCount.GetValueOnGameThread(), 0.0f, 1.0f));
-					M->SetScalarParameterValue(TEXT("DropSize"), FMath::Clamp(CVarDropSize.GetValueOnGameThread(), 0.1f, 4.0f));
-					M->SetScalarParameterValue(TEXT("DropWear"), FMath::Clamp(CVarDropWear.GetValueOnGameThread(), 0.0f, 3.0f));
-					M->SetScalarParameterValue(TEXT("DropBright"), FMath::Clamp(CVarDropBright.GetValueOnGameThread(), 0.0f, 4.0f));
-					M->SetScalarParameterValue(TEXT("SplashHigh"), FMath::Clamp(CVarSplashHigh.GetValueOnGameThread(), 0.05f, 4.0f));
-				}
+				M->SetVectorParameterValue(TEXT("Size"), FLinearColor(float(F.Drop), float(F.LipHalfWidth), float(F.HalfWidth), float(FallNear)));
+				M->SetScalarParameterValue(TEXT("DropCount"), FMath::Clamp(CVarDropCount.GetValueOnGameThread(), 0.0f, 1.0f));
+				M->SetScalarParameterValue(TEXT("DropSize"), FMath::Clamp(CVarDropSize.GetValueOnGameThread(), 0.1f, 4.0f));
+				M->SetScalarParameterValue(TEXT("DropWear"), FMath::Clamp(CVarDropWear.GetValueOnGameThread(), 0.0f, 3.0f));
+				M->SetScalarParameterValue(TEXT("DropBright"), FMath::Clamp(CVarDropBright.GetValueOnGameThread(), 0.0f, 4.0f));
+				M->SetScalarParameterValue(TEXT("SplashHigh"), FMath::Clamp(CVarSplashHigh.GetValueOnGameThread(), 0.05f, 4.0f));
 			}
 			if (S.Horizon.Feet.IsValidIndex(I))
 			{
@@ -560,12 +550,9 @@ void UAVValleySubsystem::UpdateVapour(const IAVPlanetSurface* Surface, const AV:
 				{
 					M->SetVectorParameterValue(TEXT("Shade"), FLinearColor(AtPool, float(VP::SunOver(SunTan, T.Y)), 0.0f, 0.0f));
 				}
-				for (const TArray<FVapour>& Kind : S.Falling)
+				if (UMaterialInstanceDynamic* M = Water.Material.Get())
 				{
-					if (UMaterialInstanceDynamic* M = Kind[I].Material.Get())
-					{
-						M->SetVectorParameterValue(TEXT("Shade"), FLinearColor(AtPool, float(VP::SunOver(SunTan, T.Z)), 0.0f, 0.0f));
-					}
+					M->SetVectorParameterValue(TEXT("Shade"), FLinearColor(AtPool, float(VP::SunOver(SunTan, T.Z)), 0.0f, 0.0f));
 				}
 			}
 		}

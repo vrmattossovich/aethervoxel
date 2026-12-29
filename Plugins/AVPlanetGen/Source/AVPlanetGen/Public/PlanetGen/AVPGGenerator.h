@@ -743,8 +743,17 @@ namespace AV::PlanetGen
 
 			if (Vs.Stream > 0.0)
 			{
-				const double Diff = Vs.Bed - H;
-				G = G * (1.0 - Vs.Stream) + Vs.BedGradient * Vs.Stream + Vs.StreamGradient * Diff;
+				double Bed = Vs.Bed;
+				DVec3 GBed = Vs.BedGradient;
+				// Cut into the ground that is there: where relief leaves that lower than the valley's floor, a bed at the height of
+				// the floor lay on a dam, and its water stood over the meadow beside it.
+				if (const double Low = Bed + Vs.Dug - H; Low > 0.0)
+				{
+					Bed -= Low < 2.5 ? Low : 2.5;
+					GBed = Low < 2.5 ? G - Vs.DugGradient : GBed;
+				}
+				const double Diff = Bed - H;
+				G = G * (1.0 - Vs.Stream) + GBed * Vs.Stream + Vs.StreamGradient * Diff;
 				H += Diff * Vs.Stream;
 				S.Stream = Vs.Stream;
 			}
@@ -1171,12 +1180,21 @@ namespace AV::PlanetGen
 			// A pool dug below the lake's level is no part of the lake: its water has to come from here (it lay dry, Kanpeki, 2026-12-29).
 			auto InLake = [&](const DVec3& Q) { return InterpolatedSurface(Q.Normalized(), 0, Lease.Get()).bUnderwater; };
 			std::vector<DVec3> Middle;
+			std::vector<double> Bed;
 			for (double U = V.HeadEnd - 60.0; U > 0.0; U -= Step)
 			{
 				const DVec3 Q = V.Centre + V.Axis * U + V.Side * Valleys::StreamOffset(V, Seed, U);
 				StreamPoint P;
 				P.Up = Q.Normalized();
-				P.Height = Ground(Q); // the bed, for now
+				P.Height = Ground(Q);
+				Bed.push_back(P.Height);
+				// The water finds its way round a stone in the middle: the lowest place across counts, for now.
+				const DVec3 Aside = Cross(P.Up, V.Axis) * (0.4 * V.StreamHalfWidth);
+				for (const double X : {-2.0, -1.0, 1.0, 2.0})
+				{
+					const double H = Ground(Q + Aside * X);
+					P.Height = H < P.Height ? H : P.Height;
+				}
 				Middle.push_back(Q);
 				Out.push_back(P);
 				if (P.Height + V.WaterDepth <= V.Level && InLake(Q))
@@ -1188,15 +1206,25 @@ namespace AV::PlanetGen
 			double Below = V.Level; // the water downstream
 			for (size_t K = Num; K-- > 0;)
 			{
-				const double Bed = Out[K].Height;
-				Out[K].Height = Bed + V.WaterDepth > Below ? Bed + V.WaterDepth : Below;
-				Out[K].Depth = Out[K].Height - Bed;
+				const double Low = Out[K].Height + V.WaterDepth;
+				Out[K].Height = Low > Below ? Low : Below;
+				Out[K].Depth = Out[K].Height > Bed[K] ? Out[K].Height - Bed[K] : 0.0;
 				Below = Out[K].Height;
+			}
+			for (size_t K = 1; K < Num; ++K)
+			{
+				// Steeper than 50 degrees, and not just one step of the bed: water falls free from a cliff, over a sill it stays on the stone.
+				size_t Foot = K;
+				while (Foot < Num && Out[Foot - 1].Height - Out[Foot].Height > 1.2 * Step) ++Foot;
+				if (Foot > K && Out[K - 1].Height - Out[Foot - 1].Height > 2.5)
+				{
+					for (size_t J = K; J < Foot; ++J) Out[J].bFalling = true;
+				}
+				K = Foot > K ? Foot - 1 : K;
 			}
 			for (size_t K = 0; K < Num; ++K)
 			{
 				StreamPoint& P = Out[K];
-				P.bFalling = K > 0 && Out[K - 1].Height - P.Height > 1.2 * Step;
 				const DVec3 Way = Middle[K + 1 < Num ? K + 1 : K] - Middle[K > 0 ? K - 1 : 0];
 				P.Across = Cross(P.Up, Way).Normalized();
 				if (P.bFalling)
@@ -1206,21 +1234,50 @@ namespace AV::PlanetGen
 				}
 				auto Reach = [&](const DVec3& To)
 				{
-					double Last = P.Depth;
+					double Last = P.Depth > 0.05 ? P.Depth : 0.05, Crest = 1.0e9, CrestAt = 0.0;
 					const double Most = P.Depth > V.WaterDepth + 0.1 ? MostStreamReach : 2.0 * V.StreamHalfWidth;
 					for (double X = 1.0; X <= Most; X += 1.0)
 					{
 						const double Depth = P.Height - Ground(Middle[K] + To * X);
-						if (Depth <= 0.0)
+						if (Depth > P.Depth + 1.0)
 						{
-							return X - 1.0 + Last / (Last - Depth);
+							return CrestAt > 0.0 ? CrestAt : X - 1.0; // over the edge of a cliff, beside its lip
+						}
+						if (X >= 0.8 * V.StreamHalfWidth && Depth < Crest)
+						{
+							Crest = Depth;
+							CrestAt = X;
+						}
+						if (Depth <= 0.0 && X >= 0.8 * V.StreamHalfWidth) // nearer to the middle it is a stone in the stream
+						{
+							return X - 1.0 + (Last > 0.0 ? Last / (Last - Depth) : 0.0);
 						}
 						Last = Depth;
 					}
-					return Most;
+					return CrestAt > 0.0 ? CrestAt : Most; // no bank as high as the water: to the crest of the one there is
 				};
 				P.Left = Reach(P.Across * -1.0);
 				P.Right = Reach(P.Across);
+				auto Bend = [&](const DVec3& At) { return Valleys::SillBend * EvalLayer(Valleys::Banks, Seed, At, 0.0).Value; };
+				const double Mid = Bend(Middle[K]);
+				P.SkewLeft = std::fmax(-3.0, std::fmin(3.0, Mid - Bend(Middle[K] - P.Across * P.Left)));
+				P.SkewRight = std::fmax(-3.0, std::fmin(3.0, Mid - Bend(Middle[K] + P.Across * P.Right)));
+				if (K > 0 && Out[K - 1].bFalling)
+				{
+					// The pool under a fall ends at its rock, wherever that stands: ended a step from the wall, its edge was seen from beside
+					// the fall as a sheet cut off straight (Kanpeki, 2026-12-29).
+					const DVec3 Back = Cross(P.Up, P.Across).Normalized();
+					for (double X = 0.5; X <= 8.0; X += 0.5)
+					{
+						bool bOut = true;
+						for (int32_t I = 0; I <= 8 && bOut; ++I)
+						{
+							bOut = Ground(Middle[K] + Back * X + P.Across * (I / 8.0 * (P.Left + P.Right) - P.Left)) > P.Height + 0.3;
+						}
+						P.Behind = X;
+						if (bOut) break;
+					}
+				}
 			}
 		}
 
@@ -3121,9 +3178,11 @@ namespace AV::PlanetGen
 			{
 				// Where a hillside is smooth, the slope alone drew a smooth oval of bare rock in the forest (Kanpeki, 2026-12-29).
 				// From 200 m down, all octaves nearly equal: hills on coarse ground keep it, and no long wave draws ovals of its own.
+				// It only ever holds more soil than the slope alone would: made steeper by half, meadows of 30 degrees came out as
+				// pale bare patches.
 				const NoiseLayer Outcrops{NoiseKind::Fbm, 200.0, 5, 2.0, 0.9, 0.0, 0xF007ull};
 				const double F = 0.82 + 2.6 * EvalLayer(Outcrops, Seed, Q, MinWave).Value;
-				S.Footing = F < 0.5 ? 0.5 : (F > 1.5 ? 1.5 : F);
+				S.Footing = F < 0.5 ? 0.5 : (F > 1.0 ? 1.0 : F);
 			}
 			S.Open = Ecology::Openness(E, Seed, Q, MinWave);
 			S.Open += (1.0 - S.Open) * S.Meadow;

@@ -1,13 +1,12 @@
 # Copyright AetherVoxel. All rights reserved.
 """
-av_drops_hlsl.py - falling water from close by (M_AVFallDrops, M_AVFallDropsSoft; Pure/AVFallDrops.h).
+av_drops_hlsl.py - falling water from close by (M_AVFallDrops; Pure/AVFallDrops.h).
 
 Plain Python, so Tools/check_falls_hlsl.py can compile it in CI without the editor.
 
-A fall within some 70 m is thousands of clumps of torn water, each a small card that faces the camera. The vertex shader
+A fall within AV.Valley.FallNear metres is thousands of clumps of torn water, each a small card that faces the camera. The vertex shader
 carries every clump along the path of falling water, from the clock alone: nothing is simulated or uploaded. That is what
-flat sheets and a ray-marched volume lacked (Kanpeki, 2026-12-29): the engine knows how each clump moves, so the temporal
-upscaler follows it instead of smearing it, clumps pass each other in depth, and a clump is as fine as its texture
+flat sheets and a ray-marched volume lacked (Kanpeki, 2026-12-29): clumps pass each other in depth, a clump is as fine as its texture, and nothing smears
 (T_AVTornWater, Sky/gen_torn_water.py: above water that falls, below water that splashes, last in each row loose drops).
 
 All corners of a card lie at the foot of the fall under the lip, the component's origin. UV0: corner, -1..1. UV1: phase,
@@ -102,8 +101,8 @@ Dr.Now(UV1, UV2, UV3.x * Big, T, Size, Reach, SplashHigh, P, Dir, Half, Wear, Tu
 float3 At = AX * P.x + AY * P.y + AZ * P.z, Eye = ToCam * 0.01 - At;
 float Far = max(length(Eye), 0.01);
 // Never a card across the whole view, and none where the sheets have taken over.
-float Shown = smoothstep(0.5, 1.8, Far) * (1.0 - smoothstep(0.80 * Size.w, Size.w, Far + 6.0 * UV3.y));
-if (Shown <= 0.0) { return float3(0, 0, 0); }
+float Shown = smoothstep(0.5, 1.8, Far);
+if (Shown <= 0.0 || Far > Size.w) { return float3(0, 0, 0); }
 Eye /= Far;
 float3 Long = AX * Dir.x + AY * Dir.y + AZ * Dir.z;
 float Flat = dot(Long, Eye);
@@ -115,42 +114,49 @@ float3 Side = normalize(cross(Long, Eye));
 return (At + (Side * UV0.x + Long * UV0.y * lerp(1.0, UV2.x == 1.0 ? 1.1 : 1.6, Len)) * Half * Shown) * 100.0;
 """
 
-INPUTS = ["UV0", "UV1", "UV2", "UV3", "T", "Vcam", "AX", "AY", "AZ", "Size", "Reach", "Big", "SplashHigh", "Sun", "Pixel", "Wearing", "Bright", "SunLight", "SkyLight", "Shade", "Facing"]
-TEXTURES = ["DropTex"]
-OUTPUTS = [("Mask", "float"), ("NormalOut", "float3"), ("Glow", "float3")]
-HLSL = DROPS_STRUCT + r"""
+# What is the same all over a card is worked out once per corner, not again for every pixel of a hundred cards that lie
+# behind each other: which clump of the texture (0-3, + 4 mirrored, + 8 splash; + 0 to 0.9: how much it shows), how much of it is torn away, how bright, how
+# high in the fall (0..1).
+CARD_INPUTS = ["UV1", "UV2", "UV3", "ToCam", "T", "AX", "AY", "AZ", "Size", "Reach", "Big", "SplashHigh", "Wearing"]
+CARD_HLSL = DROPS_STRUCT + r"""
 AVDrops Dr;
 float3 P = 0, Dir = float3(0, 0, -1);
 float Half = 0.0, Wear = 0.0, Turn = 0.0, Rich = 1.0;
 Dr.Now(UV1, UV2, UV3.x * Big, T, Size, Reach, SplashHigh, P, Dir, Half, Wear, Turn, Rich);
 float Splash = (UV2.x > 0.5 && UV2.x < 1.5) ? 1.0 : 0.0, Seed = floor(UV2.y + 0.5);
-float Flip = Dr.Rand(Seed, Turn, 11.0) < 0.5 ? -1.0 : 1.0;
-float2 Cell = float2(UV0.x * Flip, -UV0.y) * 0.498 + 0.5;
 // Loose water, and what the air has torn up most, is drops only.
 float Column = (UV2.x > 1.5 || Wear > 0.55 || Dr.Rand(Seed, 3.0, 14.0) < 0.12) ? 3.0 : floor(Dr.Rand(Seed, Turn, 12.0) * 2.999);
-float4 W = DropTex.Sample(DropTexSampler, (Cell + float2(Column, Splash)) * float2(0.25, 0.5));
+float Mirror = Dr.Rand(Seed, Turn, 11.0) < 0.5 ? 1.0 : 0.0;
 float Cut = saturate(Wear * Wearing) * (Column > 2.5 ? 0.25 : 1.0);
-float Cover = saturate((W.a - Cut) / max(1.0 - Cut, 0.15) * 1.6);
+float Deep = lerp(0.56, 1.0, saturate(0.05 + 0.95 * Rich)) * (0.86 + 0.14 * Dr.Rand(Seed, Turn, 13.0));
+if (Splash < 0.5) { Deep *= lerp(0.66, 1.0, Dr.Rand(Seed, Turn, 6.0)); }   // further back in the fall
+// Where the sheets take over the clumps grow thin; they do not shrink: small ones far apart were white squares (Kanpeki,
+// 2026-12-29).
+float Far = length(ToCam * 0.01 - (AX * P.x + AY * P.y + AZ * P.z));
+float Fade = 1.0 - smoothstep(0.76 * Size.w, 0.98 * Size.w, Far);
+return float4(Column + 4.0 * Mirror + 8.0 * Splash + 0.9 * Fade, Cut, Deep, saturate(P.z / max(Size.x, 1.0)));
+"""
+
+INPUTS = ["UV0", "Card", "Vcam", "AZ", "Sun", "Bright", "SunLight", "SkyLight", "Shade"]
+TEXTURES = ["DropTex"]
+OUTPUTS = [("Mask", "float")]
+HLSL = r"""
+float Which = floor(Card.x + 0.02), Fade = saturate((Card.x - Which) / 0.9), Splash = Which >= 8.0 ? 1.0 : 0.0;
+Which -= 8.0 * Splash;
+float Flip = Which >= 4.0 ? -1.0 : 1.0, Column = Which >= 4.0 ? Which - 4.0 : Which;
+float2 Cell = float2(UV0.x * Flip, -UV0.y) * 0.498 + 0.5;
+float4 W = DropTex.Sample(DropTexSampler, (Cell + float2(Column, Splash)) * float2(0.25, 0.5));
+float Cover = saturate((W.a - Card.y) / max(1.0 - Card.y, 0.15) * 1.6);
 // Seen from the camera: right, up.
 float3 V = normalize(Vcam), Up = normalize(AZ - V * dot(AZ, V) + 0.001), Right = normalize(cross(Up, V));
 float2 Nt = W.rg * 2.0 - 1.0;
 float3 N = normalize(Right * Nt.x * Flip + Up * Nt.y + V * sqrt(saturate(1.0 - dot(Nt, Nt))));
-// Light goes through drops and out on every side, so part of it does not care which way the clump looks.
 float3 S = normalize(Sun);
-NormalOut = normalize(N * 0.18 + S * 0.55 + AZ * 0.35) * Facing;                // the engine turns it round again on back faces
 // Light bounces from drop to drop until it leaves on some side: torn water is as white as snow all over, hardly darker
 // inside. Hollows and dark sides drawn like those of a solid made it falling gravel (Kanpeki, 2026-12-29).
-float Own = Dr.Rand(Seed, Turn, 13.0);
-float Deep = lerp(0.56, 1.0, saturate(0.05 + 0.95 * Rich)) * (0.86 + 0.14 * Own);
-if (Splash < 0.5) { Deep *= lerp(0.66, 1.0, Dr.Rand(Seed, Turn, 6.0)); }   // further back in the fall
-float Light = lerp(0.55, 1.0, saturate(1.6 * W.b - 0.3)) * Deep;
-float Dither = frac(52.9829189 * frac(dot(floor(Pixel) + 5.588238 * floor(frac(T) * 60.0), float2(0.06711056, 0.00583715))));
-float Sunny = lerp(Shade.x, Shade.y, saturate(P.z / max(Size.x, 1.0)));
-Glow = (SunLight * Sunny * (0.20 + 0.08 * saturate(dot(N, S)) + 0.10 * saturate(-dot(V, S))) + SkyLight * (0.95 + 0.10 * N.z)) * Light * Bright;
+float Light = lerp(0.55, 1.0, saturate(1.6 * W.b - 0.3)) * Card.z;
+float Sunny = lerp(Shade.x, Shade.y, Card.w);
 // Thin water lets the rock behind it through.
-Mask = Cover * lerp(0.35, 0.80, Cover);
-#if AV_MASKED
-Mask = Cover + (Dither - 0.5) * 0.9 * step(0.01, Cover);
-#endif
-return float3(0.90, 0.925, 0.94) * saturate(Light * Bright);
+Mask = Cover * lerp(0.35, 0.80, Cover) * Fade;
+return (SunLight * Sunny * (0.20 + 0.08 * saturate(dot(N, S)) + 0.10 * saturate(-dot(V, S))) + SkyLight * (0.95 + 0.10 * N.z)) * Light * Bright;
 """

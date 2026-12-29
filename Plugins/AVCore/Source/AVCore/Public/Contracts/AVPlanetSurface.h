@@ -113,11 +113,13 @@ struct AVCORE_API FAVValley
 {
 	struct FStreamPoint
 	{
-		FVector3d Position = FVector3d::ZeroVector; // frame-local metres, on the water, about 1 m apart
+		FVector3d Position = FVector3d::ZeroVector; // frame-local metres, on the water, about half a metre apart
 		FVector3f Across = FVector3f::UnitX();      // unit, level, to one side
 		float Left = 0.0f, Right = 0.0f;            // m to the banks, against and along Across
 		float Depth = 0.0f;                         // m in the middle
 		bool bFalling = false;                      // the water falls from the point before to this one
+		float Behind = 0.0f;                        // m back to the rock, where a fall lands
+		float SkewLeft = 0.0f, SkewRight = 0.0f;    // m the water at the banks is ahead of the middle: sills run slanting
 	};
 	uint64 Id = 0;
 	FVector3d Centre = FVector3d::UnitZ(); // unit direction of the lake's centre

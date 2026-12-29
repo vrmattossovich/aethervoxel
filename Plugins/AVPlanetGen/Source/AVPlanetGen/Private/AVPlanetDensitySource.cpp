@@ -328,12 +328,12 @@ void UAVPlanetDensitySource::GetValleys(const FVector3d& FrameLocalPosition, dou
 		Valley.Reach = Generator->Archetype().Valleys.Reach;
 		Valley.StreamHalfWidth = V.StreamHalfWidth;
 		std::vector<AV::PlanetGen::StreamPoint> Stream;
-		Generator->TraceStream(V, 1.0, Stream);
+		Generator->TraceStream(V, 0.5, Stream);
 		Valley.Stream.Reserve(int32(Stream.size()));
 		for (const AV::PlanetGen::StreamPoint& P : Stream)
 		{
 			const AV::DVec3 At = P.Up * (R + P.Height);
-			Valley.Stream.Add({FVector3d(At.X, At.Y, At.Z), FVector3f(float(P.Across.X), float(P.Across.Y), float(P.Across.Z)), float(P.Left), float(P.Right), float(P.Depth), P.bFalling});
+			Valley.Stream.Add({FVector3d(At.X, At.Y, At.Z), FVector3f(float(P.Across.X), float(P.Across.Y), float(P.Across.Z)), float(P.Left), float(P.Right), float(P.Depth), P.bFalling, float(P.Behind), float(P.SkewLeft), float(P.SkewRight)});
 		}
 		const FScopeLock Lock(&ValleyLock);
 		if (ValleyCache.Num() >= 32)

@@ -2183,6 +2183,17 @@ namespace
 		}
 		Check(!F.Positions.empty() && bFlat && bIn, "stream: lies flat between the falls");
 		Check(bBoil, "stream: the pools boil under the falls");
+		// Row by row: where the speed jumps, the pattern it carries is drawn out into stripes (Kanpeki, 2026-12-29).
+		bool bGentle = true, bHangs = true;
+		constexpr size_t Across = 9; // seven columns and one that hangs into the ground on either side
+		for (size_t V = 0; V + Across < F.Positions.size(); ++V)
+		{
+			const double Gap = (F.Positions[V] - F.Positions[V + Across]).Length();
+			bGentle = bGentle && (Gap > 1.6 || V % Across != Across / 2 || std::fabs(F.Speed[V] - F.Speed[V + Across]) <= River::MostShear * Gap + 0.02);
+			bHangs = bHangs && (V % Across != 0 || F.Positions[V].Z < F.Positions[V + 1].Z - 0.3);
+		}
+		Check(F.Positions.size() % Across == 0 && bGentle, "stream: its speed changes gently on the way");
+		Check(bHangs, "stream: its edge hangs down into the ground");
 		size_t Seen = 0;
 		for (size_t T = 0; T + 2 < F.Triangles.size(); T += 3)
 		{

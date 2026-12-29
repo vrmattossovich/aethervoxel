@@ -2304,6 +2304,7 @@ bool AAVPlayerCharacter::GotoDirection(const AV::DVec3& Dir)
 	}
 	if (!Frames->TeleportFocus(BodyId, Up * (Air + GetCapsuleComponent()->GetScaledCapsuleHalfHeight() * 0.01 + 0.5)))
 	{
+		UE_LOG(LogAVPlayer, Warning, TEXT("AV.Player.GotoMap: this player is not the frame focus (in a craft? get out first)."));
 		return false;
 	}
 	bSpawnRelocated = true;

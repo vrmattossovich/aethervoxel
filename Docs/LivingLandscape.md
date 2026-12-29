@@ -148,16 +148,23 @@ land without the map has no mountains that suit one.
 * **From close by a fall is thousands of pieces of torn water** (`Pure/AVFallDrops.h`, `av_drops_hlsl.py`,
   `M_AVFallDrops`). Sheets that cross each other cannot be looked at from 5 m, and neither can a ray-marched body of
   water: it has no motion of its own, so temporal upscaling smears what falls at 20 m/s into vertical streaks (Kanpeki,
-  2026-12-29). Within `AV.Valley.FallNear` metres (40) the sheets fade out and up to 9,000 cards take over. The vertex
+  2026-12-29). Within `AV.Valley.FallNear` metres (25) up to 9,000 soft cards take over from the sheets, which fade as
+  the cards grow clear. The vertex
   shader moves each along its own path from the clock (free fall against drag, the plume it belongs to, splashes that
-  rise and fall back), and because it is masked and opaque it writes depth and motion. Its picture is
+  rise and fall back), and works out once per card what is the same all over it, so a pixel costs one texture read
+  however many cards lie behind each other. Its picture is
   `T_AVTornWater`, a simulated sheet of water that tears into threads and drops (`Tools/Editor/Sky/gen_torn_water.py`),
   and it wears away as it falls. Torn water
   scatters light on all sides, so it is as white in its hollows as on its edges, and the picture holds strokes as long as a drop
-  moves while the eye looks: shaded and frozen like a solid it was falling gravel. `AV.Valley.FallDrops`: 2 soft (`M_AVFallDropsSoft`,
-  translucent, the default), 1 solid, 0 keeps the sheets.
-* **The stream is a chain of pools** behind sills of stone, 11 m apart and 0.5 to 1.5 m deep, on a dark bed. An even chute
-  held 30 cm of clear water all the way and looked dry. The material reads how deep the water is over what really lies
+  moves while the eye looks: shaded and frozen like a solid it was falling gravel.
+* **The stream is a chain of pools** behind sills of stone on a dark bed, up to 1.5 m deep. An even chute
+  held 30 cm of clear water all the way and looked dry, and like sills a flight of stairs: so one in three has no pool, all
+  run slanting and bent (`SkewLeft`, `SkewRight`), and stones stand in the bed. It is cut into the ground that is there, so
+  its water never stands over the meadow beside it.
+* **The ground cuts the waterline.** The water runs a little way into both banks, its edge hangs down there, and the pool
+  under a fall runs back into the rock (`Behind`). Ended on the ground it showed straight cut edges.
+* **The pattern on the water is carried by its speed**, so that changes by no more than 0.3 m/s per metre (`MostShear`) and
+  its direction stays level: over the sills of the first streams it was drawn out into stripes. The material reads how deep the water is over what really lies
   below it (`SceneDepthWithoutWater`), so stones get froth, and its ripples bend the view of the bed (`Bend`, 1 = off).
 * **Ledges of thin beds are rock** (`SurfaceInfo::Crag`, the slope without them): as meadow they drew contour lines.
 * **Stream and pools** (`Pure/AVRiverMesh.h`) use the river material, with real depth, current and foam that boils up
@@ -179,7 +186,7 @@ land without the map has no mountains that suit one.
 always made from a worker. Look at one with `AV.Player.GotoValley [Number] [falls [metres] | lip]` (numbers count from where it was
 first used and keep their valley); `AV.Valley.Mist`, `AV.Valley.ForceMist`,
 `AV.Valley.Spray`, `AV.Valley.Falls`, `AV.Valley.MistDensity`, `AV.Valley.MistHeight`, `AV.Valley.SprayDensity`,
-`AV.Valley.SprayLight`, `AV.Valley.FallNear`, `AV.Valley.FallDrops`, `AV.Valley.DropCount`, `AV.Valley.DropSize`,
+`AV.Valley.SprayLight`, `AV.Valley.FallNear`, `AV.Valley.DropCount`, `AV.Valley.DropSize`,
 `AV.Valley.DropWear`, `AV.Valley.DropBright` and `AV.Valley.SplashHigh` are live; `AV.Valley.FallLayers` (1 to 3) counts
 for valleys shown from then on.
 

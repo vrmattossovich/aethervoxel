@@ -49,14 +49,14 @@ HLSL = STRUCT_HLSL + r"""
 AVRiverFns Rv;
 float3 Pm = LocalCm * 0.01 + Org;
 float3 Nv = normalize(N), Vn = normalize(Vcam);
-float3 Way = Flow - Nv * dot(Flow, Nv);
-Way = dot(Way, Way) > 1e-6 ? normalize(Way) : float3(0, 0, 0);
+// Level, not along the surface: where that tips over at a sill the pattern would be drawn out into lines.
+float3 Way = dot(Flow, Flow) > 1e-6 ? normalize(Flow) : float3(0, 0, 0);
 float Speed = max(UV0.x, 0.05), White = saturate(UV0.y), Across = saturate(UV1.x), Bed = max(UV1.y, 0.0);
 // Width of a pixel on the water, longer along the view when looking flat.
 float Print = Depth * 0.01 * 0.0011 * lerp(1.0, 3.0, 1.0 - saturate(dot(Vn, Nv)));
 
 // Carried downstream, two copies in turn. Not all of the river changes over at once.
-const float Period = 1.7;
+const float Period = 1.3; // short: how far a copy is out of place grows with it
 float Shift = Rv.Wave(Pm, 0.0625).w * 2.0;
 float Ta = T / Period + Shift;
 float Pa = frac(Ta), Pb = frac(Ta + 0.5), Wa = 1.0 - abs(2.0 * Pa - 1.0);
@@ -101,9 +101,13 @@ Froth *= Steady;
 Slope *= Steady;
 Lost = (1.0 - K2) * (0.02 + 0.06 * Lively + 0.16 * White) + (1.0 - K3) * (0.01 + 0.05 * White);
 
+// How deep the water really is here: over a stone it is less than over the bed. BehindCm: along the view, to what lies
+// under the water; below 0 if that is not known.
+float Over = BehindCm >= 0.0 ? BehindCm * 0.01 * saturate(dot(Vn, Nv)) : Bed;
+OverOut = Over;
 // White water: where the bed throws it up, in streaks drawn out along the current.
 float Streak = 0.0;
-[branch] if (K2 > 0.0)
+[branch] if (K2 > 0.0 && max(White, 0.4 * Lively) > 0.04)
 {
     [unroll] for (int s = -1; s <= 1; ++s)
     {
@@ -119,11 +123,16 @@ float Inner = 1.0 - smoothstep(0.62, 0.97, Ragged);
 float Cover = max(White * Inner, 0.05 * Lively * (0.4 + 0.8 * Across * Across));
 float Level = 0.5 + Froth * 0.8 + Streak;
 // Froth is a lace of bubbles, not a blanket: closed only at its thickest, torn towards its edges.
-float K4 = Rv.Keep(14.0, Print);
-float Lace = 0.5;
-[branch] if (K4 > 0.0 && Cover > 0.04)
+float K4 = Rv.Keep(14.0, Print), K5 = Rv.Keep(40.0, Print);
+float Lace = 0.5, Grain = 0.5;
+[branch] if (K4 > 0.0 && (Cover > 0.04 || Over < 0.25))
 {
     float Fine = lerp(Rv.Wave(Xb, 14.0).w, Rv.Wave(Xa, 14.0).w, Wa), Mid = lerp(Rv.Wave(Xb + 5.0, 6.0).w, Rv.Wave(Xa + 5.0, 6.0).w, Wa);
+    [branch] if (K5 > 0.0)
+    {
+        Grain = lerp(0.5, lerp(Rv.Wave(Xb, 40.0).w, Rv.Wave(Xa, 40.0).w, Wa), K5);
+    }
+    Grain = lerp(Grain, Fine, 0.45 * K4);
     // Cells of open water between threads of bubbles.
     Lace = lerp(0.5, 0.55 * (1.0 - abs(2.0 * Mid - 1.0)) + 0.45 * (1.0 - abs(2.0 * Fine - 1.0)), K4);
 }
@@ -139,11 +148,7 @@ float Boil = smoothstep(0.55, 1.0, White) * Inner;
 Foam = max(Foam, Boil * saturate(0.10 + 0.35 * Boil + 1.3 * (Level - 0.5) + 0.75 * (Lace - 0.45)));
 Foam = lerp(Cover * Cover * 0.62, Foam, K2);          // from afar its mean
 Foam *= 1.0 - smoothstep(0.90, 1.0, Across);
-// How deep the water really is here: over a stone it is less than over the bed. BehindCm: along the view, to what lies
-// under the water; below 0 if that is not known.
-float Over = BehindCm >= 0.0 ? BehindCm * 0.01 * saturate(dot(Vn, Nv)) : Bed;
-OverOut = Over;
-[branch] if (K2 > 0.0)
+[branch] if (K2 > 0.0 && Over < 0.25)
 {
     // Where the current runs against a stone it piles up and froths; along the banks it only licks.
     float Lick = Rv.Wave(Pm + Nv * (T * 0.8), 4.0).w * 0.6 + lerp(Rv.Wave(Xb, 6.0).w, Rv.Wave(Xa, 6.0).w, Wa) * 0.4;
@@ -151,15 +156,19 @@ OverOut = Over;
     Foam = max(Foam, Rim * smoothstep(0.38, 0.62, Lick) * saturate(Speed * 0.8) * lerp(0.75, 0.25, smoothstep(0.6, 0.9, Across)) * K2);
     Foam *= smoothstep(0.0, 0.015, Over);
 }
+// Froth ends at a bubble, not in a haze: close by, half covered means bubbles on half of the water, with holes in it. Left as it
+// was it looked like cotton wool from two metres (Kanpeki, 2026-12-29).
+Foam = lerp(Foam, smoothstep(0.40, 0.62, Foam * 0.92 + (1.5 * (Grain - 0.5) + 1.1 * (Lace - 0.55)) * smoothstep(0.02, 0.30, Foam)), K4);
 // Ripples gather the light into a web on the bed: bright lines round dull cells, where the water is shallow.
 float Web = 0.0;
-[branch] if (K2 > 0.0)
+[branch] if (K2 > 0.0 && Over < 2.5 && Foam < 0.95)
 {
     // It stays where it is and shimmers: carried along at a speed that differs from place to place it would be drawn out into lines.
-    float3 Q = Pm;
-    float C1 = Rv.Wave(Q + Nv * (T * 0.55), 1.5).w, C2 = Rv.Wave(Q + 87.0 - Nv * (T * 0.45), 2.5).w;
-    float Line = 1.0 - abs(C1 + C2 - 1.0) * 2.4;
-    Web = pow(saturate(Line), 3.0) * K2;
+    // Bent by a wider swirl, askew to the noise's own grid, and broken: left alone the lines closed into rounded boxes.
+    float4 C1 = Rv.Wave(Pm + Nv * (T * 0.40), 0.75);
+    float3 Q = (Pm + 0.16 * C1.xyz).yzx * 0.8 + (Pm + 0.16 * C1.zxy) * 0.6;
+    float C2 = Rv.Wave(Q - floor(Q / 1024.0) * 1024.0 + Nv * (T * 0.55), 3.0).w;
+    Web = pow(saturate(1.0 - abs(C2 - 0.5) * 4.5), 2.0) * smoothstep(0.35, 0.75, C1.w) * K2;
 }
 WebOut = Web;
 
@@ -177,9 +186,13 @@ float3 Nw = normalize(Nv - G * Shore);
 }
 RoughOut = max(min(sqrt(0.0016 + 0.8 * Lost * Lost + 0.35 * Lost), max(MaxRough, 0.08)), MinRough);
 RoughOut = lerp(RoughOut, 0.6, Foam);
-BaseOut = Foam * FoamAlbedo * 1.35 * float3(0.95, 0.985, 1.0);
+// Heaps and hollows of the froth, and the light between them. It takes in light from all round, water and rock as well as sky:
+// in the shade it is grey, where the sky's colour alone made it light blue paint (Kanpeki, 2026-12-29).
+float Heap = lerp(1.0, 0.55 + 0.75 * smoothstep(0.25, 0.85, 0.5 * Grain + 0.5 * Lace), K4) * lerp(1.0, 0.72 + 0.5 * saturate(Level), K2);
+float3 Around = lerp(dot(FoamSky, float3(0.25, 0.5, 0.25)).xxx, FoamSky, 0.35) * 0.8;
+BaseOut = Foam * FoamAlbedo * 1.35 * Heap * float3(0.96, 0.99, 1.0);
 OpacityOut = saturate(Foam * 0.95);
-EmissiveOut = Foam * FoamAlbedo * FoamSky;
+EmissiveOut = Foam * FoamAlbedo * Heap * Around;
 SpecOut = WaterSpec;
 if (!all(isfinite(Nw)) || !isfinite(RoughOut) || !isfinite(OpacityOut) || !all(isfinite(EmissiveOut)))
 {

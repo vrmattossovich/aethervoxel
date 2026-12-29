@@ -1379,7 +1379,7 @@ namespace AV::PlanetGen::Tests
 			G.VisitValleys(Fibonacci(I, 400) * G.GetRadius(), 20000.0, [&](const ValleySite& V) { Sites.push_back(V); return Sites.size() < 24; });
 		}
 		R.True("Valleys: common on the home planet, none elsewhere", Sites.size() == 24 && !Presets::Make(Presets::Id::DuneWorld).Valleys.bEnabled);
-		int DryLake = 0, Leak = 0, Climbs = 0, FewFalls = 0, Calm = 0, Pools = 0, DryFeet = 0, Low = 0, Snowy = 0, OtherLake = 0, Broken = 0;
+		int DryLake = 0, Leak = 0, Climbs = 0, FewFalls = 0, Calm = 0, Pools = 0, DryFeet = 0, Open = 0, Banks = 0, Hanging = 0, Low = 0, Snowy = 0, OtherLake = 0, Broken = 0;
 		double WorstSlope = 0.0, WorstStep = 0.0;
 		int Edges = 0;
 		for (const ValleySite& V : Sites)
@@ -1414,7 +1414,7 @@ namespace AV::PlanetGen::Tests
 			Snowy += Snow > 0.5 ? 1 : 0;
 
 			std::vector<StreamPoint> Stream;
-			G.TraceStream(V, 1.0, Stream);
+			G.TraceStream(V, 0.5, Stream);
 			double Fall = 0.0;
 			for (size_t K = 1; K < Stream.size(); ++K)
 			{
@@ -1422,8 +1422,22 @@ namespace AV::PlanetGen::Tests
 				Calm += Stream[K].bFalling ? 0 : 1;
 				Pools += !Stream[K].bFalling && Stream[K].Depth > 0.5 ? 1 : 0;
 				Fall += Stream[K].bFalling ? Stream[K - 1].Height - Stream[K].Height : 0.0;
+				if (!Stream[K].bFalling)
+				{
+					const StreamPoint& P = Stream[K];
+					for (const double X : {-P.Left - 0.3, P.Right + 0.3})
+					{
+						const double Over = P.Height - G.InterpolatedSurface((P.Up * (G.GetRadius() + P.Height) + P.Across * X).Normalized(), 0).Height;
+						++Banks;
+						Hanging += Over > 0.4 ? 1 : 0; // more than the edge of the water hangs down (AVRiverMesh.h)
+					}
+				}
 				if (Stream[K - 1].bFalling && !Stream[K].bFalling)
 				{
+					// Its pool runs back to the rock and ends inside it.
+					const StreamPoint& P = Stream[K];
+					const DVec3 Back = P.Up * (G.GetRadius() + P.Height) + Cross(P.Up, P.Across) * P.Behind;
+					Open += P.Behind <= 0.0 || G.InterpolatedSurface(Back.Normalized(), 0).Height < P.Height ? 1 : 0;
 					double Deep = 0.0;
 					for (size_t N = K; N < Stream.size() && N < K + 8; ++N) Deep = std::fmax(Deep, Stream[N].Depth);
 					DryFeet += Deep < 0.7 ? 1 : 0;
@@ -1462,6 +1476,8 @@ namespace AV::PlanetGen::Tests
 		R.True("Valleys: most of the steps' height falls free", FewFalls == 0);
 		R.True("Valleys: the stream stands in pools, at least a third of it over 0.5 m deep", 3 * Pools > Calm);
 		R.True("Valleys: every fall lands in a pool", DryFeet == 0);
+		R.True("Valleys: the pool under a fall ends in the rock behind it", Open == 0);
+		R.True("Valleys: the stream lies in its banks, not over the meadow (97%)", Hanging * 100 < 3 * Banks);
 		R.True("Valleys: walls rise 350 m or more over the lake", Low == 0);
 		R.True("Valleys: snow on the peaks of most", Snowy >= 14);
 		// 0.31 at one place comes from the map's own relief and is there without the valley too; valleys alone stay under 0.26.
@@ -2402,7 +2418,7 @@ namespace AV::PlanetGen::Tests
 	}
 
 	/** The home planet's own map (Content/AVPlanets/Aster.avmap), for runners that can read the file. */
-	inline constexpr uint64_t GoldenMapHash = 0x26801e04c2d436ceull;
+	inline constexpr uint64_t GoldenMapHash = 0x07a79735e3e666c4ull;
 	inline void HomeMap(Reporter& R, const std::shared_ptr<const TerrainMap>& Map)
 	{
 		// The calibration points that came with the map: column, row (from the north-west), sample code.

@@ -1130,7 +1130,7 @@ def build_river():
     mode = getattr(unreal.RefractionMode, "RM_INDEX_OF_REFRACTION", None) if hasattr(unreal, "RefractionMode") else None
     if mode is not None and not try_set(mat, "refraction_method", mode):
         try_set(mat, "refraction_mode", mode)
-    to_prop(scalar("Bend", 1900, 1.2), "", unreal.MaterialProperty.MP_REFRACTION)
+    to_prop(scalar("Bend", 1900, 1.12), "", unreal.MaterialProperty.MP_REFRACTION)
     link(rgb(vector("LakeAbsorption", 1560, (0.23, 0.145, 0.185, 1.0)), 1560), "", body, "LakeAbs")
     link(rgb(vector("LakeScattering", 1680, (0.008, 0.013, 0.0135, 1.0)), 1680), "", body, "LakeScat")
     link(scalar("CoefficientScale", 1800, 0.01), "", body, "CoefScale")

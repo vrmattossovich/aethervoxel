@@ -71,7 +71,7 @@ private:
 		FVapour Mist;
 		TWeakObjectPtr<UTexture2D> ShadeMap; // kept by the mist's material
 		TArray<FVapour> Spray;               // one per foot
-		TArray<FVapour> Falling[2];          // one per foot: clumps of torn water, from close by; solid, soft
+		TArray<FVapour> Falling;             // one per foot: clumps of torn water, from close by
 		FHorizon Horizon;
 		TArray<uint8> Shade;                 // what the map holds
 	};
@@ -94,7 +94,6 @@ private:
 	UPROPERTY(Transient) TObjectPtr<UMaterialInterface> MistMaterial = nullptr;
 	UPROPERTY(Transient) TObjectPtr<UMaterialInterface> SprayMaterial = nullptr;
 	UPROPERTY(Transient) TObjectPtr<UMaterialInterface> DropsMaterial = nullptr;
-	UPROPERTY(Transient) TObjectPtr<UMaterialInterface> SoftDropsMaterial = nullptr;
 	UPROPERTY(Transient) TObjectPtr<UTexture2D> Noise = nullptr;
 	bool bMaterialMissing = false;
 	bool bVapourTried = false;

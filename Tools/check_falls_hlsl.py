@@ -21,7 +21,7 @@ import check_terrain_hlsl  # noqa: E402
 KINDS = {"UV0": "float2", "UV1": "float2", "UV2": "float2"}
 KINDS.update({n: "float3" for n in ("Sun", "CamV", "LocalCm", "Org", "N", "Flow", "Vcam", "FoamSky", "LakeAbs", "LakeScat", "Rel", "AX", "AY", "AZ", "SunLight", "SkyLight")})
 VAPOUR_KINDS = dict(KINDS, Pixel="float2", Size="float4", Shade="float2")
-DROP_KINDS = dict(VAPOUR_KINDS, UV3="float2", ToCam="float3", Reach="float4")
+DROP_KINDS = dict(VAPOUR_KINDS, UV3="float2", ToCam="float3", Reach="float4", Card="float4")
 
 
 def main() -> int:
@@ -36,9 +36,9 @@ def main() -> int:
     maps = [("Texture2D", t, True) for t in vapour.TEXTURES]
     seen = [(VAPOUR_KINDS.get(n, "float"), n) for n in vapour.INPUTS]
     drop = lambda names: [(DROP_KINDS.get(n, "float"), n) for n in names]
-    for name, masked in (("falling clumps, solid", "1"), ("falling clumps, soft", "0")):
-        nodes.append((name, "frag", wrap(drops.HLSL.replace("AV_MASKED", masked), drop(drops.INPUTS), [("Texture2D", t, True) for t in drops.TEXTURES],
-                                         [(t, n) for n, t in drops.OUTPUTS], "float3", "frag")))
+    nodes.append(("falling clumps", "frag", wrap(drops.HLSL, drop(drops.INPUTS), [("Texture2D", t, True) for t in drops.TEXTURES],
+                                                 [(t, n) for n, t in drops.OUTPUTS], "float3", "frag")))
+    nodes.append(("falling clumps, the whole card", "vert", wrap(drops.CARD_HLSL, drop(drops.CARD_INPUTS), [], [], "float4", "vert")))
     nodes.append(("falling clumps, where they are", "vert", wrap(drops.WPO_HLSL, drop(drops.WPO_INPUTS), [], [], "float3", "vert")))
     for name, code, inputs in (("mist", vapour.MIST_HLSL, seen), ("spray", vapour.SPRAY_HLSL, seen)):
         nodes.append((name, "frag", wrap(code, inputs, maps, [(t, n) for n, t in vapour.OUTPUTS], "float3", "frag")))

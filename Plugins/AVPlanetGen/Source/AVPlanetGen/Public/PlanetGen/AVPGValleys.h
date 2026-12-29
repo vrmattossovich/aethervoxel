@@ -61,6 +61,10 @@ namespace AV::PlanetGen
 		double Height = 0.0;  // water surface, m above the mean radius
 		double Depth = 0.0;   // m of water over the bed
 		double Left = 0.0, Right = 0.0; // m to the banks, against and along Across
+		double Behind = 0.0;   // m from this point back up to where the rock of the fall before it stands out of the water
+		// How much farther downstream the banks are than the middle, seen from the sills: these run slanting and curved, and what is
+		// a pool in the middle is still the crest at one side. m, at Left and at Right.
+		double SkewLeft = 0.0, SkewRight = 0.0;
 		bool bFalling = false; // from the point before to this one
 	};
 
@@ -69,6 +73,10 @@ namespace AV::PlanetGen
 		constexpr double LakeBank = 0.15;      // bank width, lake radii
 		constexpr double SmallestLake = 0.45;  // the shore comes this close to the centre, of LakeRadius
 		constexpr double MostSharpening = 1500.0; // m that crests can stand above the land they grew from
+
+		/** Raggedness of the stream's banks and sills, by reference-sphere point; and how far it moves a sill, m. */
+		inline constexpr NoiseLayer Banks{NoiseKind::Fbm, 13.0, 3, 2.0, 0.55, 0.0, 0xBA2Cull};
+		inline constexpr double SillBend = 4.5;
 
 		struct Shape
 		{
@@ -85,6 +93,8 @@ namespace AV::PlanetGen
 			DVec3 StreamGradient;
 			double Bed = 0.0;
 			DVec3 BedGradient;
+			double Dug = 0.0; // m the bed lies under the ground it was cut into
+			DVec3 DugGradient;
 		};
 
 		/** A low step near the lake, a high fall behind it, a third up in the hanging valley. */
@@ -444,7 +454,6 @@ namespace AV::PlanetGen
 			if (U > 0.0 && U < S.HeadEnd && AbsS < 60.0 && MinWave < 17.0) // to LOD 4: plants are decided on LOD 3
 			{
 				const double Source = 1.0 - SmoothStep(S.HeadEnd - 90.0, S.HeadEnd - 20.0, U);
-				const NoiseLayer Banks{NoiseKind::Fbm, 13.0, 3, 2.0, 0.55, 0.0, 0xBA2Cull};
 				const NoiseSample Bank = EvalLayer(Banks, Seed, Q, MinWave);
 				const double Brook = 0.5 * MinWave > S.StreamHalfWidth ? 0.5 * MinWave : S.StreamHalfWidth;
 				// T: 0 in the middle, 1 at the edge of the water, 2.4 where the bank ends. The deeper of bed and pool counts, and
@@ -477,7 +486,7 @@ namespace AV::PlanetGen
 				const NoiseLayer Sills{NoiseKind::Fbm, 45.0, 2, 2.0, 0.5, 0.0, 0x5111ull};
 				const NoiseSample Sill = EvalLayer(Sills, Seed, S.Centre + S.Axis * U, 0.0);
 				constexpr double Apart = 11.0; // m from sill to sill
-				const double Xs = (U + 9.0 * Sill.Value + 3.2 * Bank.Value) / Apart, // no sill runs straight across
+				const double Xs = (U + 9.0 * Sill.Value + SillBend * Bank.Value) / Apart, // no sill runs straight across
 					 Fs = Xs - FastFloor(Xs);
 				const double Own = HashToUnit(Mix64(Seed ^ 0x9001ull ^ (static_cast<uint64_t>(static_cast<int64_t>(FastFloor(Xs))) * 0x9E3779B97F4A7C15ull)));
 				// Downstream is towards smaller U: deepest where the water drops in, shallower towards the next sill.
@@ -494,9 +503,11 @@ namespace AV::PlanetGen
 						DClear *= Du < 0.0 ? -1.0 : 1.0;
 					}
 				}
-				const double Most = MinWave < 6.0 ? 0.6 + 0.7 * Own : 0.0;
+				// One in three has no pool: there the water runs down over stones, and the pool below it is met by more of a drop.
+				// All alike they were a flight of stairs (Kanpeki, 2026-12-29).
+				const double Most = MinWave >= 6.0 ? 0.0 : (Own < 0.34 ? 0.12 : 0.25 + 1.25 * Own);
 				Dig(AbsS / Brook * Ragged, S.Side * (SignS / Brook * Ragged) + Bank.Gradient * (0.5 * AbsS / Brook), 0.25 + Most * Clear * Tail * Head,
-					(S.Axis * (1.0 + 9.0 * Dot(Sill.Gradient, S.Axis)) + Bank.Gradient * 3.2) * (Most * Clear * (DTail * Head - Tail * DHead) / Apart) +
+					(S.Axis * (1.0 + 9.0 * Dot(Sill.Gradient, S.Axis)) + Bank.Gradient * SillBend) * (Most * Clear * (DTail * Head - Tail * DHead) / Apart) +
 						S.Axis * (Most * DClear * Tail * Head));
 				for (int32_t K = 0; K < ValleySite::NumSteps; ++K)
 				{
@@ -508,8 +519,24 @@ namespace AV::PlanetGen
 							1.4 + 0.012 * S.StepDrop[K]);
 					}
 				}
+				if (MinWave < 3.0 && AbsS < 2.0 * Brook)
+				{
+					// Stones in the bed. Over sills and between pools they stand out of the water, which breaks and froths round them.
+					const NoiseLayer Stones{NoiseKind::Fbm, 3.6, 2, 2.0, 0.5, 0.0, 0x570Eull};
+					const NoiseSample Stone = EvalLayer(Stones, Seed, Q, MinWave);
+					double DOut = 0.0;
+					const double Tb = AbsS / Brook, Fade = (1.0 - SmoothStep(1.0, 2.0, Tb, &DOut)) * Clear * Source;
+					if (Stone.Value > 0.04 && Fade > 0.0)
+					{
+						constexpr double Tall = 2.6;
+						Dug -= Tall * (Stone.Value - 0.04) * Fade;
+						GDug = GDug - Stone.Gradient * (Tall * Fade) + S.Side * (Tall * (Stone.Value - 0.04) * DOut * Clear * Source * SignS / Brook);
+					}
+				}
 				Out.Bed = S.Level + Floor - Brim - Dug;
 				Out.BedGradient = GFloor - GDug;
+				Out.Dug = Brim + Dug;
+				Out.DugGradient = GDug;
 			}
 			return Out;
 		}
