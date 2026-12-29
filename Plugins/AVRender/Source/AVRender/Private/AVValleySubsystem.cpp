@@ -59,7 +59,7 @@ static TAutoConsoleVariable<float> CVarDropBright(TEXT("AV.Valley.DropBright"), 
 	TEXT("Brightness of the clumps, 1 = as made."));
 static TAutoConsoleVariable<float> CVarSplashHigh(TEXT("AV.Valley.SplashHigh"), 1.0f,
 	TEXT("How high water splashes where a fall lands, 1 = as made (about 1.7 m for a fall of 100 m)."));
-static TAutoConsoleVariable<float> CVarFoamGlow(TEXT("AV.Valley.FoamGlow"), 1.0f,
+static TAutoConsoleVariable<float> CVarFoamGlow(TEXT("AV.Valley.FoamGlow"), 4.0f,
 	TEXT("Light the white water of a fall's pool throws on the rock around it, 1 = as reckoned (0 = none)."));
 namespace
 {
