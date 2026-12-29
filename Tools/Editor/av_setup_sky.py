@@ -949,33 +949,39 @@ def build_blowing_snow(mpc):
 
 
 def build_waterfall(mpc):
-    """Mountain streams and waterfalls (UAVValleySubsystem, Pure/AVFallingWater.h)."""
+    """Falling water (UAVValleySubsystem, Pure/AVFallingWater.h)."""
     mat = fresh_material("M_AVWaterfall")
     mat.set_editor_property("blend_mode", unreal.BlendMode.BLEND_TRANSLUCENT)
     mat.set_editor_property("two_sided", True)
-    try_set(mat, "translucency_lighting_mode", unreal.TranslucencyLightingMode.TLM_VOLUMETRIC_NON_DIRECTIONAL)
+    mat.set_editor_property("tangent_space_normal", False)
+    # Lit per pixel, so that a fall in the shade of its mountain is in the shade: the lighting volume does not reach
+    # beyond a few dozen metres, and falls stood out as white sticks in dark valleys (Kanpeki, 2026-12-29).
+    if not try_set(mat, "translucency_lighting_mode", unreal.TranslucencyLightingMode.TLM_SURFACE_PER_PIXEL_LIGHTING):
+        try_set(mat, "translucency_lighting_mode", unreal.TranslucencyLightingMode.TLM_SURFACE)
     try_set(mat, "use_translucency_vertex_fog", True)
     dist = node(mat, unreal.MaterialExpressionDistance, -1300, 620)
     link(node(mat, unreal.MaterialExpressionWorldPosition, -1550, 600), "", dist, "A")
     link(node(mat, unreal.MaterialExpressionCameraPositionWS, -1550, 700), "", dist, "B")
     ins = {"UV0": node(mat, unreal.MaterialExpressionTextureCoordinate, -1300, -200, coordinate_index=0),
            "UV1": node(mat, unreal.MaterialExpressionTextureCoordinate, -1300, -80, coordinate_index=1),
-           "T": node(mat, unreal.MaterialExpressionTime, -1300, 40),
-           "Shade": node(mat, unreal.MaterialExpressionScalarParameter, -1300, 140, parameter_name="Shade", default_value=1.0),
-           "RainGlow": av_mpc.collection_param(MEL, mat, mpc, "RainGlow", -1300, 260),
-           "AmbientScale": node(mat, unreal.MaterialExpressionScalarParameter, -1300, 380, parameter_name="AmbientScale", default_value=4.0),
+           "UV2": node(mat, unreal.MaterialExpressionTextureCoordinate, -1300, 40, coordinate_index=2),
+           "T": node(mat, unreal.MaterialExpressionTime, -1300, 140),
+           "N": node(mat, unreal.MaterialExpressionVertexNormalWS, -1300, 240),
+           "Sun": av_mpc.collection_param(MEL, mat, mpc, "SunDirection", -1300, 340),
+           "Shade": node(mat, unreal.MaterialExpressionScalarParameter, -1300, 480, parameter_name="Shade", default_value=1.0),
            "CamDist": dist}
-    c = custom(mat, -700, 100, "AV waterfall", av_falls_hlsl.HLSL, av_falls_hlsl.INPUTS, F3,
-               [("Opacity", F1), ("Emissive", F3), ("Roughness", F1)])
+    kinds = {"float": F1, "float3": F3}
+    c = custom(mat, -700, 100, "AV waterfall", av_falls_hlsl.HLSL, av_falls_hlsl.INPUTS, F3, [(n, kinds[k]) for n, k in av_falls_hlsl.OUTPUTS])
     for n in av_falls_hlsl.INPUTS:
         link(ins[n], "", c, n)
     fade = node(mat, unreal.MaterialExpressionDepthFade, -300, 300)
     link(c, "Opacity", fade, "Opacity")
     try_set(fade, "fade_distance_default", 20.0)
     to_prop(c, "", unreal.MaterialProperty.MP_BASE_COLOR)
-    to_prop(c, "Emissive", unreal.MaterialProperty.MP_EMISSIVE_COLOR)
+    to_prop(c, "NormalOut", unreal.MaterialProperty.MP_NORMAL)
     to_prop(fade, "", unreal.MaterialProperty.MP_OPACITY)
     to_prop(c, "Roughness", unreal.MaterialProperty.MP_ROUGHNESS)
+    to_prop(node(mat, unreal.MaterialExpressionConstant, -300, 450, r=0.2), "", unreal.MaterialProperty.MP_SPECULAR)
     near = custom(mat, -700, 700, "AV waterfall (towards the camera)", av_falls_hlsl.WPO_HLSL, av_falls_hlsl.WPO_INPUTS, F3)
     # Not CameraVectorWS: that node only exists in the pixel shader, and this runs per vertex.
     to_cam = node(mat, unreal.MaterialExpressionSubtract, -1300, 760)

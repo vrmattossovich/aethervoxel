@@ -333,7 +333,7 @@ void UAVPlanetDensitySource::GetValleys(const FVector3d& FrameLocalPosition, dou
 		for (const AV::PlanetGen::StreamPoint& P : Stream)
 		{
 			const AV::DVec3 At = P.Up * (R + P.Height);
-			Valley.Stream.Add({FVector3d(At.X, At.Y, At.Z), P.bFalling});
+			Valley.Stream.Add({FVector3d(At.X, At.Y, At.Z), FVector3f(float(P.Across.X), float(P.Across.Y), float(P.Across.Z)), float(P.Left), float(P.Right), float(P.Depth), P.bFalling});
 		}
 		const FScopeLock Lock(&ValleyLock);
 		if (ValleyCache.Num() >= 32)

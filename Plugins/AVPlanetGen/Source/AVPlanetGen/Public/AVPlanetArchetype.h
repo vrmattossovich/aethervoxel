@@ -236,6 +236,7 @@ struct AVPLANETGEN_API FAVValleyDef
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Valleys") double MaxTempC = 15.0;
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Valleys") double PeakChill = 11.0;
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Valleys") uint8 StreamMaterial = 9;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Valleys") uint8 WetRockMaterial = 7;
 };
 
 namespace AV::PlanetGen

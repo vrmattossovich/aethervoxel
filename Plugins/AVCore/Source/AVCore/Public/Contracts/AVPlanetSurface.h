@@ -114,6 +114,9 @@ struct AVCORE_API FAVValley
 	struct FStreamPoint
 	{
 		FVector3d Position = FVector3d::ZeroVector; // frame-local metres, on the water, about 1 m apart
+		FVector3f Across = FVector3f::UnitX();      // unit, level, to one side
+		float Left = 0.0f, Right = 0.0f;            // m to the banks, against and along Across
+		float Depth = 0.0f;                         // m in the middle
 		bool bFalling = false;                      // the water falls from the point before to this one
 	};
 	uint64 Id = 0;

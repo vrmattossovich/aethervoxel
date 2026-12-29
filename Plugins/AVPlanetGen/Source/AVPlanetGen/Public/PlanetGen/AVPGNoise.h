@@ -357,6 +357,9 @@ namespace AV::PlanetGen
 		 *  slopes stay smooth and detail collects in valleys and flats. 0 disables. */
 		double Erosion = 0.0;
 		uint64_t Salt = 0;
+		/** Ridged: the slope of the crest weight counts too. Without it the gradient is off by up to a fifth where octaves
+		 *  meet, which shows as wrong light on steep rock. Off for the older layers, whose golden hashes hold it. */
+		bool bTrueGradient = false;
 
 		/** Wavelength of the shortest octave. */
 		double ShortestWavelength() const
@@ -444,6 +447,7 @@ namespace AV::PlanetGen
 		// Pass 2: combine in octave order, exactly as a one-octave-at-a-time loop would.
 		double Amp = 1.0;
 		double Weight = 1.0; // ridged: previous octave's crest weight
+		DVec3 WeightGradient{};
 		DVec3 Accum{};       // erosion: accumulated gradient (unnormalised)
 		for (int32_t I = 0; I < Count; ++I)
 		{
@@ -473,6 +477,11 @@ namespace AV::PlanetGen
 				// Weight by the previous octave so crests carry detail and valleys stay smooth.
 				V = R2 * Weight;
 				G = GR2 * Weight;
+				if (L.bTrueGradient)
+				{
+					G += WeightGradient * R2;
+					WeightGradient = R2 < 1.0 ? GR2 : DVec3{};
+				}
 				Weight = R2 < 1.0 ? (R2 > 0.0 ? R2 : 0.0) : 1.0;
 				break;
 			}

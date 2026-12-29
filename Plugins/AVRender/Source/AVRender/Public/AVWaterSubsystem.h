@@ -79,6 +79,10 @@ public:
 protected:
 	virtual bool DoesSupportWorldType(const EWorldType::Type WorldType) const override;
 
+public:
+	/** The material of running water, with the light, clock and colour that lakes get (MakeRunningWater). Null without it. */
+	UMaterialInterface* GetRiverMaterial();
+
 private:
 	struct FLakeEntry
 	{
@@ -150,6 +154,8 @@ private:
 	/** Ocean and lake instances of M_AVWater (each with its own sea state, shared ripples). */
 	UPROPERTY() TObjectPtr<UMaterialInstanceDynamic> OceanMID;
 	UPROPERTY() TObjectPtr<UMaterialInstanceDynamic> LakeMID;
+	UPROPERTY() TObjectPtr<UMaterialInstanceDynamic> RiverMID;
+	bool bRiverMaterialTried = false;
 
 	/** A lake disc being checked, a few vertices a frame, for spill over lower ground outside its
 	 *  basin (Kanpeki round 7: water drawn black over a sea beach). Rebuilt clipped when done. */

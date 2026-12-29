@@ -362,6 +362,7 @@ namespace AV::PlanetGen
 		double MinTempC = -3.0, MaxTempC = 15.0;             // at the lake
 		double PeakChill = 5.0;    // C colder on the peaks than their height alone makes them: snow from there up
 		uint8_t StreamMaterial = 9;  // Gravel
+		uint8_t WetRockMaterial = 7; // Basalt: dark, as rock is that never dries
 	};
 
 	struct Stratum

@@ -81,7 +81,11 @@ public:
 	UPROPERTY(Config, EditAnywhere, Category = "Weather")
 	TSoftObjectPtr<UMaterialInterface> BlowingSnowMaterial = TSoftObjectPtr<UMaterialInterface>(FSoftObjectPath(TEXT("/Game/AVRender/Materials/M_AVBlowingSnow.M_AVBlowingSnow")));
 
-	/** Mountain streams and waterfalls (UAVValleySubsystem). */
+	/** The running water of rivers and mountain streams (Single Layer Water). */
+	UPROPERTY(Config, EditAnywhere, Category = "Water")
+	TSoftObjectPtr<UMaterialInterface> RiverMaterial = TSoftObjectPtr<UMaterialInterface>(FSoftObjectPath(TEXT("/Game/AVRender/Materials/M_AVRiver.M_AVRiver")));
+
+	/** Falling water (UAVValleySubsystem). */
 	UPROPERTY(Config, EditAnywhere, Category = "Water")
 	TSoftObjectPtr<UMaterialInterface> WaterfallMaterial = TSoftObjectPtr<UMaterialInterface>(FSoftObjectPath(TEXT("/Game/AVRender/Materials/M_AVWaterfall.M_AVWaterfall")));
 

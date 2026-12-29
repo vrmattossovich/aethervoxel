@@ -124,11 +124,15 @@ if the land there rises 170 m or more, the climate is cool and damp enough and n
 takes about 0.3 ms per cell and its result is remembered. Placed valleys with walls of their own stood on the plain like
 castles (test on Kanpeki, 2026-12-29).
 
-* **Mountains** are the land's own, sharpened: crests and spurs grow by about half of what stands there already, gullies
-  run down the slopes, and a thick tilted bed of hard rock shows as a cliff now and then. The outline is uneven.
+* **Mountains** are the land's own, sharpened: crests and spurs grow by about half of what stands there already.
+  Spurs move the foot of the walls forward and back, ravines and gullies run down them (not everywhere: even flutes look
+  like a curtain), and beds of hard rock, tilted and folded, show as cliffs over ledges here and are buried there.
+  Close by, layers a few metres thick break the faces into courses. The outline is uneven.
 * **Lake**: up to 170 to 320 m radius, with a shore that wanders between 0.45 and 1 of it.
 * **Floor**: a stream leaves a hanging valley, drops 70 to 260 m in three falls of different height (the middle one takes
-  more than half) and runs into the lake. Below the lake the floor goes down with the land.
+  more than half) and runs into the lake. Below the lake the floor goes down with the land. Each fall has cut a
+  notch into the slope beside it and dug a pool where it lands. Rock within 7 to 22 m of falling water stays wet and is
+  dark basalt; stones lie along the stream.
 * **Open ground** (`SurfaceInfo::Meadow`): the lower shore and a lane up to the falls carry few trees and no reeds, so
   the falls are seen across the water.
 
@@ -137,9 +141,13 @@ land without the map has no mountains that suit one.
 
 * **Bed and water agree.** `TraceStream` walks the finished ground, so the water lies in the bed that the terrain has.
 * **Falls leave the rock** (`Pure/AVFallingWater.h`): from each lip the water keeps 2.4 m/s and falls freely, x = v t,
-  y = g t^2 / 2, but never closer than 0.35 m to the rock behind. The mesh carries the travel time of the water, and
-  the material moves its pattern by (travel time - clock), so it speeds up in falls and slows in pools by itself.
-* **Mist** is one local fog volume per valley and one where each fall lands. Valley mist follows the sun (thickest
+  y = g t^2 / 2, but never closer than 0.3 m to the rock behind. A fall is up to three sheets, each faster than the
+  one behind. They carry the seconds since the lip, and the material lays out plumes and strands in (seconds - clock), so
+  they move at the water's own speed and are drawn out as it falls faster.
+* **Stream and pools** (`Pure/AVRiverMesh.h`) use the river material, with real depth, current and foam that boils up
+  under a fall and drifts off.
+* **Mist** is seven low banks of local fog of different size over each lake and one volume of spray where each fall lands.
+  A local fog volume shows its radial cover times its height cover: with either at 0 there is no fog. Valley mist follows the sun (thickest
   around dawn, gone by late morning), damp ground and rain, and wind clears it.
 * **Sound**: AVAudio adds the powers of all falls within 4 km; distance takes the hiss first, then the roar.
 * **Lasting snow** (`EcologyDef.SnowFromC` and on) lies on high cold ground that is not too steep; plants stop there.
@@ -147,7 +155,8 @@ land without the map has no mountains that suit one.
 `IAVPlanetSurface::GetValleys` is the contract for all of them. The first call for a valley takes about 20 ms, so it is
 always made from a worker. Look at one with `AV.Player.GotoValley [Number] [falls]` (numbers count from where it was
 first used and keep their valley); `AV.Valley.Mist`, `AV.Valley.ForceMist`,
-`AV.Valley.Spray` and `AV.Valley.Falls` are live.
+`AV.Valley.Spray`, `AV.Valley.MistBanks` (1 to 7) and `AV.Valley.Falls` are live; `AV.Valley.FallLayers` (1 to 3) counts
+for valleys shown from then on.
 
 ### Wildlife (step 4)
 

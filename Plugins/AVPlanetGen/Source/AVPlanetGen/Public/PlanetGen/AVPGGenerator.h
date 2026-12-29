@@ -85,6 +85,8 @@ namespace AV::PlanetGen
 		double Turf = 0.0;       // ground hidden by turf
 		double Trail = 0.0;      // animal trail: share of the ground trodden bare
 		double Stream = 0.0;     // bed of a valley's stream
+		double Spray = 0.0;      // rock kept wet by a valley's falls
+		double Valley = 0.0;     // share of a valley's shape in the ground
 		double Snow = 0.0;       // ground under lasting snow
 		double Meadow = 0.0;     // kept open by a valley's lake: hardly a tree, no reeds
 	};
@@ -745,6 +747,8 @@ namespace AV::PlanetGen
 				S.Stream = Vs.Stream;
 			}
 			S.Meadow = Vs.Meadow;
+			S.Spray = Vs.Wet * Vs.Weight;
+			S.Valley = Vs.Weight;
 
 			// Lakes last: they flatten everything above into a bed and bank around a fixed level.
 			LakeSite Lake;
@@ -843,6 +847,8 @@ namespace AV::PlanetGen
 				S.Turf += Nd.Turf * W;
 				S.Trail += Nd.Trail * W;
 				S.Stream += Nd.Stream * W;
+				S.Spray += Nd.Spray * W;
+				S.Valley += Nd.Valley * W;
 				S.Snow += Nd.Snow * W;
 				S.Meadow += Nd.Meadow * W;
 				Dominant = W > Cell.W[Dominant] ? K : Dominant;
@@ -1149,32 +1155,70 @@ namespace AV::PlanetGen
 			}
 		}
 
-		/** The stream of a valley from its source to the lake, a point about every Step metres, on the finished ground. */
+		/**
+		 * The stream of a valley from its source to the lake, a point about every Step metres, on the finished ground.
+		 * Water stands in every hollow as high as the way out of it, and reaches as far to the sides as the ground lets it.
+		 */
 		void TraceStream(const ValleySite& V, double Step, std::vector<StreamPoint>& Out) const
 		{
 			const ThreadContextLease Lease(CacheId());
-			double Last = 1.0e300;
+			auto Ground = [&](const DVec3& Q) { return InterpolatedSurface(Q.Normalized(), 0, Lease.Get()).Height; };
+			std::vector<DVec3> Middle;
 			for (double U = V.HeadEnd - 60.0; U > 0.0; U -= Step)
 			{
 				const DVec3 Q = V.Centre + V.Axis * U + V.Side * Valleys::StreamOffset(V, Seed, U);
-				const DVec3 D = Q.Normalized();
-				const double Ground = InterpolatedSurface(D, 0, Lease.Get()).Height;
 				StreamPoint P;
-				P.Up = D;
-				// Water never climbs: where the bed rises it stands in a pool.
-				P.Height = Ground + V.WaterDepth < Last ? Ground + V.WaterDepth : Last;
-				P.HalfWidth = V.StreamHalfWidth;
-				if (P.Height <= V.Level)
-				{
-					P.Height = V.Level;
-					Out.push_back(P);
-					return;
-				}
-				P.bFalling = Last < 1.0e200 && Last - P.Height > 1.2 * Step;
-				Last = P.Height;
+				P.Up = Q.Normalized();
+				P.Height = Ground(Q); // the bed, for now
+				Middle.push_back(Q);
 				Out.push_back(P);
+				if (P.Height + V.WaterDepth <= V.Level)
+				{
+					break;
+				}
+			}
+			const size_t Num = Out.size();
+			double Below = V.Level; // the water downstream
+			for (size_t K = Num; K-- > 0;)
+			{
+				const double Bed = Out[K].Height;
+				Out[K].Height = Bed + V.WaterDepth > Below ? Bed + V.WaterDepth : Below;
+				Out[K].Depth = Out[K].Height - Bed;
+				Below = Out[K].Height;
+			}
+			for (size_t K = 0; K < Num; ++K)
+			{
+				StreamPoint& P = Out[K];
+				P.bFalling = K > 0 && Out[K - 1].Height - P.Height > 1.2 * Step;
+				const DVec3 Way = Middle[K + 1 < Num ? K + 1 : K] - Middle[K > 0 ? K - 1 : 0];
+				P.Across = Cross(P.Up, Way).Normalized();
+				if (P.bFalling)
+				{
+					P.Left = P.Right = V.StreamHalfWidth;
+					continue;
+				}
+				auto Reach = [&](const DVec3& To)
+				{
+					double Last = P.Depth;
+					const double Most = P.Depth > V.WaterDepth + 0.1 ? MostStreamReach : 2.0 * V.StreamHalfWidth;
+					for (double X = 1.0; X <= Most; X += 1.0)
+					{
+						const double Depth = P.Height - Ground(Middle[K] + To * X);
+						if (Depth <= 0.0)
+						{
+							return X - 1.0 + Last / (Last - Depth);
+						}
+						Last = Depth;
+					}
+					return Most;
+				};
+				P.Left = Reach(P.Across * -1.0);
+				P.Right = Reach(P.Across);
 			}
 		}
+
+		/** The widest a valley's stream or pool gets to one side, m. */
+		static constexpr double MostStreamReach = 22.0;
 
 		// --- Ruins and points of interest ---------------------------------------------------
 
@@ -3090,7 +3134,7 @@ namespace AV::PlanetGen
 				const double Cold = (E.SnowFromC - S.TemperatureC) / (E.SnowFromC - E.SnowFullC) + 0.35 * (S.Soil - 0.5);
 				S.Snow = SmoothStep(0.0, 1.0, Cold) * (1.0 - SmoothStep(0.9, 1.6, S.Slope)) * SmoothStep(E.SnowAltitude, E.SnowAltitude + 200.0, S.Height);
 			}
-			S.Turf *= (1.0 - S.Trail) * (1.0 - S.Stream) * (1.0 - S.Snow);
+			S.Turf *= (1.0 - S.Trail) * (1.0 - S.Stream) * (1.0 - S.Spray) * (1.0 - S.Snow);
 		}
 
 		void PickBiome(double H, SurfaceInfo& S) const
@@ -3888,8 +3932,8 @@ namespace AV::PlanetGen
 		 */
 		void AssignEcologyGround(const SurfaceInfo& S, const BiomeDef& B1, const BiomeDef& B2, VoxelSample& Out) const
 		{
-			uint8_t Ids[10] = {};
-			double Weights[10] = {};
+			uint8_t Ids[11] = {};
+			double Weights[11] = {};
 			int32_t Num = 0;
 			auto Add = [&](uint8_t Material, double W)
 			{
@@ -3907,6 +3951,10 @@ namespace AV::PlanetGen
 			if (S.Stream > 0.02)
 			{
 				Add(Arch.Valleys.StreamMaterial, 1.5 * S.Stream);
+			}
+			if (S.Spray > 0.02)
+			{
+				Add(Arch.Valleys.WetRockMaterial, 6.0 * S.Spray);
 			}
 			if (S.Snow > 0.02)
 			{
@@ -3978,6 +4026,12 @@ namespace AV::PlanetGen
 			const double LodBand = 1.5 * VoxelSize(Lod);
 			const double Topsoil = B1.TopsoilDepth + LodBand;
 			const double Soil = B1.SoilDepth + LodBand;
+			if (S.Valley > 0.0 && Depth > 0.0)
+			{
+				// Depth straight down is not depth under the surface of a wall. Half a voxel into one it already counted as deep,
+				// so its rock changed from one row of vertices to the next.
+				Depth /= std::sqrt(1.0 + S.Valley * S.Slope * S.Slope);
+			}
 			if (Depth >= Soil)
 			{
 				Out.Material = StrataMaterial(Depth + S.StrataOffset);

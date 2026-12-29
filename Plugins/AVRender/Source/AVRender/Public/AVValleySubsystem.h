@@ -2,15 +2,15 @@
 //
 // UAVValleySubsystem — the moving water and the mist of alpine valleys (IAVPlanetSurface::GetValleys).
 //
-// Each valley near the camera gets one mesh for its stream and falls (Pure/AVFallingWater.h, M_AVWaterfall), one
-// local fog volume over its lake that thickens towards dawn, and a small one where each fall lands. The lakes
+// Each valley near the camera gets one mesh for its stream, pools and falls (Pure/AVRiverMesh.h, AVFallingWater.h;
+// M_AVRiver, M_AVWaterfall), banks of local fog over its lake that thicken towards dawn, and one where each fall lands. The lakes
 // themselves belong to UAVWaterSubsystem, the roar to AVAudio.
 
 #pragma once
 
 #include "CoreMinimal.h"
 #include "Contracts/AVPlanetSurface.h"
-#include "Pure/AVFallingWater.h"
+#include "Pure/AVRiverMesh.h"
 #include "Subsystems/WorldSubsystem.h"
 #include "Tasks/Task.h"
 #include "AVValleySubsystem.generated.h"
@@ -39,8 +39,14 @@ private:
 	struct FBuilt
 	{
 		FAVValley Valley;
-		AV::Render::Falls::Mesh Mesh; // metres from the lake's centre
-		std::vector<AV::Render::Falls::Foot> Feet;
+		AV::Render::River::Water Water; // metres from the lake's centre
+	};
+	/** A bank of mist. */
+	struct FBank
+	{
+		TWeakObjectPtr<ULocalFogVolumeComponent> Fog;
+		AV::DVec3 At; // m from Lake
+		double Radius = 0.0, Strength = 0.0, Phase = 0.0;
 	};
 	struct FShown
 	{
@@ -49,11 +55,11 @@ private:
 		double LakeRadius = 0.0;
 		std::vector<AV::Render::Falls::Foot> Feet; // from Lake
 		TWeakObjectPtr<UProceduralMeshComponent> Water;
-		TWeakObjectPtr<ULocalFogVolumeComponent> Mist;
+		TArray<FBank> Mist;
 		TArray<TWeakObjectPtr<ULocalFogVolumeComponent>> Spray;
 	};
 
-	static TArray<FBuilt> Build(const IAVPlanetSurface* Surface, const FVector3d& At, const TArray<uint64>& Known);
+	static TArray<FBuilt> Build(const IAVPlanetSurface* Surface, const FVector3d& At, const TArray<uint64>& Known, int32 Layers);
 	void Show(const FBuilt& Built);
 	void Remove(FShown& Shown);
 	void Clear();

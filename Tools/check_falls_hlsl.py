@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Compile the waterfall shaders with glslang, without the editor."""
+"""Compile the waterfall and river shaders with glslang, without the editor."""
 from __future__ import annotations
 
 import shutil
@@ -13,16 +13,20 @@ sys.dont_write_bytecode = True
 sys.path.insert(0, str(ROOT / "Tools"))
 sys.path.insert(0, str(ROOT / "Tools" / "Editor"))
 import av_falls_hlsl as falls  # noqa: E402
+import av_river_hlsl as river  # noqa: E402
 import check_terrain_hlsl  # noqa: E402
 
-KINDS = {"UV0": "float2", "UV1": "float2", "CamV": "float3"}
+KINDS = {"UV0": "float2", "UV1": "float2", "UV2": "float2"}
+KINDS.update({n: "float3" for n in ("Sun", "CamV", "LocalCm", "Org", "N", "Flow", "Vcam", "FoamSky", "LakeAbs", "LakeScat")})
 
 
 def main() -> int:
     typed = lambda names: [(KINDS.get(n, "float"), n) for n in names]
     wrap = check_terrain_hlsl.wrap_node
     nodes = [
-        ("waterfall", "frag", wrap(falls.HLSL, typed(falls.INPUTS), [], [("float", "Opacity"), ("float3", "Emissive"), ("float", "Roughness")], "float3", "frag")),
+        ("waterfall", "frag", wrap(falls.HLSL, typed(falls.INPUTS), [], [(t, n) for n, t in falls.OUTPUTS], "float3", "frag")),
+        ("river", "frag", wrap(river.HLSL, typed(river.INPUTS), [], [(t, n) for n, t in river.OUTPUTS], "float3", "frag")),
+        ("river body", "frag", wrap(river.BODY_HLSL, typed(river.BODY_INPUTS), [], [(t, n) for n, t in river.BODY_OUTPUTS], "float3", "frag")),
         ("waterfall, towards the camera", "vert", wrap(falls.WPO_HLSL, typed(falls.WPO_INPUTS), [], [], "float3", "vert")),
     ]
     glslang = shutil.which("glslangValidator")
@@ -38,7 +42,7 @@ def main() -> int:
             if r.returncode != 0:
                 failed = True
                 print("ERROR: %s does not compile:\n%s" % (name, r.stdout[-3000:]))
-    print("waterfall shaders: " + ("FAILED" if failed else "ok"))
+    print("waterfall and river shaders: " + ("FAILED" if failed else "ok"))
     return 1 if failed else 0
 
 

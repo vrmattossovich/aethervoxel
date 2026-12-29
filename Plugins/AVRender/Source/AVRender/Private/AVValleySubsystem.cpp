@@ -2,7 +2,9 @@
 
 #include "AVValleySubsystem.h"
 #include "AVRenderSettings.h"
+#include "AVRunningWater.h"
 #include "AVSkySubsystem.h"
+#include "AVWaterSubsystem.h"
 #include "AVWeatherSubsystem.h"
 
 #include "AVCoreConversions.h"
@@ -21,6 +23,7 @@
 #include "ProceduralMeshComponent.h"
 
 namespace FW = AV::Render::Falls;
+namespace RV = AV::Render::River;
 
 static TAutoConsoleVariable<bool> CVarValleyFalls(TEXT("AV.Valley.Falls"), true,
 	TEXT("Streams and waterfalls of alpine valleys."));
@@ -30,12 +33,17 @@ static TAutoConsoleVariable<float> CVarValleyForceMist(TEXT("AV.Valley.ForceMist
 	TEXT("Debug: valley mist 0..1 whatever the hour and the weather (-1 = from them)."));
 static TAutoConsoleVariable<float> CVarValleySpray(TEXT("AV.Valley.Spray"), 1.0f,
 	TEXT("Strength of the spray where falls land (0 = none)."));
+static TAutoConsoleVariable<int32> CVarFallLayers(TEXT("AV.Valley.FallLayers"), FW::MaxLayers,
+	TEXT("Sheets of water in each fall, 1 to 3: fewer are cheaper up close (valleys shown from then on)."));
+static TAutoConsoleVariable<int32> CVarMistBanks(TEXT("AV.Valley.MistBanks"), 7,
+	TEXT("Banks of mist over each lake, 1 to 7."));
 
 namespace
 {
 	constexpr double SeenFrom = 9000.0;   // m: further off a fall is a pixel wide
 	constexpr double AskAgainAfter = 800.0; // m
 	constexpr double MistSeconds = 0.25;
+	constexpr int32 MostBanks = 7;
 
 	AV::DVec3 ToPure(const FVector3d& V) { return {V.X, V.Y, V.Z}; }
 }
@@ -90,7 +98,7 @@ void UAVValleySubsystem::WaitForQuery()
 	}
 }
 
-TArray<UAVValleySubsystem::FBuilt> UAVValleySubsystem::Build(const IAVPlanetSurface* Surface, const FVector3d& At, const TArray<uint64>& Known)
+TArray<UAVValleySubsystem::FBuilt> UAVValleySubsystem::Build(const IAVPlanetSurface* Surface, const FVector3d& At, const TArray<uint64>& Known, int32 Layers)
 {
 	TArray<FAVValley> Found;
 	Surface->GetValleys(At, SeenFrom, Found);
@@ -104,13 +112,13 @@ TArray<UAVValleySubsystem::FBuilt> UAVValleySubsystem::Build(const IAVPlanetSurf
 			continue; // shown already: only its id is needed
 		}
 		const FVector3d Lake = B.Valley.Centre * B.Valley.LakeSurface;
-		std::vector<FW::Point> Points;
+		std::vector<RV::StreamPoint> Points;
 		Points.reserve(size_t(B.Valley.Stream.Num()));
 		for (const FAVValley::FStreamPoint& P : B.Valley.Stream)
 		{
-			Points.push_back({ToPure(P.Position - Lake), P.bFalling});
+			Points.push_back({ToPure(P.Position - Lake), ToPure(FVector3d(P.Across)), P.Left, P.Right, P.Depth, P.bFalling});
 		}
-		B.Mesh = FW::Build(FW::Trace(Points, ToPure(B.Valley.Centre), B.Valley.StreamHalfWidth, B.Feet));
+		RV::BuildStream(Points, ToPure(B.Valley.Centre), B.Valley.StreamHalfWidth, Layers, B.Water);
 	}
 	return Out;
 }
@@ -161,45 +169,30 @@ void UAVValleySubsystem::Show(const FBuilt& Built)
 	S.Id = Built.Valley.Id;
 	S.Lake = ToPure(Built.Valley.Centre * Built.Valley.LakeSurface);
 	S.LakeRadius = Built.Valley.LakeRadius;
-	S.Feet = Built.Feet;
+	S.Feet = Built.Water.Feet;
 	const AV::DVec3 Up = ToPure(Built.Valley.Centre);
 
-	if (const int32 Num = int32(Built.Mesh.Positions.size()); Material && Num > 0)
+	UAVWaterSubsystem* WaterSystem = GetWorld()->GetSubsystem<UAVWaterSubsystem>();
+	S.Water = MakeRunningWater(Actor, Built.Water, S.Lake, WaterSystem ? WaterSystem->GetRiverMaterial() : nullptr, Material);
+	// Mist lies in banks, each of its own size and strength, not as one dome over the lake.
+	const AV::DVec3 East = ToPure(Built.Valley.Axis), North = AV::Cross(Up, East);
+	for (int32 I = 0; I < MostBanks; ++I)
 	{
-		TArray<FVector> V, N;
-		TArray<FVector2D> UV0, UV1;
-		TArray<int32> T(Built.Mesh.Triangles.data(), int32(Built.Mesh.Triangles.size()));
-		V.Reserve(Num);
-		N.Reserve(Num);
-		UV0.Reserve(Num);
-		UV1.Reserve(Num);
-		for (int32 I = 0; I < Num; ++I)
-		{
-			V.Add(AV::ToUU(Built.Mesh.Positions[I]));
-			N.Add(AV::ToFVector(Built.Mesh.Normals[I]));
-			UV0.Add(FVector2D(Built.Mesh.Across[I], Built.Mesh.Time[I]));
-			UV1.Add(FVector2D(Built.Mesh.Fall[I], Built.Mesh.Foam[I]));
-		}
-		UProceduralMeshComponent* Mesh = NewObject<UProceduralMeshComponent>(Actor);
-		Mesh->SetMobility(EComponentMobility::Movable);
-		Mesh->SetupAttachment(Actor->GetRootComponent());
-		Mesh->SetCollisionEnabled(ECollisionEnabled::NoCollision);
-		Mesh->SetCanEverAffectNavigation(false);
-		Mesh->SetCastShadow(false);
-		Mesh->bVisibleInRayTracing = false;
-		Mesh->bAffectDistanceFieldLighting = false;
-		Mesh->CreateMeshSection_LinearColor(0, V, T, N, UV0, UV1, {}, {}, {}, {}, false);
-		Mesh->SetMaterial(0, Material);
-		Mesh->RegisterComponent();
-		S.Water = Mesh;
+		FRandomStream Random(int32(S.Id ^ (S.Id >> 32)) + I * 7919);
+		FBank& Bank = S.Mist.AddDefaulted_GetRef();
+		const double Turn = I * 2.39996 + Random.FRandRange(-0.4f, 0.4f), Away = I == 0 ? 0.15 : Random.FRandRange(0.45f, 1.1f);
+		Bank.At = (East * FMath::Cos(Turn) + North * FMath::Sin(Turn)) * (Away * S.LakeRadius);
+		Bank.Radius = S.LakeRadius * Random.FRandRange(0.38f, 0.7f);
+		Bank.Strength = Random.FRandRange(0.45f, 1.0f);
+		Bank.Phase = Random.FRandRange(0.0f, 6.28f);
+		Bank.Fog = MakeFog(Up);
 	}
-	S.Mist = MakeFog(Up);
 	for (const FW::Foot& F : S.Feet)
 	{
 		S.Spray.Add(MakeFog(Up));
 	}
 	UE_LOG(LogAetherVoxel, Log, TEXT("AVRender: valley %016llx shown, lake %.0f m across, %d falls, %d triangles."),
-		S.Id, S.LakeRadius * 2.0, int32(S.Feet.size()), int32(Built.Mesh.Triangles.size() / 3));
+		S.Id, S.LakeRadius * 2.0, int32(S.Feet.size()), int32((Built.Water.Flat.Triangles.size() + Built.Water.Falling.Triangles.size()) / 3));
 }
 
 void UAVValleySubsystem::Remove(FShown& Shown)
@@ -208,9 +201,12 @@ void UAVValleySubsystem::Remove(FShown& Shown)
 	{
 		Shown.Water->DestroyComponent();
 	}
-	if (Shown.Mist.IsValid())
+	for (const FBank& Bank : Shown.Mist)
 	{
-		Shown.Mist->DestroyComponent();
+		if (Bank.Fog.IsValid())
+		{
+			Bank.Fog->DestroyComponent();
+		}
 	}
 	for (const TWeakObjectPtr<ULocalFogVolumeComponent>& Fog : Shown.Spray)
 	{
@@ -251,15 +247,23 @@ void UAVValleySubsystem::UpdateMist(const AV::DVec3& Camera)
 	const float SprayScale = FMath::Max(CVarValleySpray.GetValueOnGameThread(), 0.0f);
 	for (FShown& S : Valleys)
 	{
-		if (ULocalFogVolumeComponent* Fog = S.Mist.Get())
+		const int32 Banks = FMath::Clamp(CVarMistBanks.GetValueOnGameThread(), 1, MostBanks);
+		const double Clock = GetWorld()->GetTimeSeconds();
+		for (int32 I = 0; I < S.Mist.Num(); ++I)
 		{
-			// A flat layer over the lake and its meadows; the sphere only rounds off its edge.
-			// Extinctions are per radius of the sphere.
-			const float Density = float(Mist) * MistScale;
-			Fog->SetVisibility(Density > 0.02f);
-			Fog->SetRadialFogExtinction(0.12f * Density);
-			Fog->SetHeightFogExtinction(1.6f * Density);
-			Fog->SetHeightFogFalloff(2000.0f);
+			FBank& Bank = S.Mist[I];
+			if (ULocalFogVolumeComponent* Fog = Bank.Fog.Get())
+			{
+				// What shows is the radial cover times that of the height: the first lets the bank thin out towards its rim, the
+				// second keeps it low. Extinctions are per radius of the sphere, the falloff is in hundredths of one: the mist
+				// is down to a third 5 m above the water. Each bank swells and thins over a few minutes.
+				const double Breath = 0.75 + 0.25 * FMath::Sin(Clock * 0.021 + Bank.Phase);
+				const float Density = float(Mist * Bank.Strength * Breath) * MistScale;
+				Fog->SetVisibility(I < Banks && Density > 0.02f);
+				Fog->SetRadialFogExtinction(1.1f);
+				Fog->SetHeightFogExtinction(1.5f * Density * float(Bank.Radius / 120.0));
+				Fog->SetHeightFogFalloff(float(100.0 * Bank.Radius / 5.0));
+			}
 		}
 		for (int32 I = 0; I < S.Spray.Num(); ++I)
 		{
@@ -267,8 +271,11 @@ void UAVValleySubsystem::UpdateMist(const AV::DVec3& Camera)
 			{
 				const bool bNear = (S.Lake + S.Feet[size_t(I)].P - Camera).Length() < 3000.0;
 				Fog->SetVisibility(bNear && SprayScale > 0.0f);
-				Fog->SetRadialFogExtinction(1.1f * SprayScale);
-				Fog->SetHeightFogExtinction(0.0f);
+				Fog->SetRadialFogExtinction(1.6f * SprayScale);
+				// Without a share of the height there is no cover at all; spray thins out upwards.
+				Fog->SetHeightFogExtinction(2.2f * SprayScale);
+				Fog->SetHeightFogFalloff(180.0f);
+				Fog->SetHeightFogOffset(0.0f);
 			}
 		}
 	}
@@ -330,7 +337,7 @@ void UAVValleySubsystem::Tick(float DeltaTime)
 			Known.Add(S.Id);
 		}
 		const FVector3d At(Camera.X, Camera.Y, Camera.Z);
-		Query = UE::Tasks::Launch(UE_SOURCE_LOCATION, [Surface, At, Known = MoveTemp(Known)]() { return Build(Surface, At, Known); }, UE::Tasks::ETaskPriority::BackgroundNormal);
+		Query = UE::Tasks::Launch(UE_SOURCE_LOCATION, [Surface, At, Known = MoveTemp(Known), Layers = CVarFallLayers.GetValueOnGameThread()]() { return Build(Surface, At, Known, Layers); }, UE::Tasks::ETaskPriority::BackgroundNormal);
 		bQueryInFlight = bAsked = true;
 		AskedAt = Camera;
 	}
@@ -365,11 +372,17 @@ void UAVValleySubsystem::Tick(float DeltaTime)
 				Fog->SetWorldScale3D(FVector(RadiusM * AV::MetresToUU / ULocalFogVolumeComponent::GetBaseVolumeSize()));
 			}
 		};
-		Place(S.Mist.Get(), Lake, S.LakeRadius * 2.4);
+		for (const FBank& Bank : S.Mist)
+		{
+			// They drift a few metres to and fro.
+			const double Drift = GetWorld()->GetTimeSeconds() * 0.013 + Bank.Phase;
+			const AV::DVec3 At = Bank.At * (1.0 + 0.08 * FMath::Sin(Drift));
+			Place(Bank.Fog.Get(), Frames->FrameLocalToEngine(S.Lake + At), Bank.Radius);
+		}
 		for (int32 I = 0; I < S.Spray.Num(); ++I)
 		{
 			const FW::Foot& F = S.Feet[size_t(I)];
-			Place(S.Spray[I].Get(), Frames->FrameLocalToEngine(S.Lake + F.P), 6.0 + 0.45 * FMath::Min(F.Drop, 60.0));
+			Place(S.Spray[I].Get(), Frames->FrameLocalToEngine(S.Lake + F.P), F.HalfWidth + 5.0 + 0.22 * FMath::Min(F.Drop, 100.0));
 		}
 	}
 }

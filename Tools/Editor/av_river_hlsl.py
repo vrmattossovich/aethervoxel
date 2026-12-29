@@ -1,0 +1,171 @@
+# Copyright AetherVoxel. All rights reserved.
+"""
+av_river_hlsl.py - shader code of rivers (M_AVRiver, UAVRiverSubsystem).
+
+Plain Python, so Tools/check_falls_hlsl.py can compile it in CI without the editor. The mesh comes from
+Pure/AVRiverMesh.h: the tangent points downstream, UV0 = speed (m/s) and white water 0..1, UV1 = place across the
+water (0 middle, 1 bank) and depth of the bed (m).
+
+The pattern moves with the water: it is carried downstream for a while and then starts again from where it was, two
+copies half a period apart that take turns, so no copy is ever seen to jump. Waves of a rapid do the opposite, as in
+nature: they stand where they are over the stones while the water runs through them.
+"""
+
+STRUCT_HLSL = r"""
+struct AVRiverFns
+{
+    float Hash(int3 C, int P)
+    {
+        C = C - P * int3(floor(float3(C) / float(P)));
+        uint3 U = uint3(C);
+        uint H = U.x * 1597334677u ^ U.y * 3812015801u ^ U.z * 2798796415u;
+        H = (H ^ (H >> 16)) * 0x7feb352du;
+        H = (H ^ (H >> 15)) * 0x846ca68bu;
+        H ^= H >> 16;
+        return float(H & 0xffffffu) / 16777215.0;
+    }
+    // Smooth noise 0..1 (w) and its slope per cell (xyz). F cells a metre; 1024 * F must be a whole number.
+    float4 Wave(float3 Pm, float F)
+    {
+        float3 X = Pm * F, I = floor(X), D = X - I;
+        int3 C = int3(I);
+        int P = int(1024.0 * F + 0.5);
+        float3 U = D * D * D * (D * (D * 6.0 - 15.0) + 10.0), dU = 30.0 * D * D * (D * (D - 2.0) + 1.0);
+        float A = Hash(C, P), B = Hash(C + int3(1, 0, 0), P), E = Hash(C + int3(0, 1, 0), P), G = Hash(C + int3(1, 1, 0), P);
+        float H = Hash(C + int3(0, 0, 1), P), J = Hash(C + int3(1, 0, 1), P), K = Hash(C + int3(0, 1, 1), P), L = Hash(C + int3(1, 1, 1), P);
+        float K1 = B - A, K2 = E - A, K3 = H - A, K4 = A - B - E + G, K5 = A - E - H + K, K6 = A - B - H + J, K7 = B + E + H + L - A - G - J - K;
+        float V = A + K1 * U.x + K2 * U.y + K3 * U.z + K4 * U.x * U.y + K5 * U.y * U.z + K6 * U.z * U.x + K7 * U.x * U.y * U.z;
+        float3 S = dU * float3(K1 + K4 * U.y + K6 * U.z + K7 * U.y * U.z, K2 + K5 * U.z + K4 * U.x + K7 * U.z * U.x, K3 + K6 * U.x + K5 * U.y + K7 * U.x * U.y);
+        return float4(S, V);
+    }
+    // What is left of a pattern of F cells a metre when a pixel is Print metres wide.
+    float Keep(float F, float Print) { return saturate(1.5 - 2.2 * Print * F); }
+};
+"""
+
+INPUTS = ["LocalCm", "Org", "N", "Flow", "UV0", "UV1", "T", "Depth", "Vcam", "MinReflectUp", "MinRough", "MaxRough", "FoamAlbedo", "FoamSky", "WaterSpec"]
+OUTPUTS = [("BaseOut", "float3"), ("RoughOut", "float"), ("OpacityOut", "float"), ("EmissiveOut", "float3"), ("SpecOut", "float")]
+HLSL = STRUCT_HLSL + r"""
+AVRiverFns Rv;
+float3 Pm = LocalCm * 0.01 + Org;
+float3 Nv = normalize(N), Vn = normalize(Vcam);
+float3 Way = Flow - Nv * dot(Flow, Nv);
+Way = dot(Way, Way) > 1e-6 ? normalize(Way) : float3(0, 0, 0);
+float Speed = max(UV0.x, 0.05), White = saturate(UV0.y), Across = saturate(UV1.x), Bed = max(UV1.y, 0.0);
+// Width of a pixel on the water, longer along the view when looking flat.
+float Print = Depth * 0.01 * 0.0011 * lerp(1.0, 3.0, 1.0 - saturate(dot(Vn, Nv)));
+
+// Carried downstream, two copies in turn. Not all of the river changes over at once.
+const float Period = 1.7;
+float Shift = Rv.Wave(Pm, 0.0625).w * 2.0;
+float Ta = T / Period + Shift;
+float Pa = frac(Ta), Pb = frac(Ta + 0.5), Wa = 1.0 - abs(2.0 * Pa - 1.0);
+float3 Drift = Way * (Speed * Period);
+// Every turn starts from another place, so nobody sees it repeat.
+float3 Xa = Pm - Drift * (Pa - 0.5) + floor(Ta) * float3(17.0, 31.0, 7.0);
+float3 Xb = Pm - Drift * (Pb - 0.5) + floor(Ta + 0.5) * float3(17.0, 31.0, 7.0) + 53.0;
+Xa -= 1024.0 * floor(Xa / 1024.0);
+Xb -= 1024.0 * floor(Xb / 1024.0);
+
+// Ripples: swirls of slow water a few metres wide, chop that grows with the speed, and the waves of a rapid.
+float Lively = saturate(Speed / 3.0);
+float K1 = Rv.Keep(0.375, Print), K2 = Rv.Keep(1.5, Print), K3 = Rv.Keep(5.0, Print);
+float3 Slope = 0;
+float Froth = 0.0, Lost = 0.0;
+[branch] if (K1 > 0.0)
+{
+    float4 A = Rv.Wave(Xa, 0.375), B = Rv.Wave(Xb, 0.375);
+    float4 M = lerp(B, A, Wa);
+    Slope += M.xyz * (0.030 + 0.05 * Lively + 0.10 * White) * K1;
+    Froth += (M.w - 0.5) * 0.45 * K1;
+    // Standing waves: they stay, and breathe.
+    float4 St = Rv.Wave(Pm + Nv * (T * 0.35), 0.625);
+    Slope += St.xyz * (0.02 * Lively + 0.26 * White) * K1;
+    Froth += (St.w - 0.5) * 0.35 * White * K1;
+}
+[branch] if (K2 > 0.0)
+{
+    float4 M = lerp(Rv.Wave(Xb, 1.5), Rv.Wave(Xa, 1.5), Wa);
+    Slope += M.xyz * (0.022 + 0.06 * Lively + 0.14 * White) * K2;
+    Froth += (M.w - 0.5) * 0.5 * K2;
+}
+[branch] if (K3 > 0.0)
+{
+    float4 M = lerp(Rv.Wave(Xb, 5.0), Rv.Wave(Xa, 5.0), Wa);
+    Slope += M.xyz * (0.012 + 0.03 * Lively + 0.10 * White) * K3;
+    Froth += (M.w - 0.5) * 0.4 * K3;
+}
+// Two copies laid over each other are flatter than one: keep the contrast steady through the change.
+float Steady = 1.0 / sqrt(Wa * Wa + (1.0 - Wa) * (1.0 - Wa));
+Froth *= Steady;
+Slope *= Steady;
+Lost = (1.0 - K2) * (0.02 + 0.06 * Lively + 0.16 * White) + (1.0 - K3) * (0.01 + 0.05 * White);
+
+// White water: where the bed throws it up, in streaks drawn out along the current.
+float Streak = 0.0;
+[branch] if (K2 > 0.0)
+{
+    [unroll] for (int s = -1; s <= 1; ++s)
+    {
+        float3 O = Way * (0.55 * s) + 211.0;
+        Streak += lerp(Rv.Wave(Xb + O, 2.0).w, Rv.Wave(Xa + O, 2.0).w, Wa);
+    }
+    Streak = (Streak / 3.0 - 0.5) * 1.3 * Steady * K2;
+}
+// A little froth drifts on any fast water and gathers along the banks of it.
+float Cover = max(White, 0.16 * Lively * (0.5 + 0.8 * Across * Across));
+float Level = 0.5 + Froth * 0.8 + Streak;
+// Froth is a lace of bubbles, not a blanket: closed only at its thickest, torn towards its edges.
+float K4 = Rv.Keep(14.0, Print);
+float Lace = 0.5;
+[branch] if (K4 > 0.0 && Cover > 0.04)
+{
+    float Fine = lerp(Rv.Wave(Xb, 14.0).w, Rv.Wave(Xa, 14.0).w, Wa), Mid = lerp(Rv.Wave(Xb + 5.0, 6.0).w, Rv.Wave(Xa + 5.0, 6.0).w, Wa);
+    // Cells of open water between threads of bubbles.
+    Lace = lerp(0.5, 0.55 * (1.0 - abs(2.0 * Mid - 1.0)) + 0.45 * (1.0 - abs(2.0 * Fine - 1.0)), K4);
+}
+float Thick = saturate((Level - (0.97 - 0.72 * Cover)) / 0.34);
+float Foam = saturate(Thick * 1.5 - 0.9 * (1.0 - Lace) * (1.0 - 0.7 * Thick)) * lerp(0.75, 1.0, Thick);
+// Where a fall comes in it boils: white all over, with darker eddies.
+Foam = max(Foam, smoothstep(0.7, 1.0, White) * saturate(0.62 + 1.1 * (Level - 0.5) + 0.3 * (Lace - 0.5)));
+Foam = lerp(Cover * Cover * 0.62, Foam, K2);          // from afar its mean
+Foam *= 1.0 - smoothstep(0.93, 1.0, Across) * 0.5;
+
+float3 G = Slope - Nv * dot(Slope, Nv);
+float Shore = lerp(0.35, 1.0, saturate(Bed / 0.5)); // hardly a ripple in a hand's depth
+float3 Nw = normalize(Nv - G * Shore);
+// No reflection of what lies below the water: that part of the scene is dark or missing.
+[unroll] for (int r = 0; r < 3; ++r)
+{
+    float Up = dot(reflect(-Vn, Nw), Nv);
+    if (Up < MinReflectUp)
+    {
+        Nw = normalize(Nw + Nv * (MinReflectUp - Up + 0.01));
+    }
+}
+RoughOut = max(min(sqrt(0.0016 + 0.8 * Lost * Lost + 0.35 * Lost), max(MaxRough, 0.08)), MinRough);
+RoughOut = lerp(RoughOut, 0.6, Foam);
+BaseOut = Foam * FoamAlbedo * 1.35 * float3(0.95, 0.985, 1.0);
+OpacityOut = saturate(Foam * 0.95);
+EmissiveOut = Foam * FoamAlbedo * FoamSky;
+SpecOut = WaterSpec;
+if (!all(isfinite(Nw)) || !isfinite(RoughOut) || !isfinite(OpacityOut) || !all(isfinite(EmissiveOut)))
+{
+    Nw = Nv;
+    RoughOut = 0.1;
+    BaseOut = 0;
+    OpacityOut = 0;
+    EmissiveOut = 0;
+}
+return Nw;
+"""
+
+# What light does inside the water, per centimetre (see av_water_hlsl.water_body_hlsl: a small node of its own).
+# Rapids are full of bubbles: pale and dense.
+BODY_INPUTS = ["UV0", "LakeAbs", "LakeScat", "CoefScale"]
+BODY_OUTPUTS = [("AbsOut", "float3")]
+BODY_HLSL = r"""
+float Bubbles = saturate(UV0.y);
+AbsOut = LakeAbs * CoefScale;
+return (LakeScat * (1.0 + 2.0 * Bubbles) + float3(0.5, 0.62, 0.66) * Bubbles * Bubbles) * CoefScale;
+"""

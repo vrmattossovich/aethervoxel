@@ -134,9 +134,22 @@ namespace
 		{
 			const FLinearColor& Albedo = C[int64(I)];
 			const FLinearColor& Dir = N[int64(I)];
-			Out.Colour[I] = {Albedo.R * In.Tint.R, Albedo.G * In.Tint.G, Albedo.B * In.Tint.B};
+			Out.Colour[I] = {Albedo.R, Albedo.G, Albedo.B};
 			Out.Nx[I] = Dir.R * 2.0f - 1.0f;
 			Out.Ny[I] = (Dir.G * 2.0f - 1.0f) * (In.OpenGlNormal ? -1.0f : 1.0f);
+		}
+		if (const char* Fault = AV::Render::Ground::WhyNotGround(Out))
+		{
+			UE_LOG(LogAetherVoxel, Warning, TEXT("AVRender: %s can't cover ground (surface %d): %hs. The generated surface is used; take it out of ground.json."), *GetNameSafe(In.Colour), In.Surface, Fault);
+			return false;
+		}
+		if (In.Tone.R + In.Tone.G + In.Tone.B > 0.0f)
+		{
+			AV::Render::Ground::SetTone(Out, {In.Tone.R, In.Tone.G, In.Tone.B});
+		}
+		for (AV::Render::Ground::Rgb& C : Out.Colour)
+		{
+			C = {C.R * In.Tint.R, C.G * In.Tint.G, C.B * In.Tint.B};
 		}
 		return true;
 	}

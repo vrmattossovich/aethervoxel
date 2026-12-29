@@ -315,6 +315,7 @@ void UAVPlanetArchetype::ToPure(PG::PlanetArchetype& O) const
 	O.Valleys.MaxTempC = Valleys.MaxTempC;
 	O.Valleys.PeakChill = Valleys.PeakChill;
 	O.Valleys.StreamMaterial = Valleys.StreamMaterial;
+	O.Valleys.WetRockMaterial = Valleys.WetRockMaterial;
 	O.Trails.bEnabled = Trails.bEnabled;
 	O.Trails.CellSize = Trails.CellSize;
 	O.Trails.MudSoil = Trails.MudSoil;
@@ -623,6 +624,7 @@ void UAVPlanetArchetype::FromPure(const PG::PlanetArchetype& In)
 	Valleys.MaxTempC = In.Valleys.MaxTempC;
 	Valleys.PeakChill = In.Valleys.PeakChill;
 	Valleys.StreamMaterial = In.Valleys.StreamMaterial;
+	Valleys.WetRockMaterial = In.Valleys.WetRockMaterial;
 	Trails.bEnabled = In.Trails.bEnabled;
 	Trails.CellSize = In.Trails.CellSize;
 	Trails.MudSoil = In.Trails.MudSoil;

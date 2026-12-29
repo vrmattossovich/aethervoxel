@@ -9,6 +9,7 @@
 #include "Pure/AVPlantMesh.h"
 #include "Pure/AVLooseStones.h"
 #include "Pure/AVPlantSizes.h"
+#include "Pure/AVRiverMesh.h"
 #include "Pure/AVTrunk.h"
 #include "Pure/AVWaterMesh.h"
 #include "Pure/AVWeatherModel.h"
@@ -305,6 +306,28 @@ namespace
 		Check(std::fabs(Ground::FromScan(S, M).DepthM - Depth) < 0.05f * Depth, "scan: a height map takes its depth from the normals");
 		S.Rough.pop_back();
 		Check(Ground::FromScan(S, M).N == 0, "scan: incomplete input is refused");
+		// Textures unwrapped for one model are no ground.
+		Ground::Scan T;
+		T.M = 64;
+		for (int I = 0; I < 64 * 64; ++I)
+		{
+			const float X = float(I % 64) * 6.2831853f / 64.0f, Y = float(I / 64) * 6.2831853f / 64.0f;
+			const float G = 0.2f + 0.05f * std::sin(3.0f * X + std::cos(2.0f * Y)) + 0.04f * std::cos(5.0f * Y);
+			T.Colour.push_back({G, 0.9f * G, 0.7f * G});
+		}
+		Check(Ground::WhyNotGround(T) == nullptr, "scan: a tile that repeats is ground");
+		Ground::Scan Cut = T, Holes = T;
+		for (int I = 0; I < 64 * 64; ++I)
+		{
+			if (I % 64 >= 32) { Cut.Colour[size_t(I)] = Cut.Colour[size_t(I)] * (1.0f + 0.04f * float(I % 64 - 32)); }
+			if (I / 64 > 20 && I / 64 < 26) { Holes.Colour[size_t(I)] = {0.0f, 0.0f, 0.0f}; }
+		}
+		Check(Ground::WhyNotGround(Cut) != nullptr, "scan: edges that do not meet are found");
+		Check(Ground::WhyNotGround(Holes) != nullptr, "scan: black gaps are found");
+		Ground::SetTone(T, {0.10f, 0.12f, 0.14f});
+		double Mean = 0.0;
+		for (const Ground::Rgb& C : T.Colour) { Mean += double(C.B) / (64.0 * 64.0); }
+		Check(std::fabs(Mean - 0.14) < 1.0e-4, "scan: takes the tone it is given");
 	}
 
 	/** A lake's square sheet: on the sphere, facing out, without the triangles that touch a dry point. */
@@ -2085,45 +2108,67 @@ namespace
 	/** Falls stand off the rock, water only runs down and never backwards in time, mist follows the morning. */
 	void FallingWater()
 	{
+		// A mountain stream with two cliffs of 30 m and 50 m, each over four metres of run, and pools below them.
 		const DVec3 Up{0, 0, 1};
-		std::vector<Falls::Point> In;
+		std::vector<River::StreamPoint> In;
 		double X = 0.0, Z = 100.0;
 		for (int K = 0; K < 200; ++K)
 		{
-			// A bed with two cliffs of 30 m and 50 m, each over four metres of run.
 			const double Dz = (K >= 60 && K < 64) ? 7.5 : (K >= 120 && K < 124) ? 12.5 : 0.05;
+			const bool bPool = (K >= 64 && K < 76) || (K >= 124 && K < 138);
 			X += 1.0;
-			Z -= Dz;
-			In.push_back({DVec3{X, 3.0 * std::sin(X * 0.05), Z}, Dz > 1.2});
+			Z -= bPool ? 0.0 : Dz;
+			River::StreamPoint P;
+			P.P = DVec3{X, 3.0 * std::sin(X * 0.05), Z};
+			P.Across = DVec3{0, 1, 0};
+			P.Left = P.Right = bPool ? 7.0 : 2.0;
+			P.Depth = bPool ? 1.6 : 0.4;
+			P.bFalling = Dz > 1.2;
+			In.push_back(P);
 		}
-		std::vector<Falls::Foot> Feet;
-		const std::vector<Falls::Row> Rows = Falls::Trace(In, Up, 2.0, Feet);
-		Check(Feet.size() == 2 && std::fabs(Feet[0].Drop - 30.0) < 0.2 && std::fabs(Feet[1].Drop - 50.0) < 0.2, "falls: both found with their height");
-		bool bDown = true, bTime = true, bClear = true, bClose = true;
-		for (size_t K = 1; K < Rows.size(); ++K)
+		River::Water W;
+		River::BuildStream(In, Up, 2.0, 3, W);
+		Check(W.Feet.size() == 2 && std::fabs(W.Feet[0].Drop - 30.0) < 0.2 && std::fabs(W.Feet[1].Drop - 50.0) < 0.2, "falls: both found with their height");
+		const Falls::Mesh& M = W.Falling;
+		const size_t N = M.Positions.size();
+		Check(N > 0 && M.Normals.size() == N && M.Across.size() == N && M.Time.size() == N && M.Fallen.size() == N && M.Drop.size() == N && M.Phase.size() == N && M.HalfWidth.size() == N, "falls: every vertex is complete");
+		bool bIndex = true, bUnit = true, bTime = true, bClear = true, bWhole = true, bPhase = true;
+		for (const int32_t I : M.Triangles) { bIndex = bIndex && I >= 0 && size_t(I) < N; }
+		for (size_t V = 0; V < N; ++V)
 		{
-			bDown = bDown && Rows[K].P.Z <= Rows[K - 1].P.Z + 1.0e-9;
-			bTime = bTime && Rows[K].Time >= Rows[K - 1].Time;
-			bClose = bClose && (Rows[K].P - Rows[K - 1].P).Length() < 6.0;
-			for (const Falls::Point& P : In)
+			bUnit = bUnit && std::fabs(M.Normals[V].Length() - 1.0) < 1.0e-6;
+			// Half floats, which vertices are packed into, blur times far from 0.
+			bTime = bTime && M.Time[V] >= 0.0f && M.Time[V] < 8.0f;
+			bPhase = bPhase && M.Phase[V] == std::floor(M.Phase[V]) && M.Phase[V] < 1024.0f;
+			for (const River::StreamPoint& P : In)
 			{
 				// Rock at the same height must lie behind the sheet.
-				bClear = bClear && !(Rows[K].Fall >= 1.0 && std::fabs(P.P.Z - Rows[K].P.Z) < 0.5 && P.bFalling && P.P.X > Rows[K].P.X);
+				bClear = bClear && !(M.Fallen[V] >= 1.0f && P.bFalling && std::fabs(P.P.Z - M.Positions[V].Z) < 0.5 && P.P.X > M.Positions[V].X);
 			}
 		}
-		Check(bDown, "falls: water never climbs");
-		Check(bTime, "falls: time runs on");
-		Check(bClear, "falls: the sheet stands clear of the rock");
-		Check(bClose, "falls: no gaps");
-		const Falls::Mesh M = Falls::Build(Rows);
-		Check(M.Positions.size() == Rows.size() * Falls::Columns && M.Triangles.size() == (Rows.size() - 1) * (Falls::Columns - 1) * 6, "falls: mesh is whole");
-		bool bUp = true;
-		for (size_t T = 0; T + 2 < 60 * 3; T += 3)
+		for (size_t T = 0; T + 2 < M.Triangles.size(); T += 3)
 		{
-			const DVec3 A = M.Positions[size_t(M.Triangles[T])], B = M.Positions[size_t(M.Triangles[T + 1])], C = M.Positions[size_t(M.Triangles[T + 2])];
-			bUp = bUp && std::fabs(AV::Cross(B - A, C - A).Normalized().Z) > 0.9;
+			const size_t A = size_t(M.Triangles[T]), B = size_t(M.Triangles[T + 1]);
+			bWhole = bWhole && M.Phase[A] == M.Phase[B] && (M.Positions[A] - M.Positions[B]).Length() < 6.0;
 		}
-		Check(bUp, "falls: the stream lies flat");
+		Check(bIndex && bUnit, "falls: well indexed, unit normals");
+		Check(bTime, "falls: time starts at 0 at each lip");
+		Check(bPhase, "falls: a sheet's own number is whole and stays exact");
+		Check(bClear, "falls: the sheets stand clear of the rock");
+		Check(bWhole, "falls: no gaps, no triangle between two sheets");
+		const River::Surface& F = W.Flat;
+		bool bFlat = true, bIn = true, bBoil = false;
+		for (size_t V = 0; V < F.Positions.size(); ++V)
+		{
+			bFlat = bFlat && F.Normals[V].Z > 0.9;
+			bIn = bIn && F.Foam[V] >= 0.0f && F.Foam[V] <= 1.0f && F.Depth[V] >= 0.0f;
+			bBoil = bBoil || F.Foam[V] > 0.95f;
+		}
+		Check(!F.Positions.empty() && bFlat && bIn, "stream: lies flat between the falls");
+		Check(bBoil, "stream: the pools boil under the falls");
+		River::Water One;
+		River::BuildStream(In, Up, 2.0, 1, One);
+		Check(One.Falling.Positions.size() < N, "falls: fewer layers, fewer vertices");
 		Check(Falls::ValleyMist(2.0, true, 0.8, 1.0) > 4.0 * Falls::ValleyMist(50.0, true, 0.8, 1.0), "mist: thick at dawn, thin at noon");
 		Check(Falls::ValleyMist(2.0, true, 0.8, 12.0) < 0.01, "mist: wind clears it");
 	}

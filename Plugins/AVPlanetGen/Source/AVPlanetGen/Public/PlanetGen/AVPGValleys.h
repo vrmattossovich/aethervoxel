@@ -45,6 +45,10 @@ namespace AV::PlanetGen
 		static constexpr int32_t NumSteps = 3;
 		double StepU[NumSteps] = {};    // foot of each fall
 		double StepDrop[NumSteps] = {}; // m
+		double PoolRadius[NumSteps] = {}; // the plunge pool each fall has dug
+
+		/** Ground the face of a step takes from its foot to its lip: steep enough for the water to fall free. */
+		double FaceRun(int32_t K) const { return 3.0 + 0.06 * StepDrop[K]; }
 		double StreamHalfWidth = 2.2;
 		double WaterDepth = 0.3;
 	};
@@ -53,8 +57,10 @@ namespace AV::PlanetGen
 	struct StreamPoint
 	{
 		DVec3 Up;             // unit direction
+		DVec3 Across;         // unit, level, to the side
 		double Height = 0.0;  // water surface, m above the mean radius
-		double HalfWidth = 0.0;
+		double Depth = 0.0;   // m of water over the bed
+		double Left = 0.0, Right = 0.0; // m to the banks, against and along Across
 		bool bFalling = false; // from the point before to this one
 	};
 
@@ -74,6 +80,7 @@ namespace AV::PlanetGen
 			double Calm = 0.0;   // levelled floor: little small relief
 			double Meadow = 0.0; // open ground by the lake's lower shore and along the stream
 			double Stream = 0.0; // stream bed
+			double Wet = 0.0;    // rock face in the spray of a fall
 			DVec3 StreamGradient;
 			double Bed = 0.0;
 			DVec3 BedGradient;
@@ -87,8 +94,12 @@ namespace AV::PlanetGen
 			S.StepDrop[1] = Total * B;
 			S.StepDrop[2] = Total * (1.0 - A - B);
 			S.StepU[0] = S.LakeRadius * (1.0 + LakeBank) + 20.0 + 40.0 * HashToUnit(Mix64(H ^ 0xA6));
-			S.StepU[1] = S.StepU[0] + 60.0 + 70.0 * HashToUnit(Mix64(H ^ 0xA3));
-			S.StepU[2] = S.StepU[1] + 90.0 + 130.0 * HashToUnit(Mix64(H ^ 0xA4));
+			S.StepU[1] = S.StepU[0] + 60.0 + 45.0 * HashToUnit(Mix64(H ^ 0xA3));
+			S.StepU[2] = S.StepU[1] + 80.0 + 75.0 * HashToUnit(Mix64(H ^ 0xA4));
+			for (int32_t K = 0; K < ValleySite::NumSteps; ++K)
+			{
+				S.PoolRadius[K] = 6.0 + 0.06 * (S.StepDrop[K] < 120.0 ? S.StepDrop[K] : 120.0) + 2.0 * HashToUnit(Mix64(H ^ (0xB1ull + static_cast<uint64_t>(K))));
+			}
 			S.HeadEnd = S.StepU[2] + 450.0;
 			S.StreamHalfWidth = 2.8 + 2.0 * HashToUnit(Mix64(H ^ 0xA5));
 		}
@@ -137,6 +148,13 @@ namespace AV::PlanetGen
 			G = G + (G + Fold.Gradient * Tilt) * (Amount * (DStep - 1.0)) + AmountGradient * (Band * (Step - F));
 		}
 
+		/** The lie of the thin layers in the rock. */
+		inline NoiseSample Courses(uint64_t Seed, const DVec3& Q, double MinWave)
+		{
+			const NoiseLayer Layer{NoiseKind::Fbm, 38.0, 4, 2.0, 0.55, 0.0, 0xC0A5Eull};
+			return EvalLayer(Layer, Seed, Q, MinWave);
+		}
+
 		/** Land: height and gradient of the ground at Q without the valley. */
 		inline Shape Evaluate(const ValleySite& S, double Reach, double Sharpen, uint64_t Seed, const DVec3& Q, double MinWave, double Land, const DVec3& LandGradient)
 		{
@@ -164,7 +182,7 @@ namespace AV::PlanetGen
 				Out.WeightGradient = Out.WeightGradient - Bay.Gradient * (DEdge * 0.45 * R);
 			}
 			const double U = Dot(Off, S.Axis), V = Dot(Off, S.Side);
-			const double AbsV = V < 0.0 ? -V : V, SignV = V < 0.0 ? -1.0 : 1.0;
+			const double AbsV = V < 0.0 ? -V : V;
 
 			// Half width of the floor: wide by the lake, a narrow hanging valley above the steps, round at its head.
 			double DNarrow = 0.0;
@@ -184,8 +202,29 @@ namespace AV::PlanetGen
 				GradD = GRho * (1.0 + Bay.Value * Stray * DFree) + Bay.Gradient * (Stray * Free) - S.Axis * DHalf;
 				GradD += R > 1.0 ? Off * (Bay.Value * Free * 520.0 * DStray / R) : DVec3{};
 			}
+			// Buttresses stand out of the walls and clefts cut into them: where a wall is steep, moving its foot is all that shows.
+			double Df = D;
+			DVec3 GDf = GradD;
+			const NoiseLayer Folds{NoiseKind::Fbm, 640.0, 3, 2.0, 0.5, 0.0, 0xF01Dull};
+			NoiseSample Fold;
+			if (D > 0.0)
+			{
+				Fold = EvalLayer(Folds, Seed, Q, MinWave);
+				double DOut = 0.0;
+				const double Out01 = SmoothStep(0.0, 170.0, D, &DOut);
+				const NoiseLayer Spurs{NoiseKind::Ridged, 420.0, 6, 2.0, 0.52, 0.0, 0x5B12ull, true};
+				const NoiseSample N = EvalLayer(Spurs, Seed, Q, MinWave);
+				Df += 150.0 * Out01 * (N.Value - 0.4);
+				GDf += N.Gradient * (150.0 * Out01) + GradD * (150.0 * DOut * (N.Value - 0.4));
+				if (Df <= 0.0)
+				{
+					Df = 0.0;
+					GDf = DVec3{};
+				}
+			}
 			double DFoot = 0.0, DUp = 0.0;
-			const double Foot = SmoothStep(0.0, 330.0, D, &DFoot), Up = SmoothStep(0.0, 900.0, D, &DUp);
+			const double Foot = SmoothStep(0.0, 360.0, Df, &DFoot), Up = SmoothStep(0.0, 900.0, D, &DUp);
+			const DVec3 GFoot = GDf * DFoot;
 
 			// The land's own mountains, sharpened: crests and spurs grow with what stands there already.
 			const double X = Land - S.Level;
@@ -193,7 +232,7 @@ namespace AV::PlanetGen
 			DVec3 GRise = LandGradient;
 			if (X > 0.0 && Up > 0.0)
 			{
-				const NoiseLayer Crests{NoiseKind::Ridged, 1900.0, 8, 2.0, 0.46, 0.0, 0xC4E57ull};
+				const NoiseLayer Crests{NoiseKind::Ridged, 1900.0, 8, 2.0, 0.46, 0.0, 0xC4E57ull, true};
 				const NoiseSample N = EvalLayer(Crests, Seed, Q, MinWave);
 				constexpr double Soft = 1800.0; // high ground gains less for its height
 				const double Xs = X * Soft / (X + Soft), DXs = Soft * Soft / ((X + Soft) * (X + Soft));
@@ -201,76 +240,129 @@ namespace AV::PlanetGen
 				Rise += Xs * Up * Sharp;
 				GRise = GRise * (1.0 + DXs * Up * Sharp) + GradD * (Xs * DUp * Sharp) + N.Gradient * (Xs * Up * Sharpen * 2.2);
 			}
-			const NoiseLayer Folds{NoiseKind::Fbm, 640.0, 3, 2.0, 0.5, 0.0, 0xF01Dull};
 			if (X > 0.0 && D > 0.0)
 			{
-				// Gullies run down the walls: noise that is drawn out along the way up.
+				// Ravines and gullies run down the walls: noise drawn out along the way up. They wander, and there are stretches
+				// without any: even flutes side by side look like a curtain (Kanpeki, 2026-12-29).
 				double DHigh = 0.0;
 				const double High = SmoothStep(20.0, 260.0, X, &DHigh);
-				constexpr double Drawn = 0.82;
-				const NoiseLayer Gullies{NoiseKind::Ridged, 230.0, 4, 2.0, 0.5, 0.0, 0x6011ull};
-				const NoiseSample N = EvalLayer(Gullies, Seed, Q - GRho * (Drawn * D), MinWave);
-				const double Deep = 70.0 * High * Foot;
-				// Around the head they fan out.
-				const double Fan = Ahead > 0.0 ? 1.0 - Drawn * D / Rho : 1.0;
-				const double Along = Dot(N.Gradient, GRho);
-				const DVec3 GN = (N.Gradient - GRho * Along) * Fan + GRho * Along - GradD * (Drawn * Along);
-				Rise -= Deep * (N.Value - 0.3);
-				GRise = GRise - GN * Deep - (GradD * (DFoot * High) + LandGradient * (DHigh * Foot)) * (70.0 * (N.Value - 0.3));
+				const DVec3 GStart = GFoot * High + LandGradient * (DHigh * Foot);
+				const double Fan = Ahead > 0.0 ? 1.0 / Rho : 0.0;
+				auto Cut = [&](const NoiseLayer& Layer, double Drawn, double Bend, double Deep, const DVec3& GDeep)
+				{
+					// Around the head of the valley they fan out.
+					const NoiseSample N = EvalLayer(Layer, Seed, Q - GRho * (Drawn * D) + S.Axis * (Bend * Fold.Value), MinWave);
+					const double Along = Dot(N.Gradient, GRho);
+					const DVec3 GN = (N.Gradient - GRho * Along) * (1.0 - Drawn * D * Fan) + GRho * Along - GradD * (Drawn * Along) + Fold.Gradient * (Bend * Dot(N.Gradient, S.Axis));
+					Rise -= Deep * (N.Value - 0.3);
+					GRise = GRise - GN * Deep - GDeep * (N.Value - 0.3);
+				};
+				const NoiseLayer Ravines{NoiseKind::Ridged, 760.0, 4, 2.0, 0.5, 0.0, 0x4A71ull, true};
+				Cut(Ravines, 0.5, 260.0, 150.0 * High * Foot, GStart * 150.0);
+				double DGullied = 0.0;
+				const double Gullied = 0.15 + 0.85 * SmoothStep(-0.25, 0.3, Bay.Value - 0.5 * Fold.Value, &DGullied);
+				const NoiseLayer Gullies{NoiseKind::Ridged, 210.0, 4, 2.0, 0.5, 0.0, 0x6011ull, true};
+				Cut(Gullies, 0.62, 150.0, 48.0 * High * Foot * Gullied, GStart * (48.0 * Gullied) + (Bay.Gradient - Fold.Gradient * 0.5) * (0.85 * DGullied * 48.0 * High * Foot));
 
 				// Buttresses and loose blocks.
-				const NoiseLayer Crags{NoiseKind::Billow, 95.0, 4, 2.0, 0.52, 0.0, 0xC4A6ull};
+				const NoiseLayer Crags{NoiseKind::Billow, 120.0, 5, 2.0, 0.55, 0.0, 0xC4A6ull};
 				const NoiseSample C = EvalLayer(Crags, Seed, Q, MinWave);
-				const double Rocky = 40.0 * High * Foot;
+				const double Rocky = 62.0 * High * Foot;
 				Rise += Rocky * (C.Value - 0.3);
-				GRise += C.Gradient * Rocky + (GradD * (DFoot * High) + LandGradient * (DHigh * Foot)) * (40.0 * (C.Value - 0.3));
-
-				// A thick bed of hard rock now and then: a cliff over a ledge, tilted and folded, that shows here and is buried
-				// there. Thin and regular ones look like the steps of a quarry (Kanpeki, 2026-12-29).
-				const NoiseSample Fold = EvalLayer(Folds, Seed, Q, MinWave);
-				double DShows = 0.0, DOver = 0.0;
-				const double Shows = SmoothStep(0.05, 0.35, Fold.Value - 0.6 * Bay.Value, &DShows), Over = SmoothStep(80.0, 260.0, Rise, &DOver);
-				const DVec3 GAmount = (Fold.Gradient - Bay.Gradient * 0.6) * (DShows * Over * Foot) + GRise * (DOver * Shows * Foot) + GradD * (DFoot * Shows * Over);
-				Ledges(210.0, 520.0, Fold, 0.4 * Shows * Over * Foot, GAmount * 0.4, Rise, GRise);
+				GRise += C.Gradient * Rocky + GStart * (62.0 * (C.Value - 0.3));
 			}
 
-			// Floor along U. The lips of the steps wander so that no cliff is a ruler line, but not where the water runs.
-			const NoiseLayer Lips{NoiseKind::Fbm, 240.0, 5, 2.0, 0.55, 0.0, 0x115ull};
-			const NoiseSample Lip = EvalLayer(Lips, Seed, Q, MinWave);
-			double DBent = 0.0;
-			const double Bent = 10.0 + 120.0 * SmoothStep(15.0, 200.0, AbsV, &DBent);
-			const NoiseLayer Blocks{NoiseKind::Billow, 60.0, 4, 2.0, 0.55, 0.0, 0xB10Cull};
-			const NoiseSample B = EvalLayer(Blocks, Seed, Q, MinWave);
-			constexpr double Ribs = 13.0; // m that the face of a cliff stands forward and back
-			const double Along = U + Bent * Lip.Value + Ribs * (B.Value - 0.3);
-			const DVec3 GAlong = S.Axis + Lip.Gradient * Bent + B.Gradient * Ribs + S.Side * (SignV * 120.0 * DBent * Lip.Value);
-			// Sheer where the water falls, broken slopes towards the walls.
-			const double Sheer = 4.0 > MinWave ? 4.0 : MinWave;
-			const double Aside = AbsV > 40.0 ? AbsV - 40.0 : 0.0;
-			const double StepRun = Sheer + 0.7 * Aside;
-			double DRun = 0.0;
-			double Floor = 1.6, DFloor = 0.0;
-			for (int32_t K = 0; K < ValleySite::NumSteps; ++K)
+			// Floor along U. Beside the water the ground climbs from lip to lip as one broken slope of cliffs and ledges; the
+			// stream has cut its steps back into it, each with a pool at the foot of its fall.
+			const double Sv = V - StreamOffset(S, Seed, U), AbsS = Sv < 0.0 ? -Sv : Sv, SignS = Sv < 0.0 ? -1.0 : 1.0;
+			double Floor = 2.6;
+			DVec3 GFloor{};
+			if (U > S.StepU[0] - 140.0)
 			{
-				double Dk = 0.0;
-				Floor += S.StepDrop[K] * SmoothStep(S.StepU[K], S.StepU[K] + StepRun, Along, &Dk);
-				DFloor += S.StepDrop[K] * Dk;
-				DRun -= S.StepDrop[K] * Dk * (Along - S.StepU[K]) / StepRun;
-			}
-			if (Along > S.StepU[0])
-			{
-				Floor += 0.06 * (Along - S.StepU[0]);
-				DFloor += 0.06;
-			}
-			DVec3 GFloor = GAlong * DFloor + (Aside > 0.0 ? S.Side * (SignV * 0.7 * DRun) : DVec3{});
-			// Blocks and notches along the lips, away from the water.
-			if (Along > S.StepU[0] - 20.0 && U < S.HeadEnd && AbsV > 12.0)
-			{
-				double DIn = 0.0, DBeside = 0.0;
-				const double In = SmoothStep(S.StepU[0] - 20.0, S.StepU[0] + 15.0, Along, &DIn), Gone = 1.0 - SmoothStep(S.StepU[2] + 60.0, S.HeadEnd, U);
-				const double Beside = SmoothStep(12.0, 60.0, AbsV, &DBeside);
-				Floor += 22.0 * In * Beside * Gone * (B.Value - 0.3);
-				GFloor += (B.Gradient * (In * Beside) + (GAlong * (DIn * Beside) + S.Side * (SignV * DBeside * In)) * (B.Value - 0.3)) * (22.0 * Gone);
+				const NoiseLayer Lips{NoiseKind::Fbm, 170.0, 5, 2.0, 0.55, 0.0, 0x115ull};
+				const NoiseSample Lip = EvalLayer(Lips, Seed, Q, MinWave);
+				const NoiseLayer Blocks{NoiseKind::Billow, 46.0, 5, 2.0, 0.58, 0.0, 0xB10Cull};
+				const NoiseSample B = EvalLayer(Blocks, Seed, Q, MinWave);
+				// The steps. Their faces stand forward and back, but not where the water runs.
+				double DLoose = 0.0;
+				const double Loose = SmoothStep(3.0, 26.0, AbsS, &DLoose);
+				const NoiseLayer Stones{NoiseKind::Billow, 13.0, 4, 2.0, 0.55, 0.0, 0x570Eull};
+				const NoiseSample St = EvalLayer(Stones, Seed, Q, MinWave);
+				const double Bend = 60.0 * Lip.Value + 16.0 * (B.Value - 0.3) + 7.0 * (St.Value - 0.3);
+				const double Along = U + Loose * Bend;
+				const DVec3 GAlong = S.Axis + (Lip.Gradient * 60.0 + B.Gradient * 16.0 + St.Gradient * 7.0) * Loose + S.Side * (SignS * DLoose * Bend);
+				double Steps = 2.6, DSteps = 0.0;
+				for (int32_t K = 0; K < ValleySite::NumSteps; ++K)
+				{
+					const double Run = S.FaceRun(K) > MinWave ? S.FaceRun(K) : MinWave, Y = (Along - S.StepU[K]) / Run;
+					if (Y >= 1.0)
+					{
+						Steps += S.StepDrop[K];
+					}
+					else if (Y > 0.0)
+					{
+						// Nearly straight, rounded at the foot and at the lip.
+						double Dk = 0.0;
+						const double Round = SmoothStep(0.0, 1.0, Y, &Dk);
+						Steps += S.StepDrop[K] * (0.65 * Y + 0.35 * Round);
+						DSteps += S.StepDrop[K] * (0.65 + 0.35 * Dk) / Run;
+					}
+				}
+				if (Along > S.StepU[0])
+				{
+					Steps += 0.05 * (Along - S.StepU[0]);
+					DSteps += 0.05;
+				}
+				// The slope beside them, from lip to lip.
+				const double Climb = U + 90.0 * Lip.Value;
+				const DVec3 GClimb = S.Axis + Lip.Gradient * 90.0;
+				double Slope = 2.6, DSlope = 0.0, From = S.StepU[0] - 55.0;
+				for (int32_t K = 0; K < ValleySite::NumSteps; ++K)
+				{
+					const double To = S.StepU[K] + S.FaceRun(K) - 4.0;
+					if (Climb >= To)
+					{
+						Slope += S.StepDrop[K];
+					}
+					else if (Climb > From)
+					{
+						Slope += S.StepDrop[K] * (Climb - From) / (To - From);
+						DSlope = S.StepDrop[K] / (To - From);
+					}
+					From = To;
+				}
+				if (Climb > S.StepU[0])
+				{
+					Slope += 0.05 * (Climb - S.StepU[0]);
+					DSlope += 0.05;
+				}
+				DVec3 GSlope = GClimb * DSlope;
+				double DIn = 0.0;
+				const double In = SmoothStep(S.StepU[0] - 55.0, S.StepU[0] + 10.0, Climb, &DIn), Gone = 1.0 - SmoothStep(S.StepU[2] + 90.0, S.HeadEnd, U);
+				const double Rough = 34.0 * In * Gone;
+				Slope += Rough * (B.Value - 0.3);
+				GSlope += B.Gradient * Rough + GClimb * (34.0 * Gone * DIn * (B.Value - 0.3));
+				const NoiseLayer Tilts{NoiseKind::Fbm, 130.0, 2, 2.0, 0.5, 0.0, 0x711Full};
+				const NoiseSample Tilt = EvalLayer(Tilts, Seed, Q, MinWave);
+				Ledges(44.0, 70.0, Tilt, 0.62 * In * Gone, GClimb * (0.62 * Gone * DIn), Slope, GSlope);
+
+				// How far the stream's notch reaches to the sides: narrow at the foot of the slope, wider in the hanging valley.
+				double DBeside = 0.0;
+				const double Notch = 34.0 + 26.0 * (0.5 + Lip.Value > 0.0 ? 0.5 + Lip.Value : 0.0);
+				const double Beside = SmoothStep(15.0, Notch, AbsS, &DBeside);
+				const double DNotch = 0.5 + Lip.Value > 0.0 ? 26.0 : 0.0;
+				Floor = Steps + (Slope - Steps) * Beside;
+				GFloor = GAlong * (DSteps * (1.0 - Beside)) + GSlope * Beside + (S.Side * SignS - Lip.Gradient * (DNotch * (AbsS - 15.0) / (Notch - 15.0))) * (DBeside * (Slope - Steps));
+				// Rock that never dries: beside the falls and behind them.
+				const double Drip = AbsS + 9.0 * Lip.Value + 5.0 * (St.Value - 0.3);
+				Out.Wet = (1.0 - SmoothStep(7.0, 22.0, Drip)) * In * Gone * SmoothStep(0.8, 2.0, GFloor.Length());
+				if (MinWave < 6.0)
+				{
+					// Layers of rock a few metres thick: courses of blocks in the faces, not where the water runs.
+					const NoiseSample Bed = Courses(Seed, Q, MinWave);
+					const double Shows = Loose * In * Gone;
+					Ledges(8.5, 11.0, Bed, 0.6 * Shows, (S.Side * (SignS * DLoose * In) + GClimb * (DIn * Loose)) * (0.6 * Gone), Floor, GFloor);
+				}
 			}
 			// A shallow trough.
 			const double Edge = Half + 60.0, Bow = V / Edge;
@@ -293,31 +385,75 @@ namespace AV::PlanetGen
 				Floor += (X - Floor) * Down;
 			}
 
-			Out.Height = S.Level + Floor + (Rise - Floor) * Foot;
-			Out.Gradient = GFloor * (1.0 - Foot) + GRise * Foot + GradD * (DFoot * (Rise - Floor));
+			double Wall = (Rise - Floor) * Foot;
+			DVec3 GWall = (GRise - GFloor) * Foot + GFoot * (Rise - Floor);
+			if (Wall > 25.0)
+			{
+				// Beds of hard rock: a cliff over a ledge, tilted and folded, that shows here and is buried there. Thin and
+				// regular ones look like the steps of a quarry (Kanpeki, 2026-12-29).
+				double DShows = 0.0, DOver = 0.0;
+				const double Shows = SmoothStep(-0.25, 0.25, Fold.Value - 0.6 * Bay.Value, &DShows), Over = SmoothStep(25.0, 160.0, Wall, &DOver);
+				const DVec3 GAmount = (Fold.Gradient - Bay.Gradient * 0.6) * (DShows * Over) + GWall * (DOver * Shows);
+				Ledges(130.0, 380.0, Fold, 0.55 * Shows * Over, GAmount * 0.55, Wall, GWall);
+				if (MinWave < 6.0)
+				{
+					Ledges(12.0, 16.0, Courses(Seed, Q, MinWave), 0.5 * Over, GWall * (0.5 * DOver), Wall, GWall);
+				}
+			}
+			Out.Height = S.Level + Floor + Wall;
+			Out.Gradient = GFloor + GWall;
 			Out.Peak = Up * SmoothStep(250.0, 900.0, Rise);
 			Out.Calm = Out.Weight * (1.0 - Foot);
 			// Meadows: from the lower shore outwards, in a wandering outline, and a lane up to the falls.
 			const double Lower = SmoothStep(-0.35, 0.35, -U / S.LakeRadius + 0.8 * Bay.Value) * (1.0 - SmoothStep(1.5, 2.3, R / S.LakeRadius + 1.4 * Bay.Value));
-			const double Lane = SmoothStep(0.0, S.LakeRadius, U) * (1.0 - SmoothStep(S.StepU[1], S.StepU[1] + 60.0, U)) * (1.0 - SmoothStep(35.0, 110.0, AbsV + 60.0 * Lip.Value));
+			const double Lane = SmoothStep(0.0, S.LakeRadius, U) * (1.0 - SmoothStep(S.StepU[1], S.StepU[1] + 60.0, U)) * (1.0 - SmoothStep(35.0, 110.0, AbsV + 60.0 * Bay.Value));
 			Out.Meadow = (Lower > Lane ? Lower : Lane) * Out.Weight;
 
-			// The stream, from the hanging valley to the lake.
-			if (U > 0.0 && U < S.HeadEnd && AbsV < 60.0)
+			// The stream, from the hanging valley to the lake, and the pools the falls have dug.
+			if (U > 0.0 && U < S.HeadEnd && AbsS < 60.0 && MinWave < 17.0) // to LOD 4: plants are decided on LOD 3
 			{
-				const double Sv = V - StreamOffset(S, Seed, U);
-				const double AbsS = Sv < 0.0 ? -Sv : Sv;
-				double DBank = 0.0;
-				const double Wide2 = 0.5 * MinWave > S.StreamHalfWidth ? 0.5 * MinWave : S.StreamHalfWidth;
-				const double In = 1.0 - SmoothStep(0.7 * Wide2, 2.2 * Wide2, AbsS, &DBank);
 				const double Source = 1.0 - SmoothStep(S.HeadEnd - 90.0, S.HeadEnd - 20.0, U);
-				if (In > 0.0 && MinWave < 8.0)
+				const NoiseLayer Banks{NoiseKind::Fbm, 13.0, 3, 2.0, 0.55, 0.0, 0xBA2Cull};
+				const NoiseSample Bank = EvalLayer(Banks, Seed, Q, MinWave);
+				const double Brook = 0.5 * MinWave > S.StreamHalfWidth ? 0.5 * MinWave : S.StreamHalfWidth;
+				// T: 0 in the middle, 1 at the edge of the water, 2.4 where the bank ends. The deeper of bed and pool counts, and
+				// the wider of their banks.
+				constexpr double Brim = 1.05; // m the banks stand over the edge of the bed
+				double Dug = 0.0;
+				DVec3 GDug{};
+				auto Dig = [&](double T, const DVec3& GT, double Deep)
 				{
-					Out.Stream = In * Source;
-					Out.StreamGradient = S.Side * (-(Sv < 0.0 ? -1.0 : 1.0) * DBank * Source);
-					Out.Bed = S.Level + Floor - 0.8;
-					Out.BedGradient = GFloor;
+					if (T >= 2.4)
+					{
+						return;
+					}
+					double DBank = 0.0;
+					const double In = 1.0 - SmoothStep(1.0, 2.4, T, &DBank), Bowl = T < 1.0 ? Deep * (1.0 - T * T) : 0.0;
+					if (In * Source > Out.Stream)
+					{
+						Out.Stream = In * Source;
+						Out.StreamGradient = GT * (-DBank * Source);
+					}
+					if (Bowl > Dug)
+					{
+						Dug = Bowl;
+						GDug = GT * (-2.0 * T * Deep);
+					}
+				};
+				const double Ragged = 1.0 + 0.5 * Bank.Value;
+				Dig(AbsS / Brook * Ragged, S.Side * (SignS / Brook * Ragged) + Bank.Gradient * (0.5 * AbsS / Brook), 0.4);
+				for (int32_t K = 0; K < ValleySite::NumSteps; ++K)
+				{
+					// Dug where the water lands, right up to the rock.
+					const double Pool = S.PoolRadius[K], Du = U - (S.StepU[K] - 0.55 * Pool), Far = std::sqrt(Du * Du + Sv * Sv);
+					if (U < S.StepU[K] + 0.25 && Far < 3.6 * Pool)
+					{
+						Dig(Far * Ragged / Pool, (Far > 1.0e-6 ? (S.Axis * Du + S.Side * Sv) * (Ragged / (Far * Pool)) : DVec3{}) + Bank.Gradient * (0.5 * Far / Pool),
+							1.4 + 0.012 * S.StepDrop[K]);
+					}
 				}
+				Out.Bed = S.Level + Floor - Brim - Dug;
+				Out.BedGradient = GFloor - GDug;
 			}
 			return Out;
 		}

@@ -446,6 +446,19 @@ void UAVWaterSubsystem::ResetBody()
 	}
 }
 
+UMaterialInterface* UAVWaterSubsystem::GetRiverMaterial()
+{
+	if (!RiverMID && !bRiverMaterialTried)
+	{
+		bRiverMaterialTried = true;
+		if (UMaterialInterface* M = LoadMaterial(GetDefault<UAVRenderSettings>()->RiverMaterial, TEXT("River")))
+		{
+			RiverMID = UMaterialInstanceDynamic::Create(M, this, TEXT("AV_RiverMID"));
+		}
+	}
+	return RiverMID;
+}
+
 UProceduralMeshComponent* UAVWaterSubsystem::NewWaterComponent(const TCHAR* Name)
 {
 	if (!WaterActor)
@@ -1780,6 +1793,7 @@ void UAVWaterSubsystem::UpdateMaterialParameters()
 	};
 	Apply(OceanMID, OceanChop);
 	Apply(LakeMID, LakeChop);
+	Apply(RiverMID, 0.0);
 	const bool bLakeWater = CVarLakeWater.GetValueOnGameThread();
 	if (LakeMID)
 	{
@@ -1799,7 +1813,7 @@ void UAVWaterSubsystem::UpdateMaterialParameters()
 		}
 	}
 	const AV::Water::Optics Lake = AV::Water::LakeSurfaceOptics();
-	for (UMaterialInstanceDynamic* M : {OceanMID.Get(), LakeMID.Get()})
+	for (UMaterialInstanceDynamic* M : {OceanMID.Get(), LakeMID.Get(), RiverMID.Get()})
 	{
 		if (M)
 		{
