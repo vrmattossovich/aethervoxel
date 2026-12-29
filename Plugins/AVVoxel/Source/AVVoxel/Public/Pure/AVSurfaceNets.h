@@ -38,6 +38,8 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <memory>
+#include <mutex>
 #include <unordered_map>
 #include <vector>
 
@@ -75,6 +77,114 @@ namespace AV::Voxel
 		}
 	};
 
+	/**
+	 * Remembers where the ground of a chunk column lies (DensityFunction::ColumnBounds), so chunks wholly in rock or
+	 * wholly in the air are known to be empty without sampling 35^3 values. On a planet with 20 km between sea bed and
+	 * peaks that is nine chunks in ten: a stack of about ten chunks over one patch of ground, all sharing one entry.
+	 * Belongs to one density; thread-safe. A column is worked out once, by the first thread that asks.
+	 */
+	class ColumnBoundsCache
+	{
+	public:
+		/** 1 = the density is air on the chunk's whole closed lattice, read at SampleLod (its own LOD or the next); -1 = solid; 0 = not known; or what Learn was told. */
+		int32_t Sign(const CubeSphereLattice& Lattice, const DensityFunction& Density, const ChunkKey& Key, int32_t SampleLod)
+		{
+			const double Bottom = Lattice.Radius(double(Key.MinC())), Top = Lattice.Radius(double(Key.MinC() + Key.SizeLod0()));
+			// The coarser column covers more ground than this chunk: careful, never wrong.
+			const std::shared_ptr<Column> C = FindColumn(Lattice, Density, SampleLod > Key.Lod ? Key.Parent() : Key);
+			if (Bottom >= C->Range.AirAbove)
+			{
+				return 1;
+			}
+			if (Top <= C->Range.SolidBelow)
+			{
+				return -1;
+			}
+			{
+				const std::lock_guard<std::mutex> Lock(Mutex);
+				const std::unordered_map<uint64_t, int8_t>& Map = Known[SampleLod > Key.Lod ? 1 : 0];
+				const auto It = Map.find(Key.Pack());
+				if (It != Map.end())
+				{
+					return It->second;
+				}
+			}
+			if (Top > C->Range.TunnelBelow)
+			{
+				return 0;
+			}
+			// In the depths that tunnels reach.
+			std::vector<DVec3> Dirs;
+			Directions(Lattice, Key, Dirs);
+			const int32_t Value = Density.NoTunnel(Dirs.data(), int32_t(Dirs.size()), Bottom, Top, SampleLod) ? -1 : 0;
+			Learn(Key, SampleLod, Value);
+			return Value;
+		}
+
+		/** Keep an answer. It holds for good, and a chunk is meshed again whenever a neighbour changes its LOD. */
+		void Learn(const ChunkKey& Key, int32_t SampleLod, int32_t Value)
+		{
+			const std::lock_guard<std::mutex> Lock(Mutex);
+			std::unordered_map<uint64_t, int8_t>& Map = Known[SampleLod > Key.Lod ? 1 : 0];
+			if (Map.size() >= MaxKnown)
+			{
+				Map.clear();
+			}
+			Map[Key.Pack()] = int8_t(Value);
+		}
+
+	private:
+		struct Column
+		{
+			std::once_flag Once;
+			DensityFunction::ColumnRange Range;
+		};
+
+		static void Directions(const CubeSphereLattice& Lattice, const ChunkKey& Key, std::vector<DVec3>& Out)
+		{
+			Out.reserve(size_t(ChunkCells + 1) * (ChunkCells + 1));
+			for (int64_t Y = 0; Y <= ChunkCells; ++Y)
+			{
+				for (int64_t X = 0; X <= ChunkCells; ++X)
+				{
+					Out.push_back(Lattice.Direction(Key.Face, double(Key.MinA() + X * Key.Step()), double(Key.MinB() + Y * Key.Step())));
+				}
+			}
+		}
+
+		std::shared_ptr<Column> FindColumn(const CubeSphereLattice& Lattice, const DensityFunction& Density, ChunkKey Key)
+		{
+			Key.Z = 0;
+			std::shared_ptr<Column> C;
+			{
+				const std::lock_guard<std::mutex> Lock(Mutex);
+				if (Columns.size() >= MaxColumns)
+				{
+					Columns.clear(); // threads that still use a column keep it alive
+				}
+				std::shared_ptr<Column>& Slot = Columns[Key.Pack()];
+				if (!Slot)
+				{
+					Slot = std::make_shared<Column>();
+				}
+				C = Slot;
+			}
+			std::call_once(C->Once, [&]()
+			{
+				std::vector<DVec3> Dirs;
+				Directions(Lattice, Key, Dirs);
+				C->Range = Density.ColumnBounds(Dirs.data(), int32_t(Dirs.size()), Key.Lod);
+			});
+			return C;
+		}
+
+		static constexpr size_t MaxColumns = 100000; // about 12 MB
+		static constexpr size_t MaxKnown = 200000;   // per map, about 8 MB
+		std::mutex Mutex;
+		std::unordered_map<uint64_t, std::shared_ptr<Column>> Columns;
+		std::unordered_map<uint64_t, int8_t> Known[2]; // Sign where the ground's height doesn't tell, read at the chunk's own LOD and at the next
+	};
+
 	struct MeshRequest
 	{
 		const CubeSphereLattice* Lattice = nullptr;
@@ -83,7 +193,8 @@ namespace AV::Voxel
 		const DensityFunction* Density = nullptr;
 		const std::vector<EditOp>* Ops = nullptr; // sorted by Seq, from EditStore::Gather
 		const std::vector<QSample>* CachedGrid = nullptr; // optional: grid from a previous job
-		std::vector<QSample>* OutGrid = nullptr;          // optional: receives the grid to cache
+		std::vector<QSample>* OutGrid = nullptr;          // optional: receives the grid to cache; left empty when none was needed
+		ColumnBoundsCache* Bounds = nullptr;              // optional: skips the sampling of chunks without a surface; same result
 
 		// Edit baking (a cache, never a change of the terrain's definition). A baked grid holds
 		// this chunk's own-LOD in-face lattice values with every op of Seq <= BakedSeq already
@@ -136,7 +247,16 @@ namespace AV::Voxel
 			const ChunkKey& K = Req.Key;
 			Out.Origin = L->World(K.Face, double(K.MinA() + K.SizeLod0() / 2), double(K.MinB() + K.SizeLod0() / 2), double(K.MinC() + K.SizeLod0() / 2));
 
+			if (Req.Bounds && !bHasOps && !Baked && HasNoSurface(*Req.Bounds))
+			{
+				return true;
+			}
+
 			FillGrid(Req, Out);
+			if (Req.Bounds)
+			{
+				Req.Bounds->Learn(Key, Lod, GridSign());
+			}
 			if (Req.OutBakedGrid)
 			{
 				Bake(*Req.OutBakedGrid, Req.OutBakedSeq);
@@ -189,6 +309,92 @@ namespace AV::Voxel
 				return size_t(Mix64(uint64_t(K.A) ^ Mix64(uint64_t(K.B) ^ Mix64(uint64_t(K.C) ^ (uint64_t(K.Face) << 8 | uint64_t(K.Lod))))));
 			}
 		};
+
+		/**
+		 * True when every value the empty-chunk test below would read has the same sign. Those are this chunk's own closed
+		 * lattice and, beside a coarser leaf, points of the next coarser lattice within the same footprint and radii.
+		 */
+		bool HasNoSurface(ColumnBoundsCache& Bounds)
+		{
+			const int32_t Own = Bounds.Sign(*L, *Density, Key, Lod);
+			if (Own == 0 || Own == Mixed)
+			{
+				return false;
+			}
+			if (!bCoarserAround)
+			{
+				return true;
+			}
+			for (const int8_t N : Ring.Lod)
+			{
+				if (N > Lod + 1)
+				{
+					return false; // not 2:1 balanced: let the full path deal with it
+				}
+			}
+			int32_t Coarse = Bounds.Sign(*L, *Density, Key, Lod + 1);
+			if (Coarse == 0)
+			{
+				Coarse = CoarseSign();
+				Bounds.Learn(Key, Lod + 1, Coarse);
+			}
+			return Coarse == Own;
+		}
+
+		/** Combines signs into 1 (all air), -1 (all solid) or, once both appear, Mixed. */
+		static constexpr int32_t Mixed = 2;
+		static int32_t Join(int32_t Sign, bool bSolid)
+		{
+			const int32_t S = bSolid ? -1 : 1;
+			return Sign == 0 || Sign == S ? S : Mixed;
+		}
+
+		/** Sign of the points of the next coarser lattice on this chunk's closed block (17^3 samples). */
+		int32_t CoarseSign()
+		{
+			constexpr int32_t N = ChunkCells / 2 + 1;
+			ColumnDirs.clear();
+			double Radii[N];
+			for (int32_t Y = 0; Y < N; ++Y)
+			{
+				for (int32_t X = 0; X < N; ++X)
+				{
+					ColumnDirs.push_back(L->Direction(Key.Face, double(ExtA(2 * X)), double(ExtB(2 * Y))));
+				}
+				Radii[Y] = L->Radius(double(ExtC(2 * Y)));
+			}
+			ColumnOut.resize(size_t(N) * N * N);
+			Density->SampleColumns(ColumnDirs.data(), N * N, Radii, N, Lod + 1, ColumnOut.data());
+			RawSamples += N * N * N;
+			const double Voxel = L->VoxelSize(Lod + 1);
+			int32_t Sign = 0;
+			for (size_t I = 0; I < ColumnOut.size() && Sign != Mixed; ++I)
+			{
+				Sign = Join(Sign, Quantize(ColumnOut[I], Voxel).Q < 0);
+			}
+			return Sign;
+		}
+
+		/** Sign of the grid on this chunk's closed block, without edits. */
+		int32_t GridSign() const
+		{
+			int32_t Sign = 0;
+			for (int32_t Z = 0; Z <= ChunkCells; ++Z)
+			{
+				for (int32_t Y = 0; Y <= ChunkCells; ++Y)
+				{
+					for (int32_t X = 0; X <= ChunkCells; ++X)
+					{
+						Sign = Join(Sign, Grid[size_t(GridIndex(X, Y, Z))].Q < 0);
+						if (Sign == Mixed)
+						{
+							return Sign;
+						}
+					}
+				}
+			}
+			return Sign;
+		}
 
 		// Memo of V over K-local lattice points [-2, 34]^3.
 		static constexpr int32_t MemoLo = -2;

@@ -1547,6 +1547,122 @@ namespace AV::PlanetGen
 			}
 		}
 
+		/** Radii between which the surface of a set of columns lies (ColumnBounds). */
+		struct ColumnRange
+		{
+			double SolidBelow = -1.0e300;  // solid at or below, tunnels or not
+			double TunnelBelow = -1.0e300; // solid at or below where NoTunnel says so
+			double AirAbove = 1.0e300;     // air at or above
+		};
+
+		/**
+		 * Where the columns Dirs cross the surface at Lod: SampleColumns gives solid at every radius <= SolidBelow and
+		 * air at every radius >= AirAbove, for each of these directions. Between SolidBelow and TunnelBelow only a
+		 * tunnel can open the rock. Costs one ground evaluation per column; false when the world has no such ground.
+		 */
+		bool ColumnBounds(const DVec3* Dirs, int32_t NumDirs, int32_t Lod, ColumnRange& Out) const
+		{
+			if (Arch.Kind == WorldKind::GasGiant || NumDirs <= 0)
+			{
+				return false;
+			}
+			const ThreadContextLease Lease(CacheId());
+			SampleContext& Ctx = *Lease.Get();
+			const double Sure = VoxelSize(Lod) / 64.0; // solid still reads as solid after rounding to 1/128 voxel
+			Out = ColumnRange{1.0e300, 1.0e300, -1.0e300};
+			for (int32_t I = 0; I < NumDirs; ++I)
+			{
+				ColumnGround C;
+				PrepareColumn(Dirs[I], Lod, &Ctx, C);
+				const double Ground = Radius + C.Surface.Height;
+				// Ruins and spires only add solid, tunnels only take it away, down to MaxDepth.
+				const double Tunnel = Ground - 0.001 - (Sure + TunnelBlend) * C.SlopeNorm;
+				const double Solid = C.CaveRegionFade > 0.0 ? Tunnel - Arch.Caves.MaxDepth : Ground - 0.001 - Sure * C.SlopeNorm;
+				double Air = Ground + 0.001;
+				for (int32_t K = 0; K < C.Spires.Num; ++K)
+				{
+					const LandmarkHit& Hit = C.Spires.Hits[K];
+					const double Top = Radius + C.Spires.Ground[K] + Hit.Height + 2.0 * Hit.Radius + 2.0;
+					Air = Air > Top ? Air : Top;
+				}
+				for (int32_t K = 0; K < C.Ruins.Num; ++K)
+				{
+					const RuinSite& Site = C.Ruins.Sites[K];
+					const double Blend = Arch.Ruins[static_cast<size_t>(Site.Layer)].BlendRadius * Site.Scale;
+					const double Top = Site.BaseRadius + RuinLibrary()[static_cast<size_t>(Site.Blueprint)].Height * Site.Scale + 2.0 * Blend + 3.0 * Site.Erosion + 2.0;
+					Air = Air > Top ? Air : Top;
+				}
+				Out.SolidBelow = Out.SolidBelow < Solid ? Out.SolidBelow : Solid;
+				Out.TunnelBelow = Out.TunnelBelow < Tunnel ? Out.TunnelBelow : Tunnel;
+				Out.AirAbove = Out.AirAbove > Air ? Out.AirAbove : Air;
+			}
+			return true;
+		}
+
+		/**
+		 * True when no tunnel comes near the block of columns Dirs between radii R0 and R1: rock below TunnelBelow is
+		 * solid there. Looks at every tunnel node the block's samples blend, so it can only be too careful, never wrong.
+		 */
+		bool NoTunnel(const DVec3* Dirs, int32_t NumDirs, double R0, double R1, int32_t Lod) const
+		{
+			const CaveDef& Cv = Arch.Caves;
+			if (!Cv.bEnabled || Lod > Cv.MaxLod)
+			{
+				return true;
+			}
+			double Lo[3] = {1e300, 1e300, 1e300}, Hi[3] = {-1e300, -1e300, -1e300};
+			for (int32_t D = 0; D < NumDirs; ++D)
+			{
+				for (const double R : {R0, R1})
+				{
+					const DVec3 P = Dirs[D] * R;
+					const double C[3] = {P.X, P.Y, P.Z};
+					for (int32_t A = 0; A < 3; ++A)
+					{
+						Lo[A] = C[A] < Lo[A] ? C[A] : Lo[A];
+						Hi[A] = C[A] > Hi[A] ? C[A] : Hi[A];
+					}
+				}
+			}
+			const double Sp = CaveSpacing(Lod), MinWave = 2.0 * VoxelSize(Lod);
+			int64_t I0[3], I1[3];
+			for (int32_t A = 0; A < 3; ++A)
+			{
+				I0[A] = static_cast<int64_t>(std::floor(Lo[A] / Sp));
+				I1[A] = static_cast<int64_t>(std::floor(Hi[A] / Sp)) + 1;
+				if (I1[A] - I0[A] > 64)
+				{
+					return false;
+				}
+			}
+			// A sample's tunnel distance is (tube - Radius * fade) * scale with tube and scale blended from its cell's
+			// nodes, so it is at least the product of the smallest ones.
+			const double Need = TunnelBlend + VoxelSize(Lod) / 64.0;
+			double Tube = 1.0e300, Scale = 1.0e300;
+			// Coarse steps first: next to a tunnel that finds it after a few nodes.
+			constexpr int64_t Stride = 4;
+			for (int64_t Pass = 0; Pass < Stride * Stride * Stride; ++Pass)
+			{
+				for (int64_t Z = I0[2] + Pass / (Stride * Stride); Z <= I1[2]; Z += Stride)
+				{
+					for (int64_t Y = I0[1] + (Pass / Stride) % Stride; Y <= I1[1]; Y += Stride)
+					{
+						for (int64_t X = I0[0] + Pass % Stride; X <= I1[0]; X += Stride)
+						{
+							const CavePacked N = PackCave(EvalCaveNode(X, Y, Z, Sp, MinWave));
+							Tube = Tube < N.V[0] ? Tube : N.V[0];
+							Scale = Scale < N.V[1] ? Scale : N.V[1];
+							if (!((Tube - Cv.Radius) * Scale > Need))
+							{
+								return false;
+							}
+						}
+					}
+				}
+			}
+			return true;
+		}
+
 	private:
 		PlanetArchetype Arch;
 		uint64_t Seed;
@@ -1566,6 +1682,7 @@ namespace AV::PlanetGen
 		double DeepSkip = 0.0; // below MinHeight - DeepSkip only bedrock exists
 		double MacroLimit = 1.0e9;
 		double CaveLimit = 1.0e9;
+		static constexpr double TunnelBlend = 0.26; // m: SmoothMax(ground, tunnel, 1.0) reaches 0.25 above the larger of the two
 		static constexpr double CaveMouthDepth = 10.0; // m below the soil over which a tunnel's rock is weathered
 		int32_t NumSpireLayers = 0;
 

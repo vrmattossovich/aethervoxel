@@ -1143,6 +1143,102 @@ namespace AV::Voxel::Tests
 		R.True(Buf, D.Near == 0 && D.Far > 0 && Moved > 0);
 	}
 
+	/** Hills with a round tunnel through the planet, which can say where its ground lies. */
+	struct HillsWithTunnel final : DensityFunction
+	{
+		static constexpr double Mean = 240.0, Waves = 6.0, TunnelRadius = 5.0, TunnelDepth = 60.0;
+		mutable int64_t Samples = 0;
+		static double Height(const DVec3& U, int32_t Lod) { return Mean + Waves * std::sin(9.0 * U.X + 0.3 * Lod) * std::sin(8.0 * U.Y) * std::cos(7.0 * U.Z); }
+		VoxelSample Sample(const DVec3& P, int32_t Lod) const override
+		{
+			++Samples;
+			const double R = P.Length(), Ground = R - Height(P / R, Lod);
+			const double Tunnel = std::sqrt(P.Y * P.Y + P.Z * P.Z) - TunnelRadius;
+			VoxelSample Out;
+			Out.Distance = float(Ground > -TunnelDepth ? (std::max)(Ground, -Tunnel) : Ground);
+			Out.Material = 1;
+			return Out;
+		}
+		ColumnRange ColumnBounds(const DVec3* Dirs, int32_t NumDirs, int32_t Lod) const override
+		{
+			double Lo = 1.0e300, Hi = 0.0;
+			for (int32_t I = 0; I < NumDirs; ++I)
+			{
+				const double H = Height(Dirs[I], Lod);
+				Lo = (std::min)(Lo, H);
+				Hi = (std::max)(Hi, H);
+			}
+			return {Lo - TunnelDepth - 1.0, Lo - 1.0, Hi + 0.001};
+		}
+		bool NoTunnel(const DVec3* Dirs, int32_t NumDirs, double R0, double R1, int32_t) const override
+		{
+			for (int32_t I = 0; I < NumDirs; ++I)
+			{
+				const double S = std::sqrt(Dirs[I].Y * Dirs[I].Y + Dirs[I].Z * Dirs[I].Z);
+				if ((std::min)(R0, R1) * S < TunnelRadius + 1.0)
+				{
+					return false;
+				}
+			}
+			return true;
+		}
+	};
+
+	/** Leaving out chunks without a surface saves nearly all their samples and never changes a mesh, whatever LODs lie around them. */
+	inline void EmptyChunksAreFree(Reporter& R)
+	{
+		HillsWithTunnel D;
+		const CubeSphereLattice L(HillsWithTunnel::Mean, 1.0, 1);
+		VoxelOctree Tree(&L), None(&L);
+		SelectionSettings S;
+		S.ShellMin = HillsWithTunnel::Mean - 110.0;
+		S.ShellMax = HillsWithTunnel::Mean + 110.0;
+		S.ViewScale = 100.0;
+		S.MaxNewNodes = 1 << 30;
+		StreamingFocus F;
+		ColumnBoundsCache Cache;
+		SurfaceNetsMesher Mesher;
+		int64_t Full = 0, Quick = 0;
+		int32_t Chunks = 0, Empty = 0, Different = 0;
+		// The second place is seen with the memory of the first: other neighbours, the same answers.
+		for (const DVec3& At : {DVec3{250.0, 3.0, 2.0}, DVec3{247.0, 45.0, 20.0}})
+		{
+			F.Position = At;
+			Tree.Select(None, {F}, S, [](const ChunkKey&) { return true; });
+			std::vector<uint64_t> Leaves(Tree.LeafSet().begin(), Tree.LeafSet().end());
+			std::sort(Leaves.begin(), Leaves.end());
+			for (const uint64_t Leaf : Leaves)
+			{
+				MeshRequest Req;
+				Req.Lattice = &L;
+				Req.Key = ChunkKey::Unpack(Leaf);
+				Req.Ring = Tree.BuildRing(Req.Key);
+				Req.Density = &D;
+				ChunkMesh A, B;
+				D.Samples = 0;
+				Mesher.Mesh(Req, A);
+				Full += D.Samples;
+				D.Samples = 0;
+				Req.Bounds = &Cache;
+				Mesher.Mesh(Req, B);
+				Quick += D.Samples;
+				bool bSame = A.Indices == B.Indices && A.Materials == B.Materials && A.Normals == B.Normals && A.Positions.size() == B.Positions.size() && BitEqual(A.Origin, B.Origin);
+				for (size_t I = 0; bSame && I < A.Positions.size(); ++I)
+				{
+					bSame = BitEqual(A.Positions[I], B.Positions[I]);
+				}
+				Different += bSame ? 0 : 1;
+				Empty += A.Indices.empty() ? 1 : 0;
+				++Chunks;
+			}
+		}
+		char Buf[200];
+		std::snprintf(Buf, sizeof(Buf), "Empty chunks: skipping them changes no mesh (%d of %d differ, %d empty)", Different, Chunks, Empty);
+		R.True(Buf, Different == 0 && Empty > Chunks / 4 && Empty < Chunks);
+		std::snprintf(Buf, sizeof(Buf), "Empty chunks: %lld samples instead of %lld", static_cast<long long>(Quick), static_cast<long long>(Full));
+		R.True(Buf, double(Quick) < double(Full) * (1.0 - 0.8 * double(Empty) / double(Chunks)));
+	}
+
 	/** Vertices within Band of the sea on the wrong side of it compared with LOD 0's field. */
 	inline int32_t WrongSideOfSea(const std::vector<ChunkMesh>& Meshes, const DensityFunction& D, double Sea, double Band)
 	{
@@ -1500,6 +1596,7 @@ namespace AV::Voxel::Tests
 		ShoreClamp(R);
 		FarShoreIsCheap(R);
 		ShorePriority(R);
+		EmptyChunksAreFree(R);
 		GroundTessellation(R);
 	}
 } // namespace AV::Voxel::Tests

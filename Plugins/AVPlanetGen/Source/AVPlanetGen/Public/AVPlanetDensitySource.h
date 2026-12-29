@@ -65,6 +65,8 @@ public:
 	virtual FAVVoxelSample Sample(double X, double Y, double Z, int32 Lod) const override;
 	virtual void SampleBlock(double OriginX, double OriginY, double OriginZ, double Spacing, int32 Dim, int32 Lod, TArrayView<FAVVoxelSample> Out) const override;
 	virtual void SampleColumns(TArrayView<const FVector3d> UnitDirections, TArrayView<const double> Radii, int32 Lod, TArrayView<FAVVoxelSample> Out) const override;
+	virtual bool ColumnBounds(TArrayView<const FVector3d> UnitDirections, int32 Lod, double& OutSolidBelow, double& OutTunnelBelow, double& OutAirAbove) const override;
+	virtual bool NoTunnel(TArrayView<const FVector3d> UnitDirections, double R0, double R1, int32 Lod) const override;
 
 	/** Ground under a frame-local position (metres, body frame), as the LOD 0 mesh sees it. */
 	FAVPlanetSurfaceInfo QuerySurfaceAt(const AV::DVec3& FrameLocal) const;

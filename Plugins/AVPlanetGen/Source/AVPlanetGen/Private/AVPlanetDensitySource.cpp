@@ -8,6 +8,7 @@
 #include "Engine/StaticMesh.h"
 
 DECLARE_CYCLE_STAT(TEXT("PlanetGen SampleBlock"), STAT_AV_PlanetGenSampleBlock, STATGROUP_AetherVoxel);
+DECLARE_CYCLE_STAT(TEXT("PlanetGen ColumnBounds"), STAT_AV_PlanetGenColumnBounds, STATGROUP_AetherVoxel);
 DECLARE_DWORD_ACCUMULATOR_STAT(TEXT("PlanetGen samples"), STAT_AV_PlanetGenSamples, STATGROUP_AetherVoxel);
 DECLARE_CYCLE_STAT(TEXT("PlanetGen Scatter"), STAT_AV_PlanetGenScatter, STATGROUP_AetherVoxel);
 
@@ -191,6 +192,42 @@ void UAVPlanetDensitySource::SampleColumns(TArrayView<const FVector3d> UnitDirec
 	{
 		Out[I] = ToUnreal(Scratch[I]);
 	}
+}
+
+// FVector3d and AV::DVec3 hold the same three doubles, but the pure code must not depend on that.
+static TArray<AV::DVec3> ToPure(TArrayView<const FVector3d> In)
+{
+	TArray<AV::DVec3> Out;
+	Out.SetNumUninitialized(In.Num());
+	for (int32 I = 0; I < Out.Num(); ++I)
+	{
+		Out[I] = {In[I].X, In[I].Y, In[I].Z};
+	}
+	return Out;
+}
+
+bool UAVPlanetDensitySource::ColumnBounds(TArrayView<const FVector3d> UnitDirections, int32 Lod, double& OutSolidBelow, double& OutTunnelBelow, double& OutAirAbove) const
+{
+	AV_SCOPE_CYCLE(STAT_AV_PlanetGenColumnBounds, PlanetGen_ColumnBounds);
+	check(Generator.IsValid());
+	const TArray<AV::DVec3> Dirs = ToPure(UnitDirections);
+	AV::PlanetGen::PlanetGenerator::ColumnRange Range;
+	if (!Generator->ColumnBounds(Dirs.GetData(), Dirs.Num(), Lod, Range))
+	{
+		return false;
+	}
+	OutSolidBelow = Range.SolidBelow;
+	OutTunnelBelow = Range.TunnelBelow;
+	OutAirAbove = Range.AirAbove;
+	return true;
+}
+
+bool UAVPlanetDensitySource::NoTunnel(TArrayView<const FVector3d> UnitDirections, double R0, double R1, int32 Lod) const
+{
+	AV_SCOPE_CYCLE(STAT_AV_PlanetGenColumnBounds, PlanetGen_ColumnBounds);
+	check(Generator.IsValid());
+	const TArray<AV::DVec3> Dirs = ToPure(UnitDirections);
+	return Generator->NoTunnel(Dirs.GetData(), Dirs.Num(), R0, R1, Lod);
 }
 
 FAVPlanetSurfaceInfo UAVPlanetDensitySource::QuerySurfaceAt(const AV::DVec3& FrameLocal) const

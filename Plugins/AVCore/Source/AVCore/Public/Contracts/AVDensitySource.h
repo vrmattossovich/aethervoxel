@@ -85,4 +85,14 @@ public:
 			}
 		}
 	}
+
+	/**
+	 * Radii between which the surface of a set of columns lies: SampleColumns is solid at or below OutSolidBelow and air
+	 * at or above OutAirAbove, in every given direction; at or below OutTunnelBelow it is solid where NoTunnel says so.
+	 * Lets AVVoxel skip the many chunks that hold no surface at all. False = the source can't tell (the default).
+	 */
+	virtual bool ColumnBounds(TArrayView<const FVector3d> UnitDirections, int32 Lod, double& OutSolidBelow, double& OutTunnelBelow, double& OutAirAbove) const { return false; }
+
+	/** True when no tunnel comes near these columns between the radii R0 and R1 (metres). */
+	virtual bool NoTunnel(TArrayView<const FVector3d> UnitDirections, double R0, double R1, int32 Lod) const { return false; }
 };

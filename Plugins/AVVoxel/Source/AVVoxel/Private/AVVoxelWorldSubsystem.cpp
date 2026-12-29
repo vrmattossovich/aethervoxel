@@ -92,6 +92,8 @@ static TAutoConsoleVariable<float> CVarChurnSeconds(TEXT("AV.Voxel.ChurnSeconds"
 	TEXT("proxies are dropped mid-stream. Runs AV.Voxel.ChurnCycles times; each start logs 'AVVoxel churn: cycle k/n'."));
 static TAutoConsoleVariable<int32> CVarChurnCycles(TEXT("AV.Voxel.ChurnCycles"), 40, TEXT("Restreams the AV.Voxel.ChurnSeconds stress test runs."));
 static TAutoConsoleVariable<int32> CVarMaxJobs(TEXT("AV.Voxel.MaxJobs"), 0, TEXT("Mesh jobs in flight; 0 = 2 x worker threads."));
+static TAutoConsoleVariable<bool> CVarSkipEmpty(TEXT("AV.Voxel.SkipEmpty"), true,
+	TEXT("Mesh jobs first look up where the ground of their column lies and leave out chunks wholly in rock or in the air (9 in 10 on the home planet). The terrain is the same."));
 static TAutoConsoleVariable<float> CVarSelectInterval(TEXT("AV.Voxel.SelectInterval"), 0.1f, TEXT("Seconds between LOD selections."));
 static TAutoConsoleVariable<float> CVarGameThreadBudget(TEXT("AV.Voxel.GameThreadBudgetMs"), 1.0f, TEXT("Time-sliced upload budget per frame (ms); selection, swap and bookkeeping add ~0.3-0.5 ms on top, so 1.0 keeps the total near the 1.5 ms target."));
 static TAutoConsoleVariable<float> CVarUploadMBPerFrame(TEXT("AV.Voxel.UploadMBPerFrame"), 8.0f,
@@ -176,6 +178,30 @@ struct FAVVoxelDensityAdapter final : AV::Voxel::DensityFunction
 			Out[I] = {S[I].Distance, S[I].Material, S[I].SecondaryMaterial, S[I].Blend};
 		}
 	}
+
+	static TArray<FVector3d> ToUnreal(const AV::DVec3* Dirs, int32_t NumDirs)
+	{
+		TArray<FVector3d> D;
+		D.SetNumUninitialized(NumDirs);
+		for (int32_t I = 0; I < NumDirs; ++I)
+		{
+			D[I] = FVector3d(Dirs[I].X, Dirs[I].Y, Dirs[I].Z);
+		}
+		return D;
+	}
+
+	virtual ColumnRange ColumnBounds(const AV::DVec3* Dirs, int32_t NumDirs, int32_t Lod) const override
+	{
+		const TArray<FVector3d> D = ToUnreal(Dirs, NumDirs);
+		ColumnRange R;
+		return Source->ColumnBounds(D, Lod, R.SolidBelow, R.TunnelBelow, R.AirAbove) ? R : ColumnRange();
+	}
+
+	virtual bool NoTunnel(const AV::DVec3* Dirs, int32_t NumDirs, double R0, double R1, int32_t Lod) const override
+	{
+		const TArray<FVector3d> D = ToUnreal(Dirs, NumDirs);
+		return Source->NoTunnel(D, R0, R1, Lod);
+	}
 #endif
 };
 
@@ -185,6 +211,7 @@ struct FAVVoxelBodyContext
 	FName Body;
 	AV::Voxel::CubeSphereLattice Lattice;
 	FAVVoxelDensityAdapter Density;
+	AV::Voxel::ColumnBoundsCache Bounds; // where the ground of each chunk column lies
 	double ShellMin = 0.0; // generator radius bounds, for the heightfield shell
 	double ShellMax = 0.0;
 	double SeaRadius = 0.0; // ocean surface radius (m); 0 = no ocean
@@ -385,6 +412,7 @@ namespace AVVoxelPrivate
 		int64 BakeCapBytes = 0;
 		double ShoreBandVoxels = 0.0;
 		double ShoreMinOffset = 0.3;
+		bool bSkipEmpty = true;
 	};
 
 	void RunMeshJob(TSharedPtr<FAVVoxelBodyContext> Ctx, uint64 Key, AV::Voxel::LodRing Ring, uint64 RingHash, std::vector<AV::Voxel::EditOp> Ops,
@@ -411,6 +439,7 @@ namespace AVVoxelPrivate
 		const bool bCached = Ctx->GetGrid(Key, Cached);
 		Req.CachedGrid = bCached ? &Cached : nullptr;
 		Req.OutGrid = bCached ? nullptr : &Fresh;
+		Req.Bounds = Params.bSkipEmpty ? &Ctx->Bounds : nullptr;
 
 		// Edit baking: reuse a bake, and make a new one once enough ops pile up beyond it.
 		std::vector<AV::Voxel::FieldValue> Baked, NewBake;
@@ -439,7 +468,7 @@ namespace AVVoxelPrivate
 		{
 			Ctx->ShoreMoved.fetch_add(Moved, std::memory_order_relaxed);
 		}
-		if (!bCached)
+		if (!Fresh.empty())
 		{
 			Ctx->PutGrid(Key, Fresh, Params.GridCapBytes);
 		}
@@ -1507,6 +1536,7 @@ void UAVVoxelWorldSubsystem::ScheduleJobs()
 	Params.BakeCapBytes = int64(CVarBakeCacheMB.GetValueOnGameThread()) << 20;
 	Params.ShoreBandVoxels = FMath::Max(0.0f, CVarShoreBandVoxels.GetValueOnGameThread());
 	Params.ShoreMinOffset = FMath::Max(0.0f, CVarShoreMinOffset.GetValueOnGameThread());
+	Params.bSkipEmpty = CVarSkipEmpty.GetValueOnGameThread();
 	AV::Voxel::EditStore& Edits = EditsFor(ActiveBody);
 	std::vector<AV::Voxel::EditOp> Ops;
 

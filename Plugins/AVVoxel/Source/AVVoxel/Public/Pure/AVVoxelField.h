@@ -56,6 +56,21 @@ namespace AV::Voxel
 				}
 			}
 		}
+
+		/**
+		 * Radii between which the surface of a set of columns lies. SampleColumns is solid (by at least 1/128 voxel) at
+		 * or below SolidBelow and air at or above AirAbove, in every one of the directions; at or below TunnelBelow it is
+		 * solid where NoTunnel says so. The defaults decide nothing.
+		 */
+		struct ColumnRange
+		{
+			double SolidBelow = -1.0e300;
+			double TunnelBelow = -1.0e300;
+			double AirAbove = 1.0e300;
+		};
+		virtual ColumnRange ColumnBounds(const DVec3* /*UnitDirections*/, int32_t /*NumDirs*/, int32_t /*Lod*/) const { return {}; }
+		/** True when no tunnel comes near these columns between the radii R0 and R1. */
+		virtual bool NoTunnel(const DVec3* /*UnitDirections*/, int32_t /*NumDirs*/, double /*R0*/, double /*R1*/, int32_t /*Lod*/) const { return false; }
 	};
 
 	/** Adapts the WS0 analytic sphere to DensityFunction (tests, tools). */
