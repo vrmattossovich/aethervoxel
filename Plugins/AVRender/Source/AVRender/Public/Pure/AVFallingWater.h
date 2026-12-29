@@ -35,6 +35,10 @@ namespace AV::Render::Falls
 		double Drop = 0.0; // m
 		double HalfWidth = 0.0;
 		DVec3 Forward;       // unit, level, away from the rock
+		DVec3 Base;          // straight under the lip, at the height of P
+		double LipHalfWidth = 0.0;
+		// m the water stands out from Base after 1/16, 1/4, 9/16 and all of the drop: even steps in the time it has been falling.
+		double Reach[4] = {};
 	};
 
 	/** The lip of a fall and the rock below it. */
@@ -61,6 +65,17 @@ namespace AV::Render::Falls
 		return HalfWidth * (1.0 + 0.006 * (Fallen < 60.0 ? Fallen : 60.0)) + 0.028 * (Fallen < 90.0 ? Fallen : 90.0);
 	}
 
+	/**
+	 * Seconds water has been falling after Y metres. Torn water is held back by the air and ends at about 22 m/s (measured
+	 * falls run at 20 to 25); without that the pattern of a high fall raced past as a blur.
+	 */
+	inline double FallTime(double Y)
+	{
+		constexpr double Terminal = 22.0;
+		const double K = Gravity * (Y > 0.0 ? Y : 0.0) / (Terminal * Terminal);
+		return Terminal / Gravity * (K + std::log(1.0 + std::sqrt(1.0 - std::exp(-2.0 * K))));
+	}
+
 	/** Adds the sheets of one fall and its splash. */
 	inline Foot AddFall(const Lip& L, int Layers, Mesh& Out)
 	{
@@ -75,6 +90,7 @@ namespace AV::Render::Falls
 		}
 		Ys.back() = L.Drop + 0.15; // into the pool
 		double Landing = 0.0;
+		std::vector<double> Out01(Ys.size(), 0.0); // how far out the water is, the mean of all sheets
 		for (int Layer = 0; Layer < Layers; ++Layer)
 		{
 			const double Speed = L.Speed * (1.0 + 0.22 * Layer), Narrow = 1.0 - 0.14 * Layer;
@@ -94,6 +110,7 @@ namespace AV::Render::Falls
 				}
 				Reach = X > Reach ? X : Reach;
 				X = Reach;
+				Out01[R] += Reach / Layers;
 				const double V = std::sqrt(Speed * Speed + 2.0 * Gravity * Y);
 				const DVec3 Face = (L.Forward * V + L.Up * Speed).Normalized();
 				const double Half = SheetWidth(L.HalfWidth, Y) * Narrow, Round = 0.3 * Half * (Y < 6.0 ? Y / 6.0 : 1.0);
@@ -103,7 +120,7 @@ namespace AV::Render::Falls
 					Out.Positions.push_back(L.P + L.Forward * (X + Round * (1.0 - A * A)) + Across * (A * Half) - L.Up * Y);
 					Out.Normals.push_back((Face + Across * (0.7 * A)).Normalized());
 					Out.Across.push_back(static_cast<float>(A));
-					Out.Time.push_back(static_cast<float>(T));
+					Out.Time.push_back(static_cast<float>(FallTime(Y)));
 					Out.Fallen.push_back(static_cast<float>(Y));
 					Out.Drop.push_back(static_cast<float>(L.Drop));
 					Out.Phase.push_back(static_cast<float>(Seed + 61.0 * Layer));
@@ -120,7 +137,15 @@ namespace AV::Render::Falls
 			}
 			Landing += Reach / Layers;
 		}
-		Foot F{L.P + L.Forward * Landing - L.Up * L.Drop, L.Drop, SheetWidth(L.HalfWidth, L.Drop), L.Forward};
+		Foot F{L.P + L.Forward * Landing - L.Up * L.Drop, L.Drop, SheetWidth(L.HalfWidth, L.Drop), L.Forward, L.P - L.Up * L.Drop, L.HalfWidth};
+		for (int I = 0; I < 4; ++I)
+		{
+			const double Y = L.Drop * (I + 1) * (I + 1) / 16.0;
+			size_t R = 1;
+			while (R + 1 < Ys.size() && Ys[R] < Y) ++R;
+			const double S = (Y - Ys[R - 1]) / (Ys[R] - Ys[R - 1]);
+			F.Reach[I] = Out01[R - 1] + (Out01[R] - Out01[R - 1]) * (S < 1.0 ? S : 1.0);
+		}
 		if (L.Drop < 2.0)
 		{
 			return F;
@@ -162,9 +187,9 @@ namespace AV::Render::Falls
 	inline double ValleyMist(double SunElevationDeg, bool bMorning, double Humidity, double WindMs)
 	{
 		auto Smooth = [](double A, double B, double X) { X = (X - A) / (B - A); X = X < 0.0 ? 0.0 : (X > 1.0 ? 1.0 : X); return X * X * (3.0 - 2.0 * X); };
-		const double Night = 1.0 - Smooth(-4.0, bMorning ? 28.0 : 6.0, SunElevationDeg);
+		const double Night = 1.0 - Smooth(-4.0, bMorning ? 24.0 : 6.0, SunElevationDeg);
 		const double Damp = Smooth(0.2, 0.8, Humidity);
 		const double Calm = 1.0 - Smooth(3.0, 10.0, WindMs);
-		return (0.12 + 0.88 * Night) * (0.35 + 0.65 * Damp) * Calm;
+		return Night * (0.35 + 0.65 * Damp) * Calm;
 	}
 } // namespace AV::Render::Falls

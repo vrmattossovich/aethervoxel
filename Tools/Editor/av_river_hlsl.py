@@ -76,24 +76,24 @@ float Froth = 0.0, Lost = 0.0;
 {
     float4 A = Rv.Wave(Xa, 0.375), B = Rv.Wave(Xb, 0.375);
     float4 M = lerp(B, A, Wa);
-    Slope += M.xyz * (0.030 + 0.05 * Lively + 0.10 * White) * K1;
-    Froth += (M.w - 0.5) * 0.45 * K1;
+    Slope += M.xyz * (0.045 + 0.07 * Lively + 0.16 * White) * K1;
+    Froth += (M.w - 0.5) * 0.20 * K1;
     // Standing waves: they stay, and breathe.
     float4 St = Rv.Wave(Pm + Nv * (T * 0.35), 0.625);
-    Slope += St.xyz * (0.02 * Lively + 0.26 * White) * K1;
-    Froth += (St.w - 0.5) * 0.35 * White * K1;
+    Slope += St.xyz * (0.04 + 0.06 * Lively + 0.30 * White) * K1;
+    Froth += (St.w - 0.5) * 0.20 * White * K1;
 }
 [branch] if (K2 > 0.0)
 {
     float4 M = lerp(Rv.Wave(Xb, 1.5), Rv.Wave(Xa, 1.5), Wa);
-    Slope += M.xyz * (0.022 + 0.06 * Lively + 0.14 * White) * K2;
-    Froth += (M.w - 0.5) * 0.5 * K2;
+    Slope += M.xyz * (0.050 + 0.10 * Lively + 0.20 * White) * K2;
+    Froth += (M.w - 0.5) * 0.45 * K2;
 }
 [branch] if (K3 > 0.0)
 {
     float4 M = lerp(Rv.Wave(Xb, 5.0), Rv.Wave(Xa, 5.0), Wa);
-    Slope += M.xyz * (0.012 + 0.03 * Lively + 0.10 * White) * K3;
-    Froth += (M.w - 0.5) * 0.4 * K3;
+    Slope += M.xyz * (0.030 + 0.05 * Lively + 0.13 * White) * K3;
+    Froth += (M.w - 0.5) * 0.55 * K3;
 }
 // Two copies laid over each other are flatter than one: keep the contrast steady through the change.
 float Steady = 1.0 / sqrt(Wa * Wa + (1.0 - Wa) * (1.0 - Wa));
@@ -113,7 +113,7 @@ float Streak = 0.0;
     Streak = (Streak / 3.0 - 0.5) * 1.3 * Steady * K2;
 }
 // A little froth drifts on any fast water and gathers along the banks of it.
-float Cover = max(White, 0.16 * Lively * (0.5 + 0.8 * Across * Across));
+float Cover = max(White, 0.07 * Lively * (0.4 + 0.8 * Across * Across));
 float Level = 0.5 + Froth * 0.8 + Streak;
 // Froth is a lace of bubbles, not a blanket: closed only at its thickest, torn towards its edges.
 float K4 = Rv.Keep(14.0, Print);
@@ -124,10 +124,13 @@ float Lace = 0.5;
     // Cells of open water between threads of bubbles.
     Lace = lerp(0.5, 0.55 * (1.0 - abs(2.0 * Mid - 1.0)) + 0.45 * (1.0 - abs(2.0 * Fine - 1.0)), K4);
 }
-float Thick = saturate((Level - (0.97 - 0.72 * Cover)) / 0.34);
-float Foam = saturate(Thick * 1.5 - 0.9 * (1.0 - Lace) * (1.0 - 0.7 * Thick)) * lerp(0.75, 1.0, Thick);
-// Where a fall comes in it boils: white all over, with darker eddies.
-Foam = max(Foam, smoothstep(0.7, 1.0, White) * saturate(0.62 + 1.1 * (Level - 0.5) + 0.3 * (Lace - 0.5)));
+float Thick = saturate((Level - (0.95 - 0.62 * Cover)) / 0.42);
+// Bubbles stand in threads and rafts: metre-wide patches of flat white looked like paint (Kanpeki, 2026-12-29).
+float Threads = smoothstep(0.42, 0.95, Lace + 0.55 * Thick);
+float Foam = Thick * lerp(Threads, 1.0, (0.2 + 0.4 * White) * Thick * Thick);
+// Where a fall comes in it boils: torn froth, closing towards the middle, over water milky with bubbles (BODY_HLSL).
+float Boil = smoothstep(0.55, 1.0, White);
+Foam = max(Foam, Boil * saturate(0.10 + 0.35 * Boil + 1.3 * (Level - 0.5) + 0.75 * (Lace - 0.45)));
 Foam = lerp(Cover * Cover * 0.62, Foam, K2);          // from afar its mean
 Foam *= 1.0 - smoothstep(0.93, 1.0, Across) * 0.5;
 
@@ -162,10 +165,13 @@ return Nw;
 
 # What light does inside the water, per centimetre (see av_water_hlsl.water_body_hlsl: a small node of its own).
 # Rapids are full of bubbles: pale and dense.
-BODY_INPUTS = ["UV0", "LakeAbs", "LakeScat", "CoefScale"]
+BODY_INPUTS = ["UV0", "UV1", "LakeAbs", "LakeScat", "CoefScale"]
 BODY_OUTPUTS = [("AbsOut", "float3")]
 BODY_HLSL = r"""
 float Bubbles = saturate(UV0.y);
-AbsOut = LakeAbs * CoefScale;
-return (LakeScat * (1.0 + 2.0 * Bubbles) + float3(0.5, 0.62, 0.66) * Bubbles * Bubbles) * CoefScale;
+// Wet stones are half as bright as dry ones. The bed under a brook is the dry ground's: what is missing is taken out of
+// the light on its way through the water, over whatever depth there is.
+float Wet = 0.32 / max(UV1.y, 0.12) * saturate(1.0 - UV1.y / 2.5);
+AbsOut = (LakeAbs + Wet * float3(0.92, 1.0, 1.1)) * CoefScale;
+return (LakeScat * (1.0 + 2.0 * Bubbles) + float3(0.62, 0.80, 0.84) * Bubbles * Bubbles) * CoefScale;
 """

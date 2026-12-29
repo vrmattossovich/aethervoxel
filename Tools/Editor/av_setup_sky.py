@@ -15,6 +15,7 @@ It creates or rebuilds, under /Game/AVRender:
   Materials/M_AVWaterfall       mountain streams and falls (UAVValleySubsystem)
   Materials/M_AVValleyMist      mist over the lakes of mountain valleys (UAVValleySubsystem)
   Materials/M_AVFallSpray       spray where falls land (UAVValleySubsystem)
+  Materials/M_AVFallWater       falling water within some 60 m (UAVValleySubsystem)
   Materials/M_AVMeteor          additive meteor streaks (AVRender hazard subsystem, meteor showers)
   Textures/T_AVCloudShape       128^3 Perlin-Worley, padded tile atlas (Tools/Editor/Sky)
   Textures/T_AVCloudDetail      32^3 Worley octaves, padded tile atlas
@@ -975,6 +976,7 @@ def build_waterfall(mpc):
            "N": node(mat, unreal.MaterialExpressionVertexNormalWS, -1300, 240),
            "Sun": av_mpc.collection_param(MEL, mat, mpc, "SunDirection", -1300, 340),
            "Shade": node(mat, unreal.MaterialExpressionScalarParameter, -1300, 480, parameter_name="Shade", default_value=1.0),
+           "NearEnd": node(mat, unreal.MaterialExpressionScalarParameter, -1300, 540, parameter_name="NearEnd", default_value=0.0),
            "CamDist": dist}
     kinds = {"float": F1, "float3": F3}
     c = custom(mat, -700, 100, "AV waterfall", av_falls_hlsl.HLSL, av_falls_hlsl.INPUTS, F3, [(n, kinds[k]) for n, k in av_falls_hlsl.OUTPUTS])
@@ -1001,7 +1003,7 @@ def build_waterfall(mpc):
     finish(mat)
 
 
-def build_vapour(name, code, what):
+def build_vapour(name, code, what, inputs=av_vapour_hlsl.INPUTS):
     """Mist and spray: the inside of a box, lit in the shader (av_vapour_hlsl.py, Pure/AVVapour.h)."""
     mat = fresh_material(name)
     mat.set_editor_property("blend_mode", unreal.BlendMode.BLEND_TRANSLUCENT)
@@ -1045,7 +1047,9 @@ def build_vapour(name, code, what):
            "Amount": node(mat, unreal.MaterialExpressionScalarParameter, -1300, 1100, parameter_name="Amount", default_value=0.0),
            "NoiseTex": texture("NoiseTex", 1300), "ShadeTex": texture("ShadeTex", 1400)}
     ins["Shade"] = vector("Shade", 1200)  # x, y are read
-    names = av_vapour_hlsl.INPUTS + av_vapour_hlsl.TEXTURES
+    if "Reach" in inputs:
+        ins["Reach"] = vector("Reach", 1500, True)
+    names = inputs + av_vapour_hlsl.TEXTURES
     c = custom(mat, -600, 100, what, code, names, F3, [(n, F1) for n, _ in av_vapour_hlsl.OUTPUTS])
     for n in names:
         if n == "Pixel":
@@ -1189,6 +1193,7 @@ def main(argv):
     build_waterfall(mpc)
     build_vapour("M_AVValleyMist", av_vapour_hlsl.MIST_HLSL, "AV mist over a lake")
     build_vapour("M_AVFallSpray", av_vapour_hlsl.SPRAY_HLSL, "AV spray of a fall")
+    build_vapour("M_AVFallWater", av_vapour_hlsl.FALL_HLSL, "AV falling water from close by", av_vapour_hlsl.FALL_INPUTS)
     build_meteor()
     build_hazard_volume()
     log("sky assets ready. Re-run Tools/Editor/av_setup_environment.py so the terrain gets wetness and snow cover.")

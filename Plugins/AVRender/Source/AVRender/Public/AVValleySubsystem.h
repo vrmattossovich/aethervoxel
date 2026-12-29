@@ -4,7 +4,7 @@
 //
 // Each valley near the camera gets one mesh for its stream, pools and falls (Pure/AVRiverMesh.h, AVFallingWater.h;
 // M_AVRiver, M_AVWaterfall), a layer of mist over its lake that thickens towards dawn (M_AVValleyMist) and spray where each
-// fall lands (M_AVFallSpray). Both are boxes whose material walks the ray through them (av_vapour_hlsl.py); the shadow of the
+// fall lands (M_AVFallSpray). Within some 60 m a fall is a body of torn water with depth (M_AVFallWater). They are boxes whose material walks the ray through them (av_vapour_hlsl.py); the shadow of the
 // mountains on them comes from the ground itself (Pure/AVVapour.h). The lakes belong to UAVWaterSubsystem, the roar to AVAudio.
 
 #pragma once
@@ -57,7 +57,7 @@ private:
 		uint64 Id = 0;
 		AV::DVec3 Way;       // the sun's level direction it holds for
 		TArray<float> Lake;  // Vapour::ShadeCells squared, along the axis first
-		TArray<FVector2f> Feet; // at the pool, at the top of the spray
+		TArray<FVector3f> Feet; // at the pool, at the top of the spray, at the lip
 	};
 	struct FShown
 	{
@@ -70,6 +70,7 @@ private:
 		FVapour Mist;
 		TWeakObjectPtr<UTexture2D> ShadeMap; // kept by the mist's material
 		TArray<FVapour> Spray;               // one per foot
+		TArray<FVapour> Falling;             // one per foot: the water itself, from close by
 		FHorizon Horizon;
 		TArray<uint8> Shade;                 // what the map holds
 	};
@@ -90,6 +91,7 @@ private:
 	UPROPERTY(Transient) TObjectPtr<UMaterialInstanceDynamic> Material = nullptr;
 	UPROPERTY(Transient) TObjectPtr<UMaterialInterface> MistMaterial = nullptr;
 	UPROPERTY(Transient) TObjectPtr<UMaterialInterface> SprayMaterial = nullptr;
+	UPROPERTY(Transient) TObjectPtr<UMaterialInterface> FallWaterMaterial = nullptr;
 	UPROPERTY(Transient) TObjectPtr<UTexture2D> Noise = nullptr;
 	bool bMaterialMissing = false;
 	bool bVapourTried = false;

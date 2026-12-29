@@ -37,6 +37,18 @@ static TAutoConsoleVariable<float> CVarValleySpray(TEXT("AV.Valley.Spray"), 1.0f
 	TEXT("Strength of the spray where falls land (0 = none)."));
 static TAutoConsoleVariable<int32> CVarFallLayers(TEXT("AV.Valley.FallLayers"), FW::MaxLayers,
 	TEXT("Sheets of water in each fall, 1 to 3: fewer are cheaper up close (valleys shown from then on)."));
+static TAutoConsoleVariable<float> CVarMistDensity(TEXT("AV.Valley.MistDensity"), 0.012f,
+	TEXT("Extinction of valley mist per metre where it is thickest."));
+static TAutoConsoleVariable<float> CVarMistHeight(TEXT("AV.Valley.MistHeight"), 1.0f,
+	TEXT("How high valley mist stands, 1 = as made."));
+static TAutoConsoleVariable<float> CVarSprayDensity(TEXT("AV.Valley.SprayDensity"), 2.2f,
+	TEXT("How thick the spray of falls is: about the extinction on a way as long as it is high."));
+static TAutoConsoleVariable<float> CVarSprayLight(TEXT("AV.Valley.SprayLight"), 0.55f,
+	TEXT("Share of the sky's light that reaches falls and their spray in their gorge, 0 to 1."));
+static TAutoConsoleVariable<float> CVarFallNear(TEXT("AV.Valley.FallNear"), 60.0f,
+	TEXT("Metres within which falls are a body of water with depth instead of sheets, up to 200 (0 = always sheets)."));
+static TAutoConsoleVariable<float> CVarFallDensity(TEXT("AV.Valley.FallDensity"), 1.0f,
+	TEXT("How thick falling water is from close by, 1 = as made."));
 namespace
 {
 	constexpr double SeenFrom = 9000.0;   // m: further off a fall is a pixel wide
@@ -44,7 +56,6 @@ namespace
 	constexpr double MistSeconds = 0.25;
 	constexpr double SprayFrom = 5000.0; // m: spray shows from here on
 	constexpr double SunTurn = 0.9997;    // cosine: a horizon holds while the sun's azimuth stays within 1.4 degrees
-	constexpr double MistDensity = 0.030, SprayDensity = 7.0; // extinction per m; over the height of the spray
 
 	/** A small texture filled once or now and then, never streamed. */
 	UTexture2D* MakeMap(int32 Size, EPixelFormat Format, TextureAddress Address, const TCHAR* Name)
@@ -193,7 +204,7 @@ UAVValleySubsystem::FHorizon UAVValleySubsystem::FindHorizon(const IAVPlanetSurf
 	for (const FW::Foot& F : Feet)
 	{
 		const AV::DVec3 Low = Lake + F.P + F.Forward * 4.0 + Up * 3.0;
-		Out.Feet.Add(FVector2f(Tan(Low), Tan(Low + Up * (0.8 * VP::SprayReach(F.Drop, F.HalfWidth).Z))));
+		Out.Feet.Add(FVector3f(Tan(Low), Tan(Low + Up * (0.8 * VP::SprayReach(F.Drop, F.HalfWidth).Z)), Tan(Low + Up * (0.9 * F.Drop))));
 	}
 	return Out;
 }
@@ -293,6 +304,7 @@ void UAVValleySubsystem::Show(const FBuilt& Built)
 		bVapourTried = true;
 		MistMaterial = LoadVapour(GetDefault<UAVRenderSettings>()->ValleyMistMaterial);
 		SprayMaterial = LoadVapour(GetDefault<UAVRenderSettings>()->FallSprayMaterial);
+		FallWaterMaterial = LoadVapour(GetDefault<UAVRenderSettings>()->FallWaterMaterial);
 		Noise = MakeMap(VP::NoiseCells, PF_B8G8R8A8, TA_Wrap, TEXT("AV_VapourNoise"));
 		const std::vector<uint8_t> Two = VP::NoiseBytes();
 		TArray<uint8> Four;
@@ -311,7 +323,7 @@ void UAVValleySubsystem::Show(const FBuilt& Built)
 	{
 		UTexture2D* Map = MakeMap(VP::ShadeCells, PF_G8, TA_Clamp, TEXT("AV_ValleyShade"));
 		M->SetTextureParameterValue(TEXT("ShadeTex"), Map);
-		M->SetVectorParameterValue(TEXT("Size"), FLinearColor(float(S.LakeRadius), float(VP::MistTop), 0.0f, 0.0f));
+		M->SetVectorParameterValue(TEXT("Size"), FLinearColor(float(S.LakeRadius), float(VP::MistTop), 1.0f, 0.0f));
 		S.ShadeMap = Map;
 	}
 	for (const FW::Foot& F : S.Feet)
@@ -321,6 +333,14 @@ void UAVValleySubsystem::Show(const FBuilt& Built)
 		if (UMaterialInstanceDynamic* M = Spray.Material.Get())
 		{
 			M->SetVectorParameterValue(TEXT("Size"), FLinearColor(float(R.X), float(R.Y), float(R.Z), float(F.HalfWidth)));
+		}
+		// As large as the shader's own box (FALL_HLSL). Low falls too: the sheets of all of them end close by.
+		const double Wide = F.HalfWidth + 4.0;
+		FVapour& Water = S.Falling.Add_GetRef(MakeVapour(FallWaterMaterial, F.Base, {-1.5, -Wide, -0.3}, {F.Reach[3] + Wide, Wide, F.Drop + 0.4}, F.Forward, Up));
+		if (UMaterialInstanceDynamic* M = Water.Material.Get())
+		{
+			M->SetVectorParameterValue(TEXT("Reach"), FLinearColor(float(F.Reach[0]), float(F.Reach[1]), float(F.Reach[2]), float(F.Reach[3])));
+			Water.Box->SetTranslucentSortPriority(1); // behind its spray
 		}
 	}
 	UE_LOG(LogAetherVoxel, Log, TEXT("AVRender: valley %016llx shown, lake %.0f m across, %d falls, %d triangles."),
@@ -337,11 +357,14 @@ void UAVValleySubsystem::Remove(FShown& Shown)
 	{
 		Box->DestroyComponent();
 	}
-	for (const FVapour& Spray : Shown.Spray)
+	for (const TArray<FVapour>* Boxes : {&Shown.Spray, &Shown.Falling})
 	{
-		if (UProceduralMeshComponent* Box = Spray.Box.Get())
+		for (const FVapour& V : *Boxes)
 		{
-			Box->DestroyComponent();
+			if (UProceduralMeshComponent* Box = V.Box.Get())
+			{
+				Box->DestroyComponent();
+			}
 		}
 	}
 }
@@ -380,6 +403,15 @@ void UAVValleySubsystem::UpdateVapour(const IAVPlanetSurface* Surface, const AV:
 	const AV::DVec3 Sun = ToPure(-Light->GetDirection());
 	const FLinearColor SunE = Light->GetLightColor() * Light->Intensity * (Light->IsVisible() ? 1.0f : 0.0f);
 	const FLinearColor SkyL = FLinearColor(0.55f, 0.75f, 1.0f) * ((0.27f * FMath::Max(SunE.GetLuminance(), 1.0f) + 0.9f) * FMath::Max(Sky->GetDaylight(), 0.002f) / PI);
+	const float InGorge = FMath::Clamp(CVarSprayLight.GetValueOnGameThread(), 0.0f, 1.0f);
+	const double MistDensity = FMath::Max(CVarMistDensity.GetValueOnGameThread(), 0.0f), SprayDensity = FMath::Max(CVarSprayDensity.GetValueOnGameThread(), 0.0f);
+	const float MistLift = FMath::Clamp(CVarMistHeight.GetValueOnGameThread(), 0.1f, 4.0f), FallDensity = FMath::Max(CVarFallDensity.GetValueOnGameThread(), 0.0f);
+	// Without its material the sheets stay all the way.
+	const double FallNear = FallWaterMaterial ? FMath::Clamp(double(CVarFallNear.GetValueOnGameThread()), 0.0, 200.0) : 0.0;
+	if (Material)
+	{
+		Material->SetScalarParameterValue(TEXT("NearEnd"), float(FallNear * AV::MetresToUU));
+	}
 	const double Density = Weather->HasAtmosphere() ? Weather->GetAtmosphereInfo().SeaLevelDensity / 1.225 : 0.0;
 	if (bHorizonInFlight && HorizonQuery.IsCompleted())
 	{
@@ -406,7 +438,7 @@ void UAVValleySubsystem::UpdateVapour(const IAVPlanetSurface* Surface, const AV:
 		const AV::DVec3 Left = VP::SunThroughAir(Sine, Density);
 		const FLinearColor SunL = SunE * FLinearColor(float(Left.X), float(Left.Y), float(Left.Z)) * Weather->GetParticleShade();
 		const double SunTan = Sine / Flat;
-		auto LightUp = [&](const FVapour& V, float Amount, bool bShow)
+		auto LightUp = [&](const FVapour& V, float Amount, float OpenSky, bool bShow)
 		{
 			UProceduralMeshComponent* Box = V.Box.Get();
 			UMaterialInstanceDynamic* M = V.Material.Get();
@@ -417,10 +449,14 @@ void UAVValleySubsystem::UpdateVapour(const IAVPlanetSurface* Surface, const AV:
 			Box->SetVisibility(bShow && bKnown);
 			M->SetScalarParameterValue(TEXT("Amount"), Amount);
 			M->SetVectorParameterValue(TEXT("SunLight"), SunL);
-			M->SetVectorParameterValue(TEXT("SkyLight"), SkyL);
+			M->SetVectorParameterValue(TEXT("SkyLight"), SkyL * OpenSky);
 			M->SetVectorParameterValue(TEXT("SunWay"), FLinearColor(AV::ToFVector(Sun)));
 		};
-		LightUp(S.Mist, float(Mist * MistDensity) * MistScale, Mist * MistScale > 0.02);
+		LightUp(S.Mist, float(Mist * MistDensity) * MistScale, 1.0f, Mist * MistScale > 0.02);
+		if (UMaterialInstanceDynamic* M = S.Mist.Material.Get())
+		{
+			M->SetVectorParameterValue(TEXT("Size"), FLinearColor(float(S.LakeRadius), float(VP::MistTop), MistLift, 0.0f));
+		}
 		if (bKnown && S.Mist.Material.IsValid())
 		{
 			TArray<uint8> Shade;
@@ -438,11 +474,29 @@ void UAVValleySubsystem::UpdateVapour(const IAVPlanetSurface* Surface, const AV:
 		{
 			const FVapour& Spray = S.Spray[I];
 			const double High = VP::SprayReach(S.Feet[size_t(I)].Drop, 0.0).Z;
-			LightUp(Spray, float(SprayDensity / High) * SprayScale, SprayScale > 0.0f && (S.Lake + Spray.At - Camera).Length() < SprayFrom);
-			if (UMaterialInstanceDynamic* M = Spray.Material.Get(); M && S.Horizon.Feet.IsValidIndex(I))
+			LightUp(Spray, float(SprayDensity / High) * SprayScale, InGorge, SprayScale > 0.0f && (S.Lake + Spray.At - Camera).Length() < SprayFrom);
+			const FW::Foot& F = S.Feet[size_t(I)];
+			const FVapour& Water = S.Falling[I];
+			// How far the camera is from the line the water falls along.
+			const AV::DVec3 To = Camera - S.Lake - F.P;
+			const double Up = FMath::Clamp(AV::Dot(To, S.Up), 0.0, F.Drop);
+			LightUp(Water, FallDensity, FMath::Min(InGorge * 1.25f, 1.0f), FallNear > 0.0 && (To - S.Up * Up).Length() < FallNear + 2.0 * F.HalfWidth + 10.0);
+			if (UMaterialInstanceDynamic* M = Water.Material.Get())
 			{
-				const FVector2f T = S.Horizon.Feet[I];
-				M->SetVectorParameterValue(TEXT("Shade"), FLinearColor(float(VP::SunOver(SunTan, T.X)), float(VP::SunOver(SunTan, T.Y)), 0.0f, 0.0f));
+				M->SetVectorParameterValue(TEXT("Size"), FLinearColor(float(F.Drop), float(F.LipHalfWidth), float(F.HalfWidth), float(FallNear)));
+			}
+			if (S.Horizon.Feet.IsValidIndex(I))
+			{
+				const FVector3f T = S.Horizon.Feet[I];
+				const float AtPool = float(VP::SunOver(SunTan, T.X));
+				if (UMaterialInstanceDynamic* M = Spray.Material.Get())
+				{
+					M->SetVectorParameterValue(TEXT("Shade"), FLinearColor(AtPool, float(VP::SunOver(SunTan, T.Y)), 0.0f, 0.0f));
+				}
+				if (UMaterialInstanceDynamic* M = Water.Material.Get())
+				{
+					M->SetVectorParameterValue(TEXT("Shade"), FLinearColor(AtPool, float(VP::SunOver(SunTan, T.Z)), 0.0f, 0.0f));
+				}
 			}
 		}
 	}
@@ -543,6 +597,10 @@ void UAVValleySubsystem::Tick(float DeltaTime)
 		for (const FVapour& Spray : S.Spray)
 		{
 			Place(Spray);
+		}
+		for (const FVapour& Water : S.Falling)
+		{
+			Place(Water);
 		}
 	}
 }

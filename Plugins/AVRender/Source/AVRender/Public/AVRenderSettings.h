@@ -94,6 +94,8 @@ public:
 	TSoftObjectPtr<UMaterialInterface> ValleyMistMaterial = TSoftObjectPtr<UMaterialInterface>(FSoftObjectPath(TEXT("/Game/AVRender/Materials/M_AVValleyMist.M_AVValleyMist")));
 	UPROPERTY(Config, EditAnywhere, Category = "Water")
 	TSoftObjectPtr<UMaterialInterface> FallSprayMaterial = TSoftObjectPtr<UMaterialInterface>(FSoftObjectPath(TEXT("/Game/AVRender/Materials/M_AVFallSpray.M_AVFallSpray")));
+	UPROPERTY(Config, EditAnywhere, Category = "Water")
+	TSoftObjectPtr<UMaterialInterface> FallWaterMaterial = TSoftObjectPtr<UMaterialInterface>(FSoftObjectPath(TEXT("/Game/AVRender/Materials/M_AVFallWater.M_AVFallWater")));
 
 	/** Meteor streaks during showers (additive, unlit; vertex colour = hue and brightness). */
 	UPROPERTY(Config, EditAnywhere, Category = "Hazards")

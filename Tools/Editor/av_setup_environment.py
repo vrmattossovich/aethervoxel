@@ -1116,6 +1116,7 @@ def build_river():
     body = custom(mat, -900, 1500, "AV river body (scattering, absorption)", av_river_hlsl.BODY_HLSL, av_river_hlsl.BODY_INPUTS, F3,
                   [(n, kinds[k]) for n, k in av_river_hlsl.BODY_OUTPUTS])
     link(uv0, "", body, "UV0")
+    link(ins["UV1"], "", body, "UV1")
     link(rgb(vector("LakeAbsorption", 1560, (0.23, 0.145, 0.185, 1.0)), 1560), "", body, "LakeAbs")
     link(rgb(vector("LakeScattering", 1680, (0.008, 0.013, 0.0135, 1.0)), 1680), "", body, "LakeScat")
     link(scalar("CoefficientScale", 1800, 0.01), "", body, "CoefScale")

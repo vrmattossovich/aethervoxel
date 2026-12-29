@@ -12,7 +12,7 @@ in (seconds since the lip - clock), so it moves at the water's own speed and is 
 """
 import av_snow_hlsl
 
-INPUTS = ["UV0", "UV1", "UV2", "T", "N", "Sun", "Shade", "CamDist"]
+INPUTS = ["UV0", "UV1", "UV2", "T", "N", "Sun", "Shade", "CamDist", "NearEnd"]
 OUTPUTS = [("Opacity", "float"), ("NormalOut", "float3"), ("Roughness", "float")]
 HLSL = av_snow_hlsl.NOISE_HLSL.replace("};\n", r"""
     // Plumes: columns of heads and tails. X across in columns, Age in heads. x = how dense, y = how near the head.
@@ -39,6 +39,15 @@ HLSL = av_snow_hlsl.NOISE_HLSL.replace("};\n", r"""
 };
 """) + r"""
 AVNoise Nz;
+// Closer than NearEnd (cm; 0 = never) the water has a body of its own: M_AVFallWater, av_vapour_hlsl.py.
+float Shown = NearEnd > 0.0 ? smoothstep(0.62 * NearEnd, NearEnd, CamDist) : 1.0;
+[branch] if (Shown <= 0.0)
+{
+    Opacity = 0.0;
+    NormalOut = float3(0, 0, 1);
+    Roughness = 1.0;
+    return float3(0, 0, 0);
+}
 float Seed = floor(UV2.x + 0.5), Half = max(UV2.y, 0.5), A = UV0.x, X = A * Half;
 float Age = UV0.y - T;                                         // carried along with the water
 Age -= 1024.0 * floor(Age / 1024.0);
@@ -94,6 +103,7 @@ else
 float3 Nv = normalize(N), Sv = normalize(Sun.xyz);
 NormalOut = normalize(lerp(Nv, Sv, 0.75) + 0.001);
 Roughness = lerp(0.25, 0.75, White);
+Opacity *= Shown;
 return Shade * lerp(float3(0.20, 0.26, 0.28), float3(0.84, 0.86, 0.87), White);
 """
 

@@ -2130,6 +2130,11 @@ namespace
 		River::Water W;
 		River::BuildStream(In, Up, 2.0, 3, W);
 		Check(W.Feet.size() == 2 && std::fabs(W.Feet[0].Drop - 30.0) < 0.2 && std::fabs(W.Feet[1].Drop - 50.0) < 0.2, "falls: both found with their height");
+		for (const Falls::Foot& F : W.Feet)
+		{
+			const DVec3 Lands = F.Base + F.Forward * F.Reach[3];
+			Check((Lands - F.P).Length() < 0.6 && F.Reach[0] > 0.2 && F.Reach[0] < F.Reach[1] && F.Reach[1] < F.Reach[2] && F.Reach[2] < F.Reach[3], "falls: the body of water starts under the lip and ends where the sheets do");
+		}
 		const Falls::Mesh& M = W.Falling;
 		const size_t N = M.Positions.size();
 		Check(N > 0 && M.Normals.size() == N && M.Across.size() == N && M.Time.size() == N && M.Fallen.size() == N && M.Drop.size() == N && M.Phase.size() == N && M.HalfWidth.size() == N, "falls: every vertex is complete");
@@ -2178,6 +2183,8 @@ namespace
 		River::BuildStream(In, Up, 2.0, 1, One);
 		Check(One.Falling.Positions.size() < N, "falls: fewer layers, fewer vertices");
 		Check(Falls::ValleyMist(2.0, true, 0.8, 1.0) > 4.0 * Falls::ValleyMist(50.0, true, 0.8, 1.0), "mist: thick at dawn, thin at noon");
+		Check(Falls::ValleyMist(40.0, true, 1.0, 0.0) == 0.0, "mist: gone by late morning, also in damp air");
+		Check(std::fabs(Falls::FallTime(1.0) - 0.45) < 0.02 && std::fabs((100.0 - 80.0) / (Falls::FallTime(100.0) - Falls::FallTime(80.0)) - 22.0) < 0.6, "falls: free at first, 22 m/s in the end");
 		Check(Falls::ValleyMist(2.0, true, 0.8, 12.0) < 0.01, "mist: wind clears it");
 	}
 }
