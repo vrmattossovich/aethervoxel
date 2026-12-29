@@ -49,6 +49,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 if HERE not in sys.path:
     sys.path.insert(0, HERE)
 import av_mpc  # noqa: E402  (shared sky/weather parameters: wetness and snow cover)
+import av_usage  # noqa: E402
 import av_trails  # noqa: E402  (footprints, tracks and trampled grass; assets from av_setup_trails.py)
 MAT_DIR = "/Game/AVRender/Materials"
 TEX_DIR = "/Game/AVRender/Textures"
@@ -189,6 +190,7 @@ def finish(mat):
     MEL.recompile_material(mat)
     EAL.save_loaded_asset(mat)
     log("saved " + mat.get_path_name())
+    av_usage.check(mat)
 
 
 def hlsl_array(kind, name, values, fmt):
@@ -459,6 +461,16 @@ float AltM = length(Pp) * 0.01;
             float Lv = AltM + 2.2 * Macro + 0.5 * Mid;
             float Bed = Nz.Value(float3(Lv / 2.6, id, 0.5), 65536.0) * 0.6 + Nz.Value(float3(Lv / 0.7, id, 7.5), 65536.0) * 0.4;
             a *= lerp(1.0, lerp(float3(0.66, 0.62, 0.58), float3(1.26, 1.24, 1.18), smoothstep(0.25, 0.75, Bed)), Strata[id] * Steep * (1.0 - 0.7 * FarK));
+        }
+        // From a hundred metres on a scan has faded to its mean, and bare rock was a pale, even patch (Kanpeki, 2026-12-29): slabs
+        // and faces from fifty metres down to five, lighter and darker. Each size goes before it is smaller than a pixel.
+        float Crag = min(Strata[id] * 1.6, 1.0) * smoothstep(40.0, 160.0, Depth * 0.01) * (1.0 - FarK);
+        [branch] if (Crag > 0.0)
+        {
+            float Dm2 = Depth * 0.01;
+            float Slab = (Nz.Value(Pk / 47.0 + 3.0, 4096.0) - 0.5) * 0.9 + (Nz.Value(Pk / 15.0 + 29.0, 4096.0) - 0.5) * 0.8 * saturate(1.6 - Dm2 / 3000.0)
+                       + (Nz.Value(Pk / 5.0 + 61.0, 4096.0) - 0.5) * 0.6 * saturate(1.6 - Dm2 / 900.0);
+            a *= lerp(float3(1.0, 1.0, 1.0), lerp(float3(0.62, 0.62, 0.64), float3(1.26, 1.24, 1.20), smoothstep(-0.45, 0.45, Slab)), Crag);
         }
         Alb += a * w;
         FarAlb += FarCol[id] * w;
@@ -855,6 +867,8 @@ def build_terrain_trails(mat, mpc, layers, targets, w, wp, centre, weather, loca
 
 # Water HLSL (waves read from AVWater.h, ripples, underwater view) lives in av_water_hlsl.py,
 # plain Python so CI can check it against the C++ physics without the editor.
+import av_falls_hlsl  # noqa: E402
+import av_river_hlsl  # noqa: E402
 import av_water_hlsl  # noqa: E402
 
 
@@ -1053,6 +1067,89 @@ def build_water():
     # Last: every edit recompiles, and this shading model fails until its output node is wired
     # (75 "Failed to compile M_AVWater" warnings per run, though the finished material was fine).
     mat.set_editor_property("shading_model", unreal.MaterialShadingModel.MSM_SINGLE_LAYER_WATER)
+    finish(mat)
+
+
+def build_river():
+    """M_AVRiver: the running water of rivers (UAVRiverSubsystem, Pure/AVRiverMesh.h, av_river_hlsl.py)."""
+    mat = fresh_material("M_AVRiver")
+    mat.set_editor_property("tangent_space_normal", False)
+    mat.set_editor_property("two_sided", False)
+    local, org = texture_space_inputs(mat, -1600, -300)
+    scalar = lambda name, y, v: node(mat, unreal.MaterialExpressionScalarParameter, -1600, y, parameter_name=name, default_value=v)
+    vector = lambda name, y, v: node(mat, unreal.MaterialExpressionVectorParameter, -1600, y, parameter_name=name, default_value=unreal.LinearColor(*v))
+
+    def rgb(src, y):
+        m = node(mat, unreal.MaterialExpressionComponentMask, -1300, y, r=True, g=True, b=True, a=False)
+        link_any(src, "", m, ["", "Input"])
+        return m
+    uv0 = node(mat, unreal.MaterialExpressionTextureCoordinate, -1600, 420, coordinate_index=0)
+    ins = {"LocalCm": local, "Org": org,
+           "N": node(mat, unreal.MaterialExpressionVertexNormalWS, -1600, 200),
+           "Flow": node(mat, unreal.MaterialExpressionVertexTangentWS, -1600, 300),
+           "UV0": uv0,
+           "UV1": node(mat, unreal.MaterialExpressionTextureCoordinate, -1600, 520, coordinate_index=1),
+           "T": wave_time(mat, -1900, 620),
+           "Depth": node(mat, unreal.MaterialExpressionPixelDepth, -1600, 760),
+           "Vcam": node(mat, unreal.MaterialExpressionCameraVectorWS, -1600, 840),
+           "MinReflectUp": scalar("MinReflectUp", 940, 0.09), "MinRough": scalar("MinRoughness", 1040, 0.08),
+           "MaxRough": scalar("MaxRoughness", 1140, 0.45), "FoamAlbedo": scalar("FoamAlbedo", 1240, 0.6),
+           "FoamSky": rgb(vector("FoamSky", 1340, (0.0, 0.0, 0.0, 0.0)), 1340), "WaterSpec": scalar("WaterSpecular", 1460, 0.25)}
+    # How far it is from the surface to what lies below, along the view: stones in the water get their froth.
+    behind = node(mat, unreal.MaterialExpressionSubtract, -1300, 1420)
+    below = node(mat, unreal.MaterialExpressionSceneDepthWithoutWater, -1600, 1400)
+    try_set(below, "fallback_depth", 0.0)  # less than the water's own: "not known"
+    link(below, "", behind, "A")
+    link(ins["Depth"], "", behind, "B")
+    ins["BehindCm"] = behind
+    # The vapour's noise (UAVValleySubsystem::GetNoise); without it the froth is even.
+    ins["NoiseTex"] = ripple_texture_param(mat, -1600, 1500, "NoiseTex")
+    kinds = {"float": F1, "float3": F3}
+    c = custom(mat, -900, 200, "AV river (current, rapids, foam; world-space normal)", av_river_hlsl.HLSL, av_river_hlsl.INPUTS + av_river_hlsl.TEXTURES, F3,
+               [(n, kinds[k]) for n, k in av_river_hlsl.OUTPUTS])
+    for n in av_river_hlsl.INPUTS + av_river_hlsl.TEXTURES:
+        link(ins[n], "", c, n)
+    to_prop(c, "", unreal.MaterialProperty.MP_NORMAL)
+    to_prop(c, "BaseOut", unreal.MaterialProperty.MP_BASE_COLOR)
+    to_prop(c, "RoughOut", unreal.MaterialProperty.MP_ROUGHNESS)
+    to_prop(c, "OpacityOut", unreal.MaterialProperty.MP_OPACITY)  # unconnected it would count as 1
+    to_prop(c, "EmissiveOut", unreal.MaterialProperty.MP_EMISSIVE_COLOR)
+    to_prop(c, "SpecOut", unreal.MaterialProperty.MP_SPECULAR)
+
+    # Far terrain is coarser than the bed and would swallow the water: bring it towards the camera.
+    dist = node(mat, unreal.MaterialExpressionDistance, -1150, -460)
+    link(world_position(mat, -1300, -500, ("WPT_EXCLUDE_ALL_SHADER_OFFSETS", "WPT_EXCLUDING_MATERIAL_OFFSETS")), "", dist, "A")
+    link(node(mat, unreal.MaterialExpressionCameraPositionWS, -1300, -420), "", dist, "B")
+    near = custom(mat, -900, -300, "AV river (towards the camera)", av_falls_hlsl.WPO_HLSL, av_falls_hlsl.WPO_INPUTS, F3)
+    # Not CameraVectorWS: that node only exists in the pixel shader, and this runs per vertex.
+    to_cam = node(mat, unreal.MaterialExpressionSubtract, -1150, -340)
+    link(node(mat, unreal.MaterialExpressionCameraPositionWS, -1400, -340), "", to_cam, "A")
+    link(world_position(mat, -1400, -260, ("WPT_EXCLUDE_ALL_SHADER_OFFSETS", "WPT_EXCLUDING_MATERIAL_OFFSETS")), "", to_cam, "B")
+    cam_dir = node(mat, unreal.MaterialExpressionNormalize, -1000, -340)
+    link(to_cam, "", cam_dir, "VectorInput")
+    link(cam_dir, "", near, "CamV")
+    link(dist, "", near, "CamDist")
+    to_prop(near, "", unreal.MaterialProperty.MP_WORLD_POSITION_OFFSET)
+
+    out = node(mat, unreal.MaterialExpressionSingleLayerWaterMaterialOutput, -200, 300)
+    body = custom(mat, -900, 1500, "AV river body (scattering, absorption)", av_river_hlsl.BODY_HLSL, av_river_hlsl.BODY_INPUTS, F3,
+                  [(n, kinds[k]) for n, k in av_river_hlsl.BODY_OUTPUTS])
+    link(uv0, "", body, "UV0")
+    link(ins["UV1"], "", body, "UV1")
+    link(c, "WebOut", body, "Web")
+    link(c, "OverOut", body, "Over")
+    # Ripples bend the view of the bed: without it clear water over gravel looks like dry gravel. 1 = off.
+    mode = getattr(unreal.RefractionMode, "RM_INDEX_OF_REFRACTION", None) if hasattr(unreal, "RefractionMode") else None
+    if mode is not None and not try_set(mat, "refraction_method", mode):
+        try_set(mat, "refraction_mode", mode)
+    to_prop(scalar("Bend", 1900, 1.12), "", unreal.MaterialProperty.MP_REFRACTION)
+    link(rgb(vector("LakeAbsorption", 1560, (0.23, 0.145, 0.185, 1.0)), 1560), "", body, "LakeAbs")
+    link(rgb(vector("LakeScattering", 1680, (0.008, 0.013, 0.0135, 1.0)), 1680), "", body, "LakeScat")
+    link(scalar("CoefficientScale", 1800, 0.01), "", body, "CoefScale")
+    link_any(body, "", out, ["Scattering Coefficients", "ScatteringCoefficients"])
+    link_any(body, "AbsOut", out, ["Absorption Coefficients", "AbsorptionCoefficients"])
+    link_any(node(mat, unreal.MaterialExpressionConstant, -500, 550, r=0.1), "", out, ["Phase G", "PhaseG"])
+    mat.set_editor_property("shading_model", unreal.MaterialShadingModel.MSM_SINGLE_LAYER_WATER)  # last, see build_water
     finish(mat)
 
 
@@ -1285,6 +1382,8 @@ def load_ground_scans(layers):
         scan.set_editor_property("size_m", float(entry.get("size_m", 2.0)))
         scan.set_editor_property("open_gl_normal", bool(entry.get("opengl_normal", False)))
         scan.set_editor_property("tint", unreal.LinearColor(*(list(entry.get("tint", [1.0, 1.0, 1.0])) + [1.0])))
+        # "tone": the mean colour (linear) the scan is brought to, so that one scan can stand for several rocks.
+        scan.set_editor_property("tone", unreal.LinearColor(*(list(entry.get("tone", [0.0, 0.0, 0.0])) + [1.0])))
         ok = True
         for key, prop, needed in (("colour", "colour", True), ("normal", "normal", True), ("roughness", "roughness", True),
                                   ("ao", "occlusion", False), ("height", "height", False)):
@@ -1371,6 +1470,7 @@ def main(argv):
     layers = load_layers()
     build_terrain(layers)
     build_water()
+    build_river()
     build_underwater()
     build_spray()
     build_ice()
@@ -1380,3 +1480,4 @@ def main(argv):
 
 
 main(sys.argv[1:])
+av_usage.require_all()

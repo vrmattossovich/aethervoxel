@@ -28,3 +28,23 @@ def describe(material):
     if checker:
         return str(checker.describe_material(material))
     return "ok" if _MEL.get_statistics(material).num_pixel_shader_instructions > 0 else "unknown"
+
+
+_failed = []
+
+
+def check(material):
+    """Call after recompiling: remembers a material that does not compile, for require_all()."""
+    state = describe(material)
+    if state.startswith("failed"):
+        _failed.append("%s %s" % (material.get_name(), state))
+        unreal.log_error("AetherVoxel: %s does not compile (%s)" % (material.get_path_name(), state))
+    return state
+
+
+def require_all():
+    """Last line of a setup script: ends it with an error if any of its materials does not compile."""
+    broken = list(_failed)
+    del _failed[:]
+    if broken:
+        raise RuntimeError("%d material(s) do not compile and will draw grey or not at all: %s" % (len(broken), "; ".join(broken)))

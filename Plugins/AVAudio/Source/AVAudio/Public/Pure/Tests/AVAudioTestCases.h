@@ -799,6 +799,34 @@ namespace AV::AudioTests
 		RenderStereo(Swim, 3.0, Rms, Pk, bFinite);
 		bAll &= bFinite; Worst = std::max(Worst, Pk);
 		R.True("water sound: swimming at the surface sloshes", Rms > 5e-3);
+
+		// A waterfall: heard, on the side it is on, and dull from afar.
+		auto Falls = [&](float Pan, float Lp, double& OutLeft, double& OutRight, double& OutBright) {
+			WaterSound W(TestRate, 6);
+			WaterSoundParams F;
+			F.Falls = 1.0f;
+			F.FallsPan = Pan;
+			F.FallsLowpassHz = Lp;
+			W.SetParams(F);
+			std::vector<float> Buf(static_cast<size_t>(2.0 * TestRate) * 2u);
+			W.Render(Buf.data(), static_cast<int>(Buf.size() / 2), 2);
+			OutLeft = OutRight = OutBright = 0.0;
+			for (size_t I = Buf.size() / 2; I + 3 < Buf.size(); I += 2)
+			{
+				OutLeft += static_cast<double>(Buf[I]) * Buf[I];
+				OutRight += static_cast<double>(Buf[I + 1]) * Buf[I + 1];
+				const double Step = static_cast<double>(Buf[I + 2]) - Buf[I];
+				OutBright += Step * Step;
+				bAll = bAll && std::isfinite(Buf[I]) && std::isfinite(Buf[I + 1]);
+				Worst = std::max({Worst, std::fabs(Buf[I]), std::fabs(Buf[I + 1])});
+			}
+			OutBright /= OutLeft > 0.0 ? OutLeft : 1.0;
+		};
+		double NearL = 0.0, NearR = 0.0, NearBright = 0.0, FarL = 0.0, FarR = 0.0, FarBright = 0.0;
+		Falls(-1.0f, 18000.0f, NearL, NearR, NearBright);
+		Falls(0.0f, 700.0f, FarL, FarR, FarBright);
+		R.True("water sound: a waterfall roars on its side", NearL / TestRate > 1.0e-4 && NearL > 3.0 * NearR);
+		R.True("water sound: distance takes the hiss of a waterfall", FarBright < 0.3 * NearBright);
 		R.True("water sound: bounded and finite", bAll && Worst <= 1.0f);
 	}
 

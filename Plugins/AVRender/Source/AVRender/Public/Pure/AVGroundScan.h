@@ -99,6 +99,54 @@ namespace AV::Render::Ground
 		return Out;
 	}
 
+	/**
+	 * Why a picture can't cover ground, or null. Packs also hold textures unwrapped for one model: islands of rock with
+	 * smeared or black gaps between them. Repeated over a mountain they are streaks and holes (Kanpeki, 2026-12-29).
+	 */
+	inline const char* WhyNotGround(const Scan& S)
+	{
+		const size_t M = size_t(S.M);
+		if (M < 4 || S.Colour.size() != M * M)
+		{
+			return "it has no colour";
+		}
+		size_t Black = 0;
+		double Step = 0.0, Seam = 0.0;
+		const auto Apart = [&S](size_t A, size_t B)
+		{
+			const Rgb &P = S.Colour[A], &Q = S.Colour[B];
+			return double(std::fabs(P.R - Q.R) + std::fabs(P.G - Q.G) + std::fabs(P.B - Q.B));
+		};
+		for (size_t Y = 0; Y < M; ++Y)
+		{
+			for (size_t X = 0; X < M; ++X)
+			{
+				const size_t I = Y * M + X;
+				Black += std::max({S.Colour[I].R, S.Colour[I].G, S.Colour[I].B}) < 0.0015f ? 1 : 0;
+				(X + 1 < M ? Step : Seam) += Apart(I, Y * M + (X + 1) % M);
+				(Y + 1 < M ? Step : Seam) += Apart(I, (Y + 1) % M * M + X);
+			}
+		}
+		if (double(Black) > 0.02 * double(M * M))
+		{
+			return "it has black gaps, as textures made for one model do";
+		}
+		// Across its edges a tile must change no more than from one texel to the next inside it.
+		Step /= 2.0 * double(M) * double(M - 1);
+		Seam /= 2.0 * double(M);
+		return Seam > 2.0 * Step + 0.002 ? "its edges do not meet" : nullptr;
+	}
+
+	/** Gives the colours another mean, to bring a scan to the tone of the rock it stands for; keeps their contrast. */
+	inline void SetTone(Scan& S, const Rgb& Tone)
+	{
+		double Sum[3] = {0.0, 0.0, 0.0};
+		for (const Rgb& C : S.Colour) { Sum[0] += double(C.R); Sum[1] += double(C.G); Sum[2] += double(C.B); }
+		const auto Factor = [&S](double Total, float Wanted) { return Total > 0.0 ? float(double(Wanted) * double(S.Colour.size()) / Total) : 1.0f; };
+		const float R = Factor(Sum[0], Tone.R), G = Factor(Sum[1], Tone.G), B = Factor(Sum[2], Tone.B);
+		for (Rgb& C : S.Colour) { C = {C.R * R, C.G * G, C.B * B}; }
+	}
+
 	/** A finished N x N layer from a scan, repeated N / M times each way. Empty (N 0) on bad input. */
 	inline Layer FromScan(const Scan& S, int N)
 	{

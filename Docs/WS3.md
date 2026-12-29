@@ -201,6 +201,9 @@ Paid or licensed packs (Fab, Marketplace) must never be committed: the repositor
                            "size_m": 2.0, "tint": [1, 1, 1], "opengl_normal": false}}}
 
   `height` is optional: without it the relief is integrated from the normal map (`Pure/AVGroundScan.h`).
+  `tone` brings the scan to a mean colour (linear), so that one scan can stand for several rocks. Only textures
+  that tile are ground: one unwrapped for a model (black gaps, edges that do not meet) is refused with a warning,
+  and the generated surface is used.
 * The shared run (no `--local`) skips `/Game/ThirdParty`, so the committed library can never
   point at licensed content.
 * Ray tracing: ground cover never enters the ray-tracing scene (hardware Lumen); shadow casters

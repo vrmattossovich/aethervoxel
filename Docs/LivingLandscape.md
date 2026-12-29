@@ -7,7 +7,7 @@ pull request, tested on the test PC before the next one starts.
 |---|---|---|
 | 1 | Continuous grass, undergrowth and forest floor from one set of ecological fields | in progress |
 | 2 | Animal trails worn by simulated animals, puddles and mud on them | built, to be tested in Unreal |
-| 3 | Alpine valleys with lakes, waterfalls and valley mist | planned |
+| 3 | Alpine valleys with lakes, waterfalls and valley mist | built, to be tested in Unreal |
 | 4 | Herds, birds and insects that use the trails and the water | planned |
 
 ## 1. Architecture and data contracts
@@ -18,7 +18,7 @@ AVPGNoise ─► macro fields (continents, ranges, climate)            Pure/Plan
                  ▼
              SurfaceInfo  ◄── AVPGEcology: soil moisture, glades, light, turf              (step 1)
                  │        ◄── AVPGTrails:  distance to trail, wear, trail kind             (step 2)
-                 │        ◄── AVPGAlpine:  valley, basin lake and waterfall sites          (step 3)
+                 │        ◄── AVPGValleys: valley walls, peaks, lake, stream bed and falls  (step 3)
       ┌──────────┼─────────────────────┐
       ▼          ▼                     ▼
  voxel height  material + blend     scatter (plants, logs, stones)
@@ -118,9 +118,81 @@ in patches: an even band of another colour looked painted from the air.
 
 ### Mountains and waterfalls (step 3)
 
-A valley landmark carves a U-shaped trough into the ranges: floor, lake basin, steep walls, a hanging valley above. Where
-the hanging valley meets the wall there is a waterfall site (top, foot, width, flow). The renderer draws the sheet, the
-spray and its mist; the lake is an ordinary `LakeSite`. Valley mist is height fog bounded to the valley, strongest at dawn.
+A valley is found, not placed (`ValleyDef`, `AVPGValleys.h`). In each 13.6 km cell of the cube-sphere lattice 160 random
+places are looked at. The best one has land rising on three sides and an open way down on the fourth; it becomes a valley
+if the land there rises 170 m or more, the climate is cool and damp enough and no lake of the map is near. The search
+takes about 0.3 ms per cell and its result is remembered. Placed valleys with walls of their own stood on the plain like
+castles (test on Kanpeki, 2026-12-29).
+
+* **Mountains** are the land's own, sharpened: crests and spurs grow by about half of what stands there already.
+  Spurs move the foot of the walls forward and back, ravines and gullies run down them (not everywhere: even flutes look
+  like a curtain), and beds of hard rock, tilted and folded, show as cliffs over ledges here and are buried there.
+  Close by, layers a few metres thick break the faces into courses. The outline is uneven.
+* **Lake**: up to 170 to 320 m radius, with a shore that wanders between 0.45 and 1 of it.
+* **Floor**: a stream leaves a hanging valley, drops 70 to 260 m in three falls of different height (the middle one takes
+  more than half) and runs into the lake. Below the lake the floor goes down with the land. Each fall has cut a
+  notch into the slope beside it and dug a pool where it lands. Rock within 7 to 22 m of falling water stays wet and is
+  dark basalt; stones lie along the stream.
+* **Open ground** (`SurfaceInfo::Meadow`): the lower shore and a lane up to the falls carry few trees and no reeds, so
+  the falls are seen across the water.
+
+On the home planet's map (`Docs/HomeMap.md`) eight valleys lie within 90 km of the start, the nearest 34 km away. The old
+land without the map has no mountains that suit one.
+
+* **Bed and water agree.** `TraceStream` walks the finished ground, so the water lies in the bed that the terrain has.
+* **Falls leave the rock** (`Pure/AVFallingWater.h`): from each lip the water keeps 2.4 m/s and falls freely, x = v t,
+  y = g t^2 / 2, but never closer than 0.3 m to the rock behind. A fall is up to three sheets, each faster than the
+  one behind. They carry the seconds since the lip, and the material lays out plumes and strands in (seconds - clock), so
+  they move at the water's own speed and are drawn out as it falls faster. Air holds torn water back: it gains no more
+  speed than 22 m/s (own assumption, not measured).
+* **From close by a fall is thousands of pieces of torn water** (`Pure/AVFallDrops.h`, `av_drops_hlsl.py`,
+  `M_AVFallDrops`). Sheets that cross each other cannot be looked at from 5 m, and neither can a ray-marched body of
+  water: it has no motion of its own, so temporal upscaling smears what falls at 20 m/s into vertical streaks (Kanpeki,
+  2026-12-29). Within `AV.Valley.FallNear` metres (25) up to 9,000 soft cards take over from the sheets, which fade as
+  the cards grow clear. The vertex
+  shader moves each along its own path from the clock (free fall against drag, the plume it belongs to, splashes that
+  rise and fall back), and works out once per card what is the same all over it, so a pixel costs one texture read
+  however many cards lie behind each other. Its picture is
+  `T_AVTornWater`, a simulated sheet of water that tears into threads and drops (`Tools/Editor/Sky/gen_torn_water.py`),
+  and it wears away as it falls. Torn water
+  scatters light on all sides, so it is as white in its hollows as on its edges, and the picture holds strokes as long as a drop
+  moves while the eye looks: shaded and frozen like a solid it was falling gravel.
+* **The stream is a chain of pools** behind sills of stone on a dark bed, up to 1.5 m deep. An even chute
+  held 30 cm of clear water all the way and looked dry, and like sills a flight of stairs: so one in three has no pool, all
+  run slanting and bent (`SkewLeft`, `SkewRight`), and stones stand in the bed. It is cut into the ground that is there, so
+  its water never stands over the meadow beside it.
+* **White water lights its gorge.** The engine gives water none of the light around it, and Lumen sees no water, so a pool's
+  froth got an estimate of the sky and the rock beside it nothing. The estimate is now what a valley's floor sees, less under
+  a cliff, and one light without shadows below each pool (`UAVValleySubsystem::MakeGlow`, `AV.Valley.FoamGlow`) stands for what
+  the froth throws back. It lies below the surface, so only walls and overhangs get it.
+* **The ground cuts the waterline.** The water runs a little way into both banks, its edge hangs down there, and the pool
+  under a fall runs back into the rock (`Behind`). Ended on the ground it showed straight cut edges.
+* **The pattern on the water is carried by its speed**, so that changes by no more than 0.3 m/s per metre (`MostShear`) and
+  its direction stays level: over the sills of the first streams it was drawn out into stripes. The material reads how deep the water is over what really lies
+  below it (`SceneDepthWithoutWater`), so stones get froth, and its ripples bend the view of the bed (`Bend`, 1 = off).
+* **Ledges of thin beds are rock** (`SurfaceInfo::Crag`, the slope without them): as meadow they drew contour lines.
+* **Stream and pools** (`Pure/AVRiverMesh.h`) use the river material, with real depth, current and foam that boils up
+  under a fall and drifts off.
+* **Mist and spray** (`M_AVValleyMist`, `M_AVFallSpray`, `av_vapour_hlsl.py`) are boxes whose material walks the view ray
+  through noise, 16 and 14 steps, up to the first solid thing. Local fog volumes did this first and looked like what they
+  are: smooth balls, white in the deepest shadow (Kanpeki, 2026-12-29). The light is computed: sun after its way through
+  the air, sky, and the share of the sun that clears the mountains. For that a worker asks the ground how high it stands
+  against the sky towards the sun, for 12 x 12 places over the lake and two heights at each fall (90 ms, again when the
+  sun's azimuth has moved by 1.4 degrees). Mist follows the sun (thickest around dawn, gone by late morning), damp ground
+  and rain, and wind clears it. The lake mirrors the mist (a second, mirrored ray): without that the far end of the lake
+  met the mist in a straight hard line.
+* **The sheets stay out of the temporal history** (responsive AA), because the mesh stands still while its pattern falls.
+  That was not what blurred them, FXAA looked the same. Mist and spray must stay in it: it averages their steps.
+* **Sound**: AVAudio adds the powers of all falls within 4 km; distance takes the hiss first, then the roar.
+* **Lasting snow** (`EcologyDef.SnowFromC` and on) lies on high cold ground that is not too steep; plants stop there.
+
+`IAVPlanetSurface::GetValleys` is the contract for all of them. The first call for a valley takes about 20 ms, so it is
+always made from a worker. Look at one with `AV.Player.GotoValley [Number] [falls [metres] | lip]` (numbers count from where it was
+first used and keep their valley); `AV.Valley.Mist`, `AV.Valley.ForceMist`,
+`AV.Valley.Spray`, `AV.Valley.Falls`, `AV.Valley.MistDensity`, `AV.Valley.MistHeight`, `AV.Valley.SprayDensity`,
+`AV.Valley.SprayLight`, `AV.Valley.FallNear`, `AV.Valley.DropCount`, `AV.Valley.DropSize`,
+`AV.Valley.DropWear`, `AV.Valley.DropBright` and `AV.Valley.SplashHigh` are live; `AV.Valley.FallLayers` (1 to 3) counts
+for valleys shown from then on.
 
 ### Wildlife (step 4)
 
@@ -174,6 +246,8 @@ Automatic, without Unreal (`Tools/PlanetGenTests`):
 5. Worlds without ecology are unchanged (golden hashes).
 6. Trails: no step steeper than 30 degrees, no dead ends without a reason, every trail reaches water, same result alone
    and in a batch, hub time under budget.
+7. Valleys: the lake holds its water, the stream only runs down and into the lake, falls are free of the rock, walls are
+   at least 350 m high, snow lies on the peaks, the ground's slope agrees with the reported slope.
 
 On the test PC:
 
@@ -182,3 +256,4 @@ On the test PC:
 3. `AV.Vegetation.Sizes`, `AV.Vegetation.Solid`, `AV.Nanite.Audit`: PASS.
 4. Standing, walking and sprinting speed against main on the same path; frames over 33 and 50 ms.
 5. Trails: follow one from cover to water, side view for floating plants, wheel and foot contact.
+6. Valleys: lake shore, foot of the falls, from the air and at dawn; water in its bed at every distance; mist without edges.

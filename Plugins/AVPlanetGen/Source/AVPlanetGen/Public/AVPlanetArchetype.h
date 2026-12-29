@@ -186,6 +186,11 @@ struct AVPLANETGEN_API FAVEcologyDef
 	/** Soil moisture lost on a 45 degree slope, and on one that also faces the equator. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Ecology") double SlopeDrying = 0.3;
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Ecology") double SunDrying = 0.2;
+	/** Lasting snow on heights: from SnowFromC down to SnowFullC, above SnowAltitude. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Ecology") double SnowFromC = 0.5;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Ecology") double SnowFullC = -3.5;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Ecology", meta = (Units = "m")) double SnowAltitude = 700.0;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Ecology") uint8 SnowMaterial = 5;
 };
 
 /** Animal trails between drinking, feeding and resting places (PlanetGen/AVPGTrails.h). Needs an ecology. */
@@ -200,6 +205,38 @@ struct AVPLANETGEN_API FAVTrailNetworkDef
 	/** On soil wetter than this the tread is MudMaterial. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Trails", meta = (ClampMin = "0", ClampMax = "1")) double MudSoil = 0.68;
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Trails") uint8 MudMaterial = 10;
+};
+
+/** Alpine valleys with a lake, falls and peaks (PlanetGen/AVPGValleys.h). Metres and degrees C; needs lakes. */
+USTRUCT(BlueprintType)
+struct AVPLANETGEN_API FAVValleyDef
+{
+	GENERATED_BODY()
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Valleys") bool bEnabled = false;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Valleys") double CellSize = 13600.0;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Valleys") double Probability = 1.0;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Valleys") double Reach = 3400.0;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Valleys") double LakeRadiusMin = 170.0;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Valleys") double LakeRadiusMax = 320.0;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Valleys") double LakeDepth = 24.0;
+	/** Places looked at per cell; the best one is taken if the land rises WallsMin (m) on three sides of it. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Valleys", meta = (ClampMin = "1", ClampMax = "1000")) int32 Tries = 160;
+	/** Local relief of the terrain map (m) below which nothing is searched. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Valleys") double MinRugged = 60.0;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Valleys") double WallsMin = 170.0;
+	/** The mountains around a valley grow by about this share of their height over the lake. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Valleys") double Sharpen = 0.5;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Valleys") double FallsMin = 70.0;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Valleys") double FallsMax = 260.0;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Valleys") double MinAltitude = 120.0;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Valleys") double MaxAltitude = 2000.0;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Valleys") double MinMoisture = 0.28;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Valleys") double MinTempC = -3.0;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Valleys") double MaxTempC = 15.0;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Valleys") double PeakChill = 11.0;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Valleys") uint8 StreamMaterial = 9;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Valleys") uint8 WetRockMaterial = 7;
 };
 
 namespace AV::PlanetGen
@@ -536,6 +573,7 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Water", meta = (EditCondition = "Kind == EAVWorldKind::Rocky")) FAVLakeDef Lakes;
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Biomes", meta = (EditCondition = "Kind == EAVWorldKind::Rocky")) FAVEcologyDef Ecology;
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Biomes", meta = (EditCondition = "Kind == EAVWorldKind::Rocky")) FAVTrailNetworkDef Trails;
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Landmarks", meta = (EditCondition = "Kind == EAVWorldKind::Rocky")) FAVValleyDef Valleys;
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Gas World", meta = (EditCondition = "Kind == EAVWorldKind::GasGiant")) FAVGasWorldDef Gas;
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Atmosphere") FAVAtmosphereDef Atmosphere;
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Possibilities") FAVWorldPossibilities World;

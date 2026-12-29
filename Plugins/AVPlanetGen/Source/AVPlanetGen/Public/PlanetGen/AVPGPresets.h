@@ -595,9 +595,11 @@ namespace AV::PlanetGen::Presets
 		A.Lakes.RadiusMax = 650.0;
 		A.Lakes.MinMoisture = 0.3;
 		A.Lakes.ShoreVegetation = {
-			Veg("Reeds", VK::Grass, 140.0, 0.35, 0.8, 1.3, -1.0e9, 1.0e9, true),
-			Veg("Cattails", VK::Flower, 25.0, 0.35, 0.8, 1.2, -1.0e9, 1.0e9, true),
+			Patchy(Veg("Reeds", VK::Grass, 140.0, 0.35, 0.8, 1.3, -1.0e9, 1.0e9, true), 38.0, 0.4, 21),
+			Patchy(Veg("Cattails", VK::Flower, 25.0, 0.35, 0.8, 1.2, -1.0e9, 1.0e9, true), 30.0, 0.35, 22),
 			Veg("Willow", VK::Tree, 0.8, 0.3, 0.8, 1.3)};
+
+		A.Valleys.bEnabled = true;
 
 		A.Atmosphere = AtmosphereDef{};
 		A.Atmosphere.CloudCoverage = 0.45;    // fair-weather cumulus is the usual sky

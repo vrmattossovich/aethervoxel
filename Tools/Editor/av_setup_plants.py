@@ -205,6 +205,7 @@ def finish(mat):
     MEL.recompile_material(mat)
     EAL.save_loaded_asset(mat)
     log("saved " + mat.get_path_name())
+    av_usage.check(mat)
 
 
 def build_solid(name, arrays, tiles, reach, tree=False):
@@ -316,3 +317,4 @@ def main(argv):
 
 
 main(sys.argv[1:])
+av_usage.require_all()

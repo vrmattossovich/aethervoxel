@@ -106,6 +106,13 @@ public:
 	/** Debug travel: stand 5 m from the nearest plant or rock of a species, anywhere on this world. Console: AV.Player.GotoPlant <species>. */
 	bool GotoPlant(const FString& Name);
 
+	/**
+	 * Debug travel: an alpine valley, facing its falls. Away < 0: on the lower lake shore. Otherwise that many metres from the
+	 * foot of the highest fall; 0 = beside its lip, looking down. Index counts outwards from where this was first used, up to
+	 * 400 km. Console: AV.Player.GotoValley [Number] [falls [metres] | lip].
+	 */
+	bool GotoValley(int32 Index, double Away);
+
 	/** Stand at Dir (frame axes) on the active body, facing the frame-local point Target. */
 	bool StandFacing(const AV::DVec3& Dir, const AV::DVec3& Target);
 
@@ -336,6 +343,9 @@ private:
 	 * every frame because the teleport, frame rebasing and ground wait all transport the basis.
 	 */
 	FName FaceTargetBody = NAME_None;
+	/** The place AV.Player.GotoValley counts from, and the body it is on. */
+	FName ValleysBody = NAME_None;
+	FVector3d ValleysFrom = FVector3d::ZeroVector;
 	AV::DVec3 FaceTargetLocal = AV::DVec3{0.0, 0.0, 0.0};
 	float FaceTargetSettle = 0.0f;
 	void UpdateFaceTarget(float DeltaSeconds, bool bLooked);

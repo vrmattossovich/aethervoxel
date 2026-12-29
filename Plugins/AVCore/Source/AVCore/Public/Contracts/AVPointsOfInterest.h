@@ -34,6 +34,7 @@ enum class EAVPointOfInterestKind : uint8
 	Mesa,
 	Spire,
 	Volcano,
+	Valley,
 };
 
 /** One point of interest. */

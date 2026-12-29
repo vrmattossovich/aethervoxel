@@ -90,6 +90,7 @@ namespace AV::PlanetGen
 		double ShoreTotal = 0.0;  // pass density of the lake shore set
 		int32_t MaxLod = -1;      // coarsest LOD any entry of the pass reaches
 		std::vector<double> BiomeTotals; // pass density of each biome
+		std::vector<int32_t> BiomeBoulder; // entry of each biome's boulders, -1: none
 	};
 
 	/** LOD of the surface that decides biome, slope and water for a candidate (4 m voxels). */
@@ -103,6 +104,21 @@ namespace AV::PlanetGen
 
 	constexpr double SmallScatterCell = 4.0;
 	constexpr double LargeScatterCell = 12.0;
+
+	/** Stones along mountain streams, per 100 m^2: hand to knee high, and boulders. */
+	constexpr double SmallStones = 34.0, LargeStones = 1.6;
+
+	inline int32_t BoulderEntry(const std::vector<VegetationEntry>& List)
+	{
+		for (size_t E = 0; E < List.size(); ++E)
+		{
+			if (List[E].Kind == VegetationKind::Rock && List[E].Name.find("Boulder") != std::string::npos)
+			{
+				return static_cast<int32_t>(E);
+			}
+		}
+		return -1;
+	}
 
 	inline bool InPass(const VegetationEntry& V, bool bSmall) { return IsSmallVegetation(V.Kind) == bSmall; }
 
@@ -139,6 +155,7 @@ namespace AV::PlanetGen
 			const double D = PassDensity(B.Vegetation, bSmall);
 			P.MaxDensity = D > P.MaxDensity ? D : P.MaxDensity;
 			P.BiomeTotals.push_back(D);
+			P.BiomeBoulder.push_back(BoulderEntry(B.Vegetation));
 			Visit(B.Vegetation);
 		}
 		if (A.Lakes.bEnabled)
@@ -320,7 +337,7 @@ namespace AV::PlanetGen
 
 			const VegetationEntry* V = nullptr;
 			int32_t BiomeIndex = -1, EntryIndex = -1, TypeId = -1;
-			bool bShore = false;
+			bool bShore = false, bStone = false;
 
 			// Lake shore band first: reeds in the shallows, willows on the bank.
 			if (Pass.ShoreTotal > 0.0 && S.LakeT > 1.0 - Lakes.ShoreVegetationInner && S.LakeT < 1.0 + Lakes.ShoreVegetationOuter)
@@ -353,6 +370,19 @@ namespace AV::PlanetGen
 					continue;
 				}
 				V = &B.Vegetation[static_cast<size_t>(EntryIndex)];
+				// Stones line a mountain stream and its pools, and lie in them: what would grow there makes room for them.
+				if (S.Stream > 0.12)
+				{
+					const double Stones = Pass.bSmall ? SmallStones : LargeStones; // per 100 m2
+					const int32_t Boulder = Pass.BiomeBoulder[static_cast<size_t>(BiomeIndex)];
+					if (Boulder < 0 || HashToUnit(Mix64(H ^ 0xE)) * Total >= Stones)
+					{
+						continue;
+					}
+					EntryIndex = Boulder;
+					V = &B.Vegetation[static_cast<size_t>(EntryIndex)];
+					bStone = true;
+				}
 				TypeId = Catalog.BiomeOffset[static_cast<size_t>(BiomeIndex)] + EntryIndex;
 			}
 
@@ -361,20 +391,33 @@ namespace AV::PlanetGen
 			{
 				continue;
 			}
-			if (A.Ecology.bEnabled && !bShore)
+			if (A.Ecology.bEnabled && !bShore && !bStone)
 			{
 				// Density follows light, soil and slope without a threshold (AVPGEcology.h).
-				if (HashToUnit(Mix64(H ^ 0xC)) >= Ecology::Niche(A.Ecology, *V, S.Open, S.Light, S.Soil, S.Slope) * (Lod <= TrailScatterLod ? G.TrailSurvival(*V, S, Dir, Ctx) : 1.0))
+				const double Beside = (Lod <= TrailScatterLod ? G.TrailSurvival(*V, S, Dir, Ctx) : 1.0) * (1.0 - S.Stream) * (1.0 - S.Snow) *
+					(V->Kind == VegetationKind::Tree ? 1.0 - 0.75 * S.Meadow : 1.0);
+				if (HashToUnit(Mix64(H ^ 0xC)) >= Ecology::Niche(A.Ecology, *V, S.Open, S.Light, S.Soil, S.Slope * S.Footing) * Beside)
 				{
 					continue;
 				}
 			}
-			if (S.Slope > V->MaxSlope || S.Height < V->MinAltitude || S.Height > V->MaxAltitude || S.TemperatureC < V->MinTempC || S.TemperatureC > V->MaxTempC)
+			// Reeds line a lake in stands, and leave the meadows at a valley's lake alone.
+			if (bShore && HashToUnit(Mix64(H ^ 0xD)) < S.Meadow)
+			{
+				continue;
+			}
+			if (S.Slope * S.Footing > V->MaxSlope || S.Height < V->MinAltitude || S.Height > V->MaxAltitude || S.TemperatureC < V->MinTempC || S.TemperatureC > V->MaxTempC)
 			{
 				continue;
 			}
 			const bool bAquatic = IsAquatic(*V);
 			double Scale = Lerp(V->MinScale, V->MaxScale, HashToUnit(Mix64(H ^ 0x6)));
+			if (bStone)
+			{
+				// Many small ones, few big ones.
+				const double Big = HashToUnit(Mix64(H ^ 0x6));
+				Scale = V->MinScale * (Pass.bSmall ? 0.16 + 0.5 * Big * Big * Big : 0.6 + 0.8 * Big * Big);
+			}
 			if (S.bUnderwater)
 			{
 				const double WaterDepth = S.WaterLevel - S.Height;

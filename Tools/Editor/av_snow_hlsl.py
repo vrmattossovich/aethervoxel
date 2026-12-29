@@ -67,7 +67,8 @@ float3 C = BaseColor * lerp(1.0, lerp(0.72, 0.45, Porous), Wet * (0.7 + 0.3 * Fl
 C = max(lerp(dot(C, float3(0.3, 0.59, 0.11)), C, 1.0 + 0.2 * Wet), 0.0);
 // A film of water has half the reflection of dry ground (Spec 0.25), and leaves, grains and blades hide most of it from a low
 // eye. With Spec 0.5 and roughness 0.4 the whole forest floor mirrored the white sky: paler wet than dry (Kanpeki).
-RoughOut = lerp(Rough, min(Rough, lerp(0.35, lerp(0.62, 0.8, Turf), Porous)), Wet);
+// No damp surface goes below 0.45: under 0.4 Lumen traces reflection rays for it, and only standing water is worth them.
+RoughOut = lerp(Rough, min(Rough, lerp(0.45, lerp(0.62, 0.8, Turf), Porous)), Wet);
 SpecOut = lerp(Spec, min(Spec, lerp(0.25, 0.12, Porous)), Wet);
 NormalOut = N;
 AOOut = AO;

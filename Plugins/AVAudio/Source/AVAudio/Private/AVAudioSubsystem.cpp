@@ -12,7 +12,9 @@
 #include "Contracts/AVListenerContextProvider.h"
 #include "Contracts/AVPlanetDescription.h"
 #include "Contracts/AVSuitTelemetry.h"
+#include "Contracts/AVPlanetSurface.h"
 #include "Contracts/AVWaterQuery.h"
+#include "Frames/AVFrameSubsystem.h"
 #include "Contracts/AVWeatherQuery.h"
 #include "EnhancedInputComponent.h"
 #include "EnhancedInputSubsystems.h"
@@ -166,6 +168,11 @@ void UAVAudioSubsystem::OnWorldBeginPlay(UWorld& InWorld)
 
 void UAVAudioSubsystem::Deinitialize()
 {
+	if (bFallsInFlight)
+	{
+		FallsQuery.Wait(); // it reads the planet surface
+		bFallsInFlight = false;
+	}
 	if (UWorld* World = GetWorld())
 	{
 		if (UAVEventBus* Bus = UAVEventBus::Get(World))
@@ -650,6 +657,77 @@ void UAVAudioSubsystem::OnHazard(const FAVHazardEvent& Event)
 	}
 }
 
+void UAVAudioSubsystem::UpdateFalls(WaterSoundParams& P)
+{
+	const UAVFrameSubsystem* Frames = UAVFrameSubsystem::Get(GetWorld());
+	const UAVServiceRegistry* Registry = UAVServiceRegistry::Get(GetWorld());
+	const IAVPlanetSurface* Surface = Registry ? Registry->Get<IAVPlanetSurface>() : nullptr;
+	if (!Frames || !Surface || !Surface->HasSolidSurface())
+	{
+		return;
+	}
+	const AV::DVec3 Here = Frames->EngineToFrameLocal(ListenerPos);
+	const FVector3d At(Here.X, Here.Y, Here.Z);
+	if (bFallsInFlight && FallsQuery.IsCompleted())
+	{
+		Falls = MoveTemp(FallsQuery.GetResult());
+		bFallsInFlight = false;
+	}
+	if (!bFallsInFlight && (FallsBody != Surface->GetBodyId() || (At - FallsAskedAt).Size() > 500.0))
+	{
+		if (FallsBody != Surface->GetBodyId())
+		{
+			Falls.Reset();
+		}
+		FallsBody = Surface->GetBodyId();
+		FallsAskedAt = At;
+		bFallsInFlight = true;
+		FallsQuery = UE::Tasks::Launch(UE_SOURCE_LOCATION, [Surface, At]()
+		{
+			TArray<FFall> Out;
+			TArray<FAVValley> Valleys;
+			Surface->GetValleys(At, 4000.0, Valleys);
+			for (const FAVValley& V : Valleys)
+			{
+				for (int32 I = 1; I < V.Stream.Num(); ++I)
+				{
+					const int32 Lip = I - 1;
+					while (I < V.Stream.Num() && V.Stream[I].bFalling)
+					{
+						++I;
+					}
+					const double Drop = V.Stream[Lip].Position.Size() - V.Stream[I - 1].Position.Size();
+					if (Drop > 3.0)
+					{
+						Out.Add({(V.Stream[Lip].Position + V.Stream[I - 1].Position) * 0.5, Drop});
+					}
+				}
+			}
+			return Out;
+		}, UE::Tasks::ETaskPriority::BackgroundNormal);
+	}
+	// All drops together: powers add up, the direction follows the loudest.
+	double Power = 0.0, Weighted = 0.0, Nearest = 1.0e9;
+	const APlayerController* PC = GetWorld()->GetFirstPlayerController();
+	const FVector Right = PC && PC->PlayerCameraManager ? PC->PlayerCameraManager->GetCameraRotation().Quaternion().GetRightVector() : FVector::RightVector;
+	for (const FFall& F : Falls)
+	{
+		const FVector Offset = Frames->FrameLocalToEngine(AV::DVec3{F.Middle.X, F.Middle.Y, F.Middle.Z}) - ListenerPos;
+		const double Distance = FMath::Max(Offset.Size() * 0.01 - 0.4 * F.Drop, 1.0);
+		const double Gain = DistanceGain(Distance, 6.0 + 0.4 * F.Drop);
+		Power += Gain * Gain;
+		Weighted += Gain * Gain * (Offset.GetSafeNormal() | Right);
+		Nearest = FMath::Min(Nearest, Distance);
+	}
+	if (Power < 1.0e-7)
+	{
+		return;
+	}
+	P.Falls = static_cast<float>(FMath::Min(FMath::Sqrt(Power), 1.0) * 0.6 * Mix.ExternalGain);
+	P.FallsPan = static_cast<float>(Weighted / Power);
+	P.FallsLowpassHz = FMath::Min(Mix.ExternalLowpassHz, static_cast<float>(AirAbsorptionCutoffHz(Nearest, OutsideAir)));
+}
+
 void UAVAudioSubsystem::UpdateWater(float DeltaTime)
 {
 	if (!Water)
@@ -669,7 +747,9 @@ void UAVAudioSubsystem::UpdateWater(float DeltaTime)
 	// Near the surface (eyes within ~1.5 m) while moving: churn and slosh.
 	const float Speed = static_cast<float>(ListenerVel.Size() * 0.01);
 	const bool bAtSurface = Sample.bHasWater && !bUnder && WaterDepthM > -1.5f && ListenerSpace != EAVAcousticSpace::Cockpit;
-	const bool bWanted = bUnder || bAtSurface || (bWaterRunning && Water->GetParams().Submerged > 0.02f);
+	WaterSoundParams P;
+	UpdateFalls(P);
+	const bool bWanted = bUnder || bAtSurface || P.Falls > 0.002f || (bWaterRunning && Water->GetParams().Submerged > 0.02f);
 	if (bWanted)
 	{
 		WaterIdleSeconds = 0.0f;
@@ -694,7 +774,6 @@ void UAVAudioSubsystem::UpdateWater(float DeltaTime)
 		return;
 	}
 
-	WaterSoundParams P;
 	P.Submerged = bUnder ? 1.0f : 0.0f;
 	P.DepthM = FMath::Max(WaterDepthM, 0.0f);
 	P.Slosh = bAtSurface ? FMath::Clamp(Speed / 1.6f, 0.0f, 1.0f) * FMath::Clamp(1.0f - (-WaterDepthM) / 1.5f, 0.0f, 1.0f) : 0.0f;
@@ -712,7 +791,8 @@ void UAVAudioSubsystem::UpdateWater(float DeltaTime)
 	P.MasterGain = 0.9f;
 	const WaterSoundParams& Old = Water->GetParams();
 	if (FMath::Abs(Old.Submerged - P.Submerged) > 0.01f || FMath::Abs(Old.DepthM - P.DepthM) > 0.25f || FMath::Abs(Old.Slosh - P.Slosh) > 0.03f ||
-		Old.bRegulator != P.bRegulator || FMath::Abs(Old.Exertion - P.Exertion) > 0.05f)
+		FMath::Abs(Old.Falls - P.Falls) > 0.01f || (P.Falls > 0.0f) != (Old.Falls > 0.0f) || FMath::Abs(Old.FallsPan - P.FallsPan) > 0.04f ||
+		FMath::Abs(Old.FallsLowpassHz - P.FallsLowpassHz) > 0.05f * Old.FallsLowpassHz || Old.bRegulator != P.bRegulator || FMath::Abs(Old.Exertion - P.Exertion) > 0.05f)
 	{
 		Water->SetParams(P);
 	}

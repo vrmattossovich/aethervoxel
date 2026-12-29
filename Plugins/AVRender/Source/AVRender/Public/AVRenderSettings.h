@@ -81,6 +81,24 @@ public:
 	UPROPERTY(Config, EditAnywhere, Category = "Weather")
 	TSoftObjectPtr<UMaterialInterface> BlowingSnowMaterial = TSoftObjectPtr<UMaterialInterface>(FSoftObjectPath(TEXT("/Game/AVRender/Materials/M_AVBlowingSnow.M_AVBlowingSnow")));
 
+	/** The running water of rivers and mountain streams (Single Layer Water). */
+	UPROPERTY(Config, EditAnywhere, Category = "Water")
+	TSoftObjectPtr<UMaterialInterface> RiverMaterial = TSoftObjectPtr<UMaterialInterface>(FSoftObjectPath(TEXT("/Game/AVRender/Materials/M_AVRiver.M_AVRiver")));
+
+	/** Falling water (UAVValleySubsystem). */
+	UPROPERTY(Config, EditAnywhere, Category = "Water")
+	TSoftObjectPtr<UMaterialInterface> WaterfallMaterial = TSoftObjectPtr<UMaterialInterface>(FSoftObjectPath(TEXT("/Game/AVRender/Materials/M_AVWaterfall.M_AVWaterfall")));
+
+	/** Mist over the lakes of mountain valleys and spray at the feet of falls (unlit, ray-marched boxes). */
+	UPROPERTY(Config, EditAnywhere, Category = "Water")
+	TSoftObjectPtr<UMaterialInterface> ValleyMistMaterial = TSoftObjectPtr<UMaterialInterface>(FSoftObjectPath(TEXT("/Game/AVRender/Materials/M_AVValleyMist.M_AVValleyMist")));
+	UPROPERTY(Config, EditAnywhere, Category = "Water")
+	TSoftObjectPtr<UMaterialInterface> FallSprayMaterial = TSoftObjectPtr<UMaterialInterface>(FSoftObjectPath(TEXT("/Game/AVRender/Materials/M_AVFallSpray.M_AVFallSpray")));
+
+	/** Falling water from close by, clumps on soft cards (AV.Valley.FallNear). */
+	UPROPERTY(Config, EditAnywhere, Category = "Water")
+	TSoftObjectPtr<UMaterialInterface> FallDropsMaterial = TSoftObjectPtr<UMaterialInterface>(FSoftObjectPath(TEXT("/Game/AVRender/Materials/M_AVFallDrops.M_AVFallDrops")));
+
 	/** Meteor streaks during showers (additive, unlit; vertex colour = hue and brightness). */
 	UPROPERTY(Config, EditAnywhere, Category = "Hazards")
 	TSoftObjectPtr<UMaterialInterface> MeteorMaterial = TSoftObjectPtr<UMaterialInterface>(FSoftObjectPath(TEXT("/Game/AVRender/Materials/M_AVMeteor.M_AVMeteor")));

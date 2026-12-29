@@ -42,6 +42,8 @@ struct FAVGroundScan
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "AetherVoxel") int32 HeightChannel = 0;
 	/** Colour multiplier, to bring a scan to the biome's tone. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "AetherVoxel") FLinearColor Tint = FLinearColor::White;
+	/** Mean colour (linear) the scan is brought to before the tint; black = leave it as it is. One scan can stand for several rocks. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "AetherVoxel") FLinearColor Tone = FLinearColor::Black;
 };
 
 UCLASS()

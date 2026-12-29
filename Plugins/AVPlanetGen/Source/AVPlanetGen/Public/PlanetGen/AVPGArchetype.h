@@ -322,6 +322,11 @@ namespace AV::PlanetGen
 		/** Soil moisture lost on a 45 degree slope, and on one that also faces the equator. */
 		double SlopeDrying = 0.3;
 		double SunDrying = 0.2;
+
+		/** Lasting snow on heights: from SnowFromC down to SnowFullC, above SnowAltitude (m), where it can lie. */
+		double SnowFromC = 0.5, SnowFullC = -3.5;
+		double SnowAltitude = 700.0;
+		uint8_t SnowMaterial = 5;
 	};
 
 	/** Animal trails (AVPGTrails.h). Needs an ecology. */
@@ -332,6 +337,32 @@ namespace AV::PlanetGen
 		/** On soil wetter than this the tread is mud. */
 		double MudSoil = 0.68;
 		uint8_t MudMaterial = 10;
+	};
+
+	/**
+	 * Alpine valleys: a lake below a stepped headwall with a stream and falls, walls that rise into peaks on
+	 * both sides, open downhill (AVPGValleys.h). They lie where the land has such a hollow: the best place of
+	 * a lattice cell, if one is good enough.
+	 */
+	struct ValleyDef
+	{
+		bool bEnabled = false;
+		double CellSize = 13600.0;  // m
+		double Probability = 1.0;   // per cell crossing the surface (before site checks)
+		double Reach = 3400.0;      // m, influence radius (must stay <= CellSize / 4)
+		double LakeRadiusMin = 170.0, LakeRadiusMax = 320.0; // m
+		double LakeDepth = 24.0;    // m
+		int32_t Tries = 160;        // places looked at per cell
+		double MinRugged = 60.0;    // m, local relief of the terrain map: no search on gentler land
+		double WallsMin = 170.0;    // m the land must rise on three sides, 1.5 km from the lake
+		double Sharpen = 0.5;       // the mountains around grow by about this share of their height over the lake
+		double FallsMin = 70.0, FallsMax = 260.0;            // m, all steps of the falls together
+		double MinAltitude = 120.0, MaxAltitude = 2000.0;    // m, of the ground before the valley
+		double MinMoisture = 0.28;
+		double MinTempC = -3.0, MaxTempC = 15.0;             // at the lake
+		double PeakChill = 5.0;    // C colder on the peaks than their height alone makes them: snow from there up
+		uint8_t StreamMaterial = 9;  // Gravel
+		uint8_t WetRockMaterial = 7; // Basalt: dark, as rock is that never dries
 	};
 
 	struct Stratum
@@ -637,6 +668,7 @@ namespace AV::PlanetGen
 		LakeDef Lakes;
 		EcologyDef Ecology;
 		TrailNetworkDef Trails;
+		ValleyDef Valleys;
 		GasWorldDef Gas;
 		AtmosphereDef Atmosphere;
 		WorldPossibilities World;
@@ -692,6 +724,11 @@ namespace AV::PlanetGen
 			if (Trails.bEnabled && (!Ecology.bEnabled || Trails.CellSize < 100.0))
 			{
 				Errors.push_back("Trails need an ecology and cells of 100 m or more");
+			}
+			if (Valleys.bEnabled && (!Lakes.bEnabled || Valleys.Reach * 4.0 > Valleys.CellSize || Valleys.LakeRadiusMin <= 0.0 ||
+				Valleys.LakeRadiusMax < Valleys.LakeRadiusMin || Valleys.LakeRadiusMax * 8.0 > Valleys.Reach))
+			{
+				Errors.push_back("Valleys need lakes, a reach of at most CellSize / 4 and lakes of at most an eighth of it");
 			}
 			int SpireLayers = 0;
 			for (const LandmarkLayer& L : Landmarks)

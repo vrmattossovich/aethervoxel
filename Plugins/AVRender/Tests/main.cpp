@@ -2,12 +2,16 @@
 //
 // Tests for AVRender's pure layer (water surfaces, weather model). Built by CI without Unreal.
 
+#include "Pure/AVFallDrops.h"
+#include "Pure/AVFallingWater.h"
 #include "Pure/AVGroundScan.h"
 #include "Pure/AVInlandWater.h"
 #include "Pure/AVGroundTextures.h"
 #include "Pure/AVPlantMesh.h"
 #include "Pure/AVLooseStones.h"
 #include "Pure/AVPlantSizes.h"
+#include "Pure/AVRiverMesh.h"
+#include "Pure/AVVapour.h"
 #include "Pure/AVTrunk.h"
 #include "Pure/AVWaterMesh.h"
 #include "Pure/AVWeatherModel.h"
@@ -304,6 +308,28 @@ namespace
 		Check(std::fabs(Ground::FromScan(S, M).DepthM - Depth) < 0.05f * Depth, "scan: a height map takes its depth from the normals");
 		S.Rough.pop_back();
 		Check(Ground::FromScan(S, M).N == 0, "scan: incomplete input is refused");
+		// Textures unwrapped for one model are no ground.
+		Ground::Scan T;
+		T.M = 64;
+		for (int I = 0; I < 64 * 64; ++I)
+		{
+			const float X = float(I % 64) * 6.2831853f / 64.0f, Y = float(I / 64) * 6.2831853f / 64.0f;
+			const float G = 0.2f + 0.05f * std::sin(3.0f * X + std::cos(2.0f * Y)) + 0.04f * std::cos(5.0f * Y);
+			T.Colour.push_back({G, 0.9f * G, 0.7f * G});
+		}
+		Check(Ground::WhyNotGround(T) == nullptr, "scan: a tile that repeats is ground");
+		Ground::Scan Cut = T, Holes = T;
+		for (int I = 0; I < 64 * 64; ++I)
+		{
+			if (I % 64 >= 32) { Cut.Colour[size_t(I)] = Cut.Colour[size_t(I)] * (1.0f + 0.04f * float(I % 64 - 32)); }
+			if (I / 64 > 20 && I / 64 < 26) { Holes.Colour[size_t(I)] = {0.0f, 0.0f, 0.0f}; }
+		}
+		Check(Ground::WhyNotGround(Cut) != nullptr, "scan: edges that do not meet are found");
+		Check(Ground::WhyNotGround(Holes) != nullptr, "scan: black gaps are found");
+		Ground::SetTone(T, {0.10f, 0.12f, 0.14f});
+		double Mean = 0.0;
+		for (const Ground::Rgb& C : T.Colour) { Mean += double(C.B) / (64.0 * 64.0); }
+		Check(std::fabs(Mean - 0.14) < 1.0e-4, "scan: takes the tone it is given");
 	}
 
 	/** A lake's square sheet: on the sphere, facing out, without the triangles that touch a dry point. */
@@ -977,6 +1003,16 @@ namespace
 		Check(!W::Evaluate(Cold, Vent, Mild, 0.0).bSnow, "era: +4 C is above freezing");
 		Cold.TemperatureOffsetC = -8.0;
 		Check(W::Evaluate(Cold, Vent, Mild, 0.0).bSnow, "era: a cold era brings snow");
+
+		// A warm valley under cold peaks gets rain, and a cold peak over a warm plain gets snow.
+		const W::WorldParams Alps = TemperateParams();
+		W::Climate Peak = Mild;
+		Peak.TemperatureC = -9.0;
+		const W::Cell Coarse = W::Evaluate(Alps, Vent, Peak, 0.0), Valley = W::EvaluateAbove(Alps, Vent, Peak, 0.0, 11.0);
+		Check(Coarse.bSnow && !Valley.bSnow, "weather: rain in a warm valley whose climate cell is cold");
+		Check(Valley.Precipitation == Coarse.Precipitation && Valley.Coverage == Coarse.Coverage && Valley.WindEast == Coarse.WindEast, "weather: the ground's temperature changes nothing else");
+		Check(W::EvaluateAbove(Alps, Vent, Mild, 0.0, -3.0).bSnow, "weather: snow on a cold peak whose climate cell is mild");
+		Check(W::EvaluateAbove(Q, Vent, C, 1800.0, 11.0).bSnow, "hazards: a blizzard snows whatever the ground was");
 	}
 } // namespace
 
@@ -2080,6 +2116,172 @@ namespace
 		for (int J = -6; J < 6; ++J) for (int I = -6; I < 6; ++I) CoarseRim = std::max(CoarseRim, TR::Decode(F.GetCascade(1).At(I, J), C, 0.0).SandRim);
 		Check(CoarseRim == 0.0, "a 12.5 cm cascade does not alias a 8 cm foot berm");
 	}
+
+	/** Falls stand off the rock, water only runs down and never backwards in time, mist follows the morning. */
+	void FallingWater()
+	{
+		// A mountain stream with two cliffs of 30 m and 50 m, each over four metres of run, and pools below them.
+		const DVec3 Up{0, 0, 1};
+		std::vector<River::StreamPoint> In;
+		double X = 0.0, Z = 100.0;
+		for (int K = 0; K < 200; ++K)
+		{
+			const double Dz = (K >= 60 && K < 64) ? 7.5 : (K >= 120 && K < 124) ? 12.5 : 0.05;
+			const bool bPool = (K >= 64 && K < 76) || (K >= 124 && K < 138);
+			X += 1.0;
+			Z -= bPool ? 0.0 : Dz;
+			River::StreamPoint P;
+			P.P = DVec3{X, 3.0 * std::sin(X * 0.05), Z};
+			P.Across = DVec3{0, 1, 0};
+			P.Left = P.Right = bPool ? 7.0 : 2.0;
+			P.Depth = bPool ? 1.6 : 0.4;
+			P.bFalling = Dz > 1.2;
+			In.push_back(P);
+		}
+		River::Water W;
+		River::BuildStream(In, Up, 2.0, 3, W);
+		Check(W.Feet.size() == 2 && std::fabs(W.Feet[0].Drop - 30.0) < 0.2 && std::fabs(W.Feet[1].Drop - 50.0) < 0.2, "falls: both found with their height");
+		for (const Falls::Foot& F : W.Feet)
+		{
+			const DVec3 Lands = F.Base + F.Forward * F.Reach[3];
+			Check((Lands - F.P).Length() < 0.6 && F.Reach[0] > 0.2 && F.Reach[0] < F.Reach[1] && F.Reach[1] < F.Reach[2] && F.Reach[2] < F.Reach[3], "falls: the body of water starts under the lip and ends where the sheets do");
+		}
+		const Falls::Mesh& M = W.Falling;
+		const size_t N = M.Positions.size();
+		Check(N > 0 && M.Normals.size() == N && M.Across.size() == N && M.Time.size() == N && M.Fallen.size() == N && M.Drop.size() == N && M.Phase.size() == N && M.HalfWidth.size() == N, "falls: every vertex is complete");
+		bool bIndex = true, bUnit = true, bTime = true, bClear = true, bWhole = true, bPhase = true;
+		for (const int32_t I : M.Triangles) { bIndex = bIndex && I >= 0 && size_t(I) < N; }
+		for (size_t V = 0; V < N; ++V)
+		{
+			bUnit = bUnit && std::fabs(M.Normals[V].Length() - 1.0) < 1.0e-6;
+			// Half floats, which vertices are packed into, blur times far from 0.
+			bTime = bTime && M.Time[V] >= 0.0f && M.Time[V] < 8.0f;
+			bPhase = bPhase && M.Phase[V] == std::floor(M.Phase[V]) && M.Phase[V] < 1024.0f;
+			for (const River::StreamPoint& P : In)
+			{
+				// Rock at the same height must lie behind the sheet.
+				bClear = bClear && !(M.Fallen[V] >= 1.0f && P.bFalling && std::fabs(P.P.Z - M.Positions[V].Z) < 0.5 && P.P.X > M.Positions[V].X);
+			}
+		}
+		for (size_t T = 0; T + 2 < M.Triangles.size(); T += 3)
+		{
+			const size_t A = size_t(M.Triangles[T]), B = size_t(M.Triangles[T + 1]);
+			bWhole = bWhole && M.Phase[A] == M.Phase[B] && (M.Positions[A] - M.Positions[B]).Length() < 6.0;
+		}
+		Check(bIndex && bUnit, "falls: well indexed, unit normals");
+		Check(bTime, "falls: time starts at 0 at each lip");
+		Check(bPhase, "falls: a sheet's own number is whole and stays exact");
+		Check(bClear, "falls: the sheets stand clear of the rock");
+		Check(bWhole, "falls: no gaps, no triangle between two sheets");
+		const River::Surface& F = W.Flat;
+		bool bFlat = true, bIn = true, bBoil = false;
+		for (size_t V = 0; V < F.Positions.size(); ++V)
+		{
+			bFlat = bFlat && F.Normals[V].Z > 0.9;
+			bIn = bIn && F.Foam[V] >= 0.0f && F.Foam[V] <= 1.0f && F.Depth[V] >= 0.0f;
+			bBoil = bBoil || F.Foam[V] > 0.95f;
+		}
+		Check(!F.Positions.empty() && bFlat && bIn, "stream: lies flat between the falls");
+		Check(bBoil, "stream: the pools boil under the falls");
+		// Row by row: where the speed jumps, the pattern it carries is drawn out into stripes (Kanpeki, 2026-12-29).
+		bool bGentle = true, bHangs = true;
+		constexpr size_t Across = 9; // seven columns and one that hangs into the ground on either side
+		for (size_t V = 0; V + Across < F.Positions.size(); ++V)
+		{
+			const double Gap = (F.Positions[V] - F.Positions[V + Across]).Length();
+			bGentle = bGentle && (Gap > 1.6 || V % Across != Across / 2 || std::fabs(F.Speed[V] - F.Speed[V + Across]) <= River::MostShear * Gap + 0.02);
+			bHangs = bHangs && (V % Across != 0 || F.Positions[V].Z < F.Positions[V + 1].Z - 0.3);
+		}
+		Check(F.Positions.size() % Across == 0 && bGentle, "stream: its speed changes gently on the way");
+		Check(bHangs, "stream: its edge hangs down into the ground");
+		size_t Seen = 0;
+		for (size_t T = 0; T + 2 < F.Triangles.size(); T += 3)
+		{
+			const DVec3 A = F.Positions[size_t(F.Triangles[T])], B = F.Positions[size_t(F.Triangles[T + 1])], C = F.Positions[size_t(F.Triangles[T + 2])];
+			Seen += Dot(Cross(C - A, B - A), Up) >= 0.0;
+		}
+		Check(Seen * 3 == F.Triangles.size(), "stream: every triangle shows its front to the sky (clockwise, Unreal culls the rest)");
+		River::Water One;
+		River::BuildStream(In, Up, 2.0, 1, One);
+		Check(One.Falling.Positions.size() < N, "falls: fewer layers, fewer vertices");
+
+		// Close by: cards of torn water.
+		for (const Falls::Foot& Fo : W.Feet)
+		{
+			const Falls::DropCards D = Falls::BuildDrops(Fo, DVec3{0, 0, 1});
+			const size_t Dn = D.Positions.size();
+			Check(D.Cards() > 500 && D.Cards() <= Falls::MostDrops, "drops: enough cards, not too many");
+			Check(D.CornerX.size() == Dn && D.CornerY.size() == Dn && D.Phase.size() == Dn && D.Across.size() == Dn && D.Kind.size() == Dn && D.Seed.size() == Dn && D.Size.size() == Dn && D.Order.size() == Dn && D.Triangles.size() == Dn / 4 * 6, "drops: every corner is complete");
+			bool bIndices = true, bRange = true, bCard = true;
+			for (const int32_t I : D.Triangles) bIndices = bIndices && I >= 0 && static_cast<size_t>(I) < Dn;
+			int Kinds[3] = {};
+			for (size_t I = 8; I < Dn; ++I)
+			{
+				bRange = bRange && D.Phase[I] >= 0.0f && D.Phase[I] <= 1.0f && std::fabs(D.Across[I]) <= 1.06f && D.Size[I] > 0.2f && D.Size[I] <= 1.0f && D.Order[I] >= 0.0f && D.Order[I] <= 1.0f && D.Seed[I] < 2048.0f && D.Seed[I] == std::floor(D.Seed[I]);
+				const size_t A = I / 4 * 4;
+				bCard = bCard && D.Seed[I] == D.Seed[A] && D.Phase[I] == D.Phase[A] && D.Kind[I] == D.Kind[A] && D.Size[I] == D.Size[A] && D.Positions[I].Length() == 0.0;
+				++Kinds[static_cast<int>(D.Kind[I])];
+			}
+			Check(bIndices && bRange, "drops: well indexed, all numbers in range");
+			Check(bCard, "drops: the corners of a card move as one");
+			Check(Kinds[0] > 0 && Kinds[1] > 0 && Kinds[2] > 0, "drops: falling, splashing and loose ones");
+			Check(D.Size[0] == 0.0f && D.Size[4] == 0.0f && D.Positions[4].Z - D.Positions[0].Z > Fo.Drop && Dot(D.Positions[4] - D.Positions[0], Fo.Forward) > Fo.Reach[3], "drops: two cards that are never drawn span the fall");
+		}
+		{
+			Falls::Foot Huge = W.Feet[1], Tiny = W.Feet[1];
+			Huge.Drop = 300.0;
+			Huge.HalfWidth = 40.0;
+			Tiny.Drop = 0.3;
+			Check(Falls::BuildDrops(Huge, DVec3{0, 0, 1}).Cards() <= Falls::MostDrops, "drops: a huge fall stays within the limit");
+			Check(Falls::BuildDrops(Tiny, DVec3{0, 0, 1}).Cards() == 0, "drops: none for a step in the stream");
+		}
+		Check(Falls::ValleyMist(2.0, true, 0.8, 1.0) > 4.0 * Falls::ValleyMist(50.0, true, 0.8, 1.0), "mist: thick at dawn, thin at noon");
+		Check(Falls::ValleyMist(40.0, true, 1.0, 0.0) == 0.0, "mist: gone by late morning, also in damp air");
+		Check(std::fabs(Falls::FallTime(1.0) - 0.45) < 0.02 && std::fabs((100.0 - 80.0) / (Falls::FallTime(100.0) - Falls::FallTime(80.0)) - 22.0) < 0.6, "falls: free at first, 22 m/s in the end");
+		Check(Falls::ValleyMist(2.0, true, 0.8, 12.0) < 0.01, "mist: wind clears it");
+	}
+}
+
+namespace
+{
+	/** Mist and spray: shadow of the mountains, colour of the low sun, the noise's second channel, a box seen from inside. */
+	void VapourLight()
+	{
+		namespace VP = AV::Render::Vapour;
+		constexpr double R = 500000.0;
+		const DVec3 At{0, 0, R + 100.0}, Way{1, 0, 0};
+		const double Flat = VP::Horizon(At, Way, R, [](const DVec3&) { return 100.0; });
+		const double Wall = VP::Horizon(At, Way, R, [](const DVec3& P) { return P.X > 900.0 ? 1100.0 : 100.0; });
+		Check(Flat <= 0.0 && Flat > -0.03, "horizon: level ground does not rise");
+		Check(Wall > 0.75 && Wall < 1.15, "horizon: a wall 1 km high and 1 km off stands at about 45 degrees");
+		Check(VP::SunOver(0.3, Wall) == 0.0 && VP::SunOver(1.5, Wall) == 1.0, "horizon: the sun behind a wall gives no light, over it all of it");
+		const DVec3 High = VP::SunThroughAir(1.0, 1.0), Low = VP::SunThroughAir(0.035, 1.0), Down = VP::SunThroughAir(-0.05, 1.0);
+		Check(High.X > 0.9 && High.Z > 0.7, "sun: nearly white overhead");
+		Check(Low.X < 0.6 && Low.X > 4.0 * Low.Z && Low.X > Low.Y && Low.Y > Low.Z, "sun: weak and red over the horizon");
+		Check(Down.X == 0.0, "sun: none after sunset");
+		const std::vector<uint8_t> N = VP::NoiseBytes();
+		bool bMoved = N.size() == 256u * 256u * 2u;
+		double Mean = 0.0;
+		for (int Y = 0; Y < 256; ++Y)
+		{
+			for (int X = 0; X < 256; ++X)
+			{
+				bMoved = bMoved && N[size_t(Y * 256 + X) * 2 + 1] == N[size_t(((Y + 17) % 256) * 256 + (X + 37) % 256) * 2];
+				Mean += N[size_t(Y * 256 + X) * 2] / 65536.0;
+			}
+		}
+		Check(bMoved && std::fabs(Mean - 127.5) < 3.0, "noise: green is red moved by (37, 17), evenly spread");
+		const VP::Box B = VP::InsideOf({-3, -2, -1}, {5, 4, 9});
+		bool bInside = B.Triangles.size() == 36;
+		double Area = 0.0;
+		for (size_t T = 0; T < B.Triangles.size(); T += 3)
+		{
+			const DVec3 A = B.Corners[size_t(B.Triangles[T])], Front = Cross(B.Corners[size_t(B.Triangles[T + 2])] - A, B.Corners[size_t(B.Triangles[T + 1])] - A);
+			bInside = bInside && Dot(Front, DVec3{1, 1, 4} - A) > 0.0;
+			Area += 0.5 * Front.Length();
+		}
+		Check(bInside && std::fabs(Area - 2.0 * (8 * 6 + 8 * 10 + 6 * 10)) < 1.0e-6, "box: closed, its front faces inwards");
+	}
 }
 
 int main()
@@ -2106,6 +2308,8 @@ int main()
 		{"LooseStones", LooseStones},
 		{"GroundScan", GroundScan},
 		{"RainShaftSearch", RainShaftSearch},
+		{"FallingWater", FallingWater},
+		{"VapourLight", VapourLight},
 		{"HazardOverlay", HazardOverlay},
 		{"PrecipitationStopsAboveTheClouds", PrecipitationStopsAboveTheClouds},
 		{"TrailMaterialTable", TrailMaterialTable},
