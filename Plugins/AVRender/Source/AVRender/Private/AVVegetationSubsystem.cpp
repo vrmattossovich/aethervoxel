@@ -2373,14 +2373,16 @@ void UAVVegetationSubsystem::ApplyShadowCache(UInstancedStaticMeshComponent* C, 
 	bool bRigid = Mode == 1 || (Mode == 2 && HasStillShadows(V));
 	if (Mode == 2 && !bRigid && bHaveRingCamera)
 	{
-		// Ring with 10 m of hysteresis, so a component on the edge does not flip back and forth.
+		// A margin beyond the ring, so a component on its edge does not flip back and forth: 10 m, less for a small ring
+		// (with 10 m a ring of 8 m let go of nothing nearer than 18 m, and shrinking it saved next to nothing).
 		const float TreeM = CVarVegShadowSwayTreeDistance.GetValueOnGameThread();
 		const float SwayM = V.bTree && TreeM >= 0.0f ? TreeM : CVarVegShadowSwayDistance.GetValueOnGameThread();
 		const double R = double(FMath::Max(0.0f, SwayM)) * AV::MetresToUU;
 		const double D = FMath::Sqrt(C->Bounds.GetBox().ComputeSquaredDistanceToPoint(RingCamera));
 		const bool bWasRigid = C->ShadowCacheInvalidationBehavior == EShadowCacheInvalidationBehavior::Rigid;
 		// Zero means none: the camera often stands inside a component's bounds, at distance zero.
-		bRigid = R <= 0.0 || (bWasRigid ? D > R : D > R + 10.0 * AV::MetresToUU);
+		const double Margin = FMath::Min(10.0 * AV::MetresToUU, 0.4 * R);
+		bRigid = R <= 0.0 || (bWasRigid ? D > R : D > R + Margin);
 	}
 	const EShadowCacheInvalidationBehavior Cache = bRigid ? EShadowCacheInvalidationBehavior::Rigid : EShadowCacheInvalidationBehavior::Auto;
 	if (C->ShadowCacheInvalidationBehavior != Cache)
