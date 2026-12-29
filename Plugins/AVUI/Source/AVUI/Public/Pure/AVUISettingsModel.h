@@ -33,6 +33,8 @@ namespace AV::UI
 		double DisplayBrightness = 1.0;   // cockpit glass, 0.25 .. 3 (x the auto level)
 		/** Degrees; 0 = keep each camera's own (pilot 85, walking 90). */
 		double FieldOfView = 0.0;         // 0 or 60 .. 120
+		/** AV.Quality.Preset: 0 = cinematic, 1 = gameplay (60 fps on foot). */
+		int QualityPreset = 0;
 		double MasterVolume = 1.0;        // 0 .. 1
 		double RadioVolume = 0.8;         // 0 .. 1
 		/** Seconds the radio wheel key must be held before the wheel opens (a tap steps the channel). */
@@ -46,6 +48,7 @@ namespace AV::UI
 		S.HudScale = Clamp(S.HudScale, 0.75, 1.5);
 		S.DisplayBrightness = Clamp(S.DisplayBrightness, 0.25, 3.0);
 		S.FieldOfView = S.FieldOfView < 30.0 ? 0.0 : Clamp(S.FieldOfView, 60.0, 120.0);
+		if (S.QualityPreset < 0 || S.QualityPreset > 1) { S.QualityPreset = 0; }
 		S.MasterVolume = Clamp(S.MasterVolume, 0.0, 1.0);
 		S.RadioVolume = Clamp(S.RadioVolume, 0.0, 1.0);
 		S.WheelHoldSeconds = Clamp(S.WheelHoldSeconds, 0.0, 0.5);
@@ -77,6 +80,7 @@ namespace AV::UI
 			{"FlightHudInCockpit", BoolText(S.bFlightHudInCockpit)},
 			{"DisplayBrightness", NumberText(S.DisplayBrightness)},
 			{"FieldOfView", NumberText(S.FieldOfView)},
+			{"QualityPreset", std::to_string(S.QualityPreset)},
 			{"MasterVolume", NumberText(S.MasterVolume)},
 			{"RadioVolume", NumberText(S.RadioVolume)},
 			{"WheelHoldSeconds", NumberText(S.WheelHoldSeconds)},
@@ -115,6 +119,7 @@ namespace AV::UI
 			else if (P.Key == "FlightHudInCockpit") { if (ParseBool(P.Value, B)) { S.bFlightHudInCockpit = B; } }
 			else if (P.Key == "DisplayBrightness") { if (ParseNumber(P.Value, N)) { S.DisplayBrightness = N; } }
 			else if (P.Key == "FieldOfView") { if (ParseNumber(P.Value, N)) { S.FieldOfView = N; } }
+			else if (P.Key == "QualityPreset") { if (ParseNumber(P.Value, N)) { S.QualityPreset = N == 1.0 ? 1 : 0; } }
 			else if (P.Key == "MasterVolume") { if (ParseNumber(P.Value, N)) { S.MasterVolume = N; } }
 			else if (P.Key == "RadioVolume") { if (ParseNumber(P.Value, N)) { S.RadioVolume = N; } }
 			else if (P.Key == "WheelHoldSeconds") { if (ParseNumber(P.Value, N)) { S.WheelHoldSeconds = N; } }

@@ -1122,6 +1122,7 @@ void UAVUISubsystem::LoadSettings()
 	}
 	AV::UI::FromPairs(Pairs, S);
 	Model->Settings = S;
+	ApplyQualityPreset();
 }
 
 void UAVUISubsystem::SaveSettings()
@@ -1151,7 +1152,19 @@ void UAVUISubsystem::EditSettings(TFunctionRef<void(AV::UI::Settings&)> Edit)
 			R->SetRadioVolume(static_cast<float>(S.RadioVolume));
 		}
 	}
+	ApplyQualityPreset();
 	SaveSettings();
+}
+
+void UAVUISubsystem::ApplyQualityPreset()
+{
+	IConsoleVariable* V = IConsoleManager::Get().FindConsoleVariable(TEXT("AV.Quality.Preset"));
+	// Below the console's priority: a preset typed there (tests) stays until the game ends.
+	if (V && V->GetInt() != Model->Settings.QualityPreset
+		&& (uint32(V->GetFlags()) & uint32(ECVF_SetByMask)) < uint32(ECVF_SetByConsole))
+	{
+		V->Set(Model->Settings.QualityPreset, ECVF_SetByGameSetting);
+	}
 }
 
 void UAVUISubsystem::ApplyCameraSettings()

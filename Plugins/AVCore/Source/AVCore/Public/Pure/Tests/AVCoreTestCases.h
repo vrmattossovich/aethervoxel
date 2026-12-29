@@ -21,6 +21,7 @@
 #include "../AVGasGiantAtmosphere.h"
 #include "../AVGasGiantLook.h"
 #include "../AVGasGiantDepth.h"
+#include "../AVQualityPreset.h"
 
 #include <cmath>
 #include <cstdint>
@@ -871,8 +872,28 @@ namespace AV::Tests
 		R.True("BodyResidency: home -> Moon -> giant -> home leaves, stays away, returns", bTrip && !bAway);
 	}
 
+	inline void QualityPresetHolds(Reporter& R)
+	{
+		using namespace AV::Quality;
+		const Item Most{"m", Rule::AtMost, 2.0};
+		const Item Least{"l", Rule::AtLeast, -0.5};
+		double V = 3.0, W = 0.0;
+		Held H;
+		R.True("Quality: the preset lowers a setting once", H.Hold(Most, V, W) && W == 2.0 && !H.Hold(Most, V = W, W));
+		// The graphics menu writes Epic again, then Low: Epic is lowered, Low is left alone.
+		R.True("Quality: a menu change is lowered again", H.Hold(Most, 3.0, W) && W == 2.0);
+		R.True("Quality: a cheaper setting is not raised", !H.Hold(Most, 0.0, W));
+		R.True("Quality: nothing to put back after that", !H.Release(0.0, W));
+		H = Held();
+		H.Hold(Least, -1.5, W);
+		R.True("Quality: off puts the old value back", W == -0.5 && H.Release(-0.5, W) && W == -1.5 && !H.bHeld);
+		H.Hold(Least, -1.5, W);
+		R.True("Quality: off leaves a value somebody else wrote", !H.Release(0.25, W));
+	}
+
 	inline void RunAll(Reporter& R)
 	{
+		QualityPresetHolds(R);
 		BodyResidencyRules(R);
 		UniverseAccumulation(R);
 		UniverseNormalizeInvariant(R);

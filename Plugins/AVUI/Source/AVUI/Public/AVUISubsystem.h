@@ -119,6 +119,7 @@ private:
 	void UninstallCockpit(FCockpitInstall& Install, bool bHostAlive);
 	void EnsureHud();
 	void RemoveHud();
+	void ApplyQualityPreset();
 	void ApplyCameraSettings();
 	void ApplyAudioSettings();
 	void LoadSettings();
