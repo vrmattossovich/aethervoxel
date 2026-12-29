@@ -131,7 +131,8 @@ nothing to save, time warp just works, and every client agrees:
   from its world bounds, because instances are scaled placeholders. Speed is capped at 30 m/s. HISM components stop
   evaluating WPO past `AV.Vegetation.WindDistance` (60 m), so distant forests cost nothing.
   Megascans meshes bound by `av_bind_vegetation.py` keep their own wind unless they read `Wind`.
-* **Terrain**: `M_AVTerrain` darkens and glosses wet ground (puddles on flats) and whitens
+* **Terrain**: `M_AVTerrain` darkens wet ground within a minute of heavy rain; then puddles gather in hollows, ruts and prints
+  (`AV.Weather.Wetness` sets them at once) and whitens
   up-facing surfaces with snow cover, with "up" measured from the planet centre.
 
 ### Worlds play differently

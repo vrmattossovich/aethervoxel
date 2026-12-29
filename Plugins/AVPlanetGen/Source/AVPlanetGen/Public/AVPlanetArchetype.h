@@ -188,6 +188,20 @@ struct AVPLANETGEN_API FAVEcologyDef
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Ecology") double SunDrying = 0.2;
 };
 
+/** Animal trails between drinking, feeding and resting places (PlanetGen/AVPGTrails.h). Needs an ecology. */
+USTRUCT(BlueprintType)
+struct AVPLANETGEN_API FAVTrailNetworkDef
+{
+	GENERATED_BODY()
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Trails") bool bEnabled = false;
+	/** One gathering place per cell of this size. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Trails", meta = (ClampMin = "100", Units = "m")) double CellSize = 480.0;
+	/** On soil wetter than this the tread is MudMaterial. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Trails", meta = (ClampMin = "0", ClampMax = "1")) double MudSoil = 0.68;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Trails") uint8 MudMaterial = 10;
+};
+
 namespace AV::PlanetGen
 {
 	/** The engine-side copy of one fauna entry (used by the asset and by IAVPlanetSurface::GetSeaLife). */
@@ -235,6 +249,14 @@ struct AVPLANETGEN_API FAVBiomeDef
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Materials") uint8 CoverMaterial = 0;
 	/** Turf plants per 100 m^2 that hide the ground completely. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Materials", meta = (ClampMin = "1")) double CoverDensity = 150.0;
+
+	/** Animal trails: share of hubs in use and how hard they wear the ground; 0 = none. Needs Trails.bEnabled. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Trails", meta = (ClampMin = "0", ClampMax = "1")) double TrailTraffic = 0.0;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Trails", meta = (ClampMin = "0.1", ClampMax = "3", Units = "m")) double TrailWidth = 0.6;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Trails", meta = (ClampMin = "0", ClampMax = "0.5", Units = "m")) double TrailDepth = 0.06;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Trails") uint8 TrailMaterial = 3;
+	/** How far a second strand strays from the first in open country; 0 = one line. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Trails", meta = (ClampMin = "0", ClampMax = "4", Units = "m")) double TrailBraid = 0.0;
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Materials", meta = (Units = "m")) double TopsoilDepth = 0.75;
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Materials", meta = (Units = "m")) double SoilDepth = 4.0;
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Materials", meta = (ClampMin = "0", ClampMax = "89", Units = "deg")) double CliffSlopeDegrees = 45.0;
@@ -513,6 +535,7 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Ruins", meta = (EditCondition = "Kind == EAVWorldKind::Rocky")) TArray<FAVRuinLayer> Ruins;
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Water", meta = (EditCondition = "Kind == EAVWorldKind::Rocky")) FAVLakeDef Lakes;
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Biomes", meta = (EditCondition = "Kind == EAVWorldKind::Rocky")) FAVEcologyDef Ecology;
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Biomes", meta = (EditCondition = "Kind == EAVWorldKind::Rocky")) FAVTrailNetworkDef Trails;
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Gas World", meta = (EditCondition = "Kind == EAVWorldKind::GasGiant")) FAVGasWorldDef Gas;
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Atmosphere") FAVAtmosphereDef Atmosphere;
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Possibilities") FAVWorldPossibilities World;

@@ -48,6 +48,7 @@ namespace
 			const PlanetGenerator G = Tests::MakePlanet(E.Preset, E.Seed);
 			std::printf("%-14s 0x%016llxull\n", G.Archetype().Name.c_str(), static_cast<unsigned long long>(Tests::GoldenHash(G)));
 		}
+		std::printf("inline constexpr uint64_t GoldenTrailHash = 0x%016llxull;\n", static_cast<unsigned long long>(Tests::TrailHash(Tests::MakeTrailPlanet())));
 	}
 
 	void BenchColumns()

@@ -70,6 +70,7 @@ public:
 	 * seams. It need not be bit-equal to Sample(direction * radius), only close (sub-millimetre);
 	 * callers that need seam agreement route every read through this function. Directions are
 	 * used as given (not renormalised). The default implementation evaluates Sample(dir * r).
+	 * Lod -1 asks for LOD 0 without features that need costly preparation and show only near by (animal trails).
 	 */
 	virtual void SampleColumns(TArrayView<const FVector3d> UnitDirections, TArrayView<const double> Radii, int32 Lod, TArrayView<FAVVoxelSample> Out) const
 	{

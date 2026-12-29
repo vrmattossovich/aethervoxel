@@ -124,6 +124,7 @@ private:
 	double NextSnowCheckSeconds = 0.0;
 	float SnowUnderfoot = 0.0f;
 	float SnowExposure = 0.0f;
+	float WetExposure = 0.0f; // 0..1, follows the soaked ground
 	float AppliedStartMaxKm = -1.0f;
 	// Cloud shadows seen from high above the layer (UpdateCloudShadowReach).
 	bool bAtmosphereCloudShadows = false; // clouds shadow the air: AV.Clouds.AirShadows

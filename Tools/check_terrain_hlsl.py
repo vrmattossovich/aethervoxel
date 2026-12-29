@@ -63,8 +63,8 @@ def wrap(code: str, textured: bool) -> str:
     params = ["%s %s" % a for a in args] + ["Texture2DArray %s, SamplerState %sSampler" % (t, t) for t in textures]
     values = ["I_" + n for _, n in args] + ["I_%s, I_%sSampler" % (t, t) for t in textures]
     lines += structs
-    lines += ["float3 Custom0(%s, inout float Roughness, inout float3 NormalWS, inout float AO, inout float Spec)\n{\n%s\n}" % (", ".join(params), code)]
-    lines += ["float4 main() : SV_Target0 { float R = 0, A = 0, Sp = 0; float3 Nn = 0; float3 C = Custom0(%s, R, Nn, A, Sp); return float4(C * Nn, R * A + Sp); }" % ", ".join(values)]
+    lines += ["float3 Custom0(%s, inout float Roughness, inout float3 NormalWS, inout float AO, inout float Spec, inout float Soak)\n{\n%s\n}" % (", ".join(params), code)]
+    lines += ["float4 main() : SV_Target0 { float R = 0, A = 0, Sp = 0, So = 0; float3 Nn = 0; float3 C = Custom0(%s, R, Nn, A, Sp, So); return float4(C * Nn, R * A + Sp + So); }" % ", ".join(values)]
     return "\n".join(lines)
 
 
@@ -110,7 +110,7 @@ def trail_nodes(setup: dict, layers: list, info: list) -> list:
     structs = setup["NOISE_HLSL"] + setup["GROUND_STRUCT_HLSL"]
     near = [("float3", "LocalCm"), ("float4", "NearC")]
     return [
-        ("weather", "frag", wrap_node(setup["TERRAIN_WEATHER_HLSL"], weather, [], [("float", "RoughOut"), ("float3", "NormalOut"), ("float", "AOOut")], "float3", "frag")),
+        ("weather", "frag", wrap_node(setup["TERRAIN_WEATHER_HLSL"], weather, [], [("float", "RoughOut"), ("float3", "NormalOut"), ("float", "AOOut"), ("float", "SpecOut")], "float3", "frag")),
         ("footprints", "frag", wrap_node(trails.terrain_trail_hlsl(layers), pixel, maps, [("float", "RoughOut"), ("float3", "NormalOut"), ("float", "AOOut")], "float3", "frag")),
         ("near ground share", "frag", wrap_node(trails.NEAR_SHARE_HLSL, near, [], [("float", "Relief")], "float", "frag")),
         ("near ground, no baked relief", "vert", wrap_node(trails.near_wpo_hlsl(layers), vertex, maps[:1], [], "float3", "vert")),

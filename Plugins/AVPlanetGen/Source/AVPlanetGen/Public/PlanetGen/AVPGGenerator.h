@@ -32,6 +32,7 @@
 #include "AVPGArchetype.h"
 #include "AVPGEcology.h"
 #include "AVPGNoise.h"
+#include "AVPGTrails.h"
 #include "AVPGMaterials.h"
 #include "Pure/AVDensity.h"
 #include "Pure/AVEnvironmentModel.h"
@@ -79,6 +80,7 @@ namespace AV::PlanetGen
 		double Open = 1.0;       // glade: 0 closed forest, 1 open
 		double Light = 1.0;      // light that reaches the ground
 		double Turf = 0.0;       // ground hidden by turf
+		double Trail = 0.0;      // animal trail: share of the ground trodden bare
 	};
 
 	constexpr double NoWater = -1.0e30;
@@ -417,6 +419,15 @@ namespace AV::PlanetGen
 		uint32_t RuinStatesNext = 0;
 		CaveGrid CaveBlock;
 
+		/** The four trail cells that can reach the lattice cell looked at last; kept across calls. */
+		struct
+		{
+			uint32_t Owner = ~0u;
+			int32_t Face = -1;
+			int64_t I = -1, J = -1;
+			std::shared_ptr<const Trails::Cell> Cells[4];
+		} Trail;
+
 		// Consecutive samples usually fall in the same lattice cell: remember the last one.
 		uint64_t LastSurfaceKey = ~0ull;
 		const SurfaceInfo* LastSurface[4] = {};
@@ -615,11 +626,25 @@ namespace AV::PlanetGen
 		// --- Surface ------------------------------------------------------------------------
 
 		/**
+		 * A trail cell takes some 40 ms to make, four are needed for a place. So only ground that is meshed or
+		 * planted near the player may have them made; questions about places anywhere on the planet may not.
+		 */
+		enum class TrailUse : uint8_t
+		{
+			Make,   // made when missing: the exact ground
+			IfMade, // as they are now: exact where the player is, without trails far away. Never with a SampleContext
+			None,
+		};
+		/** As a Lod: the LOD 0 field without trails, for a single look at far ground (the mesher's shorelines). */
+		static constexpr int32_t FarFromHere = -1;
+
+		/**
 		 * Heightfield, climate and biome in direction Dir (unit vector). Rocky worlds only.
 		 * Large-scale relief and climate noise come from the macro lattice (bilinear); everything
 		 * with detail near the voxel scale (biome relief, detail, stamps) is evaluated here exactly.
+		 * Lod FarFromHere is LOD 0 without animal trails.
 		 */
-		SurfaceInfo QuerySurface(const DVec3& Dir, int32_t Lod, SampleContext* Ctx = nullptr) const
+		SurfaceInfo QuerySurface(const DVec3& Dir, int32_t Lod, SampleContext* Ctx = nullptr, TrailUse Use = TrailUse::Make) const
 		{
 			const TerrainShape& T = Arch.Terrain;
 			const double MinWave = 2.0 * VoxelSize(Lod);
@@ -703,6 +728,10 @@ namespace AV::PlanetGen
 			S.Gradient = G - Dir * Dot(G, Dir);
 			S.Slope = S.Gradient.Length();
 			S.bUnderwater = H < S.WaterLevel;
+			if (Arch.Trails.bEnabled && Use != TrailUse::None && Lod >= 0 && Lod <= TrailMaxLod && S.Biome >= 0 && !S.bUnderwater)
+			{
+				ApplyTrail(Dir, Lod, Ctx, Use, S);
+			}
 			if (Arch.Ecology.bEnabled && S.Biome >= 0)
 			{
 				ApplyEcology(Dir, Q, MinWave, S);
@@ -717,8 +746,12 @@ namespace AV::PlanetGen
 		 * nodes (see CubeSphere). Continuous everywhere, exact at nodes. Vegetation and gameplay
 		 * probes should use this, so they sit on the same surface the mesher builds.
 		 */
-		SurfaceInfo InterpolatedSurface(const DVec3& Dir, int32_t Lod, SampleContext* Ctx = nullptr) const
+		SurfaceInfo InterpolatedSurface(const DVec3& Dir, int32_t Lod, SampleContext* Ctx = nullptr, TrailUse Use = TrailUse::Make) const
 		{
+			if (Use != TrailUse::Make)
+			{
+				Ctx = nullptr; // its memos hold the exact ground
+			}
 			const int64_t N = CubeSphere::Resolution(Radius, VoxelSize(Lod));
 			const LatticeCell Cell = Locate(Dir, N, LodSalt(Lod));
 			const SurfaceInfo* Nodes[4];
@@ -741,7 +774,7 @@ namespace AV::PlanetGen
 					}
 					if (!bFound)
 					{
-						*Slot = QuerySurface(Cell.NodeDirection(K, N), Lod, Ctx);
+						*Slot = QuerySurface(Cell.NodeDirection(K, N), Lod, Ctx, Use);
 					}
 					Nodes[K] = Slot;
 				}
@@ -775,6 +808,7 @@ namespace AV::PlanetGen
 				S.Open += Nd.Open * W;
 				S.Light += Nd.Light * W;
 				S.Turf += Nd.Turf * W;
+				S.Trail += Nd.Trail * W;
 				Dominant = W > Cell.W[Dominant] ? K : Dominant;
 				Wettest = Nd.WaterLevel > Nodes[Wettest]->WaterLevel ? K : Wettest;
 			}
@@ -1245,7 +1279,7 @@ namespace AV::PlanetGen
 		 * same bits as that (dir, r) inside any larger call. It is NOT required to equal Sample(P):
 		 * the column path uses the given unit direction and radius directly instead of re-deriving
 		 * them from P, which lets the ground be evaluated once per column. AVVoxel routes every
-		 * density read through this path so seams agree.
+		 * density read through this path so seams agree. Lod FarFromHere: LOD 0 without animal trails.
 		 */
 		void SampleColumns(const DVec3* Dirs, int32_t NumDirs, const double* Radii, int32_t NumRadii, int32_t Lod, VoxelSample* Out) const
 		{
@@ -1289,6 +1323,7 @@ namespace AV::PlanetGen
 			double MaxHeight = 0.0;
 		};
 		std::vector<RuinLayerRt> RuinRt;
+		std::shared_ptr<Trails::Cache> TrailCells = std::make_shared<Trails::Cache>();
 		std::vector<double> BiomeCrowns; // crown area per ground area of each biome's trees (Ecology::CrownPerGround)
 		uint32_t Id = NextCacheId();
 
@@ -2242,6 +2277,432 @@ namespace AV::PlanetGen
 			S.Moisture = Saturate(Moist);
 		}
 
+	public:
+		// --- Animal trails (AVPGTrails.h) -----------------------------------------------------
+
+		/** Coarsest LOD whose ground shows trails (2 m voxels), and the one animals see the land at. */
+		static constexpr int32_t TrailMaxLod = 2;
+		static constexpr int32_t TrailSenseLod = 4;
+
+		/** Biome-blended trail values at a point. */
+		struct TrailShape
+		{
+			double Width = 0.0, Depth = 0.0, Traffic = 0.0, Mark = 0.0, Braid = 0.0;
+		};
+		TrailShape TrailShapeAt(const SurfaceInfo& S) const
+		{
+			TrailShape T;
+			if (S.Biome < 0)
+			{
+				return T;
+			}
+			const BiomeDef& A = Arch.Biomes[static_cast<size_t>(S.Biome)];
+			const BiomeDef& B = Arch.Biomes[static_cast<size_t>(S.Biome2 >= 0 ? S.Biome2 : S.Biome)];
+			T.Width = Lerp(A.TrailWidth, B.TrailWidth, S.Blend2);
+			T.Depth = Lerp(A.TrailDepth, B.TrailDepth, S.Blend2);
+			// Light traffic already marks the ground; none (ice, salt, beach) leaves no trace.
+			T.Traffic = Lerp(A.TrailTraffic, B.TrailTraffic, S.Blend2);
+			T.Mark = T.Traffic < 0.3 ? T.Traffic / 0.3 : 1.0;
+			T.Braid = Lerp(A.TrailBraid, B.TrailBraid, S.Blend2);
+			return T;
+		}
+
+		/** The nearest trail within Trails::Reach of a direction; false when there is none. */
+		bool FindTrail(const DVec3& Dir, SampleContext* Ctx, Trails::Hit& Out, bool bMake = true) const
+		{
+			Out = Trails::Hit{};
+			if (!Arch.Trails.bEnabled || Arch.Kind != WorldKind::Rocky)
+			{
+				return false;
+			}
+			const int64_t N = CubeSphere::Resolution(Radius, Arch.Trails.CellSize);
+			const CubeSphere::FaceCoord F = CubeSphere::FromDirection(Dir);
+			const double U = (F.U + 1.0) * 0.5 * static_cast<double>(N), V = (F.V + 1.0) * 0.5 * static_cast<double>(N);
+			int64_t I = static_cast<int64_t>(std::floor(U)), J = static_cast<int64_t>(std::floor(V));
+			I = I >= N ? N - 1 : I;
+			J = J >= N ? N - 1 : J;
+			std::shared_ptr<const Trails::Cell> Local[4];
+			std::shared_ptr<const Trails::Cell>* Cells = Local;
+			bool bHave = false;
+			if (Ctx)
+			{
+				bHave = Ctx->Trail.Owner == Id && Ctx->Trail.Face == F.Face && Ctx->Trail.I == I && Ctx->Trail.J == J;
+				Cells = Ctx->Trail.Cells;
+			}
+			if (!bHave)
+			{
+				for (int32_t K = 0; K < 4; ++K)
+				{
+					Cells[K] = GetTrailCell(F.Face, I - (K & 1), J - (K >> 1), bMake);
+				}
+				if (Ctx)
+				{
+					Ctx->Trail.Owner = Id;
+					Ctx->Trail.Face = F.Face;
+					Ctx->Trail.I = I;
+					Ctx->Trail.J = J;
+				}
+			}
+			for (int32_t K = 0; K < 4; ++K)
+			{
+				if (Cells[K])
+				{
+					constexpr double PerCell = 0.5 * Trails::Cell::Buckets;
+					const int32_t BU = static_cast<int32_t>((U - static_cast<double>(I - (K & 1))) * PerCell);
+					const int32_t BV = static_cast<int32_t>((V - static_cast<double>(J - (K >> 1))) * PerCell);
+					constexpr int32_t Last = Trails::Cell::Buckets - 1;
+					Trails::Nearest(*Cells[K], Dir * Radius, BU > Last ? Last : BU, BV > Last ? Last : BV, Out);
+				}
+			}
+			return Out.Distance < Trails::Reach;
+		}
+
+		/** The trails owned by a cell; null outside the face. Made on first use, or null then without bMake. */
+		std::shared_ptr<const Trails::Cell> GetTrailCell(int32_t Face, int64_t I, int64_t J, bool bMake = true) const
+		{
+			const int64_t N = CubeSphere::Resolution(Radius, Arch.Trails.CellSize);
+			if (I < 0 || J < 0 || I >= N || J >= N)
+			{
+				return nullptr;
+			}
+			const uint64_t Key = static_cast<uint64_t>(Face) + 6ull * (static_cast<uint64_t>(I) + static_cast<uint64_t>(N) * static_cast<uint64_t>(J));
+			if (!bMake)
+			{
+				return TrailCells->Find(Key);
+			}
+			return TrailCells->Get(Key, [&](Trails::Cell& C) { BuildTrailCell(Face, I, J, C); });
+		}
+
+		/** Trail cells made since the start. */
+		uint64_t NumTrailCellsMade() const { return TrailCells->NumMade(); }
+
+		/** Calls Visit(cell) for every trail cell with a hub that can come within SearchRadius metres of a direction. */
+		template <typename F>
+		void VisitTrailCells(const DVec3& Dir, double SearchRadius, F&& Visit) const
+		{
+			if (!Arch.Trails.bEnabled || Arch.Kind != WorldKind::Rocky)
+			{
+				return;
+			}
+			const int64_t N = CubeSphere::Resolution(Radius, Arch.Trails.CellSize);
+			const CubeSphere::FaceCoord C = CubeSphere::FromDirection(Dir);
+			const int64_t I = static_cast<int64_t>((C.U + 1.0) * 0.5 * static_cast<double>(N));
+			const int64_t J = static_cast<int64_t>((C.V + 1.0) * 0.5 * static_cast<double>(N));
+			// A cell shrinks to about a third at a cube corner.
+			const int64_t Span = static_cast<int64_t>(SearchRadius * 3.2 / Arch.Trails.CellSize) + 1;
+			for (int64_t Y = J - Span; Y <= J + Span; ++Y)
+			{
+				for (int64_t X = I - Span; X <= I + Span; ++X)
+				{
+					// Trails cover the cell and the next one each way, all of it within two diagonals of the anchor.
+					if (X < 0 || Y < 0 || X >= N || Y >= N ||
+						(TrailNode(C.Face, X, Y, TrailGrid, TrailGrid) - Dir).Length() * Radius > SearchRadius + 3.0 * Arch.Trails.CellSize)
+					{
+						continue;
+					}
+					const std::shared_ptr<const Trails::Cell> Cell = GetTrailCell(C.Face, X, Y);
+					if (Cell && Cell->bHub)
+					{
+						Visit(*Cell);
+					}
+				}
+			}
+		}
+
+		/** Share of a kind's density that stands beside a trail: nothing tall on the tread. */
+		double TrailSurvival(const VegetationEntry& V, const SurfaceInfo& S, const DVec3& Dir, SampleContext* Ctx) const
+		{
+			Trails::Hit T;
+			if (!FindTrail(Dir, Ctx, T))
+			{
+				return 1.0;
+			}
+			const TrailShape Shape = TrailShapeAt(S);
+			const double Half = 0.5 * Shape.Width;
+			const double Clear = V.Kind == VegetationKind::Tree ? 1.6 : (IsSmallVegetation(V.Kind) ? 0.0 : 0.5);
+			return 1.0 - (Clear > 0.0 ? 1.0 : T.Wear) * Shape.Mark * (1.0 - SmoothStep(Half * 0.7 + Clear, Half * 2.0 + Clear, T.Distance));
+		}
+
+	private:
+		void ApplyTrail(const DVec3& Dir, int32_t Lod, SampleContext* Ctx, TrailUse Use, SurfaceInfo& S) const
+		{
+			Trails::Hit T;
+			if (!FindTrail(Dir, Ctx, T, Use == TrailUse::Make))
+			{
+				return;
+			}
+			const TrailShape Shape = TrailShapeAt(S);
+			const double Half = 0.5 * Shape.Width;
+			// Narrower than the voxels, the tread is spread over one and weakened in proportion.
+			const double Seen = Half > 0.6 * VoxelSize(Lod) ? Half : 0.6 * VoxelSize(Lod);
+			const double Share = T.Wear * Shape.Mark * Half / Seen;
+			double Slope = 0.0;
+			const double Bowl = 1.0 - SmoothStep(0.0, 1.5 * Seen, T.Distance, &Slope);
+			S.Height -= Share * Shape.Depth * Bowl;
+			S.Gradient = S.Gradient + T.Away * (Share * Shape.Depth * Slope);
+			S.Gradient = S.Gradient - Dir * Dot(S.Gradient, Dir);
+			// Worn bare here, half grown over a few steps on, wider and narrower: an even band looks painted.
+			const NoiseLayer Patches{NoiseKind::Fbm, 7.0, 2, 2.0, 0.5, 0.0, 305};
+			const double Patch = Saturate(0.75 + 1.1 * EvalLayer(Patches, Seed, Dir * Radius, VoxelSize(Lod)).Value);
+			const double Wide = Seen * (0.7 + 0.5 * Patch);
+			S.Trail = Share * (0.35 + 0.65 * Patch) * (1.0 - SmoothStep(0.4 * Wide, 1.8 * Wide, T.Distance));
+		}
+
+		Trails::Ground SenseGround(const DVec3& Dir, SampleContext* Ctx) const
+		{
+			const SurfaceInfo S = QuerySurface(Dir, TrailSenseLod, Ctx);
+			const TrailShape Shape = TrailShapeAt(S);
+			Trails::Ground G;
+			G.Height = S.Height;
+			G.Slope = S.Slope;
+			G.Soil = S.Soil;
+			G.Light = S.Light;
+			G.Open = S.Open;
+			G.Turf = S.Turf;
+			G.LakeT = S.LakeT;
+			G.Braid = Shape.Braid;
+			G.Traffic = Shape.Traffic;
+			G.bWater = S.bUnderwater || S.LakeT < 1.0;
+			return G;
+		}
+
+		/** Grid points per cell side: 12 m apart at 480 m cells. */
+		static constexpr int32_t TrailGrid = 40;
+
+		/** Where animals gather in a cell, as a grid point in its middle part; false when nowhere. */
+		bool FindHub(int32_t Face, int64_t I, int64_t J, SampleContext* Ctx, int32_t& OutX, int32_t& OutY, double& OutWear) const
+		{
+			const int64_t N = CubeSphere::Resolution(Radius, Arch.Trails.CellSize);
+			if (I < 0 || J < 0 || I >= N || J >= N)
+			{
+				return false;
+			}
+			const uint64_t H = CornerHash(SubSeed(Seed, 0x7124A11ull), static_cast<int64_t>(Face) * (N + 1) + I, J, 0);
+			double Best = -1.0e300;
+			for (uint64_t K = 0; K < 14; ++K)
+			{
+				const int32_t X = 6 + static_cast<int32_t>(HashToUnit(Mix64(H ^ (2 * K + 1))) * 28.0);
+				const int32_t Y = 6 + static_cast<int32_t>(HashToUnit(Mix64(H ^ (2 * K + 2))) * 28.0);
+				const Trails::Ground G = SenseGround(TrailNode(Face, I, J, X, Y), Ctx);
+				if (Trails::GroundCost(G) < 0.0 || G.Height < 1.5 || G.Slope > 0.6)
+				{
+					continue;
+				}
+				const double Score = 1.5 * G.Open + G.Turf - 4.0 * G.Slope + (G.LakeT < 1.6 ? 4.0 : 0.0) + G.Soil;
+				if (Score > Best && G.Traffic > 0.0)
+				{
+					Best = Score;
+					OutX = X;
+					OutY = Y;
+					OutWear = G.Traffic;
+				}
+			}
+			// Busy biomes use every hub, poor ones some.
+			return Best > -1.0e200 && HashToUnit(Mix64(H ^ 0x77)) < 0.35 + 0.65 * OutWear;
+		}
+
+		DVec3 TrailNode(int32_t Face, int64_t I, int64_t J, int32_t X, int32_t Y) const
+		{
+			const int64_t N = CubeSphere::Resolution(Radius, Arch.Trails.CellSize) * TrailGrid;
+			return CubeSphere::ToCube(Face, CubeSphere::NodeCoord(I * TrailGrid + X, N), CubeSphere::NodeCoord(J * TrailGrid + Y, N)).Normalized();
+		}
+
+		void BuildTrailCell(int32_t Face, int64_t I, int64_t J, Trails::Cell& Out) const
+		{
+			// A context of its own: the calling thread's is in the middle of a query.
+			const std::unique_ptr<SampleContext> Own(new SampleContext());
+			SampleContext* Ctx = Own.get();
+			Ctx->Reset(Id);
+			int32_t HX = 0, HY = 0;
+			double HubWear = 0.0;
+			if (!FindHub(Face, I, J, Ctx, HX, HY, HubWear))
+			{
+				return;
+			}
+			Out.bHub = true;
+			Out.Hub = TrailNode(Face, I, J, HX, HY);
+			Out.Anchor = TrailNode(Face, I, J, TrailGrid, TrailGrid) * Radius;
+
+			Trails::Field F;
+			F.N = 2 * TrailGrid + 1;
+			const size_t Total = static_cast<size_t>(F.N) * static_cast<size_t>(F.N);
+			F.G.resize(Total);
+			F.P.resize(Total);
+			F.Cost.resize(Total);
+			F.Wear.assign(Total, 0.0);
+			const NoiseLayer Thickets{NoiseKind::Fbm, 110.0, 2, 2.0, 0.5, 0.0, 303};
+			const int64_t Cells = CubeSphere::Resolution(Radius, Arch.Trails.CellSize);
+			for (int32_t Y = 0; Y < F.N; ++Y)
+			{
+				for (int32_t X = 0; X < F.N; ++X)
+				{
+					const size_t K = static_cast<size_t>(F.At(X, Y));
+					if (I * TrailGrid + X > Cells * TrailGrid || J * TrailGrid + Y > Cells * TrailGrid)
+					{
+						F.Cost[K] = -1.0; // past the edge of the cube face
+						continue;
+					}
+					const DVec3 D = TrailNode(Face, I, J, X, Y);
+					F.G[K] = SenseGround(D, Ctx);
+					F.P[K] = D * Radius - Out.Anchor;
+					F.Cost[K] = Trails::GroundCost(F.G[K]);
+					if (F.Cost[K] > 0.0)
+					{
+						// Thickets, fallen wood, stony patches: what makes a straight line across even ground rare.
+						const double Rough = EvalLayer(Thickets, Seed, D * Radius, 0.0).Value + 0.35;
+						F.Cost[K] += Rough > 0.0 ? 3.0 * Rough : 0.0;
+					}
+				}
+			}
+
+			// Destinations: the next hubs, then feeding and bedding places of this cell.
+			struct Route { int32_t To; double Wear; std::vector<int32_t> Path; };
+			std::vector<Route> Routes;
+			for (int32_t K = 0; K < 2; ++K)
+			{
+				int32_t X = 0, Y = 0;
+				double W = 0.0;
+				if (FindHub(Face, I + (K == 0 ? 1 : 0), J + (K == 1 ? 1 : 0), Ctx, X, Y, W))
+				{
+					const double Mean = 0.5 * (W + HubWear);
+					Routes.push_back({F.At(X + (K == 0 ? TrailGrid : 0), Y + (K == 1 ? TrailGrid : 0)), 0.55 + 0.45 * Mean, {}});
+				}
+			}
+			const uint64_t H = CornerHash(SubSeed(Seed, 0xF00Dull), static_cast<int64_t>(Face) * (Cells + 1) + I, J, 0);
+			const int32_t Start = F.At(HX, HY);
+			for (uint64_t Kind = 0; Kind < 3; ++Kind) // two pastures, one bed
+			{
+				double Best = 0.35;
+				int32_t To = -1;
+				for (uint64_t K = 0; K < 10; ++K)
+				{
+					const int32_t X = 4 + static_cast<int32_t>(HashToUnit(Mix64(H ^ (64 * Kind + 2 * K + 1))) * 32.0);
+					const int32_t Y = 4 + static_cast<int32_t>(HashToUnit(Mix64(H ^ (64 * Kind + 2 * K + 2))) * 32.0);
+					const int32_t P = F.At(X, Y);
+					const Trails::Ground& G = F.G[static_cast<size_t>(P)];
+					const double Far = Trails::Dist(F.P[static_cast<size_t>(P)], F.P[static_cast<size_t>(Start)]);
+					const double Score = Kind < 2 ? G.Turf * G.Open - G.Slope : (1.0 - G.Light) - G.Slope;
+					if (F.Cost[static_cast<size_t>(P)] > 0.0 && Far > 60.0 && Score > Best)
+					{
+						Best = Score;
+						To = P;
+					}
+				}
+				if (To >= 0)
+				{
+					(Kind < 2 ? Out.Feeding : Out.Bedding).push_back((F.P[static_cast<size_t>(To)] + Out.Anchor).Normalized());
+					Routes.push_back({To, 0.35 + 0.3 * HubWear, {}});
+				}
+			}
+
+			// Two rounds: the second walks on what the first has worn, and side-by-side routes become one.
+			for (int32_t Round = 0; Round < 2; ++Round)
+			{
+				std::vector<double> Before;
+				Before.swap(F.Wear);
+				F.Wear.assign(Total, 0.0);
+				for (size_t K = 0; K < Total && Round > 0; ++K)
+				{
+					F.Wear[K] = 0.5 * Before[K];
+				}
+				for (Route& R : Routes)
+				{
+					R.Path = F.Walk(Start, R.To);
+					F.Tread(R.Path, 0.6 * R.Wear);
+				}
+			}
+
+			const DVec3 Up = Out.Anchor.Normalized();
+			auto BraidAt = [&](const DVec3& P)
+			{
+				// The nearest grid point will do: a braid's width need not be exact.
+				const CubeSphere::FaceCoord C = CubeSphere::FromDirection((P + Out.Anchor).Normalized());
+				const double Side = static_cast<double>(Cells) * TrailGrid * 0.5;
+				int64_t X = static_cast<int64_t>((C.U + 1.0) * Side + 0.5) - I * TrailGrid, Y = static_cast<int64_t>((C.V + 1.0) * Side + 0.5) - J * TrailGrid;
+				X = X < 0 ? 0 : (X >= F.N ? F.N - 1 : X);
+				Y = Y < 0 ? 0 : (Y >= F.N ? F.N - 1 : Y);
+				return F.G[static_cast<size_t>(F.At(static_cast<int32_t>(X), static_cast<int32_t>(Y)))].Braid;
+			};
+			for (size_t K = 0; K < Routes.size(); ++K)
+			{
+				if (Routes[K].Path.size() < 3)
+				{
+					continue;
+				}
+				std::vector<Trails::Point> Line = Trails::Smooth(F, Routes[K].Path, Routes[K].Wear, 3.0);
+				Trails::Meander(Line, Up, Out.Anchor, Seed, 0x3E4Dull, 22.0, [](const DVec3&) { return 0.9; });
+				// Even, open ground gives them no reason to turn, but no animal walks a ruled line.
+				Trails::Meander(Line, Up, Out.Anchor, Seed, 0x3E4Full, 45.0, [](const DVec3&) { return 2.5; });
+				Trails::Meander(Line, Up, Out.Anchor, Seed, 0x3E4Eull, 95.0, [](const DVec3&) { return 5.0; });
+				double Braid = 0.0;
+				for (const Trails::Point& P : Line)
+				{
+					Braid += BraidAt(P.P) / static_cast<double>(Line.size());
+				}
+				if (Braid > 0.4)
+				{
+					std::vector<Trails::Point> Strand = Line;
+					for (Trails::Point& P : Strand)
+					{
+						P.Wear *= 0.7f;
+					}
+					Trails::Meander(Strand, Up, Out.Anchor, Seed, 0xB4A1Dull, 45.0, BraidAt);
+					Out.Lines.push_back(std::move(Strand));
+				}
+				if (Routes[K].Wear < 0.7)
+				{
+					// A pasture trail fades out where the animals scatter. Paths run from the far end to the hub.
+					for (size_t P = 0; P < Line.size() && P < 12; ++P)
+					{
+						Line[P].Wear *= static_cast<float>(P) / 12.0f;
+					}
+				}
+				Out.Lines.push_back(std::move(Line));
+			}
+			IndexTrailCell(Face, I, J, Out);
+		}
+
+		/** Sorts a cell's segments into buckets, each segment into all it comes within Reach of. */
+		void IndexTrailCell(int32_t, int64_t I, int64_t J, Trails::Cell& C) const
+		{
+			static constexpr int32_t B = Trails::Cell::Buckets;
+			const double Half = 0.5 * static_cast<double>(CubeSphere::Resolution(Radius, Arch.Trails.CellSize));
+			std::vector<std::vector<Trails::Cell::Segment>> Sorted(static_cast<size_t>(B * B));
+			auto Bucket = [&](const DVec3& P, double& OutU, double& OutV)
+			{
+				const CubeSphere::FaceCoord F = CubeSphere::FromDirection((P + C.Anchor).Normalized());
+				OutU = ((F.U + 1.0) * Half - static_cast<double>(I)) * 0.5 * B;
+				OutV = ((F.V + 1.0) * Half - static_cast<double>(J)) * 0.5 * B;
+			};
+			// Reach in buckets. A cell shrinks to about a third of its size at a cube corner.
+			const double Pad = Trails::Reach * 3.2 / (2.0 * Arch.Trails.CellSize) * B;
+			for (uint32_t L = 0; L < C.Lines.size(); ++L)
+			{
+				for (uint32_t K = 0; K + 1 < C.Lines[L].size(); ++K)
+				{
+					double U0, V0, U1, V1;
+					Bucket(C.Lines[L][K].P, U0, V0);
+					Bucket(C.Lines[L][K + 1].P, U1, V1);
+					auto Clamp = [](double X) { return X < 0.0 ? 0 : (X >= B ? B - 1 : static_cast<int32_t>(X)); };
+					const int32_t X0 = Clamp((U0 < U1 ? U0 : U1) - Pad), X1 = Clamp((U0 > U1 ? U0 : U1) + Pad);
+					const int32_t Y0 = Clamp((V0 < V1 ? V0 : V1) - Pad), Y1 = Clamp((V0 > V1 ? V0 : V1) + Pad);
+					for (int32_t Y = Y0; Y <= Y1; ++Y)
+					{
+						for (int32_t X = X0; X <= X1; ++X)
+						{
+							Sorted[static_cast<size_t>(X + B * Y)].push_back({L, K});
+						}
+					}
+				}
+			}
+			C.Starts.push_back(0);
+			for (const std::vector<Trails::Cell::Segment>& S : Sorted)
+			{
+				C.Segments.insert(C.Segments.end(), S.begin(), S.end());
+				C.Starts.push_back(static_cast<uint32_t>(C.Segments.size()));
+			}
+		}
+
 		/** Soil, glades, light and turf at a finished ground point (AVPGEcology.h). */
 		void ApplyEcology(const DVec3& Dir, const DVec3& Q, double MinWave, SurfaceInfo& S) const
 		{
@@ -2276,6 +2737,7 @@ namespace AV::PlanetGen
 					S.Turf += Weights[K] * Ecology::Turf(E, B, S.Open, S.Light, S.Soil, S.Slope, S.Height, S.TemperatureC);
 				}
 			}
+			S.Turf *= 1.0 - S.Trail;
 		}
 
 		void PickBiome(double H, SurfaceInfo& S) const
@@ -2465,7 +2927,7 @@ namespace AV::PlanetGen
 					}
 					const int32_t K = Out.Spires.Num++;
 					Out.Spires.Hits[K] = Hit;
-					Out.Spires.Ground[K] = QuerySurface(Hit.Center / Radius, Lod).Height;
+					Out.Spires.Ground[K] = QuerySurface(Hit.Center / Radius, Lod, nullptr, TrailUse::None).Height;
 				}
 			}
 			Out.Ruins.Num = 0;
@@ -2674,7 +3136,7 @@ namespace AV::PlanetGen
 			{
 				Site.Cover = Layer.CoverAmount * (Layer.bCoverFollowsMoisture ? Saturate(S.Moisture * 1.4) : 1.0);
 			}
-			Site.Ground = Lod == 3 ? S.Height : QuerySurface(Up, Lod).Height;
+			Site.Ground = Lod == 3 ? S.Height : QuerySurface(Up, Lod, nullptr, TrailUse::None).Height;
 			Site.BaseRadius = Radius + Site.Ground - Site.Burial;
 			Site.bValid = true;
 			return Site;
@@ -3071,22 +3533,22 @@ namespace AV::PlanetGen
 		 * Topsoil of a world with an ecology: rock by slope, turf by the plants that grow there and bare
 		 * ground between, for both biomes. A sample holds two materials, so the two heaviest stay.
 		 */
-		static void AssignEcologyGround(const SurfaceInfo& S, const BiomeDef& B1, const BiomeDef& B2, VoxelSample& Out)
+		void AssignEcologyGround(const SurfaceInfo& S, const BiomeDef& B1, const BiomeDef& B2, VoxelSample& Out) const
 		{
-			uint8_t Ids[6] = {};
-			double Weights[6] = {};
+			uint8_t Ids[8] = {};
+			double Weights[8] = {};
 			int32_t Num = 0;
-			auto Add = [&](uint8_t Id, double W)
+			auto Add = [&](uint8_t Material, double W)
 			{
 				for (int32_t K = 0; K < Num; ++K)
 				{
-					if (Ids[K] == Id)
+					if (Ids[K] == Material)
 					{
 						Weights[K] += W;
 						return;
 					}
 				}
-				Ids[Num] = Id;
+				Ids[Num] = Material;
 				Weights[Num++] = W;
 			};
 			// Where only one of the two biomes has turf, S.Turf already carries that biome's weight.
@@ -3101,7 +3563,10 @@ namespace AV::PlanetGen
 				const double Rock = SmoothStep(0.8 * B.CliffSlope, 1.1 * B.CliffSlope, S.Slope);
 				const double Green = B.CoverMaterial != Mat::None ? Turf * (1.0 - Rock) : 0.0;
 				Add(B.CliffMaterial, W * Rock);
-				Add(B.SurfaceMaterial, W * (1.0 - Rock - Green));
+				const double Bare = 1.0 - Rock - Green;
+				const double Tread = S.Trail < Bare ? S.Trail : Bare;
+				Add(B.SurfaceMaterial, W * (Bare - Tread));
+				Add(S.Soil > Arch.Trails.MudSoil ? Arch.Trails.MudMaterial : B.TrailMaterial, W * Tread);
 				Add(B.CoverMaterial, W * Green);
 			}
 			int32_t First = 0, Second = -1;

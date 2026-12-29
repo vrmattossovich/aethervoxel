@@ -83,6 +83,8 @@ public:
 	float GetParticleShade() const;
 	/** Debug: put fresh snow on the ground here (0..1, 1 = AV::Render::Snow::FullCoverDepth). */
 	void SetSnowCover(float Cover);
+	/** Debug: make the ground here this wet (0..1). */
+	void SetWetness(float Wetness);
 	/** Whether rain shafts could be seen within DistanceM of the camera (true until the atlas exists). Game thread. */
 	bool HasRainShaftsWithin(double DistanceM) const;
 	/** Wind drift of the cloud detail noise, frame-local metres, wrapped to the noise period. */

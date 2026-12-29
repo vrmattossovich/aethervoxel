@@ -95,6 +95,8 @@ private:
 		int32 Candidates = 0;
 		int32 Frames = 0;
 		double Seconds = 0.0; // game-thread time spent so far
+		/** Every place failed for want of collision: the terrain is still streaming in. */
+		bool FoundNoGround() const { return Candidates > 0 && Rejects[0] + Rejects[4] == Candidates && Rejects[0] > 0; }
 	};
 	void BeginPadSearch(const APawn& Pawn, FPadSearch& Search) const;
 	/** Tests candidates until BudgetSeconds have passed. 1 = found, 0 = more to do, -1 = nothing within range. */

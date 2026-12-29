@@ -13,7 +13,6 @@ add_executable(av_planetgen_preview preview.cpp)
 # Sphere-traced views of ruin sites (not a test; a look at what AVVoxel will mesh).
 add_executable(av_planetgen_ruins ruins_preview.cpp)
 find_package(Threads REQUIRED)
-target_link_libraries(av_planetgen_ruins PRIVATE Threads::Threads)
 # Same tests with the SIMD paths compiled out: the golden hashes must not change.
 add_executable(av_planetgen_tests_scalar main.cpp)
 target_compile_definitions(av_planetgen_tests_scalar PRIVATE AV_PG_NO_SIMD=1)
@@ -27,6 +26,7 @@ add_executable(av_map_bake ../PlanetMap/av_map_bake.cpp)
 
 foreach(T av_map_bake av_planetgen_tests av_planetgen_tests_scalar av_planetgen_preview av_planetgen_ruins)
 	target_include_directories(${T} PRIVATE ${AV_INCLUDES})
+	target_link_libraries(${T} PRIVATE Threads::Threads)
 	# Determinism: no FMA contraction, no fast-math. Golden hashes depend on it.
 	if(MSVC)
 		target_compile_options(${T} PRIVATE /W4 /WX /fp:precise)

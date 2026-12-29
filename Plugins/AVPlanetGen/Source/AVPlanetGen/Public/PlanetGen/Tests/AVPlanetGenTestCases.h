@@ -22,8 +22,10 @@
 #include <cstdint>
 #include <cstring>
 #include <algorithm>
+#include <atomic>
 #include <set>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace AV::PlanetGen::Tests
@@ -49,7 +51,7 @@ namespace AV::PlanetGen::Tests
 		// Re-pinned 2026-12-24: tunnels keep their cover under beaches and the sea bed.
 		// Home re-pinned 2026-12-26: turf and soft rock edges from the ecology (materials only, distances identical).
 		// Home and DuneWorld re-pinned 2026-12-25: tunnel mouths show soil and weathered rock (materials only).
-		{Presets::Id::TemperateHome, Presets::HomePlanetSeed, 0x8e56505ad0e1632bull},
+		{Presets::Id::TemperateHome, Presets::HomePlanetSeed, 0x7555114940ab69cdull},
 		// The moon, DuneWorld and the volcanic world re-pinned 2026-12-24: every biome altitude limit fades (SoftenBiomeBorders).
 		{Presets::Id::AirlessMoon, Presets::MoonSeed, 0xa98ff1f2869dd8f0ull},
 		{Presets::Id::DuneWorld, Presets::HomePlanetSeed, 0x9efd15f9735ca20eull},
@@ -60,10 +62,15 @@ namespace AV::PlanetGen::Tests
 	};
 	inline constexpr uint64_t GoldenNoiseHash = 0xf6be9fb3e65c078cull;
 
+	/**
+	 * A preset without its animal trails: a cell of trails takes tens of milliseconds, too much for tests that
+	 * look at thousands of places. The Trails tests cover them.
+	 */
 	inline PlanetGenerator MakePlanet(Presets::Id Id, uint64_t Seed)
 	{
 		PlanetDesc D;
 		D.Archetype = Presets::Make(Id);
+		D.Archetype.Trails.bEnabled = false;
 		D.Seed = Seed;
 		return PlanetGenerator(D);
 	}
@@ -1076,6 +1083,292 @@ namespace AV::PlanetGen::Tests
 		R.Near("Ecology: grass on the ground is where grass stands (1 - correlation)", 1.0 - Agree, 0.2);
 	}
 
+	inline PlanetGenerator MakeTrailPlanet()
+	{
+		PlanetDesc D;
+		D.Archetype = Presets::TemperateHome();
+		D.Seed = Presets::HomePlanetSeed;
+		return PlanetGenerator(D);
+	}
+
+	struct TrailCellId
+	{
+		int32_t Face = 0;
+		int64_t I = 0, J = 0;
+	};
+
+	/** The first Count cells with a hub along a spiral over the land. */
+	inline std::vector<TrailCellId> TrailHubs(const PlanetGenerator& G, size_t Count)
+	{
+		std::vector<TrailCellId> Out;
+		const double Half = 0.5 * static_cast<double>(CubeSphere::Resolution(G.GetRadius(), G.Archetype().Trails.CellSize));
+		for (int K = 0; K < 900 && Out.size() < Count; ++K)
+		{
+			const DVec3 D = Fibonacci((K * 367) % 900, 900);
+			const SurfaceInfo S = G.QuerySurface(D, 4);
+			if (S.bUnderwater || S.Height < 20.0 || G.Archetype().Biomes[static_cast<size_t>(S.Biome)].TrailTraffic <= 0.0)
+			{
+				continue;
+			}
+			const CubeSphere::FaceCoord F = CubeSphere::FromDirection(D);
+			const TrailCellId C{F.Face, static_cast<int64_t>((F.U + 1.0) * Half), static_cast<int64_t>((F.V + 1.0) * Half)};
+			if (G.GetTrailCell(C.Face, C.I, C.J)->Lines.size() > 1)
+			{
+				Out.push_back(C);
+			}
+		}
+		return Out;
+	}
+
+	/** Hash of the trails of a few cells and of the ground and voxels along them. */
+	inline uint64_t TrailHash(const PlanetGenerator& G)
+	{
+		uint64_t H = 0x9E3779B97F4A7C15ull;
+		for (const TrailCellId& Id : TrailHubs(G, 4))
+		{
+			const std::shared_ptr<const Trails::Cell> C = G.GetTrailCell(Id.Face, Id.I, Id.J);
+			for (const std::vector<Trails::Point>& Line : C->Lines)
+			{
+				for (size_t K = 0; K < Line.size(); K += 5)
+				{
+					H = HashDouble(HashDouble(HashDouble(H, Line[K].P.X), Line[K].P.Y), Line[K].P.Z);
+				}
+				const DVec3 D = (C->Anchor + Line[Line.size() / 2].P).Normalized();
+				const SurfaceInfo S = G.QuerySurface(D, 0);
+				H = HashDouble(HashDouble(H, S.Height), S.Trail);
+				H = HashSample(H, G.Sample(D * (G.GetRadius() + S.Height - 0.1), 0));
+			}
+		}
+		return H;
+	}
+	inline constexpr uint64_t GoldenTrailHash = 0x56800aab1c54edcdull;
+
+	/** Trails go where they should: gentle, dry, from place to place, the same whoever asks first. */
+	inline void TrailsConnectPlaces(Reporter& R)
+	{
+		const PlanetGenerator G = MakeTrailPlanet();
+		R.True("Trails: on at home, off elsewhere", G.Archetype().Trails.bEnabled && !Presets::Make(Presets::Id::DuneWorld).Trails.bEnabled);
+		const std::vector<TrailCellId> Hubs = TrailHubs(G, 16);
+		int Steps = 0, Steep = 0, Points = 0, Wet = 0, Lines = 0, Loose = 0;
+		for (const TrailCellId& Id : Hubs)
+		{
+			const std::shared_ptr<const Trails::Cell> C = G.GetTrailCell(Id.Face, Id.I, Id.J);
+			std::vector<DVec3> Ends = C->Feeding;
+			Ends.insert(Ends.end(), C->Bedding.begin(), C->Bedding.end());
+			for (int K = 0; K < 2; ++K)
+			{
+				const std::shared_ptr<const Trails::Cell> Next = G.GetTrailCell(Id.Face, Id.I + (K == 0 ? 1 : 0), Id.J + K);
+				if (Next && Next->bHub)
+				{
+					Ends.push_back(Next->Hub);
+				}
+			}
+			for (const std::vector<Trails::Point>& Line : C->Lines)
+			{
+				++Lines;
+				double Far = 1.0e9;
+				for (const DVec3& E : Ends)
+				{
+					Far = std::fmin(Far, (E * G.GetRadius() - C->Anchor - Line.front().P).Length());
+				}
+				Loose += Far > 0.5 || (C->Hub * G.GetRadius() - C->Anchor - Line.back().P).Length() > 0.5 ? 1 : 0;
+				for (size_t K = 0; K + 4 < Line.size(); K += 4)
+				{
+					const SurfaceInfo A = G.QuerySurface((C->Anchor + Line[K].P).Normalized(), 4);
+					const SurfaceInfo B = G.QuerySurface((C->Anchor + Line[K + 4].P).Normalized(), 4);
+					++Steps;
+					Steep += std::fabs(A.Height - B.Height) > 0.577 * (Line[K].P - Line[K + 4].P).Length() ? 1 : 0;
+					++Points;
+					Wet += A.bUnderwater ? 1 : 0;
+				}
+			}
+		}
+		R.True("Trails: enough hubs and lines to judge", Hubs.size() == 16 && Lines > 40 && Steps > 1500);
+		R.True("Trails: every trail runs from a place to its hub", Loose == 0);
+		R.True("Trails: no step over 30 degrees", Steep == 0);
+		R.Near("Trails: share under water", static_cast<double>(Wet) / Points, 0.005);
+
+		// Another planet object, asked in the opposite order by several threads at once.
+		const PlanetGenerator Other = MakeTrailPlanet();
+		std::vector<std::thread> Threads;
+		std::atomic<int> Different{0};
+		for (size_t T = 0; T < 4; ++T)
+		{
+			Threads.emplace_back([&, T]
+			{
+				for (size_t K = 6; K-- > 0;)
+				{
+					const TrailCellId& Id = Hubs[(K + T) % 6];
+					const std::shared_ptr<const Trails::Cell> A = G.GetTrailCell(Id.Face, Id.I, Id.J), B = Other.GetTrailCell(Id.Face, Id.I, Id.J);
+					bool bSame = A->Lines.size() == B->Lines.size();
+					for (size_t L = 0; bSame && L < A->Lines.size(); ++L)
+					{
+						bSame = A->Lines[L].size() == B->Lines[L].size();
+						for (size_t P = 0; bSame && P < A->Lines[L].size(); ++P)
+						{
+							const DVec3 X = A->Lines[L][P].P, Y = B->Lines[L][P].P;
+							bSame = X.X == Y.X && X.Y == Y.Y && X.Z == Y.Z && !(A->Lines[L][P].Wear < B->Lines[L][P].Wear) && !(A->Lines[L][P].Wear > B->Lines[L][P].Wear);
+						}
+					}
+					Different += bSame ? 0 : 1;
+				}
+			});
+		}
+		for (std::thread& T : Threads)
+		{
+			T.join();
+		}
+		R.True("Trails: the same from any thread in any order", Different == 0);
+
+		R.True("Trails: golden hash", TrailHash(G) == GoldenTrailHash);
+	}
+
+	/** Trails are made only for ground that is meshed or planted near by, not for questions about the whole planet. */
+	inline void TrailsAreMadeNearbyOnly(Reporter& R)
+	{
+		const PlanetGenerator G = MakeTrailPlanet();
+		const VegetationCatalog Cat(G.Archetype());
+		const PlanetGenerator Plain = MakePlanet(Presets::Id::TemperateHome, Presets::HomePlanetSeed);
+		int Different = 0;
+		std::vector<ScatterInstance> Trees;
+		for (int K = 0; K < 1500; ++K)
+		{
+			const DVec3 D = Fibonacci(K, 1500);
+			const SurfaceInfo S = G.InterpolatedSurface(D, 0, nullptr, PlanetGenerator::TrailUse::IfMade);
+			const double Sea = G.GetRadius();
+			VoxelSample V, P;
+			G.SampleColumns(&D, 1, &Sea, 1, PlanetGenerator::FarFromHere, &V);
+			Plain.SampleColumns(&D, 1, &Sea, 1, 0, &P);
+			Different += V.Distance != P.Distance || S.Trail != 0.0 ? 1 : 0;
+			if (K % 50 == 0)
+			{
+				DVec3 Q[4];
+				QuadAround(D, 256.0, G.GetRadius(), Q);
+				ScatterQuad(G, Cat, Q, TrailScatterLod + 1, Trees);
+			}
+			std::vector<RuinSite> Ruins;
+			G.RuinsNear(D * Sea, 2000.0, Ruins);
+		}
+		char Buf[160];
+		std::snprintf(Buf, sizeof(Buf), "Trails: 1500 places all over the planet, %d trail cells made, %d differ from ground without trails", static_cast<int>(G.NumTrailCellsMade()), Different);
+		R.True(Buf, G.NumTrailCellsMade() == 0 && Different == 0 && !Trees.empty());
+
+		// Where they are made, the cheap question gives the exact ground too.
+		const std::vector<TrailCellId> Hubs = TrailHubs(G, 4);
+		int Off = 0, Asked = 0;
+		double Most = 0.0;
+		for (const TrailCellId& Id : Hubs)
+		{
+			const std::shared_ptr<const Trails::Cell> C = G.GetTrailCell(Id.Face, Id.I, Id.J);
+			for (const std::vector<Trails::Point>& Line : C->Lines)
+			{
+				const DVec3 D = (C->Anchor + Line[Line.size() / 2].P).Normalized();
+				const SurfaceInfo Exact = G.InterpolatedSurface(D, 0);
+				const SurfaceInfo Cheap = G.InterpolatedSurface(D, 0, nullptr, PlanetGenerator::TrailUse::IfMade);
+				Off += Exact.Height != Cheap.Height || Exact.Trail != Cheap.Trail ? 1 : 0;
+				Most = Cheap.Trail > Most ? Cheap.Trail : Most;
+				++Asked;
+			}
+		}
+		R.True("Trails: the cheap question sees the trails that are made", Asked > 4 && Off == 0 && Most > 0.3);
+	}
+
+	/** The ground on and beside a trail: trodden, bare, and nothing changed a few metres away. */
+	inline void TrailsMarkTheGround(Reporter& R)
+	{
+		const PlanetGenerator G = MakeTrailPlanet();
+		const PlanetGenerator Plain = MakePlanet(Presets::Id::TemperateHome, Presets::HomePlanetSeed);
+		const VegetationCatalog Cat(G.Archetype());
+		int Points = 0, Raised = 0, Weak = 0, Changed = 0, Wild = 0, OnTread = 0, Blocks = 0;
+		double Turf = 0.0, PlainTurf = 0.0, Grass = 0.0, PlainGrass = 0.0, Step = 0.0;
+		bool bBlock = true;
+		std::vector<ScatterInstance> Plants;
+		for (const TrailCellId& Id : TrailHubs(G, 6))
+		{
+			const std::shared_ptr<const Trails::Cell> C = G.GetTrailCell(Id.Face, Id.I, Id.J);
+			for (const std::vector<Trails::Point>& Line : C->Lines)
+			{
+				for (size_t K = 14; K + 1 < Line.size(); K += 17)
+				{
+					const DVec3 P = C->Anchor + Line[K].P, D = P.Normalized();
+					const SurfaceInfo S = G.QuerySurface(D, 0), S0 = Plain.QuerySurface(D, 0);
+					if (S0.bUnderwater || G.TrailShapeAt(S0).Mark < 1.0)
+					{
+						continue;
+					}
+					++Points;
+					Raised += S.Height >= S0.Height ? 1 : 0;
+					Weak += S.Trail < 0.3 * static_cast<double>(Line[K].Wear) ? 1 : 0;
+					Turf += S.Turf;
+					PlainTurf += S0.Turf;
+					const DVec3 Side = Cross(D, Line[K + 1].P - Line[K].P).Normalized();
+					double Last = S.Trail;
+					for (int M = 1; M <= 24; ++M)
+					{
+						const SurfaceInfo At = G.InterpolatedSurface((P + Side * (0.25 * M)).Normalized(), 0);
+						Step = M > 1 ? std::fmax(Step, std::fabs(At.Trail - Last)) : Step;
+						Last = At.Trail;
+					}
+					const DVec3 Away = (P + Side * 9.0).Normalized();
+					Trails::Hit Near;
+					if (!G.FindTrail(Away, nullptr, Near))
+					{
+						const SurfaceInfo A = G.QuerySurface(Away, 0), B = Plain.QuerySurface(Away, 0);
+						Changed += A.Height == B.Height && A.Turf == B.Turf && A.Trail == 0.0 ? 0 : 1;
+					}
+					if (Points % 6 == 0)
+					{
+						DVec3 Q[4];
+						QuadAround(D, 6.0, G.GetRadius(), Q);
+						for (int Side2 = 0; Side2 < 2; ++Side2)
+						{
+							Plants.clear();
+							ScatterQuad(Side2 == 0 ? G : Plain, Cat, Q, 0, Plants);
+							for (const ScatterInstance& X : Plants)
+							{
+								Trails::Hit T;
+								if (!G.FindTrail(X.Position.Normalized(), nullptr, T) || T.Distance > 0.2)
+								{
+									continue;
+								}
+								const VegetationEntry& V = *Cat.Types[static_cast<size_t>(X.Type)].Entry;
+								const bool bSmall = IsSmallVegetation(V.Kind);
+								(Side2 == 0 ? Grass : PlainGrass) += bSmall ? 1.0 : 0.0;
+								Wild += Side2 == 0 && !bSmall ? 1 : 0;
+								++OnTread;
+							}
+						}
+					}
+					if (Points % 25 == 0)
+					{
+						++Blocks;
+						constexpr int32_t Dim = 17;
+						std::vector<VoxelSample> Block(static_cast<size_t>(Dim * Dim * Dim));
+						const double Vs = PlanetGenerator::VoxelSize(0);
+						const DVec3 Origin = D * (G.GetRadius() + S.Height) - DVec3{8, 8, 8} * Vs;
+						G.SampleBlock(Origin, Vs, Dim, 0, Block.data());
+						for (int32_t I = 0; I < Dim * Dim * Dim; I += 5)
+						{
+							const VoxelSample X = G.Sample(Origin + DVec3{(I % Dim) * Vs, (I / Dim % Dim) * Vs, (I / (Dim * Dim)) * Vs}, 0);
+							const VoxelSample& B = Block[static_cast<size_t>(I)];
+							bBlock = bBlock && X.Distance == B.Distance && X.Material == B.Material && X.SecondaryMaterial == B.SecondaryMaterial && X.Blend == B.Blend;
+						}
+					}
+				}
+			}
+		}
+		R.True("Trails: enough points to judge", Points > 100 && Blocks > 2 && OnTread > 50);
+		R.True("Trails: the tread lies below the ground around it", Raised == 0);
+		R.True("Trails: the tread is trodden", Weak == 0);
+		R.True("Trails: turf wears off", Turf < 0.75 * PlainTurf);
+		R.True("Trails: grass thins on the tread", Grass < 0.6 * PlainGrass);
+		R.True("Trails: no trees, shrubs or rocks on the tread", Wild == 0);
+		R.True("Trails: the ground a few metres away is untouched", Changed == 0);
+		// The border of a narrow tread is about half a metre wide: soft, but well readable.
+		R.Near("Trails: no hard edges (worst change per 0.25 m)", Step, 0.65);
+		R.True("Trails: SampleBlock == Sample bit for bit", bBlock);
+	}
+
 	inline void ScatterTilesWithoutDuplicates(Reporter& R)
 	{
 		const PlanetGenerator G = MakePlanet(Presets::Id::TemperateHome, Presets::HomePlanetSeed);
@@ -1987,6 +2280,7 @@ namespace AV::PlanetGen::Tests
 		D.Archetype = Presets::Make(Presets::Id::TemperateHome);
 		D.Seed = Presets::HomePlanetSeed;
 		D.Map = Map;
+		D.Archetype.Trails.bEnabled = false; // tested on their own: they would be made at every place asked about
 		return PlanetGenerator(D);
 	}
 
@@ -2082,6 +2376,9 @@ namespace AV::PlanetGen::Tests
 		GasGiantIslands(R);
 		ScatterDeterministicAndOnGround(R);
 		EcologyShapesTheGround(R);
+		TrailsConnectPlaces(R);
+		TrailsAreMadeNearbyOnly(R);
+		TrailsMarkTheGround(R);
 		ScatterTilesWithoutDuplicates(R);
 		ScatterStableAcrossLods(R);
 		SeaFloorLife(R);

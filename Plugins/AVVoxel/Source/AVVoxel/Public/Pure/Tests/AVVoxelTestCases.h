@@ -1094,6 +1094,55 @@ namespace AV::Voxel::Tests
 		}
 	};
 
+	/** The beach, counting what it is asked for. */
+	struct WatchedBeach final : DensityFunction
+	{
+		BeachDensity Beach;
+		mutable int64_t Near = 0, Far = 0; // samples of the near LODs, samples at FarFinest
+		VoxelSample Sample(const DVec3& P, int32_t Lod) const override
+		{
+			Near += Lod >= 0 && Lod <= NearLods ? 1 : 0;
+			Far += Lod == FarFinest ? 1 : 0;
+			return Beach.Sample(P, Lod);
+		}
+	};
+
+	/**
+	 * A far chunk's shoreline never asks for the exact ground: with animal trails that meant making every trail
+	 * along the coasts of the planet before the first terrain could show.
+	 */
+	inline void FarShoreIsCheap(Reporter& R)
+	{
+		WatchedBeach D;
+		D.Beach.Sea = 240.0;
+		const CubeSphereLattice L(D.Beach.Sea, 1.0, 1);
+		constexpr int32_t Lod = DensityFunction::NearLods + 1;
+		VoxelOctree Tree(&L);
+		Tree.SetShell(D.Beach.Sea - 7.0, D.Beach.Sea + 9.0);
+		std::vector<ChunkKey> Leaves;
+		const int64_t N = L.ChunksPerFace(Lod);
+		const int64_t Z0 = FloorDiv(int64_t(L.RadialCoord(200.0)), L.ChunkSize(Lod)), Z1 = FloorDiv(int64_t(L.RadialCoord(280.0)), L.ChunkSize(Lod));
+		for (int32_t F = 0; F < 6; ++F)
+			for (int64_t X = 0; X < N; ++X)
+				for (int64_t Y = 0; Y < N; ++Y)
+					for (int64_t Z = Z0; Z <= Z1; ++Z)
+					{
+						const ChunkKey K{uint8_t(F), uint8_t(Lod), int32_t(X), int32_t(Y), int32_t(Z)};
+						if (Tree.IntersectsShell(K))
+						{
+							Leaves.push_back(K);
+						}
+					}
+		Tree.SetLeaves(Leaves);
+		std::vector<ChunkMesh> Meshes;
+		int32_t Moved = 0;
+		MeshAll(L, Tree, D, nullptr, Meshes, D.Beach.Sea, 1.0, &Moved);
+		char Buf[200];
+		std::snprintf(Buf, sizeof(Buf), "Shore: LOD %d asks for no exact ground (%lld samples; %lld cheap ones, %d vertices moved)", Lod,
+			static_cast<long long>(D.Near), static_cast<long long>(D.Far), Moved);
+		R.True(Buf, D.Near == 0 && D.Far > 0 && Moved > 0);
+	}
+
 	/** Vertices within Band of the sea on the wrong side of it compared with LOD 0's field. */
 	inline int32_t WrongSideOfSea(const std::vector<ChunkMesh>& Meshes, const DensityFunction& D, double Sea, double Band)
 	{
@@ -1449,6 +1498,7 @@ namespace AV::Voxel::Tests
 		EditBaking(R);
 		HeightShell(R);
 		ShoreClamp(R);
+		FarShoreIsCheap(R);
 		ShorePriority(R);
 		GroundTessellation(R);
 	}

@@ -808,9 +808,10 @@ namespace AV::Voxel
 					}
 				}
 			}
-			// The LOD 0 field, sampled the way LOD 0 chunks sample it.
+			// The LOD 0 field, sampled the way LOD 0 chunks sample it. Far off without its smallest features:
+			// a coarse chunk's shoreline runs through more places than there is time to work those out for.
 			VoxelSample Sea;
-			Density->SampleColumns(&Up, 1, &SeaRadius, 1, 0, &Sea);
+			Density->SampleColumns(&Up, 1, &SeaRadius, 1, Lv > DensityFunction::NearLods ? DensityFunction::FarFinest : 0, &Sea);
 			const double D = double(Sea.Distance);
 			const double MinOffset = (std::min)(ShoreMinOffset, ShoreMinOffsetVoxels * L->VoxelSize(Lv));
 			double NewR = R;

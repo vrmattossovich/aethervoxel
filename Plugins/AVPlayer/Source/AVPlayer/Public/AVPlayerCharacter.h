@@ -97,6 +97,15 @@ public:
 	/** Debug travel: the barest ground near here with a tree 8 to 18 m away, facing it. Console: AV.Player.GotoClearing. */
 	bool GotoClearing();
 
+	/**
+	 * Debug travel: stand on the best-worn animal trail near here, looking along it; with Biome (part of its name),
+	 * the nearest one in such a biome. Takes a second or so. Console: AV.Player.GotoTrail [Biome].
+	 */
+	bool GotoTrail(const FString& Biome);
+
+	/** Debug travel: stand 5 m from the nearest plant or rock of a species, anywhere on this world. Console: AV.Player.GotoPlant <species>. */
+	bool GotoPlant(const FString& Name);
+
 	/** Stand at Dir (frame axes) on the active body, facing the frame-local point Target. */
 	bool StandFacing(const AV::DVec3& Dir, const AV::DVec3& Target);
 

@@ -94,6 +94,12 @@ namespace AV::PlanetGen
 
 	/** LOD of the surface that decides biome, slope and water for a candidate (4 m voxels). */
 	constexpr int32_t ScatterDecisionLod = 3;
+	/**
+	 * Trails clear their plants up to this LOD (about 1.4 km away). The one rule that depends on the LOD: trails have to
+	 * be made first (some 40 ms per 480 m cell), and trees are drawn for many kilometres. The few that stand on a
+	 * trail beyond that vanish as it comes closer.
+	 */
+	constexpr int32_t TrailScatterLod = 3;
 
 	constexpr double SmallScatterCell = 4.0;
 	constexpr double LargeScatterCell = 12.0;
@@ -358,7 +364,7 @@ namespace AV::PlanetGen
 			if (A.Ecology.bEnabled && !bShore)
 			{
 				// Density follows light, soil and slope without a threshold (AVPGEcology.h).
-				if (HashToUnit(Mix64(H ^ 0xC)) >= Ecology::Niche(A.Ecology, *V, S.Open, S.Light, S.Soil, S.Slope))
+				if (HashToUnit(Mix64(H ^ 0xC)) >= Ecology::Niche(A.Ecology, *V, S.Open, S.Light, S.Soil, S.Slope) * (Lod <= TrailScatterLod ? G.TrailSurvival(*V, S, Dir, Ctx) : 1.0))
 				{
 					continue;
 				}

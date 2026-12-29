@@ -68,6 +68,16 @@ static FAutoConsoleCommandWithWorldAndArgs GSnowCoverCmd(TEXT("AV.Weather.SnowCo
 		}
 	}));
 
+static FAutoConsoleCommandWithWorldAndArgs GWetnessCmd(TEXT("AV.Weather.Wetness"),
+	TEXT("AV.Weather.Wetness <0..1>: make the ground here that wet now (0.25 = a minute of heavy rain, 1 = puddles everywhere). Rain adds to it, and it dries in about 20 minutes."),
+	FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& Args, UWorld* World)
+	{
+		if (UAVWeatherSubsystem* Weather = World && Args.Num() > 0 ? World->GetSubsystem<UAVWeatherSubsystem>() : nullptr)
+		{
+			Weather->SetWetness(FCString::Atof(*Args[0]));
+		}
+	}));
+
 namespace
 {
 	constexpr int32 NumRings = 3;
@@ -882,6 +892,18 @@ void UAVWeatherSubsystem::SetSnowCover(float Cover)
 		bGroundAnchor = true;
 	}
 	UE_LOG(LogAetherVoxel, Log, TEXT("AVRender: snow cover set to %.2f (%.0f cm), ground %.1f C."), Local.SnowCover, Local.SnowCover * 25.0f, Local.GroundTemperatureC);
+}
+
+void UAVWeatherSubsystem::SetWetness(float Wetness)
+{
+	Local.Wetness = FMath::Clamp(Wetness, 0.0f, 1.0f);
+	AV::DVec3 Cam;
+	if (CameraFrameLocal(Cam))
+	{
+		GroundAnchor = Cam;
+		bGroundAnchor = true;
+	}
+	UE_LOG(LogAetherVoxel, Log, TEXT("AVRender: ground wetness set to %.2f."), Local.Wetness);
 }
 
 void UAVWeatherSubsystem::UpdatePrecipitationVisuals(float RealDt)

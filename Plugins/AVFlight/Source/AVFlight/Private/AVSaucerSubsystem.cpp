@@ -437,6 +437,68 @@ bool UAVSaucerSubsystem::PlaceSaucer(const FVector& Location, const FQuat& Rotat
 	return true;
 }
 
+FVector UAVSaucerSubsystem::FindHoverPlace(const APawn& Pawn, const FVector& Ground, const FVector& Up, const FVector& Side) const
+{
+	// The height of the ground under the saucer counts, not under the player: 30 m to the side a mountain can be 30 m
+	// higher, and a hull put into it is lost at once (Kanpeki, 2026-12-26).
+	const UAVFrameSubsystem* Frames = UAVFrameSubsystem::Get(this);
+	const UAVServiceRegistry* Registry = UAVServiceRegistry::Get(this);
+	const IAVPlanetSurface* Surface = Frames && Registry ? Registry->Get<IAVPlanetSurface>(Frames->GetActiveFrameId()) : nullptr;
+	if (!Surface || !Surface->HasSolidSurface())
+	{
+		return Ground + Side * (30.0 * AV::MetresToUU) + Up * (20.0 * AV::MetresToUU);
+	}
+	constexpr double Reach = 12.0; // m: the hull and some room
+	const FVector Ahead = FVector::CrossProduct(Side, Up);
+	const double Here = Frames->EngineToFrameLocal(Ground).Length();
+	auto SurfaceRadius = [&](const FVector& At)
+	{
+		const AV::DVec3 D = Frames->EngineToFrameLocal(At).Normalized();
+		const FAVSurfacePoint P = Surface->QuerySurface(FVector3d(D.X, D.Y, D.Z), 0);
+		return Surface->GetMeanRadius() + (P.bUnderwater ? P.WaterSurfaceHeight : P.Height);
+	};
+	struct FPlace
+	{
+		FVector Foot;       // beside the player, at the player's height
+		double Rise = 0.0;  // m from there to the highest ground below the hull
+	};
+	TArray<FPlace> Places;
+	for (int32 K = 0; K < 8; ++K)
+	{
+		const double A = K * (2.0 * PI / 8.0);
+		FPlace& Place = Places.AddDefaulted_GetRef();
+		Place.Foot = Ground + (Side * FMath::Cos(A) + Ahead * FMath::Sin(A)) * (30.0 * AV::MetresToUU);
+		double Highest = SurfaceRadius(Place.Foot);
+		for (int32 J = 0; J < 8; ++J)
+		{
+			const double B = J * (2.0 * PI / 8.0);
+			Highest = FMath::Max(Highest, SurfaceRadius(Place.Foot + (Side * FMath::Cos(B) + Ahead * FMath::Sin(B)) * (Reach * AV::MetresToUU)));
+		}
+		Place.Rise = Highest - Here;
+	}
+	Places.Sort([](const FPlace& A, const FPlace& B) { return FMath::Abs(A.Rise) < FMath::Abs(B.Rise); });
+	FCollisionObjectQueryParams Objects;
+	Objects.AddObjectTypesToQuery(ECC_WorldStatic);
+	Objects.AddObjectTypesToQuery(ECC_WorldDynamic);
+	FCollisionQueryParams Params(SCENE_QUERY_STAT(AVSaucerHoverPlace), false, &Pawn);
+	if (const AAVSaucer* Old = Spawned.Get())
+	{
+		Params.AddIgnoredActor(Old);
+	}
+	for (const double Lift : {20.0, 35.0, 50.0}) // over the trees if need be
+	{
+		for (const FPlace& Place : Places)
+		{
+			const FVector At = Place.Foot + Up * ((Place.Rise + Lift) * AV::MetresToUU);
+			if (!GetWorld()->OverlapAnyTestByObjectType(At, FQuat::Identity, Objects, FCollisionShape::MakeSphere(static_cast<float>(Reach * AV::MetresToUU)), Params))
+			{
+				return At;
+			}
+		}
+	}
+	return Places[0].Foot + Up * ((Places[0].Rise + 50.0) * AV::MetresToUU);
+}
+
 bool UAVSaucerSubsystem::SpawnNearPlayer()
 {
 	const APlayerController* PC = GetWorld()->GetFirstPlayerController();
@@ -467,8 +529,8 @@ bool UAVSaucerSubsystem::SpawnNearPlayer()
 	const FQuat Level = FRotationMatrix::MakeFromXZ(Fwd.IsNearlyZero() ? Side : Fwd, Up).ToQuat();
 	if (bGround)
 	{
-		// Somewhere crowded: hover 20 m above the ground beside the player; landing is the pilot's.
-		const FVector Above = Hit.ImpactPoint + Side * (30.0 * AV::MetresToUU) + Up * (20.0 * AV::MetresToUU);
+		// Somewhere crowded or steep: hover beside the player; landing is the pilot's.
+		const FVector Above = FindHoverPlace(*Pawn, Hit.ImpactPoint, Up, Side);
 		return PlaceSaucer(Above, Level, true, TEXT("no clear pad: hovering"));
 	}
 	return PlaceSaucer(Pawn->GetActorLocation() + Side * (40.0 * AV::MetresToUU), Level, true, TEXT("no ground: on station"));

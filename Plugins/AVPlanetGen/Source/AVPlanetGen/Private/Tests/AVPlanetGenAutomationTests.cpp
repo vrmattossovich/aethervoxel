@@ -56,6 +56,11 @@ bool FAVPlanetGenAssetRoundTripTest::RunTest(const FString& Parameters)
 		PlanetDesc Desc;
 		Asset->ToPure(Desc.Archetype);
 		Desc.Seed = E.Seed;
+		if (Desc.Archetype.Trails.bEnabled)
+		{
+			TestEqual(TEXT("Round trip keeps the trails"), Tests::TrailHash(PlanetGenerator(Desc)), Tests::GoldenTrailHash);
+			Desc.Archetype.Trails.bEnabled = false; // the planet hashes are pinned without them
+		}
 		const PlanetGenerator G(Desc);
 		TestEqual(FString::Printf(TEXT("Round trip keeps the golden hash: %hs"), Presets::Make(E.Preset).Name.c_str()),
 			Tests::GoldenHash(G), E.Hash);

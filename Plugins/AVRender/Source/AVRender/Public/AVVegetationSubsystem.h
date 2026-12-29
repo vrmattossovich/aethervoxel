@@ -111,6 +111,14 @@ public:
 	int32 GetComponentCount() const;
 	/** AV.Vegetation.Report: per mesh slot, instances, components, Nanite, shadows and cull, largest first. */
 	void Report() const;
+
+	/**
+	 * The fine ground round the player is there and everything that grows on it out to chunk LOD MaxLod (1: about 350 m,
+	 * 2: about 700 m) is on screen. Looks at every chunk: not for each frame. OutMissing: what it still waits for.
+	 */
+	bool IsPlaceReady(int32 MaxLod, FString* OutMissing = nullptr) const;
+	/** While the picture is black nobody sees a long frame: plants are built faster. */
+	void SetHurry(bool bInHurry) { bHurry = bInHurry; }
 	/** AV.Vegetation.Sizes: per species, its real-world range, each mesh's own size and the sizes planted now. */
 	void ReportSizes() const;
 	/** Puts the player before the nearest plant of this species (AV.Vegetation.Goto). */
@@ -334,6 +342,7 @@ private:
 
 	TArray<FTypeVisual> Visuals;      // by FAVScatterInstance::Type
 	TSharedPtr<const FAVPlantTable, ESPMode::ThreadSafe> PlantTable; // the same for workers
+	bool bHurry = false; // behind the start curtain
 	int32 MaxScatterLod = -1;         // coarsest LOD any type scatters at
 
 	TMap<uint64, FChunkVegetation> Chunks;

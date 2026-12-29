@@ -6,7 +6,7 @@ pull request, tested on the test PC before the next one starts.
 | Step | Adds | Status |
 |---|---|---|
 | 1 | Continuous grass, undergrowth and forest floor from one set of ecological fields | in progress |
-| 2 | Animal trails worn by simulated animals, puddles and mud on them | planned |
+| 2 | Animal trails worn by simulated animals, puddles and mud on them | built, to be tested in Unreal |
 | 3 | Alpine valleys with lakes, waterfalls and valley mist | planned |
 | 4 | Herds, birds and insects that use the trails and the water | planned |
 
@@ -72,27 +72,49 @@ terrain arrives twice as far out.
 
 ### Game trails (step 2)
 
-    nodes      = lake shores, coast access, glades (food), dense cover (shelter), saddles; one per 400 m lattice cell
-    for each hub (a water node) in a fixed order of its hash:
-        cost[]   = 1 + slope cost (free up to 8 degrees, steep above 25) + wet ground + dense undergrowth, on an 8 m grid
-        wear[]   = 0
-        repeat 3 rounds, for each destination in reach (food, shelter, next water, saddle):
-            path = A* over cost / (1 + 2 * wear)          animals prefer what others have trodden
-            wear += herd size along path
-        wear     = diffuse a little, drop what fewer than 2 herds use
-        polyline = trace, smooth, resample every 4 m, add 0.5 to 2 m of meander
+`AVPGTrails.h`, built by `PlanetGenerator::BuildTrailCell`. The planet is tiled by cube-sphere cells of about 480 m.
 
-A hub's result depends only on its own cell and seed, is computed once on a worker and cached. A point asks the hubs in
-reach for the nearest polyline: `TrailT` (distance / half width) and `Wear`.
+    hub        = the best of 14 places in the middle of a cell: a lake shore, open turf, damp and gentle ground
+    routes     = to the hubs of the next two cells, two pastures (turf in the open), one bed (dense shade)
+    cost[]     = 1 + shade + thickets + wet ground + side slope, on a 12 m grid; water cannot be crossed
+    twice: for each route
+        path   = A* over cost / (1 + 2 * wear) + grade cost    free up to 8 degrees, steep past 20
+        wear  += traffic along the path                         animals prefer what others have trodden
+    line       = smooth, a point every 3 m, about 1 m and 5 m of meander; open country gets a second, braided strand
 
-    height   -= wear * depth * bowl(TrailT)      5 to 20 cm, wider and flatter on sand
-    material  = trail material of the biome, blended by wear * (1 - TrailT)
-    density  *= 1 - wear * inside(TrailT)        nothing tall on the line; edge plants (mushrooms, ferns, pebbles) more
+The second round walks on what the first has worn (halved), so routes that ran side by side become one. Climbing by
+grade makes them follow contours and use saddles without being told to.
+
+A cell depends only on its own place and the seed. It is made once, on the worker that first needs it (about 40 ms), and
+kept in a cache of 1,024 cells that all threads share. A ground sample looks up the nearest line within 5 m through a
+32 x 32 index, about 2 % of the cost of a terrain chunk. Trails stop at the edges of the six cube faces.
+
+40 ms is nothing for the few cells round the player and far too much for every place of the planet. Only the mesher at
+LOD 0 to 2 and plants up to LOD 3 (1.4 km) have cells made. `QuerySurface` of the contract takes the cells that are
+there and never makes one; far shorelines sample LOD -1, the finest ground without trails. (The first version made them
+for every shoreline vertex of the planet, and the ground never came.)
+
+    height   -= wear * depth * bowl(distance)          5 to 15 cm; voxels wider than the tread weaken it in proportion
+    material  = tread of the biome, mud on wet soil    turf wears off with it
+    density  *= clear of the tread                     no tree within 1.6 m, no shrub or rock within 0.5 m; grass thins
+
+`IAVPlanetSurface::GetTrails` gives the lines, hubs, pastures and beds to gameplay (animals in step 4).
+Trails are in the voxels of LOD 0 to 2, so feet, wheels and light all meet the same groove.
+`AV.Player.GotoTrail [Biome]` stands you on one; `AV.Player.GotoPlant <species>` finds any plant or rock of the world.
 
 ### Wetness and puddles (steps 1 and 2)
 
-Soil above 0.75 is dark and glossy. Puddles stand in low spots of trails and shores where the fields say wet; rain
-widens them and dry weather shrinks them (the weather's ground wetness already reaches the terrain material).
+The terrain material puts puddles with a dark wet margin on flat mud, rain or not: on bogs, shores and the wet stretches
+of trails. They stay in place, a step or two long, and snow covers them.
+
+Rain darkens porous ground to about half and deepens its colours; it doesn't make it shiny. A film of water reflects half
+as much as dry ground, and grains and leaves hide most of that from a low eye: with more gloss the forest floor mirrored
+the white sky and was paler wet than dry. Only standing water is a mirror. Puddles fill from the lowest spots; slope, turf
+and sand raise their shore instead of fading the water, so no straight edge of a triangle shows in it. Sand and gravel
+(`DRAINING`) drink the rain.
+
+Where the ground is bare anyway (desert, tundra, scree) a trail is trodden in the same material, and every trail is worn
+in patches: an even band of another colour looked painted from the air.
 
 ### Mountains and waterfalls (step 3)
 
@@ -117,10 +139,10 @@ Densities are per 100 m2 at the best spot of the biome. Light and soil are the b
 | Rainforest | 21..31 / > 0.6 | 220 undergrowth, thinner under giants | giant ferns, vines | 0.8 m, mud, 12 cm, puddles | birds, insects |
 | Grassland | 6..20 / 0.3..0.5 | 300, flowers in dry light | hedge shrubs, lone oaks | 0.6 m, dirt, 8 cm, braided | deer herds, birds of prey |
 | Savanna | 15..27 / 0.23..0.49 | 240 tall grass | acacia, thorn bush | 0.8 m, dirt, 6 cm, braided | antelope-like herds |
-| Wetland, lakeshore | 12..24 / > 0.6 | 260 marsh grass, reeds only in soil > 0.85 | cattails, willows, marsh shrub | 0.7 m, mud, 15 cm, puddles | waterfowl, dragonflies |
+| Wetland, lakeshore | 12..24 / > 0.6 | 260 marsh grass, reeds only in soil > 0.85 | cattails, willows, marsh shrub | 0.7 m, mud, 15 cm, puddles; the wettest hollows, about a tenth of it, are open mud | waterfowl, dragonflies |
 | Scrub | 15..25 / 0.17..0.35 | 150 dry grass | maquis, olives, limestone | 0.5 m, dirt and pebbles, 5 cm | goats |
 | Desert | > 18 / < 0.25 | none; bunches near water only | saguaro, dry shrub, boulders | 1 m, braided sand, half filled by wind | few |
-| Tundra | -12..0 / any | 90 tussock, thins with cold | dwarf birch, lichen boulders | 0.6 m, gravel, 5 cm | reindeer-like herds |
+| Tundra | -12..0 / any | 90 tussock, thins with cold | dwarf birch, lichen boulders | 0.6 m, bare soil, 5 cm | reindeer-like herds |
 | Alpine | < 6, above 1,400 m | short turf on gentle, moist ledges | cushion plants, scree | 0.4 m along contours, scree | goats, eagles |
 
 ## 4. Budget
