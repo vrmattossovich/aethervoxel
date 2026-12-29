@@ -147,9 +147,9 @@ namespace
 		{
 			AV::Render::Ground::SetTone(Out, {In.Tone.R, In.Tone.G, In.Tone.B});
 		}
-		for (AV::Render::Ground::Rgb& C : Out.Colour)
+		for (AV::Render::Ground::Rgb& Px : Out.Colour)
 		{
-			C = {C.R * In.Tint.R, C.G * In.Tint.G, C.B * In.Tint.B};
+			Px = {Px.R * In.Tint.R, Px.G * In.Tint.G, Px.B * In.Tint.B};
 		}
 		return true;
 	}
