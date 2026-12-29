@@ -18,7 +18,7 @@
 namespace
 {
 	TAutoConsoleVariable<int32> CVarQualityPreset(TEXT("AV.Quality.Preset"), 0,
-		TEXT("0 = cinematic: every setting as the graphics menu has it. 1 = gameplay: cheaper Lumen, upscaling and sun shadows for 60 fps on foot."));
+		TEXT("0 = cinematic: every setting as the graphics menu has it. 1 = gameplay: cheaper Lumen and sun shadows for 60 fps on foot."));
 
 	constexpr int32 NumItems = UE_ARRAY_COUNT(AV::Quality::GameplayItems);
 	AV::Quality::Held GHeld[NumItems];

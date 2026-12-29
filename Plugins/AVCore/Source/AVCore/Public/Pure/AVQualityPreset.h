@@ -29,8 +29,7 @@ namespace AV::Quality
 		{"sg.GlobalIlluminationQuality", Rule::AtMost, 2.0},
 		// High leaves grass blades in the shade nearly black without this.
 		{"r.Lumen.ScreenProbeGather.TwoSidedFoliageBackfaceDiffuse", Rule::Exactly, 1.0},
-		// Upscaler history at the size of the screen instead of twice that: 1.0 ms.
-		{"r.TSR.History.ScreenPercentage", Rule::AtMost, 100.0},
+		// Not here: r.TSR.History.ScreenPercentage 100 (1.0 ms). The project's owner chose the sharper history, so it needs their yes.
 		// Sun shadows a little softer (-1.5 is the engine's Epic): 1.0 to 2.8 ms.
 		{"r.Shadow.Virtual.ResolutionLodBiasDirectional", Rule::AtLeast, -0.5},
 		{"r.Shadow.Virtual.ResolutionLodBiasDirectionalMoving", Rule::AtLeast, -0.5},
