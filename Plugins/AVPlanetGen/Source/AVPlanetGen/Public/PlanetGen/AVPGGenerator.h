@@ -1165,6 +1165,8 @@ namespace AV::PlanetGen
 		{
 			const ThreadContextLease Lease(CacheId());
 			auto Ground = [&](const DVec3& Q) { return InterpolatedSurface(Q.Normalized(), 0, Lease.Get()).Height; };
+			// A pool dug below the lake's level is no part of the lake: its water has to come from here (it lay dry, Kanpeki, 2026-12-29).
+			auto InLake = [&](const DVec3& Q) { return InterpolatedSurface(Q.Normalized(), 0, Lease.Get()).bUnderwater; };
 			std::vector<DVec3> Middle;
 			for (double U = V.HeadEnd - 60.0; U > 0.0; U -= Step)
 			{
@@ -1174,7 +1176,7 @@ namespace AV::PlanetGen
 				P.Height = Ground(Q); // the bed, for now
 				Middle.push_back(Q);
 				Out.push_back(P);
-				if (P.Height + V.WaterDepth <= V.Level)
+				if (P.Height + V.WaterDepth <= V.Level && InLake(Q))
 				{
 					break;
 				}

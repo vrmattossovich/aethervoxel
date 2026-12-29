@@ -107,10 +107,11 @@ public:
 	bool GotoPlant(const FString& Name);
 
 	/**
-	 * Debug travel: an alpine valley, on the lower lake shore and facing its falls, or (bFalls) 45 m from the foot of the
-	 * highest one. Index counts outwards from where this was first used, up to 400 km. Console: AV.Player.GotoValley [Number] [falls].
+	 * Debug travel: an alpine valley, facing its falls. Away < 0: on the lower lake shore. Otherwise that many metres from the
+	 * foot of the highest fall; 0 = beside its lip, looking down. Index counts outwards from where this was first used, up to
+	 * 400 km. Console: AV.Player.GotoValley [Number] [falls [metres] | lip].
 	 */
-	bool GotoValley(int32 Index, bool bFalls);
+	bool GotoValley(int32 Index, double Away);
 
 	/** Stand at Dir (frame axes) on the active body, facing the frame-local point Target. */
 	bool StandFacing(const AV::DVec3& Dir, const AV::DVec3& Target);

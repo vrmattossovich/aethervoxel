@@ -339,12 +339,18 @@ namespace AV::PlanetGen
 				DVec3 GSlope = GClimb * DSlope;
 				double DIn = 0.0;
 				const double In = SmoothStep(S.StepU[0] - 55.0, S.StepU[0] + 10.0, Climb, &DIn), Gone = 1.0 - SmoothStep(S.StepU[2] + 90.0, S.HeadEnd, U);
-				const double Rough = 34.0 * In * Gone;
-				Slope += Rough * (B.Value - 0.3);
-				GSlope += B.Gradient * Rough + GClimb * (34.0 * Gone * DIn * (B.Value - 0.3));
-				const NoiseLayer Tilts{NoiseKind::Fbm, 130.0, 2, 2.0, 0.5, 0.0, 0x711Full};
+				// Buttresses of every size, and hard beds that dip and fade out. Blocks of one size between ledges at one spacing
+				// made a honeycomb once the distance had rounded them off (Kanpeki, 2026-12-29).
+				const NoiseLayer Ribs{NoiseKind::Ridged, 150.0, 6, 2.0, 0.56, 0.0, 0x21B5ull, true};
+				const NoiseSample Rib = EvalLayer(Ribs, Seed, Q, MinWave);
+				const NoiseLayer Tilts{NoiseKind::Fbm, 310.0, 5, 2.0, 0.55, 0.0, 0x711Full};
 				const NoiseSample Tilt = EvalLayer(Tilts, Seed, Q, MinWave);
-				Ledges(44.0, 70.0, Tilt, 0.62 * In * Gone, GClimb * (0.62 * Gone * DIn), Slope, GSlope);
+				const double Rough = 52.0 * In * Gone;
+				Slope += Rough * (Rib.Value - 0.4);
+				GSlope += Rib.Gradient * Rough + GClimb * (52.0 * Gone * DIn * (Rib.Value - 0.4));
+				double DHard = 0.0;
+				const double Hard = SmoothStep(-0.2, 0.25, Lip.Value - 0.7 * Tilt.Value, &DHard);
+				Ledges(67.0, 190.0, Tilt, 0.6 * In * Gone * Hard, GClimb * (0.6 * Gone * DIn * Hard) + (Lip.Gradient - Tilt.Gradient * 0.7) * (0.6 * In * Gone * DHard), Slope, GSlope);
 
 				// How far the stream's notch reaches to the sides: narrow at the foot of the slope, wider in the hanging valley.
 				double DBeside = 0.0;
@@ -354,14 +360,22 @@ namespace AV::PlanetGen
 				Floor = Steps + (Slope - Steps) * Beside;
 				GFloor = GAlong * (DSteps * (1.0 - Beside)) + GSlope * Beside + (S.Side * SignS - Lip.Gradient * (DNotch * (AbsS - 15.0) / (Notch - 15.0))) * (DBeside * (Slope - Steps));
 				// Rock that never dries: beside the falls and behind them.
-				const double Drip = AbsS + 9.0 * Lip.Value + 5.0 * (St.Value - 0.3);
-				Out.Wet = (1.0 - SmoothStep(7.0, 22.0, Drip)) * In * Gone * SmoothStep(0.8, 2.0, GFloor.Length());
+				// Its edge runs in streaks and tongues. On a face the height has to go into the noise: without it the edge was one
+				// straight line from the lip to the foot (Kanpeki, 2026-12-29).
+				const NoiseLayer Streaks{NoiseKind::Fbm, 24.0, 4, 2.0, 0.6, 0.0, 0x57EAull};
+				const double Seep = EvalLayer(Streaks, Seed, Q + S.Axis * (0.4 * Floor), MinWave).Value;
+				const double Drip = AbsS + 9.0 * Lip.Value + 20.0 * Seep;
+				Out.Wet = (1.0 - SmoothStep(5.0, 21.0, Drip)) * In * Gone * SmoothStep(0.8, 2.0, GFloor.Length());
 				if (MinWave < 6.0)
 				{
 					// Layers of rock a few metres thick: courses of blocks in the faces, not where the water runs.
+					// They dip with the hard beds and only show where those do.
 					const NoiseSample Bed = Courses(Seed, Q, MinWave);
-					const double Shows = Loose * In * Gone;
-					Ledges(8.5, 11.0, Bed, 0.6 * Shows, (S.Side * (SignS * DLoose * In) + GClimb * (DIn * Loose)) * (0.6 * Gone), Floor, GFloor);
+					NoiseSample Lie;
+					Lie.Value = Bed.Value + 6.0 * Tilt.Value;
+					Lie.Gradient = Bed.Gradient + Tilt.Gradient * 6.0;
+					const double Shows = Loose * In * Gone * Hard;
+					Ledges(8.5, 11.0, Lie, 0.6 * Shows, ((S.Side * (SignS * DLoose * In) + GClimb * (DIn * Loose)) * Hard + (Lip.Gradient - Tilt.Gradient * 0.7) * (Loose * In * DHard)) * (0.6 * Gone), Floor, GFloor);
 				}
 			}
 			// A shallow trough.

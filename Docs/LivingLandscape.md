@@ -159,7 +159,7 @@ land without the map has no mountains that suit one.
 * **Lasting snow** (`EcologyDef.SnowFromC` and on) lies on high cold ground that is not too steep; plants stop there.
 
 `IAVPlanetSurface::GetValleys` is the contract for all of them. The first call for a valley takes about 20 ms, so it is
-always made from a worker. Look at one with `AV.Player.GotoValley [Number] [falls]` (numbers count from where it was
+always made from a worker. Look at one with `AV.Player.GotoValley [Number] [falls [metres] | lip]` (numbers count from where it was
 first used and keep their valley); `AV.Valley.Mist`, `AV.Valley.ForceMist`,
 `AV.Valley.Spray` and `AV.Valley.Falls` are live; `AV.Valley.FallLayers` (1 to 3) counts
 for valleys shown from then on.

@@ -1590,7 +1590,7 @@ bool AAVPlayerCharacter::GotoPlant(const FString& Name)
 	return false;
 }
 
-bool AAVPlayerCharacter::GotoValley(int32 Index, bool bFalls)
+bool AAVPlayerCharacter::GotoValley(int32 Index, double Away)
 {
 	const UAVFrameSubsystem* Frames = UAVFrameSubsystem::Get(this);
 	const UAVServiceRegistry* Registry = UAVServiceRegistry::Get(this);
@@ -1647,9 +1647,52 @@ bool AAVPlayerCharacter::GotoValley(int32 Index, bool bFalls)
 			Foot = I;
 		}
 	}
-	const FVector3d Fall = V.Stream[Foot].Position;
-	FVector3d Stand = Fall - V.Axis * 42.0 + FVector3d::CrossProduct(V.Centre, V.Axis) * 22.0;
-	if (!bFalls)
+	const FVector3d Fall = V.Stream[Foot].Position, Side = FVector3d::CrossProduct(V.Centre, V.Axis);
+	FVector3d Stand = Fall, Aim = Fall + V.Centre * (0.5 * Highest);
+	auto GroundAt = [&](const FVector3d& P) { return Surface->GetMeanRadius() + Surface->QuerySurface(P.GetSafeNormal(), 0).Height; };
+	if (Away > 0.0)
+	{
+		// As straight before the fall as there is dry ground, looking at the lower part of it. Pools are wider than 5 m: there it
+		// is where the head stays highest over the water.
+		double Best = -UE_DOUBLE_BIG_NUMBER;
+		for (int32 K = 0; K <= 36; ++K)
+		{
+			const double Turn = FMath::DegreesToRadians((K % 2 ? 1.0 : -1.0) * 2.5 * ((K + 1) / 2) * 2.0);
+			const FVector3d P = Fall + (Side * FMath::Sin(Turn) - V.Axis * FMath::Cos(Turn)) * Away;
+			// The water beside it: the nearest point of the stream.
+			double Near = UE_DOUBLE_BIG_NUMBER, Water = 0.0;
+			for (int32 I = Foot; I < V.Stream.Num(); ++I)
+			{
+				if (const double D = (V.Stream[I].Position - P).SizeSquared(); D < Near)
+				{
+					Near = D;
+					Water = V.Stream[I].Position.Size();
+				}
+			}
+			const double Over = GroundAt(P) - Water;
+			// Dry is enough; a rock face far above the water is no place to look from.
+			const double Score = FMath::Min(Over, 0.3) * 40.0 - FMath::Max(Over - 6.0, 0.0) * 4.0 - FMath::Abs(FMath::RadiansToDegrees(Turn)) * 0.1;
+			if (Score > Best)
+			{
+				Best = Score;
+				Stand = P;
+			}
+		}
+		Aim = Fall + V.Centre * FMath::Min(0.3 * Highest, 0.6 * Away);
+	}
+	else if (Away == 0.0)
+	{
+		// The last calm water before the drop, a step from its edge.
+		int32 Lip = Foot;
+		while (Lip > 0 && V.Stream[Lip].bFalling)
+		{
+			--Lip;
+		}
+		const FAVValley::FStreamPoint& P = V.Stream[Lip];
+		Stand = P.Position + V.Axis * 5.0 + FVector3d(P.Across) * (P.Right + 2.0);
+		Aim = P.Position - V.Centre * 4.0 - V.Axis * 2.0;
+	}
+	else
 	{
 		// The shore wanders: from the lake's middle down the valley to the first dry ground, and some steps on.
 		double Out = 0.3 * V.LakeRadius;
@@ -1659,7 +1702,7 @@ bool AAVPlayerCharacter::GotoValley(int32 Index, bool bFalls)
 		}
 		Stand = V.Centre * V.LakeSurface - V.Axis * (Out + 14.0);
 	}
-	const FVector3d Up = Stand.GetSafeNormal(), Aim = Fall + V.Centre * (bFalls ? 0.3 : 0.5) * Highest;
+	const FVector3d Up = Stand.GetSafeNormal();
 	UE_LOG(LogAVPlayer, Log, TEXT("AV.Player.GotoValley: number %d, %s, %.1f km from where the count began, lake up to %.0f m across, falls start %.0f m above it, the highest is %.0f m."),
 		Index, *List[Index].DisplayName, (List[Index].Location - ValleysFrom).Size() * 0.001, V.LakeRadius * 2.0, V.Stream[0].Position.Size() - V.LakeSurface, Highest);
 	return StandFacing(AV::DVec3{Up.X, Up.Y, Up.Z}, AV::DVec3{Aim.X, Aim.Y, Aim.Z});
@@ -1998,13 +2041,22 @@ static FAutoConsoleCommandWithWorldAndArgs GAVPlayerGotoClearingCmd(
 
 static FAutoConsoleCommandWithWorldAndArgs GAVPlayerGotoValleyCmd(
 	TEXT("AV.Player.GotoValley"),
-	TEXT("AV.Player.GotoValley [Number=0] [falls] — debug travel: the lower lake shore of an alpine valley, facing its falls; with falls, close to the foot of the highest. Numbers count outwards from where this was first used and keep their valley."),
+	TEXT("AV.Player.GotoValley [Number=0] [falls [metres=45] | lip] — debug travel: the lower lake shore of an alpine valley, facing its falls; with falls, that far from the foot of the highest; with lip, at its top. Numbers count outwards from where this was first used and keep their valley."),
 	FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& Args, UWorld* World)
 	{
 		APlayerController* PC = World ? World->GetFirstPlayerController() : nullptr;
 		if (AAVPlayerCharacter* Player = PC ? Cast<AAVPlayerCharacter>(PC->GetPawn()) : nullptr)
 		{
-			Player->GotoValley(Args.Num() > 0 ? FMath::Max(FCString::Atoi(*Args[0]), 0) : 0, Args.Contains(TEXT("falls")));
+			double Away = -1.0;
+			if (Args.Contains(TEXT("lip")))
+			{
+				Away = 0.0;
+			}
+			else if (const int32 At = Args.IndexOfByKey(TEXT("falls")); At != INDEX_NONE)
+			{
+				Away = Args.IsValidIndex(At + 1) ? FMath::Clamp(FCString::Atod(*Args[At + 1]), 3.0, 1000.0) : 45.0;
+			}
+			Player->GotoValley(Args.Num() > 0 ? FMath::Max(FCString::Atoi(*Args[0]), 0) : 0, Away);
 		}
 	}));
 

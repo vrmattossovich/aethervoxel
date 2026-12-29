@@ -1379,7 +1379,7 @@ namespace AV::PlanetGen::Tests
 			G.VisitValleys(Fibonacci(I, 400) * G.GetRadius(), 20000.0, [&](const ValleySite& V) { Sites.push_back(V); return Sites.size() < 24; });
 		}
 		R.True("Valleys: common on the home planet, none elsewhere", Sites.size() == 24 && !Presets::Make(Presets::Id::DuneWorld).Valleys.bEnabled);
-		int DryLake = 0, Leak = 0, Climbs = 0, FewFalls = 0, Low = 0, Snowy = 0, OtherLake = 0, Broken = 0;
+		int DryLake = 0, Leak = 0, Climbs = 0, FewFalls = 0, DryFeet = 0, Low = 0, Snowy = 0, OtherLake = 0, Broken = 0;
 		double WorstSlope = 0.0, WorstStep = 0.0;
 		int Edges = 0;
 		for (const ValleySite& V : Sites)
@@ -1420,6 +1420,12 @@ namespace AV::PlanetGen::Tests
 			{
 				Climbs += Stream[K].Height > Stream[K - 1].Height ? 1 : 0;
 				Fall += Stream[K].bFalling ? Stream[K - 1].Height - Stream[K].Height : 0.0;
+				if (Stream[K - 1].bFalling && !Stream[K].bFalling)
+				{
+					double Deep = 0.0;
+					for (size_t N = K; N < Stream.size() && N < K + 8; ++N) Deep = std::fmax(Deep, Stream[N].Depth);
+					DryFeet += Deep < 0.7 ? 1 : 0;
+				}
 			}
 			Broken += Stream.size() > 100 && Stream.back().Height <= V.Level + 0.01 ? 0 : 1;
 			FewFalls += Fall < 0.8 * (V.StepDrop[0] + V.StepDrop[1] + V.StepDrop[2]) ? 1 : 0;
@@ -1452,6 +1458,7 @@ namespace AV::PlanetGen::Tests
 		R.True("Valleys: one lake each", OtherLake == 0);
 		R.True("Valleys: the stream only descends and ends in the lake", Climbs == 0 && Broken == 0);
 		R.True("Valleys: most of the steps' height falls free", FewFalls == 0);
+		R.True("Valleys: every fall lands in a pool", DryFeet == 0);
 		R.True("Valleys: walls rise 350 m or more over the lake", Low == 0);
 		R.True("Valleys: snow on the peaks of most", Snowy >= 14);
 		// 0.31 at one place comes from the map's own relief and is there without the valley too; valleys alone stay under 0.26.
