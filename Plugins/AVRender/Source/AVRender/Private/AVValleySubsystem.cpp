@@ -655,12 +655,9 @@ void UAVValleySubsystem::Tick(float DeltaTime)
 		{
 			Place(Spray);
 		}
-		for (const TArray<FVapour>& Kind : S.Falling)
+		for (const FVapour& Water : S.Falling)
 		{
-			for (const FVapour& Water : Kind)
-			{
-				Place(Water);
-			}
+			Place(Water);
 		}
 	}
 }
