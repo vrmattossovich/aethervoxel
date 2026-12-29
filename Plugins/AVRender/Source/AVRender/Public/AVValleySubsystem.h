@@ -20,6 +20,7 @@
 
 class UMaterialInstanceDynamic;
 class UMaterialInterface;
+class UPointLightComponent;
 class UProceduralMeshComponent;
 class UTexture2D;
 
@@ -72,6 +73,7 @@ private:
 		TWeakObjectPtr<UTexture2D> ShadeMap; // kept by the mist's material
 		TArray<FVapour> Spray;               // one per foot
 		TArray<FVapour> Falling;             // one per foot: clumps of torn water, from close by
+		TArray<TWeakObjectPtr<UPointLightComponent>> Glow; // one per foot: what the white water throws on the rock around it
 		FHorizon Horizon;
 		TArray<uint8> Shade;                 // what the map holds
 	};
@@ -87,6 +89,9 @@ private:
 	UMaterialInterface* LoadVapour(const TSoftObjectPtr<UMaterialInterface>& From);
 	FVapour MakeVapour(UMaterialInterface* From, const AV::DVec3& At, const AV::DVec3& Lo, const AV::DVec3& Hi, const AV::DVec3& AxisX, const AV::DVec3& Up);
 	FVapour MakeDrops(UMaterialInterface* From, const AV::Render::Falls::Foot& Foot, const AV::DVec3& Up);
+	/** The vapour's and the streams' noise, made once. */
+	UTexture2D* GetNoise();
+	UPointLightComponent* MakeGlow(const AV::Render::Falls::Foot& Foot);
 	void CollectOverlay(TArray<FString>& Lines) const;
 
 	UPROPERTY(Transient) TObjectPtr<AActor> Actor = nullptr;

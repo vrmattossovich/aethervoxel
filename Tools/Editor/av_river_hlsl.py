@@ -38,12 +38,25 @@ struct AVRiverFns
         float3 S = dU * float3(K1 + K4 * U.y + K6 * U.z + K7 * U.y * U.z, K2 + K5 * U.z + K4 * U.x + K7 * U.z * U.x, K3 + K6 * U.x + K5 * U.y + K7 * U.x * U.y);
         return float4(S, V);
     }
+    // The same noise without its slope, from the vapour's noise texture (Pure/AVVapour.h, NoiseBytes): one tap for eight hashes.
+    // Repeats after 256 cells, so 1024 * F must be a multiple of that.
+    float Tap(Texture2D Tex, SamplerState Smp, float3 Pm, float F)
+    {
+        float3 X = Pm * F, I = floor(X), D = X - I;
+        D = D * D * (3.0 - 2.0 * D);
+        I -= 256.0 * floor(I / 256.0);
+        float2 At = I.xy + float2(37.0, 17.0) * I.z;
+        At -= 256.0 * floor(At / 256.0);
+        float2 V = Tex.SampleLevel(Smp, (At + D.xy + 0.5) / 256.0, 0.0).xy;
+        return lerp(V.x, V.y, D.z);
+    }
     // What is left of a pattern of F cells a metre when a pixel is Print metres wide.
     float Keep(float F, float Print) { return saturate(1.5 - 2.2 * Print * F); }
 };
 """
 
 INPUTS = ["LocalCm", "Org", "N", "Flow", "UV0", "UV1", "T", "Depth", "Vcam", "MinReflectUp", "MinRough", "MaxRough", "FoamAlbedo", "FoamSky", "WaterSpec", "BehindCm"]
+TEXTURES = ["NoiseTex"]
 OUTPUTS = [("BaseOut", "float3"), ("RoughOut", "float"), ("OpacityOut", "float"), ("EmissiveOut", "float3"), ("SpecOut", "float"), ("WebOut", "float"), ("OverOut", "float")]
 HLSL = STRUCT_HLSL + r"""
 AVRiverFns Rv;
@@ -112,26 +125,31 @@ float Streak = 0.0;
     [unroll] for (int s = -1; s <= 1; ++s)
     {
         float3 O = Way * (0.55 * s) + 211.0;
-        Streak += lerp(Rv.Wave(Xb + O, 2.0).w, Rv.Wave(Xa + O, 2.0).w, Wa);
+        Streak += lerp(Rv.Tap(NoiseTex, NoiseTexSampler, Xb + O, 2.0), Rv.Tap(NoiseTex, NoiseTexSampler, Xa + O, 2.0), Wa);
     }
     Streak = (Streak / 3.0 - 0.5) * 1.3 * Steady * K2;
 }
 // A little froth drifts on any fast water and gathers along the banks of it.
 // It thins out in the shallows, raggedly: froth up to the bank drew the pool's outline (Kanpeki, 2026-12-29).
-float Ragged = Across + (Rv.Wave(Pm + Nv * (T * 0.2), 0.75).w - 0.5) * 0.34;
+float Ragged = Across + (Rv.Tap(NoiseTex, NoiseTexSampler, Pm + Nv * (T * 0.2), 0.75) - 0.5) * 0.34;
 float Inner = 1.0 - smoothstep(0.62, 0.97, Ragged);
 float Cover = max(White * Inner, 0.05 * Lively * (0.4 + 0.8 * Across * Across));
 float Level = 0.5 + Froth * 0.8 + Streak;
 // Froth is a lace of bubbles, not a blanket: closed only at its thickest, torn towards its edges.
 float K4 = Rv.Keep(14.0, Print), K5 = Rv.Keep(40.0, Print);
-float Lace = 0.5, Grain = 0.5;
+float Lace = 0.5, Grain = 0.5, Pores = 1.0;
+float3 Round = 0; // the slopes of the bubbles
 [branch] if (K4 > 0.0 && (Cover > 0.04 || Over < 0.25))
 {
-    float Fine = lerp(Rv.Wave(Xb, 14.0).w, Rv.Wave(Xa, 14.0).w, Wa), Mid = lerp(Rv.Wave(Xb + 5.0, 6.0).w, Rv.Wave(Xa + 5.0, 6.0).w, Wa);
+    float4 Fa = Rv.Wave(Xa, 14.0), Fb = Rv.Wave(Xb, 14.0), Fm = lerp(Fb, Fa, Wa);
+    float Fine = Fm.w, Mid = lerp(Rv.Tap(NoiseTex, NoiseTexSampler, Xb + 5.0, 6.0), Rv.Tap(NoiseTex, NoiseTexSampler, Xa + 5.0, 6.0), Wa);
+    Round = Fm.xyz * K4;
     [branch] if (K5 > 0.0)
     {
-        Grain = lerp(0.5, lerp(Rv.Wave(Xb, 40.0).w, Rv.Wave(Xa, 40.0).w, Wa), K5);
+        Grain = lerp(0.5, lerp(Rv.Tap(NoiseTex, NoiseTexSampler, Xb, 40.0), Rv.Tap(NoiseTex, NoiseTexSampler, Xa, 40.0), Wa), K5);
     }
+    // Between bubbles a centimetre or two wide the water shows through.
+    Pores = lerp(1.0, smoothstep(0.26, 0.60, Grain), K5);
     Grain = lerp(Grain, Fine, 0.45 * K4);
     // Cells of open water between threads of bubbles.
     Lace = lerp(0.5, 0.55 * (1.0 - abs(2.0 * Mid - 1.0)) + 0.45 * (1.0 - abs(2.0 * Fine - 1.0)), K4);
@@ -151,29 +169,37 @@ Foam *= 1.0 - smoothstep(0.90, 1.0, Across);
 [branch] if (K2 > 0.0 && Over < 0.25)
 {
     // Where the current runs against a stone it piles up and froths; along the banks it only licks.
-    float Lick = Rv.Wave(Pm + Nv * (T * 0.8), 4.0).w * 0.6 + lerp(Rv.Wave(Xb, 6.0).w, Rv.Wave(Xa, 6.0).w, Wa) * 0.4;
+    float Lick = Rv.Tap(NoiseTex, NoiseTexSampler, Pm + Nv * (T * 0.8), 4.0) * 0.6 + lerp(Rv.Tap(NoiseTex, NoiseTexSampler, Xb, 6.0), Rv.Tap(NoiseTex, NoiseTexSampler, Xa, 6.0), Wa) * 0.4;
     float Rim = 1.0 - smoothstep(0.02, 0.05 + 0.16 * Lick * saturate(Speed), Over);
-    Foam = max(Foam, Rim * smoothstep(0.38, 0.62, Lick) * saturate(Speed * 0.8) * lerp(0.75, 0.25, smoothstep(0.6, 0.9, Across)) * K2);
+    Foam = max(Foam, Rim * smoothstep(0.38, 0.62, Lick) * saturate(Speed * 0.8) * lerp(0.6, 0.0, smoothstep(0.55, 0.85, Across)) * K2);
     Foam *= smoothstep(0.0, 0.015, Over);
 }
 // Froth ends at a bubble, not in a haze: close by, half covered means bubbles on half of the water, with holes in it. Left as it
 // was it looked like cotton wool from two metres (Kanpeki, 2026-12-29).
-Foam = lerp(Foam, smoothstep(0.40, 0.62, Foam * 0.92 + (1.5 * (Grain - 0.5) + 1.1 * (Lace - 0.55)) * smoothstep(0.02, 0.30, Foam)), K4);
+float Raft = Foam * 0.88 + (1.9 * (Grain - 0.5) + 1.7 * (Lace - 0.58)) * smoothstep(0.02, 0.30, Foam);
+// A veil of single bubbles round each raft, closed froth only in its middle.
+Foam = lerp(Foam, max(smoothstep(0.42, 0.95, Raft) * lerp(Pores, 1.0, smoothstep(0.75, 1.15, Raft)), 0.42 * smoothstep(0.10, 0.50, Raft) * Pores), K4);
 // Ripples gather the light into a web on the bed: bright lines round dull cells, where the water is shallow.
 float Web = 0.0;
-[branch] if (K2 > 0.0 && Over < 2.5 && Foam < 0.95)
+[branch] if (K2 > 0.0 && Over < 1.3 && Foam < 0.95)
 {
     // It stays where it is and shimmers: carried along at a speed that differs from place to place it would be drawn out into lines.
     // Bent by a wider swirl, askew to the noise's own grid, and broken: left alone the lines closed into rounded boxes.
     float4 C1 = Rv.Wave(Pm + Nv * (T * 0.40), 0.75);
-    float3 Q = (Pm + 0.16 * C1.xyz).yzx * 0.8 + (Pm + 0.16 * C1.zxy) * 0.6;
-    float C2 = Rv.Wave(Q - floor(Q / 1024.0) * 1024.0 + Nv * (T * 0.55), 3.0).w;
-    Web = pow(saturate(1.0 - abs(C2 - 0.5) * 4.5), 2.0) * smoothstep(0.35, 0.75, C1.w) * K2;
+    // Turned, not sheared: squeezed one way the web was drawn out into streaks (Kanpeki, 2026-12-29).
+    float3 Pw = Pm + 0.16 * C1.xyz;
+    float3 Q = float3(dot(Pw, float3(0.36, 0.48, -0.80)), dot(Pw, float3(-0.80, 0.60, 0.0)), dot(Pw, float3(0.48, 0.64, 0.60)));
+    float C2 = Rv.Tap(NoiseTex, NoiseTexSampler, Q - floor(Q / 1024.0) * 1024.0 + Nv * (T * 0.55), 3.0);
+    // Broad and soft, and gone in deep water, where the light from many ripples has mixed: thin bright lines on the floor of a pool
+    // looked like worms (Kanpeki, 2026-12-29).
+    Web = pow(saturate(1.0 - abs(C2 - 0.5) * 3.2), 1.5) * smoothstep(0.35, 0.75, C1.w) * K2 * (1.0 - smoothstep(0.35, 1.2, Over));
 }
 WebOut = Web;
 
 float3 G = Slope - Nv * dot(Slope, Nv);
 float Shore = lerp(0.35, 1.0, saturate(min(Bed, Over) / 0.35)); // hardly a ripple in a hand's depth
+// Froth has the relief of its bubbles: lit from one side it is not a white sheet.
+G += (Round - Nv * dot(Round, Nv)) * 0.20 * Foam;
 float3 Nw = normalize(Nv - G * Shore);
 // No reflection of what lies below the water: that part of the scene is dark or missing.
 [unroll] for (int r = 0; r < 3; ++r)
@@ -188,9 +214,12 @@ RoughOut = max(min(sqrt(0.0016 + 0.8 * Lost * Lost + 0.35 * Lost), max(MaxRough,
 RoughOut = lerp(RoughOut, 0.6, Foam);
 // Heaps and hollows of the froth, and the light between them. It takes in light from all round, water and rock as well as sky:
 // in the shade it is grey, where the sky's colour alone made it light blue paint (Kanpeki, 2026-12-29).
-float Heap = lerp(1.0, 0.55 + 0.75 * smoothstep(0.25, 0.85, 0.5 * Grain + 0.5 * Lace), K4) * lerp(1.0, 0.72 + 0.5 * saturate(Level), K2);
-float3 Around = lerp(dot(FoamSky, float3(0.25, 0.5, 0.25)).xxx, FoamSky, 0.35) * 0.8;
-BaseOut = Foam * FoamAlbedo * 1.35 * Heap * float3(0.96, 0.99, 1.0);
+// The engine gives water none of the light around it, so this is all it gets in the shade. FoamSky is an open sky, and half as much
+// again (the sea's setting): a stream lies in its valley, and under a fall the cliff hides half of what is left. At the full
+// amount the froth shone white in the dark, and the rock beside it looked like a black gap (Kanpeki, 2026-12-29).
+float Heap = lerp(1.0, 0.42 + 0.80 * smoothstep(0.25, 0.80, 0.5 * Grain + 0.5 * Lace), K4) * lerp(1.0, 0.72 + 0.5 * saturate(Level), K2);
+float3 Around = lerp(dot(FoamSky, float3(0.25, 0.5, 0.25)).xxx, FoamSky, 0.5) * lerp(0.62, 0.40, smoothstep(0.35, 0.9, White));
+BaseOut = Foam * FoamAlbedo * 1.15 * Heap * float3(0.96, 0.99, 1.0);
 OpacityOut = saturate(Foam * 0.95);
 EmissiveOut = Foam * FoamAlbedo * Heap * Around;
 SpecOut = WaterSpec;
@@ -215,7 +244,7 @@ float Bubbles = saturate(UV0.y) * (1.0 - smoothstep(0.70, 0.98, UV1.x));
 // Wet stones are half as bright as dry ones. The bed under a brook is the dry ground's: what is missing is taken out of
 // the light on its way through the water, over whatever depth there is.
 float Deep = clamp(Over, 0.0, 3.0);
-float Wet = lerp(0.60, 0.32, saturate(Web)) / max(Deep, 0.12) * saturate(1.0 - Deep / 2.5) * smoothstep(0.0, 0.02, Deep);
+float Wet = lerp(0.58, 0.42, saturate(Web)) / max(Deep, 0.12) * saturate(1.0 - Deep / 2.5) * smoothstep(0.0, 0.02, Deep);
 AbsOut = (LakeAbs + Wet * float3(0.92, 1.0, 1.1)) * CoefScale;
 // Fine rock flour from the snow fields: what makes the pools of a mountain stream blue-green.
 return (LakeScat * (1.0 + 2.0 * Bubbles) + float3(0.012, 0.040, 0.044) + float3(0.62, 0.80, 0.84) * Bubbles * Bubbles) * CoefScale;

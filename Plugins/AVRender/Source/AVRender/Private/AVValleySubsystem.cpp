@@ -16,6 +16,7 @@
 
 #include "Camera/PlayerCameraManager.h"
 #include "Components/DirectionalLightComponent.h"
+#include "Components/PointLightComponent.h"
 #include "Engine/Texture2D.h"
 #include "Engine/World.h"
 #include "GameFramework/PlayerController.h"
@@ -58,6 +59,8 @@ static TAutoConsoleVariable<float> CVarDropBright(TEXT("AV.Valley.DropBright"), 
 	TEXT("Brightness of the clumps, 1 = as made."));
 static TAutoConsoleVariable<float> CVarSplashHigh(TEXT("AV.Valley.SplashHigh"), 1.0f,
 	TEXT("How high water splashes where a fall lands, 1 = as made (about 1.7 m for a fall of 100 m)."));
+static TAutoConsoleVariable<float> CVarFoamGlow(TEXT("AV.Valley.FoamGlow"), 1.0f,
+	TEXT("Light the white water of a fall's pool throws on the rock around it, 1 = as reckoned (0 = none)."));
 namespace
 {
 	constexpr double SeenFrom = 9000.0;   // m: further off a fall is a pixel wide
@@ -270,6 +273,46 @@ UAVValleySubsystem::FVapour UAVValleySubsystem::MakeVapour(UMaterialInterface* F
 	return Out;
 }
 
+UTexture2D* UAVValleySubsystem::GetNoise()
+{
+	if (!Noise)
+	{
+		Noise = MakeMap(VP::NoiseCells, PF_B8G8R8A8, TA_Wrap, TEXT("AV_VapourNoise"));
+		const std::vector<uint8_t> Two = VP::NoiseBytes();
+		TArray<uint8> Four;
+		Four.Reserve(int32(Two.size() * 2));
+		for (size_t I = 0; I < Two.size(); I += 2)
+		{
+			Four.Append({uint8(0), Two[I + 1], Two[I], uint8(255)});
+		}
+		FillMap(Noise, Four, VP::NoiseCells, 4);
+	}
+	return Noise;
+}
+
+UPointLightComponent* UAVValleySubsystem::MakeGlow(const FW::Foot& Foot)
+{
+	// Single Layer Water is in no scene that Lumen gathers light from, so the brightest thing in a gorge lit nothing and the
+	// shaded rock beside it was black (Kanpeki, 2026-12-29). A light below the surface stands for the froth: it reaches walls
+	// and overhangs, and nothing that faces up, the water least of all.
+	UPointLightComponent* L = NewObject<UPointLightComponent>(Actor);
+	L->SetMobility(EComponentMobility::Movable);
+	L->SetupAttachment(Actor->GetRootComponent());
+	L->bUseInverseSquaredFalloff = false; // a pool is as wide as it is far from its walls
+	L->LightFalloffExponent = 2.0f;
+	L->SetAttenuationRadius(float((14.0 + 2.2 * Foot.HalfWidth) * AV::MetresToUU));
+	L->SetCastShadows(false);
+	L->SpecularScale = 0.0f;
+	L->VolumetricScatteringIntensity = 0.0f;
+	L->bAffectTranslucentLighting = false; // spray and falling water reckon their own light
+	L->MaxDrawDistance = float(250.0 * AV::MetresToUU);
+	L->MaxDistanceFadeRange = float(80.0 * AV::MetresToUU);
+	L->SetIntensity(0.0f);
+	L->SetVisibility(false); // until its light is known
+	L->RegisterComponent();
+	return L;
+}
+
 UAVValleySubsystem::FVapour UAVValleySubsystem::MakeDrops(UMaterialInterface* From, const FW::Foot& Foot, const AV::DVec3& Up)
 {
 	FVapour Out;
@@ -356,23 +399,20 @@ void UAVValleySubsystem::Show(const FBuilt& Built)
 	const AV::DVec3 Up = ToPure(Built.Valley.Centre);
 
 	UAVWaterSubsystem* WaterSystem = GetWorld()->GetSubsystem<UAVWaterSubsystem>();
-	S.Water = MakeRunningWater(Actor, Built.Water, S.Lake, WaterSystem ? WaterSystem->GetRiverMaterial() : nullptr, Material);
+	UMaterialInterface* River = WaterSystem ? WaterSystem->GetRiverMaterial() : nullptr;
+	if (UMaterialInstanceDynamic* M = Cast<UMaterialInstanceDynamic>(River))
+	{
+		M->SetTextureParameterValue(TEXT("NoiseTex"), GetNoise());
+	}
+	S.Water = MakeRunningWater(Actor, Built.Water, S.Lake, River, Material);
 	if (!bVapourTried)
 	{
 		bVapourTried = true;
 		MistMaterial = LoadVapour(GetDefault<UAVRenderSettings>()->ValleyMistMaterial);
 		SprayMaterial = LoadVapour(GetDefault<UAVRenderSettings>()->FallSprayMaterial);
 		DropsMaterial = LoadVapour(GetDefault<UAVRenderSettings>()->FallDropsMaterial);
-		Noise = MakeMap(VP::NoiseCells, PF_B8G8R8A8, TA_Wrap, TEXT("AV_VapourNoise"));
-		const std::vector<uint8_t> Two = VP::NoiseBytes();
-		TArray<uint8> Four;
-		Four.Reserve(int32(Two.size() * 2));
-		for (size_t I = 0; I < Two.size(); I += 2)
-		{
-			Four.Append({uint8(0), Two[I + 1], Two[I], uint8(255)});
-		}
-		FillMap(Noise, Four, VP::NoiseCells, 4);
 	}
+	GetNoise();
 	S.Up = Up;
 	S.Axis = ToPure(Built.Valley.Axis);
 	const double Half = VP::BoxRadii * S.LakeRadius;
@@ -393,6 +433,7 @@ void UAVValleySubsystem::Show(const FBuilt& Built)
 			M->SetVectorParameterValue(TEXT("Size"), FLinearColor(float(R.X), float(R.Y), float(R.Z), float(F.HalfWidth)));
 		}
 		S.Falling.Add(MakeDrops(DropsMaterial, F, Up));
+		S.Glow.Add(MakeGlow(F));
 	}
 	UE_LOG(LogAetherVoxel, Log, TEXT("AVRender: valley %016llx shown, lake %.0f m across, %d falls, %d triangles."),
 		S.Id, S.LakeRadius * 2.0, int32(S.Feet.size()), int32((Built.Water.Flat.Triangles.size() + Built.Water.Falling.Triangles.size()) / 3));
@@ -407,6 +448,13 @@ void UAVValleySubsystem::Remove(FShown& Shown)
 	if (UProceduralMeshComponent* Box = Shown.Mist.Box.Get())
 	{
 		Box->DestroyComponent();
+	}
+	for (const TWeakObjectPtr<UPointLightComponent>& Glow : Shown.Glow)
+	{
+		if (UPointLightComponent* L = Glow.Get())
+		{
+			L->DestroyComponent();
+		}
 	}
 	for (const TArray<FVapour>* Boxes : {&Shown.Spray, &Shown.Falling})
 	{
@@ -546,6 +594,19 @@ void UAVValleySubsystem::UpdateVapour(const IAVPlanetSurface* Surface, const AV:
 			{
 				const FVector3f T = S.Horizon.Feet[I];
 				const float AtPool = float(VP::SunOver(SunTan, T.X));
+				if (UPointLightComponent* Glow = S.Glow[I].Get())
+				{
+					// What falls on the froth, half of it thrown back, and the pool fills nearly half of what a wall at its edge sees.
+					const FLinearColor On = SunL * float(AtPool * FMath::Max(Sine, 0.0)) + SkyL * (PI * InGorge);
+					const FLinearColor Back = On * (0.5f * 0.45f * FMath::Clamp(CVarFoamGlow.GetValueOnGameThread(), 0.0f, 10.0f));
+					const float Most = FMath::Max3(Back.R, Back.G, Back.B);
+					Glow->SetVisibility(Most > 1.0e-4f);
+					if (Most > 1.0e-4f)
+					{
+						Glow->SetLightColor(FLinearColor(Back.R / Most, Back.G / Most, Back.B / Most), false);
+						Glow->SetIntensity(Most);
+					}
+				}
 				if (UMaterialInstanceDynamic* M = Spray.Material.Get())
 				{
 					M->SetVectorParameterValue(TEXT("Shade"), FLinearColor(AtPool, float(VP::SunOver(SunTan, T.Y)), 0.0f, 0.0f));
@@ -658,6 +719,15 @@ void UAVValleySubsystem::Tick(float DeltaTime)
 		for (const FVapour& Water : S.Falling)
 		{
 			Place(Water);
+		}
+		for (int32 I = 0; I < S.Glow.Num(); ++I)
+		{
+			UPointLightComponent* L = S.Glow[I].Get();
+			const FVector At = Frames->FrameLocalToEngine(S.Lake + S.Feet[size_t(I)].P - S.Up * 2.0);
+			if (L && !L->GetComponentLocation().Equals(At, 0.05))
+			{
+				L->SetWorldLocation(At);
+			}
 		}
 	}
 }

@@ -462,6 +462,16 @@ float AltM = length(Pp) * 0.01;
             float Bed = Nz.Value(float3(Lv / 2.6, id, 0.5), 65536.0) * 0.6 + Nz.Value(float3(Lv / 0.7, id, 7.5), 65536.0) * 0.4;
             a *= lerp(1.0, lerp(float3(0.66, 0.62, 0.58), float3(1.26, 1.24, 1.18), smoothstep(0.25, 0.75, Bed)), Strata[id] * Steep * (1.0 - 0.7 * FarK));
         }
+        // From a hundred metres on a scan has faded to its mean, and bare rock was a pale, even patch (Kanpeki, 2026-12-29): slabs
+        // and faces from fifty metres down to five, lighter and darker. Each size goes before it is smaller than a pixel.
+        float Crag = min(Strata[id] * 1.6, 1.0) * smoothstep(40.0, 160.0, Depth * 0.01) * (1.0 - FarK);
+        [branch] if (Crag > 0.0)
+        {
+            float Dm2 = Depth * 0.01;
+            float Slab = (Nz.Value(Pk / 47.0 + 3.0, 4096.0) - 0.5) * 0.9 + (Nz.Value(Pk / 15.0 + 29.0, 4096.0) - 0.5) * 0.8 * saturate(1.6 - Dm2 / 3000.0)
+                       + (Nz.Value(Pk / 5.0 + 61.0, 4096.0) - 0.5) * 0.6 * saturate(1.6 - Dm2 / 900.0);
+            a *= lerp(float3(1.0, 1.0, 1.0), lerp(float3(0.62, 0.62, 0.64), float3(1.26, 1.24, 1.20), smoothstep(-0.45, 0.45, Slab)), Crag);
+        }
         Alb += a * w;
         FarAlb += FarCol[id] * w;
         Can += Canopy[id] * w;
@@ -1092,10 +1102,12 @@ def build_river():
     link(below, "", behind, "A")
     link(ins["Depth"], "", behind, "B")
     ins["BehindCm"] = behind
+    # The vapour's noise (UAVValleySubsystem::GetNoise); without it the froth is even.
+    ins["NoiseTex"] = ripple_texture_param(mat, -1600, 1500, "NoiseTex")
     kinds = {"float": F1, "float3": F3}
-    c = custom(mat, -900, 200, "AV river (current, rapids, foam; world-space normal)", av_river_hlsl.HLSL, av_river_hlsl.INPUTS, F3,
+    c = custom(mat, -900, 200, "AV river (current, rapids, foam; world-space normal)", av_river_hlsl.HLSL, av_river_hlsl.INPUTS + av_river_hlsl.TEXTURES, F3,
                [(n, kinds[k]) for n, k in av_river_hlsl.OUTPUTS])
-    for n in av_river_hlsl.INPUTS:
+    for n in av_river_hlsl.INPUTS + av_river_hlsl.TEXTURES:
         link(ins[n], "", c, n)
     to_prop(c, "", unreal.MaterialProperty.MP_NORMAL)
     to_prop(c, "BaseOut", unreal.MaterialProperty.MP_BASE_COLOR)

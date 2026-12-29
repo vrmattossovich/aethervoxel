@@ -29,7 +29,7 @@ def main() -> int:
     wrap = check_terrain_hlsl.wrap_node
     nodes = [
         ("waterfall", "frag", wrap(falls.HLSL, typed(falls.INPUTS), [], [(t, n) for n, t in falls.OUTPUTS], "float3", "frag")),
-        ("river", "frag", wrap(river.HLSL, typed(river.INPUTS), [], [(t, n) for n, t in river.OUTPUTS], "float3", "frag")),
+        ("river", "frag", wrap(river.HLSL, typed(river.INPUTS), [("Texture2D", t, True) for t in river.TEXTURES], [(t, n) for n, t in river.OUTPUTS], "float3", "frag")),
         ("river body", "frag", wrap(river.BODY_HLSL, typed(river.BODY_INPUTS), [], [(t, n) for n, t in river.BODY_OUTPUTS], "float3", "frag")),
         ("waterfall, towards the camera", "vert", wrap(falls.WPO_HLSL, typed(falls.WPO_INPUTS), [], [], "float3", "vert")),
     ]

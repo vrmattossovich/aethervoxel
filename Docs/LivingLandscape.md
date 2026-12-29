@@ -161,6 +161,10 @@ land without the map has no mountains that suit one.
   held 30 cm of clear water all the way and looked dry, and like sills a flight of stairs: so one in three has no pool, all
   run slanting and bent (`SkewLeft`, `SkewRight`), and stones stand in the bed. It is cut into the ground that is there, so
   its water never stands over the meadow beside it.
+* **White water lights its gorge.** The engine gives water none of the light around it, and Lumen sees no water, so a pool's
+  froth got an estimate of the sky and the rock beside it nothing. The estimate is now what a valley's floor sees, less under
+  a cliff, and one light without shadows below each pool (`UAVValleySubsystem::MakeGlow`, `AV.Valley.FoamGlow`) stands for what
+  the froth throws back. It lies below the surface, so only walls and overhangs get it.
 * **The ground cuts the waterline.** The water runs a little way into both banks, its edge hangs down there, and the pool
   under a fall runs back into the rock (`Behind`). Ended on the ground it showed straight cut edges.
 * **The pattern on the water is carried by its speed**, so that changes by no more than 0.3 m/s per metre (`MostShear`) and

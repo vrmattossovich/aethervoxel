@@ -138,7 +138,8 @@ namespace AV::Render::River
 				}
 			}
 			const double Mean = Weight > 0.0 ? Sum / Weight : Own;
-			return std::fmax(Mean, Own) + 0.3;
+			// A pool stands against rock: well into it, so the rock draws the edge at every level of detail.
+			return std::fmax(Mean, Own) + 0.3 + 0.5 * Smooth(0.6, 1.4, In[K].Depth);
 		};
 		// Fall of the water per metre, over two metres and a half: a sill is steep as a whole, not from one half metre to the next.
 		auto Slope = [&](size_t K)
@@ -170,7 +171,7 @@ namespace AV::Render::River
 				{
 					Row Behind;
 					const double Back = In[K + 1].Behind > 0.0 ? In[K + 1].Behind : (In[K].P - In[K + 1].P + Up * Dot(In[K + 1].P - In[K].P, Up)).Length();
-					Behind.P = In[K + 1].P + Cross(Up, In[K + 1].Across) * Back;
+					Behind.P = In[K + 1].P + Cross(Up, In[K + 1].Across) * (Back + 0.8);
 					Behind.Across = In[K + 1].Across;
 					Behind.Left = Bank(K + 1, true);
 					Behind.Right = Bank(K + 1, false);
