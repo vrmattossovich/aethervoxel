@@ -15,10 +15,11 @@ It creates or rebuilds, under /Game/AVRender:
   Materials/M_AVWaterfall       mountain streams and falls (UAVValleySubsystem)
   Materials/M_AVValleyMist      mist over the lakes of mountain valleys (UAVValleySubsystem)
   Materials/M_AVFallSpray       spray where falls land (UAVValleySubsystem)
-  Materials/M_AVFallWater       falling water within some 60 m (UAVValleySubsystem)
+  Materials/M_AVFallDrops, M_AVFallDropsSoft  falling water within some 70 m (UAVValleySubsystem)
   Materials/M_AVMeteor          additive meteor streaks (AVRender hazard subsystem, meteor showers)
   Textures/T_AVCloudShape       128^3 Perlin-Worley, padded tile atlas (Tools/Editor/Sky)
   Textures/T_AVCloudDetail      32^3 Worley octaves, padded tile atlas
+  Textures/T_AVTornWater        clumps of torn water (Sky/gen_torn_water.py)
   Textures/T_AVWeatherDefault   flat 50% cover until the runtime weather atlas is bound
 
 Every material is deleted and recreated from scratch (a cleared material keeps stale output
@@ -49,6 +50,7 @@ import av_mpc  # noqa: E402
 import av_usage  # noqa: E402
 import av_falls_hlsl  # noqa: E402
 import av_vapour_hlsl  # noqa: E402
+import av_drops_hlsl  # noqa: E402
 
 MAT_DIR = av_mpc.MAT_DIR
 TEX_DIR = "/Game/AVRender/Textures"
@@ -138,10 +140,10 @@ def finish(mat):
 # Textures
 # --------------------------------------------------------------------------------------------
 
-def import_texture(filename, name, compression, srgb=False):
+def import_texture(filename, name, compression, srgb=False, mips=False):
     src = os.path.join(SKY_SRC, filename)
     if not os.path.exists(src):
-        warn("missing %s (run Tools/Editor/Sky/gen_cloud_noise.py)" % src)
+        warn("missing %s (Tools/Editor/Sky/gen_*.py make them)" % src)
         return None
     if not EAL.does_directory_exist(TEX_DIR):
         EAL.make_directory(TEX_DIR)
@@ -159,13 +161,13 @@ def import_texture(filename, name, compression, srgb=False):
         return None
     tex.set_editor_property("srgb", srgb)
     tex.set_editor_property("compression_settings", compression)
-    tex.set_editor_property("mip_gen_settings", unreal.TextureMipGenSettings.TMGS_NO_MIPMAPS)
+    tex.set_editor_property("mip_gen_settings", unreal.TextureMipGenSettings.TMGS_SIMPLE_AVERAGE if mips else unreal.TextureMipGenSettings.TMGS_NO_MIPMAPS)
     tex.set_editor_property("filter", unreal.TextureFilter.TF_BILINEAR)
     tex.set_editor_property("never_stream", True)
     tex.set_editor_property("address_x", unreal.TextureAddress.TA_CLAMP)
     tex.set_editor_property("address_y", unreal.TextureAddress.TA_CLAMP)
-    try_set(tex, "lod_group", unreal.TextureGroup.TEXTUREGROUP_EFFECTS_NOT_FILTERED)
-    tex.set_editor_property("filter", unreal.TextureFilter.TF_BILINEAR)
+    try_set(tex, "lod_group", unreal.TextureGroup.TEXTUREGROUP_EFFECTS if mips else unreal.TextureGroup.TEXTUREGROUP_EFFECTS_NOT_FILTERED)
+    tex.set_editor_property("filter", unreal.TextureFilter.TF_TRILINEAR if mips else unreal.TextureFilter.TF_BILINEAR)
     EAL.save_loaded_asset(tex)
     log("imported " + tex.get_path_name())
     return tex
@@ -1003,6 +1005,78 @@ def build_waterfall(mpc):
     finish(mat)
 
 
+def build_drops(mpc, name, torn, masked):
+    """Clumps of falling and splashing water on cards (av_drops_hlsl.py, Pure/AVFallDrops.h)."""
+    mat = fresh_material(name)
+    mat.set_editor_property("two_sided", True)
+    if masked:
+        # Solid, so it writes depth and how far it moved: the upscaler then follows every clump.
+        mat.set_editor_property("blend_mode", unreal.BlendMode.BLEND_MASKED)
+        mat.set_editor_property("opacity_mask_clip_value", 0.5)
+        mat.set_editor_property("tangent_space_normal", False)
+    else:
+        mat.set_editor_property("blend_mode", unreal.BlendMode.BLEND_TRANSLUCENT)
+        mat.set_editor_property("shading_model", unreal.MaterialShadingModel.MSM_UNLIT)
+        try_set(mat, "use_translucency_vertex_fog", True)
+        try_set(mat, "output_translucent_velocity", True)
+        # Averaged over frames without knowing how it moves, falling water becomes a smear.
+        try_set(mat, "enable_responsive_aa", True)
+
+    def vector(param, y, rgba=False, x=0.0, up=0.0, z=0.0):
+        v = node(mat, unreal.MaterialExpressionVectorParameter, -1500, y, parameter_name=param, default_value=unreal.LinearColor(x, up, z, 0.0))
+        if not rgba:
+            return v
+        four = node(mat, unreal.MaterialExpressionAppendVector, -1250, y)
+        link(v, "", four, "A")
+        link(v, "A", four, "B")
+        return four
+    scalar = lambda param, y, v: node(mat, unreal.MaterialExpressionScalarParameter, -1500, y, parameter_name=param, default_value=v)
+    ins = {"UV%d" % i: node(mat, unreal.MaterialExpressionTextureCoordinate, -1500, -500 + 80 * i, coordinate_index=i) for i in range(4)}
+    ins.update({"T": node(mat, unreal.MaterialExpressionTime, -1500, -160), "AX": vector("AxisX", 0, x=1.0), "AY": vector("AxisY", 120, up=1.0), "AZ": vector("AxisZ", 240, z=1.0),
+                "Size": vector("Size", 360, True), "Reach": vector("Reach", 480, True), "Count": scalar("DropCount", 600, 1.0), "Big": scalar("DropSize", 680, 1.0),
+                "SplashHigh": scalar("SplashHigh", 760, 1.0), "Wearing": scalar("DropWear", 840, 1.0), "Bright": scalar("DropBright", 920, 1.0),
+                "SunLight": vector("SunLight", 1000), "SkyLight": vector("SkyLight", 1120), "Shade": vector("Shade", 1240, x=1.0, up=1.0),
+                "Sun": av_mpc.collection_param(MEL, mat, mpc, "SunDirection", -1500, 1360),
+                "Vcam": node(mat, unreal.MaterialExpressionCameraVectorWS, -1500, 1460),
+                "DropTex": node(mat, unreal.MaterialExpressionTextureObjectParameter, -1500, 1560, parameter_name="DropTex", texture=torn,
+                                sampler_type=unreal.MaterialSamplerType.SAMPLERTYPE_LINEAR_COLOR),
+                "Facing": node(mat, unreal.MaterialExpressionTwoSidedSign, -1500, 1640)})
+    screen = node(mat, unreal.MaterialExpressionScreenPosition, -1500, 1700)
+    kinds = {"float": F1, "float3": F3}
+    names = av_drops_hlsl.INPUTS + av_drops_hlsl.TEXTURES
+    c = custom(mat, -700, 100, "AV clump of torn water", av_drops_hlsl.HLSL.replace("AV_MASKED", "1" if masked else "0"), names, F3,
+               [(n, kinds[k]) for n, k in av_drops_hlsl.OUTPUTS])
+    for n in names:
+        if n == "Pixel":
+            link(screen, "PixelPosition", c, n)
+        else:
+            link(ins[n], "", c, n)
+    if masked:
+        to_prop(c, "", unreal.MaterialProperty.MP_BASE_COLOR)
+        to_prop(c, "NormalOut", unreal.MaterialProperty.MP_NORMAL)
+        to_prop(c, "Mask", unreal.MaterialProperty.MP_OPACITY_MASK)
+        to_prop(node(mat, unreal.MaterialExpressionConstant, -300, 450, r=0.55), "", unreal.MaterialProperty.MP_ROUGHNESS)
+        to_prop(node(mat, unreal.MaterialExpressionConstant, -300, 550, r=0.25), "", unreal.MaterialProperty.MP_SPECULAR)
+    else:
+        to_prop(c, "Glow", unreal.MaterialProperty.MP_EMISSIVE_COLOR)
+        to_prop(c, "Mask", unreal.MaterialProperty.MP_OPACITY)
+    # Every corner lies at the component's origin; the way from there to the camera, without this offset.
+    place = custom(mat, -700, 900, "AV clump of torn water (where it is now)", av_drops_hlsl.WPO_HLSL, av_drops_hlsl.WPO_INPUTS, F3)
+    here = node(mat, unreal.MaterialExpressionWorldPosition, -1300, 1800)
+    for mode_name in ("WPT_EXCLUDE_ALL_SHADER_OFFSETS", "WPT_EXCLUDING_MATERIAL_OFFSETS"):
+        mode = getattr(unreal.WorldPositionIncludedOffsets, mode_name, None)
+        if mode is not None and try_set(here, "world_position_shader_offset", mode):
+            break
+    to_cam = node(mat, unreal.MaterialExpressionSubtract, -1000, 1760)
+    link(node(mat, unreal.MaterialExpressionCameraPositionWS, -1300, 1700), "", to_cam, "A")
+    link(here, "", to_cam, "B")
+    ins["ToCam"] = to_cam
+    for n in av_drops_hlsl.WPO_INPUTS:
+        link(ins[n], "", place, n)
+    to_prop(place, "", unreal.MaterialProperty.MP_WORLD_POSITION_OFFSET)
+    finish(mat)
+
+
 def build_vapour(name, code, what, inputs=av_vapour_hlsl.INPUTS):
     """Mist and spray: the inside of a box, lit in the shader (av_vapour_hlsl.py, Pure/AVVapour.h)."""
     mat = fresh_material(name)
@@ -1047,8 +1121,6 @@ def build_vapour(name, code, what, inputs=av_vapour_hlsl.INPUTS):
            "Amount": node(mat, unreal.MaterialExpressionScalarParameter, -1300, 1100, parameter_name="Amount", default_value=0.0),
            "NoiseTex": texture("NoiseTex", 1300), "ShadeTex": texture("ShadeTex", 1400)}
     ins["Shade"] = vector("Shade", 1200)  # x, y are read
-    if "Reach" in inputs:
-        ins["Reach"] = vector("Reach", 1500, True)
     names = inputs + av_vapour_hlsl.TEXTURES
     c = custom(mat, -600, 100, what, code, names, F3, [(n, F1) for n, _ in av_vapour_hlsl.OUTPUTS])
     for n in names:
@@ -1193,7 +1265,11 @@ def main(argv):
     build_waterfall(mpc)
     build_vapour("M_AVValleyMist", av_vapour_hlsl.MIST_HLSL, "AV mist over a lake")
     build_vapour("M_AVFallSpray", av_vapour_hlsl.SPRAY_HLSL, "AV spray of a fall")
-    build_vapour("M_AVFallWater", av_vapour_hlsl.FALL_HLSL, "AV falling water from close by", av_vapour_hlsl.FALL_INPUTS)
+    torn = import_texture("T_AVTornWater.png", "T_AVTornWater", unreal.TextureCompressionSettings.TC_BC7, mips=True)
+    if not torn:
+        raise RuntimeError("no T_AVTornWater: falls would be white squares from close by")
+    build_drops(mpc, "M_AVFallDrops", torn, True)
+    build_drops(mpc, "M_AVFallDropsSoft", torn, False)
     build_meteor()
     build_hazard_volume()
     log("sky assets ready. Re-run Tools/Editor/av_setup_environment.py so the terrain gets wetness and snow cover.")

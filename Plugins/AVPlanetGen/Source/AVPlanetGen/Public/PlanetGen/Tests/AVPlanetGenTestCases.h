@@ -2399,7 +2399,7 @@ namespace AV::PlanetGen::Tests
 	}
 
 	/** The home planet's own map (Content/AVPlanets/Aster.avmap), for runners that can read the file. */
-	inline constexpr uint64_t GoldenMapHash = 0x2b01952bb4aa882cull;
+	inline constexpr uint64_t GoldenMapHash = 0xde1cbe63e55c583aull;
 	inline void HomeMap(Reporter& R, const std::shared_ptr<const TerrainMap>& Map)
 	{
 		// The calibration points that came with the map: column, row (from the north-west), sample code.

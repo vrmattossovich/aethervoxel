@@ -511,6 +511,22 @@ namespace AV::Render::Weather
 		return Out;
 	}
 
+	/**
+	 * The same where the ground's own temperature is known: it decides between rain and snow. The climate map
+	 * is far too coarse for mountains; its cell is as cold as a peak, and it snowed in the 11 C valley below.
+	 */
+	inline Cell EvaluateAbove(const WorldParams& P, const DVec3& Dir, const Climate& C, double T, double GroundC)
+	{
+		Climate Era = C;
+		Era.TemperatureC += P.TemperatureOffsetC;
+		Era.Moisture = Saturate(Era.Moisture + P.MoistureOffset);
+		Cell Out = EvaluateNatural(P, Dir, Era, T);
+		Out.bSnow = GroundC + P.TemperatureOffsetC < 1.0;
+		ApplyHazards(P, Dir, T, Out);
+		ApplyForce(P, Dir, Out);
+		return Out;
+	}
+
 	/** Pack a cell into RGBA8 for the atlas: R cover, G convection, B precipitation, A dust. */
 	inline void Pack(const Cell& C, uint8_t Out[4])
 	{

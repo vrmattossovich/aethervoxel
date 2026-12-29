@@ -2,6 +2,7 @@
 //
 // Tests for AVRender's pure layer (water surfaces, weather model). Built by CI without Unreal.
 
+#include "Pure/AVFallDrops.h"
 #include "Pure/AVFallingWater.h"
 #include "Pure/AVGroundScan.h"
 #include "Pure/AVInlandWater.h"
@@ -1002,6 +1003,16 @@ namespace
 		Check(!W::Evaluate(Cold, Vent, Mild, 0.0).bSnow, "era: +4 C is above freezing");
 		Cold.TemperatureOffsetC = -8.0;
 		Check(W::Evaluate(Cold, Vent, Mild, 0.0).bSnow, "era: a cold era brings snow");
+
+		// A warm valley under cold peaks gets rain, and a cold peak over a warm plain gets snow.
+		const W::WorldParams Alps = TemperateParams();
+		W::Climate Peak = Mild;
+		Peak.TemperatureC = -9.0;
+		const W::Cell Coarse = W::Evaluate(Alps, Vent, Peak, 0.0), Valley = W::EvaluateAbove(Alps, Vent, Peak, 0.0, 11.0);
+		Check(Coarse.bSnow && !Valley.bSnow, "weather: rain in a warm valley whose climate cell is cold");
+		Check(Valley.Precipitation == Coarse.Precipitation && Valley.Coverage == Coarse.Coverage && Valley.WindEast == Coarse.WindEast, "weather: the ground's temperature changes nothing else");
+		Check(W::EvaluateAbove(Alps, Vent, Mild, 0.0, -3.0).bSnow, "weather: snow on a cold peak whose climate cell is mild");
+		Check(W::EvaluateAbove(Q, Vent, C, 1800.0, 11.0).bSnow, "hazards: a blizzard snows whatever the ground was");
 	}
 } // namespace
 
@@ -2182,6 +2193,37 @@ namespace
 		River::Water One;
 		River::BuildStream(In, Up, 2.0, 1, One);
 		Check(One.Falling.Positions.size() < N, "falls: fewer layers, fewer vertices");
+
+		// Close by: cards of torn water.
+		for (const Falls::Foot& Fo : W.Feet)
+		{
+			const Falls::DropCards D = Falls::BuildDrops(Fo, DVec3{0, 0, 1});
+			const size_t Dn = D.Positions.size();
+			Check(D.Cards() > 500 && D.Cards() <= Falls::MostDrops, "drops: enough cards, not too many");
+			Check(D.CornerX.size() == Dn && D.CornerY.size() == Dn && D.Phase.size() == Dn && D.Across.size() == Dn && D.Kind.size() == Dn && D.Seed.size() == Dn && D.Size.size() == Dn && D.Order.size() == Dn && D.Triangles.size() == Dn / 4 * 6, "drops: every corner is complete");
+			bool bIndices = true, bRange = true, bCard = true;
+			for (const int32_t I : D.Triangles) bIndices = bIndices && I >= 0 && static_cast<size_t>(I) < Dn;
+			int Kinds[3] = {};
+			for (size_t I = 8; I < Dn; ++I)
+			{
+				bRange = bRange && D.Phase[I] >= 0.0f && D.Phase[I] <= 1.0f && std::fabs(D.Across[I]) <= 1.06f && D.Size[I] > 0.2f && D.Size[I] <= 1.0f && D.Order[I] >= 0.0f && D.Order[I] <= 1.0f && D.Seed[I] < 2048.0f && D.Seed[I] == std::floor(D.Seed[I]);
+				const size_t A = I / 4 * 4;
+				bCard = bCard && D.Seed[I] == D.Seed[A] && D.Phase[I] == D.Phase[A] && D.Kind[I] == D.Kind[A] && D.Size[I] == D.Size[A] && D.Positions[I].Length() == 0.0;
+				++Kinds[static_cast<int>(D.Kind[I])];
+			}
+			Check(bIndices && bRange, "drops: well indexed, all numbers in range");
+			Check(bCard, "drops: the corners of a card move as one");
+			Check(Kinds[0] > 0 && Kinds[1] > 0 && Kinds[2] > 0, "drops: falling, splashing and loose ones");
+			Check(D.Size[0] == 0.0f && D.Size[4] == 0.0f && D.Positions[4].Z - D.Positions[0].Z > Fo.Drop && Dot(D.Positions[4] - D.Positions[0], Fo.Forward) > Fo.Reach[3], "drops: two cards that are never drawn span the fall");
+		}
+		{
+			Falls::Foot Huge = W.Feet[1], Tiny = W.Feet[1];
+			Huge.Drop = 300.0;
+			Huge.HalfWidth = 40.0;
+			Tiny.Drop = 0.3;
+			Check(Falls::BuildDrops(Huge, DVec3{0, 0, 1}).Cards() <= Falls::MostDrops, "drops: a huge fall stays within the limit");
+			Check(Falls::BuildDrops(Tiny, DVec3{0, 0, 1}).Cards() == 0, "drops: none for a step in the stream");
+		}
 		Check(Falls::ValleyMist(2.0, true, 0.8, 1.0) > 4.0 * Falls::ValleyMist(50.0, true, 0.8, 1.0), "mist: thick at dawn, thin at noon");
 		Check(Falls::ValleyMist(40.0, true, 1.0, 0.0) == 0.0, "mist: gone by late morning, also in damp air");
 		Check(std::fabs(Falls::FallTime(1.0) - 0.45) < 0.02 && std::fabs((100.0 - 80.0) / (Falls::FallTime(100.0) - Falls::FallTime(80.0)) - 22.0) < 0.6, "falls: free at first, 22 m/s in the end");

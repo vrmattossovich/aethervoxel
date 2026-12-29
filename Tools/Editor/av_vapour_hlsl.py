@@ -1,7 +1,6 @@
 # Copyright AetherVoxel. All rights reserved.
 """
-av_vapour_hlsl.py - mist over mountain lakes (M_AVValleyMist), spray at the feet of falls (M_AVFallSpray) and falling
-water seen from close by (M_AVFallWater).
+av_vapour_hlsl.py - mist over mountain lakes (M_AVValleyMist) and spray at the feet of falls (M_AVFallSpray).
 
 Plain Python, so Tools/check_falls_hlsl.py can compile it in CI without the editor. UAVValleySubsystem draws the inside of
 a box and this walks the ray through it, from the camera (or where the ray enters) to the far side or the first solid
@@ -154,87 +153,4 @@ float Cell = max(0.16 * Size.z, 1.2);                       // m: billows grow w
 }
 Opacity = 1.0 - Clear;
 return SunLight * (Glow * Lit / max(Opacity, 1.0e-4)) + SkyLight;
-"""
-
-# Falling water up close (M_AVFallWater). Sheets cannot do this: from 15 m one sees that they are flat, and from 5 m one
-# stands between them (Kanpeki, 2026-12-29). Here it is a body of torn water with depth: ropes at the lip, then plumes that
-# shade each other, spray around them, and a churning heap where it lands. Local metres: x out from under the lip, y across,
-# z above the pool. Size: drop, half the width at the lip and at the foot, how far this is drawn (the sheets of M_AVWaterfall
-# take over there). Reach: how far out the water stands after 1/16, 1/4, 9/16 and all of the drop.
-FALL_INPUTS = INPUTS + ["Reach"]
-FALL_STEPS = 44
-FALL_HLSL = _FUNCTIONS + _RAY + r"""
-float Drop = Size.x, Near = Size.w, Heap = 0.7 + 0.014 * min(Drop, 100.0);
-float2 In = Vp.Box(C, D, float3(-1.5, -Size.z - 4.0, -0.3), float3(Reach.w + Size.z + 4.0, Size.z + 4.0, Drop + 0.4));
-In.y = min(min(In.y, Solid), Near);
-if (In.x >= In.y) { return float3(0, 0, 0); }
-float Clear = 1.0, At = In.x + 0.25 * Jit, SunL1 = 0.0, SkyL1 = 0.0;
-[loop] for (int K = 0; K < 44; ++K)
-{
-    if (At >= In.y || Clear < 0.02) { break; }
-    float3 P = C + D * At;
-    float Y = clamp(Drop - P.z, 0.0, Drop), S = sqrt(Y / Drop) * 4.0;
-    float X = S < 1.0 ? Reach.x * S : S < 2.0 ? lerp(Reach.x, Reach.y, S - 1.0) : S < 3.0 ? lerp(Reach.y, Reach.z, S - 2.0) : lerp(Reach.z, Reach.w, S - 3.0);
-    float Thick = 0.16 + 0.028 * min(Y, 45.0), Wide = lerp(Size.y, Size.z, saturate(S * S / 16.0));
-    float Dx = P.x - X, Side = abs(P.y);
-    float2 Fr = float2(P.x - Reach.w, P.y);
-    float Ring = length(Fr) / (Size.z + 1.5);
-    float Gap = max(abs(Dx) * 0.95 - 2.4 * Thick, Side - Wide - 0.4);
-    float GapHeap = max(P.z - 3.2 * Heap, (Ring - 1.7) * (Size.z + 1.5));
-    Gap = min(Gap, GapHeap);
-    float Step = max(clamp(0.38 * Thick, 0.10, 0.42) * (1.0 + 0.012 * At), (In.y - At) * 0.03 * step(float(34), float(K)));
-    [branch] if (Gap > 0.0) { At += max(Gap * (0.65 + 0.35 * Jit), Step); continue; }
-    // Seconds since the lip: what is laid out in it falls as the water does.
-    // Air holds torn water back: it ends at some 22 m/s (Falls::FallTime).
-    float Dr = 0.02027 * Y;
-    float Age = 2.243 * (Dr + log(1.0 + sqrt(max(1.0 - exp(-2.0 * Dr), 0.0)))) - T;
-    float Fine = saturate(1.6 - At / 26.0), Torn = smoothstep(0.5, 12.0, Y);
-    float3 Q = float3(P.y * 0.62 + 40.0, Dx * 0.7 + 90.0, Age * 1.9);
-    float N1 = Vp.Noise(NoiseTex, NoiseTexSampler, Q - 256.0 * floor(Q / 256.0));
-    Q = float3(P.y * 1.9 + 11.0 + 1.1 * N1, Dx * 1.7 + 33.0, Age * 5.3);
-    float N2 = Vp.Noise(NoiseTex, NoiseTexSampler, Q - 256.0 * floor(Q / 256.0));
-    Q = float3(P.y * 5.7 + 71.0 + 1.6 * N2, Dx * 4.6 + 57.0, Age * 15.0);
-    float N3 = Vp.Noise(NoiseTex, NoiseTexSampler, Q - 256.0 * floor(Q / 256.0));
-    float N4 = 0.5;
-    [branch] if (Fine > 0.0)
-    {
-        Q = float3(P.y * 16.0 + 23.0 + 1.3 * N3, Dx * 13.0 + 5.0, Age * 41.0);
-        N4 = lerp(0.5, Vp.Noise(NoiseTex, NoiseTexSampler, Q - 256.0 * floor(Q / 256.0)), Fine);
-    }
-    float Body = 0.36 * N1 + 0.27 * N2 + 0.22 * N3 + 0.15 * N4;
-    // The heart of the water is closed, its outside is torn.
-    float Core = exp(-1.3 * Dx * Dx / (Thick * Thick)) * (1.0 - smoothstep(0.45, 1.08, Side / Wide + 0.5 * (N1 - 0.5)));
-    float Low = lerp(0.40, 0.66, Torn) - 0.30 * Core;
-    float Water = Core * smoothstep(Low, Low + 0.16, Body);
-    float Dense = Water * lerp(11.0, 3.4, Torn) + 0.10 * Torn * Core * (0.4 + N2);
-    // Where it lands: a heap of froth, thrown up and outwards.
-    [branch] if (GapHeap <= 0.0)
-    {
-        float Fly = length(Fr) * 0.55 - T * 3.1;
-        Q = float3(Fr * 1.3 + 120.0, Fly + P.z * 0.4);
-        float H1 = Vp.Noise(NoiseTex, NoiseTexSampler, Q - 256.0 * floor(Q / 256.0));
-        Q = float3(Fr * 5.1 + 160.0, Fly * 3.3 + P.z * 2.6);
-        float H2 = Vp.Noise(NoiseTex, NoiseTexSampler, Q - 256.0 * floor(Q / 256.0));
-        float High = Heap * (0.25 + 1.6 * H1 * H1) * (1.0 - smoothstep(0.55, 1.6, Ring));
-        float Froth = saturate(1.0 - max(P.z, 0.0) / max(High, 0.05)) * smoothstep(0.30, 0.62, 0.55 * H1 + 0.45 * H2 + 0.1);
-        Dense += 3.0 * Froth * (0.3 + 0.7 * N4 + 0.4 * H2);
-        Body = lerp(Body, H2, Froth);
-        Water = max(Water, Froth);
-    }
-    Dense *= 1.0 - smoothstep(0.62 * Near, Near, At);
-    float Hide = 1.0 - exp(-Dense * Amount * Step);
-    // Water in front of the sun shades what is behind it: thick places are bright outside and grey in their folds.
-    float3 Ps = P + SunL * (0.35 + 0.5 * Thick);
-    Q = float3(Ps.y * 1.9 + 11.0 + 1.1 * N1, (Ps.x - X) * 1.7 + 33.0, Age * 5.3 - SunL.z * 0.12);
-    float Before = Vp.Noise(NoiseTex, NoiseTexSampler, Q - 256.0 * floor(Q / 256.0));
-    float Fold = saturate((Body - 0.34) * 2.6), Rough = saturate(0.5 + 2.2 * (0.55 * N3 + 0.45 * N4 - 0.5));
-    float Open = saturate(1.2 - 1.5 * Before * Water) * (0.30 + 0.85 * Fold) * (0.55 + 0.9 * Rough);
-    SunL1 += Clear * Hide * Open * lerp(Shade.x, Shade.y, saturate(P.z / Drop));
-    SkyL1 += Clear * Hide * (0.40 + 0.75 * Open);
-    Clear *= 1.0 - Hide;
-    At += Step;
-}
-Opacity = 1.0 - Clear;
-float Inv = 1.0 / max(Opacity, 1.0e-4);
-return (SunLight * (0.17 + 0.4 * Glow) * SunL1 + SkyLight * SkyL1) * Inv;
 """

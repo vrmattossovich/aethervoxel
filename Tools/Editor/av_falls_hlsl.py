@@ -39,7 +39,7 @@ HLSL = av_snow_hlsl.NOISE_HLSL.replace("};\n", r"""
 };
 """) + r"""
 AVNoise Nz;
-// Closer than NearEnd (cm; 0 = never) the water has a body of its own: M_AVFallWater, av_vapour_hlsl.py.
+// Closer than NearEnd (cm; 0 = never) clumps of torn water take over: M_AVFallDrops, av_drops_hlsl.py.
 float Shown = NearEnd > 0.0 ? smoothstep(0.62 * NearEnd, NearEnd, CamDist) : 1.0;
 [branch] if (Shown <= 0.0)
 {

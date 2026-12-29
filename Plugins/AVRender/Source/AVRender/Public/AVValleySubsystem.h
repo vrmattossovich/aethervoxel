@@ -4,8 +4,9 @@
 //
 // Each valley near the camera gets one mesh for its stream, pools and falls (Pure/AVRiverMesh.h, AVFallingWater.h;
 // M_AVRiver, M_AVWaterfall), a layer of mist over its lake that thickens towards dawn (M_AVValleyMist) and spray where each
-// fall lands (M_AVFallSpray). Within some 60 m a fall is a body of torn water with depth (M_AVFallWater). They are boxes whose material walks the ray through them (av_vapour_hlsl.py); the shadow of the
-// mountains on them comes from the ground itself (Pure/AVVapour.h). The lakes belong to UAVWaterSubsystem, the roar to AVAudio.
+// fall lands (M_AVFallSpray). These two are boxes whose material walks the ray through them (av_vapour_hlsl.py); the shadow
+// of the mountains on them comes from the ground itself (Pure/AVVapour.h). Within some 70 m a fall is thousands of clumps of
+// torn water (Pure/AVFallDrops.h, M_AVFallDrops). The lakes belong to UAVWaterSubsystem, the roar to AVAudio.
 
 #pragma once
 
@@ -70,7 +71,7 @@ private:
 		FVapour Mist;
 		TWeakObjectPtr<UTexture2D> ShadeMap; // kept by the mist's material
 		TArray<FVapour> Spray;               // one per foot
-		TArray<FVapour> Falling;             // one per foot: the water itself, from close by
+		TArray<FVapour> Falling[2];          // one per foot: clumps of torn water, from close by; solid, soft
 		FHorizon Horizon;
 		TArray<uint8> Shade;                 // what the map holds
 	};
@@ -85,13 +86,15 @@ private:
 	void WaitForQuery();
 	UMaterialInterface* LoadVapour(const TSoftObjectPtr<UMaterialInterface>& From);
 	FVapour MakeVapour(UMaterialInterface* From, const AV::DVec3& At, const AV::DVec3& Lo, const AV::DVec3& Hi, const AV::DVec3& AxisX, const AV::DVec3& Up);
+	FVapour MakeDrops(UMaterialInterface* From, const AV::Render::Falls::Foot& Foot, const AV::DVec3& Up);
 	void CollectOverlay(TArray<FString>& Lines) const;
 
 	UPROPERTY(Transient) TObjectPtr<AActor> Actor = nullptr;
 	UPROPERTY(Transient) TObjectPtr<UMaterialInstanceDynamic> Material = nullptr;
 	UPROPERTY(Transient) TObjectPtr<UMaterialInterface> MistMaterial = nullptr;
 	UPROPERTY(Transient) TObjectPtr<UMaterialInterface> SprayMaterial = nullptr;
-	UPROPERTY(Transient) TObjectPtr<UMaterialInterface> FallWaterMaterial = nullptr;
+	UPROPERTY(Transient) TObjectPtr<UMaterialInterface> DropsMaterial = nullptr;
+	UPROPERTY(Transient) TObjectPtr<UMaterialInterface> SoftDropsMaterial = nullptr;
 	UPROPERTY(Transient) TObjectPtr<UTexture2D> Noise = nullptr;
 	bool bMaterialMissing = false;
 	bool bVapourTried = false;

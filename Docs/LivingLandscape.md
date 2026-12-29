@@ -145,10 +145,14 @@ land without the map has no mountains that suit one.
   one behind. They carry the seconds since the lip, and the material lays out plumes and strands in (seconds - clock), so
   they move at the water's own speed and are drawn out as it falls faster. Air holds torn water back: it gains no more
   speed than 22 m/s (own assumption, not measured).
-* **From close by a fall is a body of water** (`M_AVFallWater`, `FALL_HLSL` in `av_vapour_hlsl.py`): flat sheets that
-  cross each other cannot be looked at from 5 m (Kanpeki, 2026-12-29). Within `AV.Valley.FallNear` metres (60) the sheets
-  fade out and a box takes over whose material walks the view ray through the falling water, 44 steps, with a heap of
-  froth where it lands. 0 keeps the sheets.
+* **From close by a fall is thousands of pieces of torn water** (`Pure/AVFallDrops.h`, `av_drops_hlsl.py`,
+  `M_AVFallDrops`). Sheets that cross each other cannot be looked at from 5 m, and neither can a ray-marched body of
+  water: it has no motion of its own, so temporal upscaling smears what falls at 20 m/s into vertical streaks (Kanpeki,
+  2026-12-29). Within `AV.Valley.FallNear` metres (70) the sheets fade out and up to 9,000 cards take over. The vertex
+  shader moves each along its own path from the clock (free fall against drag, the plume it belongs to, splashes that
+  rise and fall back), and because it is masked and opaque it writes depth and motion. Its picture is
+  `T_AVTornWater`, a simulated sheet of water that tears into threads and drops (`Tools/Editor/Sky/gen_torn_water.py`),
+  and it wears away as it falls. `AV.Valley.FallDrops`: 1 solid, 2 soft (`M_AVFallDropsSoft`, translucent), 0 keeps the sheets.
 * **Stream and pools** (`Pure/AVRiverMesh.h`) use the river material, with real depth, current and foam that boils up
   under a fall and drifts off.
 * **Mist and spray** (`M_AVValleyMist`, `M_AVFallSpray`, `av_vapour_hlsl.py`) are boxes whose material walks the view ray
@@ -160,7 +164,7 @@ land without the map has no mountains that suit one.
   and rain, and wind clears it. The lake mirrors the mist (a second, mirrored ray): without that the far end of the lake
   met the mist in a straight hard line.
 * **The sheets stay out of the temporal history** (responsive AA), because the mesh stands still while its pattern falls.
-  That was not what blurred them, FXAA looked the same. The ray-marched water must stay in it: it averages the steps.
+  That was not what blurred them, FXAA looked the same. Mist and spray must stay in it: it averages their steps.
 * **Sound**: AVAudio adds the powers of all falls within 4 km; distance takes the hiss first, then the roar.
 * **Lasting snow** (`EcologyDef.SnowFromC` and on) lies on high cold ground that is not too steep; plants stop there.
 
@@ -168,7 +172,8 @@ land without the map has no mountains that suit one.
 always made from a worker. Look at one with `AV.Player.GotoValley [Number] [falls [metres] | lip]` (numbers count from where it was
 first used and keep their valley); `AV.Valley.Mist`, `AV.Valley.ForceMist`,
 `AV.Valley.Spray`, `AV.Valley.Falls`, `AV.Valley.MistDensity`, `AV.Valley.MistHeight`, `AV.Valley.SprayDensity`,
-`AV.Valley.SprayLight`, `AV.Valley.FallNear` and `AV.Valley.FallDensity` are live; `AV.Valley.FallLayers` (1 to 3) counts
+`AV.Valley.SprayLight`, `AV.Valley.FallNear`, `AV.Valley.FallDrops`, `AV.Valley.DropCount`, `AV.Valley.DropSize`,
+`AV.Valley.DropWear`, `AV.Valley.DropBright` and `AV.Valley.SplashHigh` are live; `AV.Valley.FallLayers` (1 to 3) counts
 for valleys shown from then on.
 
 ### Wildlife (step 4)

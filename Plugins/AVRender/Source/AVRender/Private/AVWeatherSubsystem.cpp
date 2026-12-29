@@ -254,6 +254,8 @@ void UAVWeatherSubsystem::ResetBody()
 	AtlasBuiltForTime = -1.0e30;
 	Local = FAVLocalWeather();
 	bGroundAnchor = false;
+	bGroundTemperature = false;
+	NextCoverCheckSeconds = 0.0;
 	Atmosphere = FAVAtmosphereInfo();
 	bHasAtmosphere = S && S->GetAtmosphere(Atmosphere);
 
@@ -512,7 +514,10 @@ FAVWeatherSample UAVWeatherSubsystem::QueryWeather(const FVector& EnginePosition
 		}
 	}
 	const W::Climate C = ClimateAt(Dir);
-	const W::Cell Cell = W::Evaluate(Params, Dir, C, Clock->GetUniversalTime());
+	// Near the camera rain or snow is what is seen falling there (vehicles, sound).
+	AV::DVec3 Cam;
+	const bool bHere = bGroundTemperature && CameraFrameLocal(Cam) && (Cam.Normalized() - Dir).Length() * Params.Radius < W::GroundStateRadius;
+	const W::Cell Cell = bHere ? W::EvaluateAbove(Params, Dir, C, Clock->GetUniversalTime(), NaturalTemperatureC) : W::Evaluate(Params, Dir, C, Clock->GetUniversalTime());
 	Out.CloudCover = float(Cell.Coverage);
 	Out.Convection = float(Cell.Convection);
 	Out.Precipitation = float(Cell.Precipitation);
@@ -707,9 +712,6 @@ void UAVWeatherSubsystem::UpdateLocal(double UniversalTime, double GameDt, float
 	{
 		UpdateForceZone(Dir);
 	}
-	const W::Cell Cell = W::Evaluate(Params, Dir, C, UniversalTime);
-	Local.Cell = Cell;
-
 	// Under cover: below the ground (caves, overhangs streamed as terrain) or under water.
 	const double Now = FPlatformTime::Seconds();
 	const IAVPlanetSurface* S = GetSurface();
@@ -720,10 +722,13 @@ void UAVWeatherSubsystem::UpdateLocal(double UniversalTime, double GameDt, float
 		const double Alt = Cam.Length() - S->GetMeanRadius();
 		Local.bUnderCover = Alt < P.Height - 3.0 || (P.bUnderwater && Alt < P.WaterSurfaceHeight);
 		NaturalTemperatureC = P.TemperatureC;
+		bGroundTemperature = true;
 		Local.HeightAboveGroundM = float(Alt - P.Height);
 	}
 
 	Local.GroundTemperatureC = float(W::ForcedTemperature(Params, Dir, NaturalTemperatureC));
+	const W::Cell Cell = bGroundTemperature ? W::EvaluateAbove(Params, Dir, C, UniversalTime, NaturalTemperatureC) : W::Evaluate(Params, Dir, C, UniversalTime);
+	Local.Cell = Cell;
 
 	// Smooth the visuals over a couple of seconds so cell edges never pop.
 	const float K = 1.0f - FMath::Exp(-RealDt / 1.5f);

@@ -158,6 +158,7 @@ private:
 	double LastUniversalTime = -1.0;
 	double LastGameDt = 0.0;
 	double NaturalTemperatureC = 15.0; // ground under the camera, before any forced temperature
+	bool bGroundTemperature = false;   // NaturalTemperatureC was asked on this body
 	double NextLocalRealSeconds = 0.0;
 	double NextCoverCheckSeconds = 0.0;
 	FVector CloudWindOffset = FVector::ZeroVector;

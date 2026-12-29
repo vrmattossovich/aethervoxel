@@ -3118,7 +3118,7 @@ namespace AV::PlanetGen
 				// Where a hillside is smooth, the slope alone drew a smooth oval of bare rock in the forest (Kanpeki, 2026-12-29).
 				// From 200 m down, all octaves nearly equal: hills on coarse ground keep it, and no long wave draws ovals of its own.
 				const NoiseLayer Outcrops{NoiseKind::Fbm, 200.0, 5, 2.0, 0.9, 0.0, 0xF007ull};
-				const double F = 0.9 + 2.6 * EvalLayer(Outcrops, Seed, Q, MinWave).Value;
+				const double F = 0.82 + 2.6 * EvalLayer(Outcrops, Seed, Q, MinWave).Value;
 				S.Footing = F < 0.5 ? 0.5 : (F > 1.5 ? 1.5 : F);
 			}
 			S.Open = Ecology::Openness(E, Seed, Q, MinWave);

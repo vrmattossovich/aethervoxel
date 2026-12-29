@@ -44,7 +44,7 @@ struct AVRiverFns
 """
 
 INPUTS = ["LocalCm", "Org", "N", "Flow", "UV0", "UV1", "T", "Depth", "Vcam", "MinReflectUp", "MinRough", "MaxRough", "FoamAlbedo", "FoamSky", "WaterSpec"]
-OUTPUTS = [("BaseOut", "float3"), ("RoughOut", "float"), ("OpacityOut", "float"), ("EmissiveOut", "float3"), ("SpecOut", "float")]
+OUTPUTS = [("BaseOut", "float3"), ("RoughOut", "float"), ("OpacityOut", "float"), ("EmissiveOut", "float3"), ("SpecOut", "float"), ("WebOut", "float")]
 HLSL = STRUCT_HLSL + r"""
 AVRiverFns Rv;
 float3 Pm = LocalCm * 0.01 + Org;
@@ -86,13 +86,13 @@ float Froth = 0.0, Lost = 0.0;
 [branch] if (K2 > 0.0)
 {
     float4 M = lerp(Rv.Wave(Xb, 1.5), Rv.Wave(Xa, 1.5), Wa);
-    Slope += M.xyz * (0.050 + 0.10 * Lively + 0.20 * White) * K2;
+    Slope += M.xyz * (0.075 + 0.12 * Lively + 0.20 * White) * K2;
     Froth += (M.w - 0.5) * 0.45 * K2;
 }
 [branch] if (K3 > 0.0)
 {
     float4 M = lerp(Rv.Wave(Xb, 5.0), Rv.Wave(Xa, 5.0), Wa);
-    Slope += M.xyz * (0.030 + 0.05 * Lively + 0.13 * White) * K3;
+    Slope += M.xyz * (0.045 + 0.06 * Lively + 0.13 * White) * K3;
     Froth += (M.w - 0.5) * 0.55 * K3;
 }
 // Two copies laid over each other are flatter than one: keep the contrast steady through the change.
@@ -113,7 +113,10 @@ float Streak = 0.0;
     Streak = (Streak / 3.0 - 0.5) * 1.3 * Steady * K2;
 }
 // A little froth drifts on any fast water and gathers along the banks of it.
-float Cover = max(White, 0.07 * Lively * (0.4 + 0.8 * Across * Across));
+// It thins out in the shallows, raggedly: froth up to the bank drew the pool's outline (Kanpeki, 2026-12-29).
+float Ragged = Across + (Rv.Wave(Pm + Nv * (T * 0.2), 0.75).w - 0.5) * 0.34;
+float Inner = 1.0 - smoothstep(0.62, 0.97, Ragged);
+float Cover = max(White * Inner, 0.05 * Lively * (0.4 + 0.8 * Across * Across));
 float Level = 0.5 + Froth * 0.8 + Streak;
 // Froth is a lace of bubbles, not a blanket: closed only at its thickest, torn towards its edges.
 float K4 = Rv.Keep(14.0, Print);
@@ -126,13 +129,25 @@ float Lace = 0.5;
 }
 float Thick = saturate((Level - (0.95 - 0.62 * Cover)) / 0.42);
 // Bubbles stand in threads and rafts: metre-wide patches of flat white looked like paint (Kanpeki, 2026-12-29).
-float Threads = smoothstep(0.42, 0.95, Lace + 0.55 * Thick);
-float Foam = Thick * lerp(Threads, 1.0, (0.2 + 0.4 * White) * Thick * Thick);
+float Fallen = smoothstep(0.12, 0.40, White);                 // below a fall it lies closer
+float Threads = smoothstep(lerp(0.62, 0.42, Fallen), 0.96, Lace + lerp(0.30, 0.55, Fallen) * Thick);
+float Foam = Thick * lerp(Threads, 1.0, 0.6 * smoothstep(0.35, 0.9, White) * Thick * Thick);
 // Where a fall comes in it boils: torn froth, closing towards the middle, over water milky with bubbles (BODY_HLSL).
-float Boil = smoothstep(0.55, 1.0, White);
+float Boil = smoothstep(0.55, 1.0, White) * Inner;
 Foam = max(Foam, Boil * saturate(0.10 + 0.35 * Boil + 1.3 * (Level - 0.5) + 0.75 * (Lace - 0.45)));
 Foam = lerp(Cover * Cover * 0.62, Foam, K2);          // from afar its mean
-Foam *= 1.0 - smoothstep(0.93, 1.0, Across) * 0.5;
+Foam *= 1.0 - smoothstep(0.90, 1.0, Across);
+// Ripples gather the light into a web on the bed: bright lines round dull cells, where the water is shallow.
+float Web = 0.0;
+[branch] if (K2 > 0.0)
+{
+    // It stays where it is and shimmers: carried along at a speed that differs from place to place it would be drawn out into lines.
+    float3 Q = Pm;
+    float C1 = Rv.Wave(Q + Nv * (T * 0.55), 1.5).w, C2 = Rv.Wave(Q + 87.0 - Nv * (T * 0.45), 2.5).w;
+    float Line = 1.0 - abs(C1 + C2 - 1.0) * 2.4;
+    Web = pow(saturate(Line), 3.0) * K2;
+}
+WebOut = Web;
 
 float3 G = Slope - Nv * dot(Slope, Nv);
 float Shore = lerp(0.35, 1.0, saturate(Bed / 0.5)); // hardly a ripple in a hand's depth
@@ -165,13 +180,13 @@ return Nw;
 
 # What light does inside the water, per centimetre (see av_water_hlsl.water_body_hlsl: a small node of its own).
 # Rapids are full of bubbles: pale and dense.
-BODY_INPUTS = ["UV0", "UV1", "LakeAbs", "LakeScat", "CoefScale"]
+BODY_INPUTS = ["UV0", "UV1", "Web", "LakeAbs", "LakeScat", "CoefScale"]
 BODY_OUTPUTS = [("AbsOut", "float3")]
 BODY_HLSL = r"""
-float Bubbles = saturate(UV0.y);
+float Bubbles = saturate(UV0.y) * (1.0 - smoothstep(0.70, 0.98, UV1.x));
 // Wet stones are half as bright as dry ones. The bed under a brook is the dry ground's: what is missing is taken out of
 // the light on its way through the water, over whatever depth there is.
-float Wet = 0.32 / max(UV1.y, 0.12) * saturate(1.0 - UV1.y / 2.5);
+float Wet = lerp(0.60, 0.30, saturate(Web)) / max(UV1.y, 0.12) * saturate(1.0 - UV1.y / 2.5) * smoothstep(0.0, 0.05, UV1.y);
 AbsOut = (LakeAbs + Wet * float3(0.92, 1.0, 1.1)) * CoefScale;
 return (LakeScat * (1.0 + 2.0 * Bubbles) + float3(0.62, 0.80, 0.84) * Bubbles * Bubbles) * CoefScale;
 """
