@@ -241,7 +241,7 @@ followed by `AVVoxel: commit N swap: worst frame X ms over the next 4`.
 ## Console
 
 `AV.Voxel.Enable`, `AV.Voxel.PixelError`, `AV.Voxel.Hysteresis`, `AV.Voxel.MaxNewChunks`,
-`AV.Voxel.MaxJobs`, `AV.Voxel.GameThreadBudgetMs`, `AV.Voxel.CollisionMaxLod`, `AV.Voxel.MeshCacheMB`,
+`AV.Voxel.MaxJobs`, `AV.Voxel.SkipEmpty`, `AV.Voxel.GameThreadBudgetMs`, `AV.Voxel.CollisionMaxLod`, `AV.Voxel.MeshCacheMB`,
 `AV.Voxel.SampleCacheMB`, `AV.Voxel.GpuBudgetMB`, `AV.Voxel.Freeze`, `AV.Voxel.FlipWinding`,
 `AV.Voxel.Material`, `AV.Voxel.RayTracing`; rendering `AV.Voxel.Renderer`, `AV.Voxel.ClusterLevels`,
 `AV.Voxel.StaticDrawPath`, `AV.Voxel.ShadowMaxLod`, `AV.Voxel.CollisionWaitMs`; frustum
@@ -293,6 +293,20 @@ with no solid terrain at all does, and otherwise the pieces within 150 m come fi
 Merges run on their own threads. The first version ran them as four tasks on the shared workers and took 2.5 to 3 GB
 more memory within two minutes: the allocator most likely keeps freed memory with the thread that asked for it, so every
 worker that ever merged held on to a quarter of a commit.
+
+### Chunks without a surface cost nothing
+
+The octree keeps every chunk between the planet's lowest and highest ground. With the home planet's map that is 21 km, so
+nine chunks in ten hold no surface: they lie in the rock or in the air above it. Each was sampled in full (35^3 values)
+before the mesher saw that, and again whenever a neighbour changed its LOD. A walk kept about 17 cores busy with it, and
+the render and game threads ran at two thirds of their speed (Kanpeki, 2026-12-29).
+
+Now a job first asks where the ground of its column lies (`DensityFunction::ColumnBounds`, one ground evaluation per
+column, shared by the whole stack in `ColumnBoundsCache`). At depths that tunnels reach it looks at the tunnel lattice
+(`NoTunnel`), and what a full pass found is remembered. A chunk is left out only when the full pass would have found
+nothing, so every mesh is the same bit for bit; chunks with edits always take the full path. Walk of 60 s near the
+start, replayed offline: 2,808 to 497 s of worker time (sampled ground patches, no grid cache). Settling after a start: half the work.
+`AV.Voxel.SkipEmpty` 0 = as before.
 
 ### Fine terrain behind the player goes again
 

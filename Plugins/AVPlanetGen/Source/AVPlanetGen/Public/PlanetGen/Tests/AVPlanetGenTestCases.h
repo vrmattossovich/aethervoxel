@@ -370,6 +370,99 @@ namespace AV::PlanetGen::Tests
 	}
 
 	/**
+	 * What ColumnBounds and NoTunnel promise about chunks holds for every sample in them: AVVoxel leaves such chunks
+	 * out, so a wrong promise would be a hole in the ground. Stacks from the deep to the air, at places of every kind.
+	 */
+	inline void ColumnBoundsHold(Reporter& R, const PlanetGenerator& G, const std::vector<DVec3>& Places, const char* What)
+	{
+		int Wrong = 0, Sure = 0, Rock = 0, Open = 0;
+		constexpr int32_t N = 17;
+		for (size_t P = 0; P < Places.size(); ++P)
+		{
+			const int32_t Lod = static_cast<int32_t>(P % 5);
+			const double Vs = PlanetGenerator::VoxelSize(Lod), Size = (N - 1) * Vs;
+			const DVec3 C = Places[P];
+			const DVec3 T1 = Cross(C, DVec3{0.2, 0.3, 1.0}).Normalized(), T2 = Cross(C, T1);
+			std::vector<DVec3> Dirs;
+			for (int32_t J = 0; J < N; ++J)
+				for (int32_t I = 0; I < N; ++I)
+					Dirs.push_back((C + T1 * ((I - N / 2) * Vs / G.GetRadius()) + T2 * ((J - N / 2) * Vs / G.GetRadius())).Normalized());
+			PlanetGenerator::ColumnRange B;
+			if (!G.ColumnBounds(Dirs.data(), N * N, Lod, B))
+			{
+				Wrong += G.Archetype().Kind == WorldKind::GasGiant ? 0 : 1;
+				continue;
+			}
+			const double Ground = G.GetRadius() + G.InterpolatedSurface(C, Lod).Height;
+			std::vector<VoxelSample> Out(static_cast<size_t>(N) * N * N);
+			for (int32_t K = -14; K <= 6; ++K)
+			{
+				double Radii[N];
+				for (int32_t I = 0; I < N; ++I) Radii[I] = Ground + K * Size * 0.7 + I * Vs;
+				const double Top = Radii[N - 1];
+				const bool bAir = Radii[0] >= B.AirAbove, bSolid = Top <= B.SolidBelow;
+				const bool bRock = !bAir && !bSolid && Top <= B.TunnelBelow && G.NoTunnel(Dirs.data(), N * N, Radii[0], Top, Lod);
+				if (!bAir && !bSolid && !bRock)
+				{
+					++Open;
+					continue;
+				}
+				++Sure;
+				Rock += bRock ? 1 : 0;
+				G.SampleColumns(Dirs.data(), N * N, Radii, N, Lod, Out.data());
+				for (const VoxelSample& S : Out)
+				{
+					// AVVoxel rounds to 1/128 voxel before it looks at the sign.
+					const bool bReadsSolid = static_cast<double>(S.Distance) < -Vs / 256.0;
+					if (bReadsSolid == bAir)
+					{
+						++Wrong;
+						break;
+					}
+				}
+			}
+		}
+		char Buf[200];
+		std::snprintf(Buf, sizeof(Buf), "Column bounds: %s: %d blocks promised (%d between tunnels), %d wrong, %d left open", What, Sure, Rock, Wrong, Open);
+		R.True(Buf, Wrong == 0 && (Sure > Open || G.Archetype().Kind == WorldKind::GasGiant));
+	}
+
+	inline std::vector<RuinSite> FindSomeRuins(const PlanetGenerator& G, int Probes, double SearchRadius, size_t Want);
+
+	inline void ColumnBoundsHoldEverywhere(Reporter& R)
+	{
+		for (int P = 0; P < static_cast<int>(Presets::Id::Count); ++P)
+		{
+			const PlanetGenerator G = MakePlanet(static_cast<Presets::Id>(P), Presets::HomePlanetSeed);
+			std::vector<DVec3> Places;
+			for (int I = 0; I < 120; ++I) Places.push_back(Fibonacci(I, 120));
+			if (G.Archetype().Kind != WorldKind::GasGiant)
+			{
+				for (const RuinSite& S : FindSomeRuins(G, 300, 6000.0, 15)) Places.push_back(S.Up);
+				for (int I = 0, Found = 0; I < 4000 && Found < 60; ++I)
+				{
+					const DVec3 D = Fibonacci(I, 4000);
+					if (G.QuerySurface(D, 4).CaveRegion > G.Archetype().Caves.RegionThreshold + 0.1)
+					{
+						Places.push_back(D);
+						++Found;
+					}
+				}
+				for (size_t L = 0; L < G.Archetype().Landmarks.size(); ++L)
+				{
+					std::vector<LandmarkHit> Hits;
+					if (G.Archetype().Landmarks[L].Kind == LandmarkKind::Spire)
+					{
+						G.EnumerateLandmarks(L, Hits);
+					}
+					for (size_t I = 0; I < Hits.size() && I < 15; ++I) Places.push_back(Hits[I].Center.Normalized());
+				}
+			}
+			ColumnBoundsHold(R, G, Places, G.Archetype().Name.c_str());
+		}
+	}
+
+	/**
 	 * SampleColumns (AVVoxel's radial chunk layout) is a pure function of (dir, r, lod): a single
 	 * column/radius call gives the same bits as the same (dir, r) inside a large call, and the
 	 * result agrees with Sample(dir * r) to well under a millimetre (it need not be bit-equal).
@@ -2441,6 +2534,11 @@ namespace AV::PlanetGen::Tests
 		{
 			std::printf("      GoldenMapHash = 0x%016llxull\n", static_cast<unsigned long long>(Hash));
 		}
+		{
+			std::vector<DVec3> Places;
+			for (int I = 0; I < 150; ++I) Places.push_back(Fibonacci(I, 150));
+			ColumnBoundsHold(R, G, Places, "the map's planet");
+		}
 		int Land = 0, Forest = 0;
 		constexpr int N = 20000;
 		for (int I = 0; I < N; ++I)
@@ -2480,6 +2578,7 @@ namespace AV::PlanetGen::Tests
 		SeedsChangeTheWorld(R);
 		BlockEqualsPointSamples(R);
 		ColumnsAreSelfConsistent(R);
+		ColumnBoundsHoldEverywhere(R);
 		ThreadMemosNeverMixPlanets(R);
 		RadiusBoundsHold(R);
 		DistanceFieldQuality(R);
