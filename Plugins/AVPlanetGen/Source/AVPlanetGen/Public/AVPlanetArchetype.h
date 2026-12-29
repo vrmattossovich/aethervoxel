@@ -220,14 +220,18 @@ struct AVPLANETGEN_API FAVValleyDef
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Valleys") double LakeRadiusMin = 170.0;
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Valleys") double LakeRadiusMax = 320.0;
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Valleys") double LakeDepth = 24.0;
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Valleys") double WallsMin = 650.0;
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Valleys") double WallsMax = 1000.0;
+	/** Places looked at per cell; the best one is taken if the land rises WallsMin (m) on three sides of it. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Valleys", meta = (ClampMin = "1", ClampMax = "1000")) int32 Tries = 160;
+	/** Local relief of the terrain map (m) below which nothing is searched. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Valleys") double MinRugged = 60.0;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Valleys") double WallsMin = 170.0;
+	/** The mountains around a valley grow by about this share of their height over the lake. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Valleys") double Sharpen = 0.5;
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Valleys") double FallsMin = 70.0;
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Valleys") double FallsMax = 160.0;
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Valleys") double MinAltitude = 150.0;
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Valleys") double MaxAltitude = 1800.0;
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Valleys", meta = (Units = "m")) double MaxDrop = 1000.0;
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Valleys") double MinMoisture = 0.35;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Valleys") double FallsMax = 260.0;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Valleys") double MinAltitude = 120.0;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Valleys") double MaxAltitude = 2000.0;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Valleys") double MinMoisture = 0.28;
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Valleys") double MinTempC = -3.0;
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Valleys") double MaxTempC = 15.0;
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Valleys") double PeakChill = 11.0;

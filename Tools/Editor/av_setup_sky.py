@@ -43,6 +43,7 @@ if HERE not in sys.path:
     sys.path.insert(0, HERE)
 import av_snow_hlsl  # noqa: E402
 import av_mpc  # noqa: E402
+import av_usage  # noqa: E402
 import av_falls_hlsl  # noqa: E402
 
 MAT_DIR = av_mpc.MAT_DIR
@@ -126,6 +127,7 @@ def finish(mat):
     MEL.recompile_material(mat)
     EAL.save_loaded_asset(mat)
     log("saved " + mat.get_path_name())
+    av_usage.check(mat)
 
 
 # --------------------------------------------------------------------------------------------
@@ -975,7 +977,13 @@ def build_waterfall(mpc):
     to_prop(fade, "", unreal.MaterialProperty.MP_OPACITY)
     to_prop(c, "Roughness", unreal.MaterialProperty.MP_ROUGHNESS)
     near = custom(mat, -700, 700, "AV waterfall (towards the camera)", av_falls_hlsl.WPO_HLSL, av_falls_hlsl.WPO_INPUTS, F3)
-    link(node(mat, unreal.MaterialExpressionCameraVectorWS, -1300, 760), "", near, "CamV")
+    # Not CameraVectorWS: that node only exists in the pixel shader, and this runs per vertex.
+    to_cam = node(mat, unreal.MaterialExpressionSubtract, -1300, 760)
+    link(node(mat, unreal.MaterialExpressionCameraPositionWS, -1550, 800), "", to_cam, "A")
+    link(node(mat, unreal.MaterialExpressionWorldPosition, -1550, 880), "", to_cam, "B")
+    cam_dir = node(mat, unreal.MaterialExpressionNormalize, -1050, 760)
+    link(to_cam, "", cam_dir, "VectorInput")
+    link(cam_dir, "", near, "CamV")
     link(dist, "", near, "CamDist")
     to_prop(near, "", unreal.MaterialProperty.MP_WORLD_POSITION_OFFSET)
     finish(mat)
@@ -1117,3 +1125,4 @@ def main(argv):
 
 
 main(sys.argv[1:])
+av_usage.require_all()

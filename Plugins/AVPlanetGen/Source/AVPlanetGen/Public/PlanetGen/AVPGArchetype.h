@@ -341,7 +341,8 @@ namespace AV::PlanetGen
 
 	/**
 	 * Alpine valleys: a lake below a stepped headwall with a stream and falls, walls that rise into peaks on
-	 * both sides, open downhill (AVPGValleys.h). Placed like lakes, at most one per lattice cell.
+	 * both sides, open downhill (AVPGValleys.h). They lie where the land has such a hollow: the best place of
+	 * a lattice cell, if one is good enough.
 	 */
 	struct ValleyDef
 	{
@@ -351,13 +352,15 @@ namespace AV::PlanetGen
 		double Reach = 3400.0;      // m, influence radius (must stay <= CellSize / 4)
 		double LakeRadiusMin = 170.0, LakeRadiusMax = 320.0; // m
 		double LakeDepth = 24.0;    // m
-		double WallsMin = 650.0, WallsMax = 1000.0;          // m the walls rise above the floor
-		double FallsMin = 70.0, FallsMax = 160.0;            // m, all steps of the falls together
-		double MinAltitude = 150.0, MaxAltitude = 1800.0;    // m, of the ground before the valley
-		double MaxDrop = 1000.0;    // m, between the highest and the lowest ground two kilometres around it
-		double MinMoisture = 0.35;
+		int32_t Tries = 160;        // places looked at per cell
+		double MinRugged = 60.0;    // m, local relief of the terrain map: no search on gentler land
+		double WallsMin = 170.0;    // m the land must rise on three sides, 1.5 km from the lake
+		double Sharpen = 0.5;       // the mountains around grow by about this share of their height over the lake
+		double FallsMin = 70.0, FallsMax = 260.0;            // m, all steps of the falls together
+		double MinAltitude = 120.0, MaxAltitude = 2000.0;    // m, of the ground before the valley
+		double MinMoisture = 0.28;
 		double MinTempC = -3.0, MaxTempC = 15.0;             // at the lake
-		double PeakChill = 11.0;    // C colder on the peaks than their height alone makes them: snow from there up
+		double PeakChill = 5.0;    // C colder on the peaks than their height alone makes them: snow from there up
 		uint8_t StreamMaterial = 9;  // Gravel
 	};
 

@@ -35,6 +35,7 @@ _HERE = os.path.dirname(os.path.abspath(__file__))
 if _HERE not in sys.path:
     sys.path.insert(0, _HERE)
 import av_mpc  # noqa: E402
+import av_usage  # noqa: E402
 
 MAT_DIR = "/Game/AVLife/Materials"
 MEL = unreal.MaterialEditingLibrary
@@ -125,6 +126,7 @@ def finish(mat):
     MEL.recompile_material(mat)
     EAL.save_loaded_asset(mat)
     log("saved " + mat.get_path_name())
+    av_usage.check(mat)
 
 
 def uvs(mat, x, y):
@@ -438,3 +440,4 @@ def main():
 
 
 main()
+av_usage.require_all()

@@ -107,8 +107,8 @@ public:
 	bool GotoPlant(const FString& Name);
 
 	/**
-	 * Debug travel: the Index-th nearest alpine valley within 400 km, on the lake shore opposite the falls and facing them,
-	 * or (bFalls) 45 m from the foot of the lowest fall. Console: AV.Player.GotoValley [Index] [falls].
+	 * Debug travel: an alpine valley, on the lower lake shore and facing its falls, or (bFalls) 45 m from the foot of the
+	 * highest one. Index counts outwards from where this was first used, up to 400 km. Console: AV.Player.GotoValley [Number] [falls].
 	 */
 	bool GotoValley(int32 Index, bool bFalls);
 
@@ -342,6 +342,9 @@ private:
 	 * every frame because the teleport, frame rebasing and ground wait all transport the basis.
 	 */
 	FName FaceTargetBody = NAME_None;
+	/** The place AV.Player.GotoValley counts from, and the body it is on. */
+	FName ValleysBody = NAME_None;
+	FVector3d ValleysFrom = FVector3d::ZeroVector;
 	AV::DVec3 FaceTargetLocal = AV::DVec3{0.0, 0.0, 0.0};
 	float FaceTargetSettle = 0.0f;
 	void UpdateFaceTarget(float DeltaSeconds, bool bLooked);

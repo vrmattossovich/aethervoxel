@@ -49,6 +49,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 if HERE not in sys.path:
     sys.path.insert(0, HERE)
 import av_mpc  # noqa: E402  (shared sky/weather parameters: wetness and snow cover)
+import av_usage  # noqa: E402
 import av_trails  # noqa: E402  (footprints, tracks and trampled grass; assets from av_setup_trails.py)
 MAT_DIR = "/Game/AVRender/Materials"
 TEX_DIR = "/Game/AVRender/Textures"
@@ -189,6 +190,7 @@ def finish(mat):
     MEL.recompile_material(mat)
     EAL.save_loaded_asset(mat)
     log("saved " + mat.get_path_name())
+    av_usage.check(mat)
 
 
 def hlsl_array(kind, name, values, fmt):
@@ -1380,3 +1382,4 @@ def main(argv):
 
 
 main(sys.argv[1:])
+av_usage.require_all()

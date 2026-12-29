@@ -1605,15 +1605,25 @@ bool AAVPlayerCharacter::GotoValley(int32 Index, bool bFalls)
 	{
 		return false;
 	}
+	// Counted from where this was first asked, so a number means the same valley for the rest of the game.
+	if (ValleysBody != BodyId)
+	{
+		const AV::DVec3 Here = Frames->EngineToFrameLocal(GetActorLocation());
+		ValleysBody = BodyId;
+		ValleysFrom = FVector3d(Here.X, Here.Y, Here.Z);
+	}
 	// The list of places is cheap; only the chosen valley's stream is traced.
-	const AV::DVec3 Here = Frames->EngineToFrameLocal(GetActorLocation());
 	TArray<FAVPointOfInterest> List;
 	for (double Radius = 100000.0; List.Num() <= Index && Radius <= 400000.0; Radius *= 2.0)
 	{
 		List.Reset();
-		Pois->GetPointsOfInterest(FVector3d(Here.X, Here.Y, Here.Z), Radius, true, List);
+		Pois->GetPointsOfInterest(ValleysFrom, Radius, true, List);
 		List.RemoveAll([](const FAVPointOfInterest& P) { return P.Kind != EAVPointOfInterestKind::Valley; });
 	}
+	List.Sort([this](const FAVPointOfInterest& A, const FAVPointOfInterest& B)
+	{
+		return (A.Location - ValleysFrom).SizeSquared() < (B.Location - ValleysFrom).SizeSquared();
+	});
 	TArray<FAVValley> Found;
 	if (List.IsValidIndex(Index))
 	{
@@ -1625,17 +1635,33 @@ bool AAVPlayerCharacter::GotoValley(int32 Index, bool bFalls)
 		return false;
 	}
 	const FAVValley& V = Found[0];
+	// The highest fall.
+	double Drop = 0.0, Highest = 0.0;
 	int32 Foot = V.Stream.Num() - 1;
-	while (Foot > 0 && !V.Stream[Foot].bFalling)
+	for (int32 I = 1; I < V.Stream.Num(); ++I)
 	{
-		--Foot;
+		Drop = V.Stream[I].bFalling ? Drop + V.Stream[I - 1].Position.Size() - V.Stream[I].Position.Size() : 0.0;
+		if (Drop > Highest)
+		{
+			Highest = Drop;
+			Foot = I;
+		}
 	}
 	const FVector3d Fall = V.Stream[Foot].Position;
-	const FVector3d Stand = bFalls ? Fall - V.Axis * 35.0 + FVector3d::CrossProduct(V.Centre, V.Axis) * 28.0
-		: V.Centre * V.LakeSurface - V.Axis * (V.LakeRadius * 1.12);
-	const FVector3d Up = Stand.GetSafeNormal(), Aim = Fall + V.Centre * (bFalls ? 12.0 : 60.0);
-	UE_LOG(LogAVPlayer, Log, TEXT("AV.Player.GotoValley: %s, %.1f km from here, lake %.0f m across, falls start %.0f m above it."),
-		*List[Index].DisplayName, (List[Index].Location - FVector3d(Here.X, Here.Y, Here.Z)).Size() * 0.001, V.LakeRadius * 2.0, V.Stream[0].Position.Size() - V.LakeSurface);
+	FVector3d Stand = Fall - V.Axis * 42.0 + FVector3d::CrossProduct(V.Centre, V.Axis) * 22.0;
+	if (!bFalls)
+	{
+		// The shore wanders: from the lake's middle down the valley to the first dry ground, and some steps on.
+		double Out = 0.3 * V.LakeRadius;
+		while (Out < 1.2 * V.LakeRadius && Surface->QuerySurface((V.Centre * V.LakeSurface - V.Axis * Out).GetSafeNormal(), 2).bUnderwater)
+		{
+			Out += 3.0;
+		}
+		Stand = V.Centre * V.LakeSurface - V.Axis * (Out + 14.0);
+	}
+	const FVector3d Up = Stand.GetSafeNormal(), Aim = Fall + V.Centre * (bFalls ? 0.3 : 0.5) * Highest;
+	UE_LOG(LogAVPlayer, Log, TEXT("AV.Player.GotoValley: number %d, %s, %.1f km from where the count began, lake up to %.0f m across, falls start %.0f m above it, the highest is %.0f m."),
+		Index, *List[Index].DisplayName, (List[Index].Location - ValleysFrom).Size() * 0.001, V.LakeRadius * 2.0, V.Stream[0].Position.Size() - V.LakeSurface, Highest);
 	return StandFacing(AV::DVec3{Up.X, Up.Y, Up.Z}, AV::DVec3{Aim.X, Aim.Y, Aim.Z});
 }
 
@@ -1972,7 +1998,7 @@ static FAutoConsoleCommandWithWorldAndArgs GAVPlayerGotoClearingCmd(
 
 static FAutoConsoleCommandWithWorldAndArgs GAVPlayerGotoValleyCmd(
 	TEXT("AV.Player.GotoValley"),
-	TEXT("AV.Player.GotoValley [Index=0] [falls] — debug travel: the lake shore of the Index-th nearest alpine valley, facing its falls; with falls, close to their foot."),
+	TEXT("AV.Player.GotoValley [Number=0] [falls] — debug travel: the lower lake shore of an alpine valley, facing its falls; with falls, close to the foot of the highest. Numbers count outwards from where this was first used and keep their valley."),
 	FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& Args, UWorld* World)
 	{
 		APlayerController* PC = World ? World->GetFirstPlayerController() : nullptr;

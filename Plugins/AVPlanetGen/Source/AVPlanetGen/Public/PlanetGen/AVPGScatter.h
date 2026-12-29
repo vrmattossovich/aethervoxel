@@ -364,11 +364,17 @@ namespace AV::PlanetGen
 			if (A.Ecology.bEnabled && !bShore)
 			{
 				// Density follows light, soil and slope without a threshold (AVPGEcology.h).
-				const double Beside = (Lod <= TrailScatterLod ? G.TrailSurvival(*V, S, Dir, Ctx) : 1.0) * (1.0 - S.Stream) * (1.0 - S.Snow);
+				const double Beside = (Lod <= TrailScatterLod ? G.TrailSurvival(*V, S, Dir, Ctx) : 1.0) * (1.0 - S.Stream) * (1.0 - S.Snow) *
+					(V->Kind == VegetationKind::Tree ? 1.0 - 0.75 * S.Meadow : 1.0);
 				if (HashToUnit(Mix64(H ^ 0xC)) >= Ecology::Niche(A.Ecology, *V, S.Open, S.Light, S.Soil, S.Slope) * Beside)
 				{
 					continue;
 				}
+			}
+			// Reeds line a lake in stands, and leave the meadows at a valley's lake alone.
+			if (bShore && HashToUnit(Mix64(H ^ 0xD)) < S.Meadow)
+			{
+				continue;
 			}
 			if (S.Slope > V->MaxSlope || S.Height < V->MinAltitude || S.Height > V->MaxAltitude || S.TemperatureC < V->MinTempC || S.TemperatureC > V->MaxTempC)
 			{

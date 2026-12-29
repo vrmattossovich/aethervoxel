@@ -118,12 +118,22 @@ in patches: an even band of another colour looked painted from the air.
 
 ### Mountains and waterfalls (step 3)
 
-One valley may lie in each 13.6 km cell of the cube-sphere lattice, where the climate is cool and damp enough and the
-land is 150 to 1,800 m high (`ValleyDef`, `AVPGValleys.h`). It replaces the terrain within its reach of 3.4 km and
-fades into it along an uneven outline: a lake of 170 to 320 m radius, meadows, walls of 650 to 1,000 m with cliff bands
-and terraces, snow on the peaks, and a hanging valley over the headwall. A stream leaves the hanging valley, drops
-70 to 160 m in three falls and runs into the lake. On the home planet's map (`Docs/HomeMap.md`)
-valleys keep away from the map's lakes and from mountainsides (`MaxDrop`); the nearest is 31 km from the start.
+A valley is found, not placed (`ValleyDef`, `AVPGValleys.h`). In each 13.6 km cell of the cube-sphere lattice 160 random
+places are looked at. The best one has land rising on three sides and an open way down on the fourth; it becomes a valley
+if the land there rises 170 m or more, the climate is cool and damp enough and no lake of the map is near. The search
+takes about 0.3 ms per cell and its result is remembered. Placed valleys with walls of their own stood on the plain like
+castles (test on Kanpeki, 2026-12-29).
+
+* **Mountains** are the land's own, sharpened: crests and spurs grow by about half of what stands there already, gullies
+  run down the slopes, and a thick tilted bed of hard rock shows as a cliff now and then. The outline is uneven.
+* **Lake**: up to 170 to 320 m radius, with a shore that wanders between 0.45 and 1 of it.
+* **Floor**: a stream leaves a hanging valley, drops 70 to 260 m in three falls of different height (the middle one takes
+  more than half) and runs into the lake. Below the lake the floor goes down with the land.
+* **Open ground** (`SurfaceInfo::Meadow`): the lower shore and a lane up to the falls carry few trees and no reeds, so
+  the falls are seen across the water.
+
+On the home planet's map (`Docs/HomeMap.md`) eight valleys lie within 90 km of the start, the nearest 34 km away. The old
+land without the map has no mountains that suit one.
 
 * **Bed and water agree.** `TraceStream` walks the finished ground, so the water lies in the bed that the terrain has.
 * **Falls leave the rock** (`Pure/AVFallingWater.h`): from each lip the water keeps 2.4 m/s and falls freely, x = v t,
@@ -135,7 +145,8 @@ valleys keep away from the map's lakes and from mountainsides (`MaxDrop`); the n
 * **Lasting snow** (`EcologyDef.SnowFromC` and on) lies on high cold ground that is not too steep; plants stop there.
 
 `IAVPlanetSurface::GetValleys` is the contract for all of them. The first call for a valley takes about 20 ms, so it is
-always made from a worker. Look at one with `AV.Player.GotoValley [Index] [falls]`; `AV.Valley.Mist`, `AV.Valley.ForceMist`,
+always made from a worker. Look at one with `AV.Player.GotoValley [Number] [falls]` (numbers count from where it was
+first used and keep their valley); `AV.Valley.Mist`, `AV.Valley.ForceMist`,
 `AV.Valley.Spray` and `AV.Valley.Falls` are live.
 
 ### Wildlife (step 4)
