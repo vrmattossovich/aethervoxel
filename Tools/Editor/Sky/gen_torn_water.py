@@ -87,8 +87,8 @@ def clump(seed, splash):
         x = cx[j] + rng.normal(0, 0.050, n) * size[j]
         y = cy[j] + rng.normal(0, 0.10, n) * size[j]
         x, y = swirl(rng, x, y, 0.075, tall=1.7)
-        # The eye sees a falling drop as a short stroke.
-        y = y + rng.uniform(-0.5, 0.5, n) * 0.045
+        # At 20 m/s the eye sees every drop as a stroke, 15 to 30 cm long: frozen, falling water looked like gravel (Kanpeki, 2026-12-29).
+        y = y + rng.uniform(-0.5, 0.5, n) * 0.13
         w = np.ones(n)
     # Loose drops fly off around it.
     m = 1500
@@ -98,7 +98,8 @@ def clump(seed, splash):
     lr = np.clip(rng.lognormal(0.25, 0.42, m), 0.6, 4.2)
     r = np.where(rng.random(n) < 0.012, rng.lognormal(0.35, 0.4, n), 0.5)
     mass, ball = splat(np.concatenate([x, lx]), np.concatenate([y, ly]), np.concatenate([r, lr]), np.concatenate([w, np.full(m, 0.6)]))
-    mass = gaussian_filter(mass, 0.6)
+    mass = gaussian_filter(mass, 0.6 if splash else (7.0, 0.7))
+    ball = ball if splash else gaussian_filter(ball, (9.0, 0.6)) * 1.6
     cover = 1.0 - np.exp(-0.85 * mass)
     cover = np.maximum(cover, np.clip(ball / 1.6, 0, 1) * 0.95)
     # Nothing touches the border of the cell.
@@ -109,7 +110,7 @@ def clump(seed, splash):
     # The lump's own shape: thick where much water lies, fine grain on top.
     high = 9.0 * np.log1p(0.5 * gaussian_filter(mass, 5.0)) + 3.2 * np.log1p(gaussian_filter(mass, 1.6)) + 1.0 * np.log1p(mass) + 0.8 * ball
     dy, dx = np.gradient(high)
-    nx, ny, nz = -dx * 0.55, dy * 0.55, np.ones_like(dx)
+    nx, ny, nz = -dx * 0.30, dy * 0.30, np.ones_like(dx)
     ln = np.sqrt(nx * nx + ny * ny + nz * nz)
     # Light: hollows between threads are darker, and so are thin places where the dark behind shows through.
     hollow = gaussian_filter(high, 7.0) - high
@@ -156,7 +157,7 @@ def drops(seed, stroke):
 
 def main():
     from PIL import Image
-    rows = [np.concatenate([clump(11 + i, False) for i in range(3)] + [drops(71, 1.0)], 1), np.concatenate([clump(41 + i, True) for i in range(3)] + [drops(72, 0.25)], 1)]
+    rows = [np.concatenate([clump(11 + i, False) for i in range(3)] + [drops(71, 2.2)], 1), np.concatenate([clump(41 + i, True) for i in range(3)] + [drops(72, 0.25)], 1)]
     a = np.concatenate(rows, 0)
     # Colour where there is no water would bleed into the smaller mips.
     a[..., :3] = np.where(a[..., 3:] > 0.004, a[..., :3], [0.5, 0.5, 0.6])

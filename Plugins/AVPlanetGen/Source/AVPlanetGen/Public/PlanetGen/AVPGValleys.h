@@ -81,6 +81,7 @@ namespace AV::PlanetGen
 			double Meadow = 0.0; // open ground by the lake's lower shore and along the stream
 			double Stream = 0.0; // stream bed
 			double Wet = 0.0;    // rock face in the spray of a fall
+			double Crag = 0.0;   // rise over run of the rock without its thin beds: their ledges are rock as well
 			DVec3 StreamGradient;
 			double Bed = 0.0;
 			DVec3 BedGradient;
@@ -276,7 +277,7 @@ namespace AV::PlanetGen
 			// stream has cut its steps back into it, each with a pool at the foot of its fall.
 			const double Sv = V - StreamOffset(S, Seed, U), AbsS = Sv < 0.0 ? -Sv : Sv, SignS = Sv < 0.0 ? -1.0 : 1.0;
 			double Floor = 2.6;
-			DVec3 GFloor{};
+			DVec3 GFloor{}, GThin{}; // GThin: what thin beds add to the gradient
 			if (U > S.StepU[0] - 140.0)
 			{
 				const NoiseLayer Lips{NoiseKind::Fbm, 170.0, 5, 2.0, 0.55, 0.0, 0x115ull};
@@ -375,7 +376,9 @@ namespace AV::PlanetGen
 					Lie.Value = Bed.Value + 6.0 * Tilt.Value;
 					Lie.Gradient = Bed.Gradient + Tilt.Gradient * 6.0;
 					const double Shows = Loose * In * Gone * Hard;
+					const DVec3 Before = GFloor;
 					Ledges(8.5, 11.0, Lie, 0.6 * Shows, ((S.Side * (SignS * DLoose * In) + GClimb * (DIn * Loose)) * Hard + (Lip.Gradient - Tilt.Gradient * 0.7) * (Loose * In * DHard)) * (0.6 * Gone), Floor, GFloor);
+					GThin += (GFloor - Before) * (1.0 - Foot);
 				}
 			}
 			// A shallow trough.
@@ -422,11 +425,14 @@ namespace AV::PlanetGen
 					const NoiseLayer Patches{NoiseKind::Fbm, 70.0, 3, 2.0, 0.5, 0.0, 0xF4E5ull};
 					const NoiseSample Patch = EvalLayer(Patches, Seed, Q, MinWave);
 					const double Fresh = SmoothStep(0.0, 0.35, Patch.Value, &DFresh);
+					const DVec3 Before = GWall;
 					Ledges(12.0, 26.0, Lie, 0.3 * Over * Fresh, GWall * (0.3 * DOver * Fresh) + Patch.Gradient * (0.3 * Over * DFresh), Wall, GWall);
+					GThin += GWall - Before;
 				}
 			}
 			Out.Height = S.Level + Floor + Wall;
 			Out.Gradient = GFloor + GWall;
+			Out.Crag = (Out.Gradient - GThin).Length();
 			Out.Peak = Up * SmoothStep(250.0, 900.0, Rise);
 			Out.Calm = Out.Weight * (1.0 - Foot);
 			// Meadows: from the lower shore outwards, in a wandering outline, and a lane up to the falls.
@@ -446,7 +452,7 @@ namespace AV::PlanetGen
 				constexpr double Brim = 1.05; // m the banks stand over the edge of the bed
 				double Dug = 0.0;
 				DVec3 GDug{};
-				auto Dig = [&](double T, const DVec3& GT, double Deep)
+				auto Dig = [&](double T, const DVec3& GT, double Deep, const DVec3& GDeep = DVec3{})
 				{
 					if (T >= 2.4)
 					{
@@ -462,11 +468,36 @@ namespace AV::PlanetGen
 					if (Bowl > Dug)
 					{
 						Dug = Bowl;
-						GDug = GT * (-2.0 * T * Deep);
+						GDug = GT * (-2.0 * T * Deep) + GDeep * (1.0 - T * T);
 					}
 				};
 				const double Ragged = 1.0 + 0.5 * Bank.Value;
-				Dig(AbsS / Brook * Ragged, S.Side * (SignS / Brook * Ragged) + Bank.Gradient * (0.5 * AbsS / Brook), 0.4);
+				// A stream this steep is a chain of pools behind sills of stone. An even chute held 0.3 m of clear water all the
+				// way and looked dry (Kanpeki, 2026-12-29).
+				const NoiseLayer Sills{NoiseKind::Fbm, 45.0, 2, 2.0, 0.5, 0.0, 0x5111ull};
+				const NoiseSample Sill = EvalLayer(Sills, Seed, S.Centre + S.Axis * U, 0.0);
+				constexpr double Apart = 11.0; // m from sill to sill
+				const double Xs = (U + 9.0 * Sill.Value + 3.2 * Bank.Value) / Apart, // no sill runs straight across
+					 Fs = Xs - FastFloor(Xs);
+				const double Own = HashToUnit(Mix64(Seed ^ 0x9001ull ^ (static_cast<uint64_t>(static_cast<int64_t>(FastFloor(Xs))) * 0x9E3779B97F4A7C15ull)));
+				// Downstream is towards smaller U: deepest where the water drops in, shallower towards the next sill.
+				double DTail = 0.0, DHead = 0.0;
+				const double Tail = SmoothStep(0.0, 0.72, Fs, &DTail), Head = 1.0 - SmoothStep(0.84, 1.0, Fs, &DHead);
+				// The pool under a fall has a sill of its own: dug through, it would run dry.
+				double Clear = 1.0, DClear = 0.0;
+				for (int32_t K = 0; K < ValleySite::NumSteps; ++K)
+				{
+					const double Pool = S.PoolRadius[K], Du = U - (S.StepU[K] - 0.55 * Pool), Away = Du < 0.0 ? -Du : Du;
+					if (Away < 1.5 * Pool + 10.0)
+					{
+						Clear = SmoothStep(1.5 * Pool, 1.5 * Pool + 10.0, Away, &DClear);
+						DClear *= Du < 0.0 ? -1.0 : 1.0;
+					}
+				}
+				const double Most = MinWave < 6.0 ? 0.6 + 0.7 * Own : 0.0;
+				Dig(AbsS / Brook * Ragged, S.Side * (SignS / Brook * Ragged) + Bank.Gradient * (0.5 * AbsS / Brook), 0.25 + Most * Clear * Tail * Head,
+					(S.Axis * (1.0 + 9.0 * Dot(Sill.Gradient, S.Axis)) + Bank.Gradient * 3.2) * (Most * Clear * (DTail * Head - Tail * DHead) / Apart) +
+						S.Axis * (Most * DClear * Tail * Head));
 				for (int32_t K = 0; K < ValleySite::NumSteps; ++K)
 				{
 					// Dug where the water lands, right up to the rock.

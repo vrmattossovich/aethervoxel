@@ -42,19 +42,19 @@ static TAutoConsoleVariable<float> CVarMistDensity(TEXT("AV.Valley.MistDensity")
 	TEXT("Extinction of valley mist per metre where it is thickest."));
 static TAutoConsoleVariable<float> CVarMistHeight(TEXT("AV.Valley.MistHeight"), 1.0f,
 	TEXT("How high valley mist stands, 1 = as made."));
-static TAutoConsoleVariable<float> CVarSprayDensity(TEXT("AV.Valley.SprayDensity"), 1.0f,
+static TAutoConsoleVariable<float> CVarSprayDensity(TEXT("AV.Valley.SprayDensity"), 0.5f,
 	TEXT("How thick the spray of falls is: about the extinction on a way as long as it is high."));
 static TAutoConsoleVariable<float> CVarSprayLight(TEXT("AV.Valley.SprayLight"), 0.55f,
 	TEXT("Share of the sky's light that reaches falls and their spray in their gorge, 0 to 1."));
-static TAutoConsoleVariable<float> CVarFallNear(TEXT("AV.Valley.FallNear"), 70.0f,
+static TAutoConsoleVariable<float> CVarFallNear(TEXT("AV.Valley.FallNear"), 40.0f,
 	TEXT("Metres within which falls are clumps of torn water instead of sheets, up to 200 (0 = always sheets)."));
-static TAutoConsoleVariable<int32> CVarFallDrops(TEXT("AV.Valley.FallDrops"), 1,
+static TAutoConsoleVariable<int32> CVarFallDrops(TEXT("AV.Valley.FallDrops"), 2,
 	TEXT("How those clumps are drawn: 1 = solid, lit by the scene; 2 = soft and see-through; 0 = not, sheets only."));
 static TAutoConsoleVariable<float> CVarDropCount(TEXT("AV.Valley.DropCount"), 1.0f,
 	TEXT("Share of the clumps that are drawn, 0 to 1."));
 static TAutoConsoleVariable<float> CVarDropSize(TEXT("AV.Valley.DropSize"), 1.0f,
 	TEXT("Size of the clumps, 1 = as made."));
-static TAutoConsoleVariable<float> CVarDropWear(TEXT("AV.Valley.DropWear"), 1.0f,
+static TAutoConsoleVariable<float> CVarDropWear(TEXT("AV.Valley.DropWear"), 0.8f,
 	TEXT("How torn the clumps are, 1 = as made: less is a closed fall, more an airy one."));
 static TAutoConsoleVariable<float> CVarDropBright(TEXT("AV.Valley.DropBright"), 1.0f,
 	TEXT("Brightness of the clumps, 1 = as made."));
@@ -541,7 +541,7 @@ void UAVValleySubsystem::UpdateVapour(const IAVPlanetSurface* Surface, const AV:
 			{
 				const FVapour& Water = S.Falling[Kind][I];
 				const bool bDraw = bClose && Drops == Kind + 1;
-				LightUp(Water, 1.0f, InGorge, bDraw);
+				LightUp(Water, 1.0f, FMath::Min(InGorge * 1.6f, 1.0f), bDraw); // it stands clear of the rock: as bright as the foam it falls on
 				if (UMaterialInstanceDynamic* M = Water.Material.Get(); M && bDraw)
 				{
 					M->SetVectorParameterValue(TEXT("Size"), FLinearColor(float(F.Drop), float(F.LipHalfWidth), float(F.HalfWidth), float(FallNear)));

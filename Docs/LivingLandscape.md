@@ -148,11 +148,18 @@ land without the map has no mountains that suit one.
 * **From close by a fall is thousands of pieces of torn water** (`Pure/AVFallDrops.h`, `av_drops_hlsl.py`,
   `M_AVFallDrops`). Sheets that cross each other cannot be looked at from 5 m, and neither can a ray-marched body of
   water: it has no motion of its own, so temporal upscaling smears what falls at 20 m/s into vertical streaks (Kanpeki,
-  2026-12-29). Within `AV.Valley.FallNear` metres (70) the sheets fade out and up to 9,000 cards take over. The vertex
+  2026-12-29). Within `AV.Valley.FallNear` metres (40) the sheets fade out and up to 9,000 cards take over. The vertex
   shader moves each along its own path from the clock (free fall against drag, the plume it belongs to, splashes that
   rise and fall back), and because it is masked and opaque it writes depth and motion. Its picture is
   `T_AVTornWater`, a simulated sheet of water that tears into threads and drops (`Tools/Editor/Sky/gen_torn_water.py`),
-  and it wears away as it falls. `AV.Valley.FallDrops`: 1 solid, 2 soft (`M_AVFallDropsSoft`, translucent), 0 keeps the sheets.
+  and it wears away as it falls. Torn water
+  scatters light on all sides, so it is as white in its hollows as on its edges, and the picture holds strokes as long as a drop
+  moves while the eye looks: shaded and frozen like a solid it was falling gravel. `AV.Valley.FallDrops`: 2 soft (`M_AVFallDropsSoft`,
+  translucent, the default), 1 solid, 0 keeps the sheets.
+* **The stream is a chain of pools** behind sills of stone, 11 m apart and 0.5 to 1.5 m deep, on a dark bed. An even chute
+  held 30 cm of clear water all the way and looked dry. The material reads how deep the water is over what really lies
+  below it (`SceneDepthWithoutWater`), so stones get froth, and its ripples bend the view of the bed (`Bend`, 1 = off).
+* **Ledges of thin beds are rock** (`SurfaceInfo::Crag`, the slope without them): as meadow they drew contour lines.
 * **Stream and pools** (`Pure/AVRiverMesh.h`) use the river material, with real depth, current and foam that boils up
   under a fall and drifts off.
 * **Mist and spray** (`M_AVValleyMist`, `M_AVFallSpray`, `av_vapour_hlsl.py`) are boxes whose material walks the view ray

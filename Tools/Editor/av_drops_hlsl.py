@@ -137,16 +137,18 @@ float2 Nt = W.rg * 2.0 - 1.0;
 float3 N = normalize(Right * Nt.x * Flip + Up * Nt.y + V * sqrt(saturate(1.0 - dot(Nt, Nt))));
 // Light goes through drops and out on every side, so part of it does not care which way the clump looks.
 float3 S = normalize(Sun);
-NormalOut = normalize(N * 0.6 + S * 0.55 + AZ * 0.15) * Facing;                // the engine turns it round again on back faces
-// Water in front hides the light from what lies behind it: outside bright, inside grey.
+NormalOut = normalize(N * 0.18 + S * 0.55 + AZ * 0.35) * Facing;                // the engine turns it round again on back faces
+// Light bounces from drop to drop until it leaves on some side: torn water is as white as snow all over, hardly darker
+// inside. Hollows and dark sides drawn like those of a solid made it falling gravel (Kanpeki, 2026-12-29).
 float Own = Dr.Rand(Seed, Turn, 13.0);
-float Deep = lerp(0.42, 1.0, saturate(0.15 + 0.85 * Rich)) * (0.78 + 0.22 * Own);
-if (Splash < 0.5) { Deep *= lerp(0.40, 1.0, Dr.Rand(Seed, Turn, 6.0)); }   // further back in the fall
-float Light = saturate(1.25 * W.b * W.b + 0.18) * Deep;
+float Deep = lerp(0.56, 1.0, saturate(0.05 + 0.95 * Rich)) * (0.86 + 0.14 * Own);
+if (Splash < 0.5) { Deep *= lerp(0.66, 1.0, Dr.Rand(Seed, Turn, 6.0)); }   // further back in the fall
+float Light = lerp(0.55, 1.0, saturate(1.6 * W.b - 0.3)) * Deep;
 float Dither = frac(52.9829189 * frac(dot(floor(Pixel) + 5.588238 * floor(frac(T) * 60.0), float2(0.06711056, 0.00583715))));
 float Sunny = lerp(Shade.x, Shade.y, saturate(P.z / max(Size.x, 1.0)));
-Glow = (SunLight * Sunny * (0.10 + 0.22 * saturate(dot(N, S)) + 0.10 * saturate(-dot(V, S))) + SkyLight * (0.75 + 0.35 * N.z)) * Light * Bright;
-Mask = Cover;
+Glow = (SunLight * Sunny * (0.20 + 0.08 * saturate(dot(N, S)) + 0.10 * saturate(-dot(V, S))) + SkyLight * (0.95 + 0.10 * N.z)) * Light * Bright;
+// Thin water lets the rock behind it through.
+Mask = Cover * lerp(0.35, 0.80, Cover);
 #if AV_MASKED
 Mask = Cover + (Dither - 0.5) * 0.9 * step(0.01, Cover);
 #endif

@@ -1085,6 +1085,13 @@ def build_river():
            "MinReflectUp": scalar("MinReflectUp", 940, 0.09), "MinRough": scalar("MinRoughness", 1040, 0.08),
            "MaxRough": scalar("MaxRoughness", 1140, 0.45), "FoamAlbedo": scalar("FoamAlbedo", 1240, 0.6),
            "FoamSky": rgb(vector("FoamSky", 1340, (0.0, 0.0, 0.0, 0.0)), 1340), "WaterSpec": scalar("WaterSpecular", 1460, 0.25)}
+    # How far it is from the surface to what lies below, along the view: stones in the water get their froth.
+    behind = node(mat, unreal.MaterialExpressionSubtract, -1300, 1420)
+    below = node(mat, unreal.MaterialExpressionSceneDepthWithoutWater, -1600, 1400)
+    try_set(below, "fallback_depth", 0.0)  # less than the water's own: "not known"
+    link(below, "", behind, "A")
+    link(ins["Depth"], "", behind, "B")
+    ins["BehindCm"] = behind
     kinds = {"float": F1, "float3": F3}
     c = custom(mat, -900, 200, "AV river (current, rapids, foam; world-space normal)", av_river_hlsl.HLSL, av_river_hlsl.INPUTS, F3,
                [(n, kinds[k]) for n, k in av_river_hlsl.OUTPUTS])
@@ -1118,6 +1125,12 @@ def build_river():
     link(uv0, "", body, "UV0")
     link(ins["UV1"], "", body, "UV1")
     link(c, "WebOut", body, "Web")
+    link(c, "OverOut", body, "Over")
+    # Ripples bend the view of the bed: without it clear water over gravel looks like dry gravel. 1 = off.
+    mode = getattr(unreal.RefractionMode, "RM_INDEX_OF_REFRACTION", None) if hasattr(unreal, "RefractionMode") else None
+    if mode is not None and not try_set(mat, "refraction_method", mode):
+        try_set(mat, "refraction_mode", mode)
+    to_prop(scalar("Bend", 1900, 1.2), "", unreal.MaterialProperty.MP_REFRACTION)
     link(rgb(vector("LakeAbsorption", 1560, (0.23, 0.145, 0.185, 1.0)), 1560), "", body, "LakeAbs")
     link(rgb(vector("LakeScattering", 1680, (0.008, 0.013, 0.0135, 1.0)), 1680), "", body, "LakeScat")
     link(scalar("CoefficientScale", 1800, 0.01), "", body, "CoefScale")

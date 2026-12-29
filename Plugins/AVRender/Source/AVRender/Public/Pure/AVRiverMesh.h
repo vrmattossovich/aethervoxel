@@ -120,6 +120,22 @@ namespace AV::Render::River
 		// The banks are read from the ground a metre at a time: even out the steps.
 		auto Bank = [&](size_t K, bool bLeft)
 		{
+			// Over a sill the ground falls away beside the water too: as wide as the narrowest place there, or its corners
+			// would hang in the air.
+			double Least = bLeft ? In[K].Left : In[K].Right;
+			bool bSill = false;
+			for (size_t J = K > 2 ? K - 2 : 0; J <= K + 2 && J < In.size(); ++J)
+			{
+				if (J != K && !In[J].bFalling && !In[K].bFalling && std::fabs(Dot(In[J].P - In[K].P, Up)) > 0.12)
+				{
+					bSill = true;
+					Least = std::fmin(Least, bLeft ? In[J].Left : In[J].Right);
+				}
+			}
+			if (bSill)
+			{
+				return Least + 0.1;
+			}
 			double Sum = 0.0, Weight = 0.0;
 			for (int I = -2; I <= 2; ++I)
 			{
@@ -195,7 +211,7 @@ namespace AV::Render::River
 	{
 		double Length = 0.0;
 		for (size_t K = 1; K < Rows.size(); ++K) Length += (Rows[K].P - Rows[K - 1].P).Length();
-		double Along = 0.0, Churn = 0.0, Fade = 12.0;
+		double Along = 0.0, Churn = 0.0, Fade = 12.0, Froth = 0.0;
 		int32_t Before = -1; // first vertex of the row before; -1: none to go on from
 		int32_t ColumnsBefore = 0;
 		for (size_t K = 0; K < Rows.size(); ++K)
@@ -204,6 +220,7 @@ namespace AV::Render::River
 			const double Step = K > 0 ? (R.P - Rows[K - 1].P).Length() : 0.0;
 			Along += Step;
 			Churn *= std::exp(-Step / Fade);
+			Froth *= std::exp(-Step / 2.2); // what a sill throws up drifts into the pool below it
 			if (R.bHidden)
 			{
 				Before = -1;
@@ -227,7 +244,8 @@ namespace AV::Render::River
 			const DVec3 Normal = Cross(Down, R.Across).Normalized();
 			Flow = Down;
 			// The next texel's piece starts without knowing of a fall in this one.
-			const double Foam = std::fmax(RapidFoam(R.Slope), Churn * Smooth(0.0, 30.0, Length - Along));
+			Froth = std::fmax(Froth, RapidFoam(R.Slope));
+			const double Foam = std::fmax(Froth, Churn * Smooth(0.0, 30.0, Length - Along));
 			const double Wide = R.Left + R.Right;
 			const int32_t Columns = Wide < 24.0 ? 7 : (Wide < 60.0 ? 9 : 13);
 			const int32_t First = static_cast<int32_t>(Out.Flat.Positions.size());

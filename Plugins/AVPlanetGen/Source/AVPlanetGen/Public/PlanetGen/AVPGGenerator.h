@@ -88,6 +88,7 @@ namespace AV::PlanetGen
 		double Stream = 0.0;     // bed of a valley's stream
 		double Spray = 0.0;      // rock kept wet by a valley's falls
 		double Valley = 0.0;     // share of a valley's shape in the ground
+		double Crag = 0.0;       // slope of a valley's rock without its thin beds
 		double Snow = 0.0;       // ground under lasting snow
 		double Meadow = 0.0;     // kept open by a valley's lake: hardly a tree, no reeds
 	};
@@ -750,6 +751,7 @@ namespace AV::PlanetGen
 			S.Meadow = Vs.Meadow;
 			S.Spray = Vs.Wet * Vs.Weight;
 			S.Valley = Vs.Weight;
+			S.Crag = Vs.Crag * Vs.Weight;
 
 			// Lakes last: they flatten everything above into a bed and bank around a fixed level.
 			LakeSite Lake;
@@ -851,6 +853,7 @@ namespace AV::PlanetGen
 				S.Stream += Nd.Stream * W;
 				S.Spray += Nd.Spray * W;
 				S.Valley += Nd.Valley * W;
+				S.Crag += Nd.Crag * W;
 				S.Snow += Nd.Snow * W;
 				S.Meadow += Nd.Meadow * W;
 				Dominant = W > Cell.W[Dominant] ? K : Dominant;
@@ -3113,7 +3116,8 @@ namespace AV::PlanetGen
 			Soil -= Steep * (E.SlopeDrying + E.SunDrying * (Facing > -1.0 ? (Facing < 1.0 ? Facing : 1.0) : -1.0));
 			S.Soil = Saturate(Soil);
 
-			if (S.Slope > 0.3)
+			const double Rise = S.Slope > S.Crag ? S.Slope : S.Crag; // a ledge a few metres wide is no meadow
+			if (Rise > 0.3)
 			{
 				// Where a hillside is smooth, the slope alone drew a smooth oval of bare rock in the forest (Kanpeki, 2026-12-29).
 				// From 200 m down, all octaves nearly equal: hills on coarse ground keep it, and no long wave draws ovals of its own.
@@ -3137,7 +3141,7 @@ namespace AV::PlanetGen
 				const BiomeDef& B = Arch.Biomes[static_cast<size_t>(Ids[K])];
 				if (Weights[K] > 0.0 && B.CoverMaterial != Mat::None)
 				{
-					S.Turf += Weights[K] * Ecology::Turf(E, B, S.Open, S.Light, S.Soil, S.Slope * S.Footing, S.Height, S.TemperatureC);
+					S.Turf += Weights[K] * Ecology::Turf(E, B, S.Open, S.Light, S.Soil, Rise * S.Footing, S.Height, S.TemperatureC);
 				}
 			}
 			if (S.Height > E.SnowAltitude && S.TemperatureC < E.SnowFromC)
@@ -3963,6 +3967,7 @@ namespace AV::PlanetGen
 			if (S.Stream > 0.02)
 			{
 				Add(Arch.Valleys.StreamMaterial, 1.5 * S.Stream);
+				Add(Arch.Valleys.WetRockMaterial, 3.2 * SmoothStep(0.72, 0.98, S.Stream)); // under water and at its edge
 			}
 			if (S.Spray > 0.02)
 			{
@@ -3981,7 +3986,8 @@ namespace AV::PlanetGen
 			{
 				const BiomeDef& B = *Biomes[K];
 				const double W = K == 0 ? 1.0 - S.Blend2 : S.Blend2;
-				const double Rock = SmoothStep(0.8 * B.CliffSlope, 1.1 * B.CliffSlope, S.Slope * S.Footing);
+				// Scree and tufts between turf and bare rock: a quick change drew pale patches on every hill (Kanpeki, 2026-12-29).
+				const double Rock = SmoothStep(0.8 * B.CliffSlope, 1.45 * B.CliffSlope, (S.Slope > S.Crag ? S.Slope : S.Crag) * S.Footing);
 				const double Green = B.CoverMaterial != Mat::None ? Turf * (1.0 - Rock) : 0.0;
 				Add(B.CliffMaterial, W * Rock);
 				const double Bare = 1.0 - Rock - Green;
