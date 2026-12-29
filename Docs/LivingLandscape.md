@@ -146,16 +146,22 @@ land without the map has no mountains that suit one.
   they move at the water's own speed and are drawn out as it falls faster.
 * **Stream and pools** (`Pure/AVRiverMesh.h`) use the river material, with real depth, current and foam that boils up
   under a fall and drifts off.
-* **Mist** is seven low banks of local fog of different size over each lake and one volume of spray where each fall lands.
-  A local fog volume shows its radial cover times its height cover: with either at 0 there is no fog. Valley mist follows the sun (thickest
-  around dawn, gone by late morning), damp ground and rain, and wind clears it.
+* **Mist and spray** (`M_AVValleyMist`, `M_AVFallSpray`, `av_vapour_hlsl.py`) are boxes whose material walks the view ray
+  through noise, 16 and 14 steps, up to the first solid thing. Local fog volumes did this first and looked like what they
+  are: smooth balls, white in the deepest shadow (Kanpeki, 2026-12-29). The light is computed: sun after its way through
+  the air, sky, and the share of the sun that clears the mountains. For that a worker asks the ground how high it stands
+  against the sky towards the sun, for 12 x 12 places over the lake and two heights at each fall (90 ms, again when the
+  sun's azimuth has moved by 1.4 degrees). Mist follows the sun (thickest around dawn, gone by late morning), damp ground
+  and rain, and wind clears it.
+* **Falling water stays out of the temporal history** (responsive AA): the mesh stands still while its pattern falls, and
+  averaged over frames the plumes run together into a blurred column.
 * **Sound**: AVAudio adds the powers of all falls within 4 km; distance takes the hiss first, then the roar.
 * **Lasting snow** (`EcologyDef.SnowFromC` and on) lies on high cold ground that is not too steep; plants stop there.
 
 `IAVPlanetSurface::GetValleys` is the contract for all of them. The first call for a valley takes about 20 ms, so it is
 always made from a worker. Look at one with `AV.Player.GotoValley [Number] [falls]` (numbers count from where it was
 first used and keep their valley); `AV.Valley.Mist`, `AV.Valley.ForceMist`,
-`AV.Valley.Spray`, `AV.Valley.MistBanks` (1 to 7) and `AV.Valley.Falls` are live; `AV.Valley.FallLayers` (1 to 3) counts
+`AV.Valley.Spray` and `AV.Valley.Falls` are live; `AV.Valley.FallLayers` (1 to 3) counts
 for valleys shown from then on.
 
 ### Wildlife (step 4)

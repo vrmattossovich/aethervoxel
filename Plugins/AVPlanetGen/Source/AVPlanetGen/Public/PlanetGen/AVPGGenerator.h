@@ -83,6 +83,7 @@ namespace AV::PlanetGen
 		double Open = 1.0;       // glade: 0 closed forest, 1 open
 		double Light = 1.0;      // light that reaches the ground
 		double Turf = 0.0;       // ground hidden by turf
+		double Footing = 1.0;    // how steep a slope is for roots and soil, of its slope: broken ground, not one smooth line
 		double Trail = 0.0;      // animal trail: share of the ground trodden bare
 		double Stream = 0.0;     // bed of a valley's stream
 		double Spray = 0.0;      // rock kept wet by a valley's falls
@@ -825,7 +826,7 @@ namespace AV::PlanetGen
 			SurfaceInfo S;
 			S.CaveRegion = 0.0;
 			S.LakeT = 0.0;
-			S.Soil = S.Open = S.Light = 0.0;
+			S.Soil = S.Open = S.Light = S.Footing = 0.0;
 			int32_t Dominant = 0;
 			int32_t Wettest = 0;
 			for (int32_t K = 0; K < 4; ++K)
@@ -844,6 +845,7 @@ namespace AV::PlanetGen
 				S.Soil += Nd.Soil * W;
 				S.Open += Nd.Open * W;
 				S.Light += Nd.Light * W;
+				S.Footing += Nd.Footing * W;
 				S.Turf += Nd.Turf * W;
 				S.Trail += Nd.Trail * W;
 				S.Stream += Nd.Stream * W;
@@ -3109,6 +3111,13 @@ namespace AV::PlanetGen
 			Soil -= Steep * (E.SlopeDrying + E.SunDrying * (Facing > -1.0 ? (Facing < 1.0 ? Facing : 1.0) : -1.0));
 			S.Soil = Saturate(Soil);
 
+			if (S.Slope > 0.3)
+			{
+				// Where a hillside is smooth, the slope alone drew a smooth oval of bare rock in the forest (Kanpeki, 2026-12-29).
+				const NoiseLayer Outcrops{NoiseKind::Fbm, 72.0, 4, 2.0, 0.6, 0.0, 0xF007ull};
+				const double F = 1.0 + 1.6 * EvalLayer(Outcrops, Seed, Q, MinWave).Value;
+				S.Footing = F < 0.5 ? 0.5 : (F > 1.6 ? 1.6 : F);
+			}
 			S.Open = Ecology::Openness(E, Seed, Q, MinWave);
 			S.Open += (1.0 - S.Open) * S.Meadow;
 			double Crowns = 0.0;
@@ -3125,7 +3134,7 @@ namespace AV::PlanetGen
 				const BiomeDef& B = Arch.Biomes[static_cast<size_t>(Ids[K])];
 				if (Weights[K] > 0.0 && B.CoverMaterial != Mat::None)
 				{
-					S.Turf += Weights[K] * Ecology::Turf(E, B, S.Open, S.Light, S.Soil, S.Slope, S.Height, S.TemperatureC);
+					S.Turf += Weights[K] * Ecology::Turf(E, B, S.Open, S.Light, S.Soil, S.Slope * S.Footing, S.Height, S.TemperatureC);
 				}
 			}
 			if (S.Height > E.SnowAltitude && S.TemperatureC < E.SnowFromC)
@@ -3969,7 +3978,7 @@ namespace AV::PlanetGen
 			{
 				const BiomeDef& B = *Biomes[K];
 				const double W = K == 0 ? 1.0 - S.Blend2 : S.Blend2;
-				const double Rock = SmoothStep(0.8 * B.CliffSlope, 1.1 * B.CliffSlope, S.Slope);
+				const double Rock = SmoothStep(0.8 * B.CliffSlope, 1.1 * B.CliffSlope, S.Slope * S.Footing);
 				const double Green = B.CoverMaterial != Mat::None ? Turf * (1.0 - Rock) : 0.0;
 				Add(B.CliffMaterial, W * Rock);
 				const double Bare = 1.0 - Rock - Green;

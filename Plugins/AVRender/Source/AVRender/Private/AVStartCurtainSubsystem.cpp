@@ -15,13 +15,14 @@
 #include "Widgets/Layout/SBox.h"
 #include "Widgets/Text/STextBlock.h"
 #if WITH_EDITOR
+#include "AssetCompilingManager.h"
 #include "ShaderCompiler.h"
 #endif
 
 static TAutoConsoleVariable<float> CVarStartCurtain(TEXT("AV.Render.StartCurtain"), 15.0f,
 	TEXT("At the start of a game the picture stays black until the ground around the player and its plants stand, at most this many seconds. 0 = show everything from the first frame."));
-static TAutoConsoleVariable<float> CVarStartCurtainShaders(TEXT("AV.Render.StartCurtainShaders"), 90.0f,
-	TEXT("Seconds the start curtain may stay down longer while shaders compile, on the first start after an update. 0 = don't wait for them."));
+static TAutoConsoleVariable<float> CVarStartCurtainShaders(TEXT("AV.Render.StartCurtainShaders"), 240.0f,
+	TEXT("Seconds the start curtain may stay down longer while shaders compile and textures are built, on the first start after an update. 0 = don't wait for them."));
 
 namespace
 {
@@ -29,6 +30,7 @@ namespace
 	constexpr double MiddleSeconds = 2.0; // the plants 350 to 700 m off get this long after the near ones
 	constexpr float FadeSeconds = 0.8f;
 	constexpr double StuckSeconds = 4.0;    // a count that hasn't changed for this long is not waited for
+	constexpr double AssetsStuckSeconds = 20.0; // one large scan alone can take ten
 	constexpr double PipelineSeconds = 3.0; // pipeline states trickle in at every start: this long after the place stands
 	constexpr double NoticeSeconds = 5.0;   // compiling for longer than this needs a word; shaders from the cache take 2 s
 	constexpr double AskSeconds = 2.0;      // materials load bit by bit: ask for the shaders of the new ones this often
@@ -65,6 +67,14 @@ void UAVStartCurtainSubsystem::CountShaders(double Now, bool bWait, bool bStands
 	}
 	NewJobs = GShaderCompilingManager ? GShaderCompilingManager->GetNumRemainingJobs() : 0;
 #endif
+	// Textures and meshes are built the first time, too. Until then a texture is a checker, and trees stand there magenta
+	// (Kanpeki, 2026-12-29: 203 textures were left when the curtain rose).
+	int32 NewAssets = 0;
+#if WITH_EDITOR
+	NewAssets = FMath::Max(FAssetCompilingManager::Get().GetNumRemainingAssets() - NewJobs, 0); // it counts shaders as well
+#endif
+	AssetsMovedAt = NewAssets != Assets ? Now : AssetsMovedAt;
+	Assets = NewAssets;
 	const int32 NewPipelines = int32(PipelineStateCache::NumActivePrecacheRequests());
 	JobsMovedAt = NewJobs != Jobs ? Now : JobsMovedAt;
 	PipelinesMovedAt = NewPipelines != Pipelines ? Now : PipelinesMovedAt;
@@ -137,7 +147,8 @@ void UAVStartCurtainSubsystem::Tick(float DeltaTime)
 	const double Stood = ReadySince > 0.0 ? Now - ReadySince : 0.0;
 	const float Extra = FMath::Max(0.0f, CVarStartCurtainShaders.GetValueOnGameThread());
 	CountShaders(Now, Extra > 0.0f, ReadySince > 0.0);
-	const bool bCompiling = Extra > 0.0f && Jobs > 0 && Now - JobsMovedAt < StuckSeconds;
+	const bool bBuilding = Extra > 0.0f && Assets > 0 && Now - AssetsMovedAt < AssetsStuckSeconds;
+	const bool bCompiling = bBuilding || (Extra > 0.0f && Jobs > 0 && Now - JobsMovedAt < StuckSeconds);
 	CompilingSince = !bCompiling ? 0.0 : CompilingSince > 0.0 ? CompilingSince : Now;
 	const bool bPipelines = Extra > 0.0f && Pipelines > 0 && Now - PipelinesMovedAt < StuckSeconds && Stood < PipelineSeconds;
 	const bool bReady = Stood >= SettleSeconds && (Stood >= MiddleSeconds || Vegetation->IsPlaceReady(2)) && !bCompiling && !bPipelines;
@@ -148,7 +159,7 @@ void UAVStartCurtainSubsystem::Tick(float DeltaTime)
 	if (Now - LoggedAt >= 1.0)
 	{
 		LoggedAt = Now;
-		UE_LOG(LogAetherVoxel, Log, TEXT("AVRender: start curtain, %.1f s: %s; %d shaders to compile, %d pipeline states to build."), Now - StartedAt, *Missing, Jobs, Pipelines);
+		UE_LOG(LogAetherVoxel, Log, TEXT("AVRender: start curtain, %.1f s: %s; %d shaders to compile, %d textures and meshes to build, %d pipeline states to build."), Now - StartedAt, *Missing, Jobs, Assets, Pipelines);
 	}
 	if (bReady || bGiveUp)
 	{

@@ -14,10 +14,12 @@ sys.path.insert(0, str(ROOT / "Tools"))
 sys.path.insert(0, str(ROOT / "Tools" / "Editor"))
 import av_falls_hlsl as falls  # noqa: E402
 import av_river_hlsl as river  # noqa: E402
+import av_vapour_hlsl as vapour  # noqa: E402
 import check_terrain_hlsl  # noqa: E402
 
 KINDS = {"UV0": "float2", "UV1": "float2", "UV2": "float2"}
-KINDS.update({n: "float3" for n in ("Sun", "CamV", "LocalCm", "Org", "N", "Flow", "Vcam", "FoamSky", "LakeAbs", "LakeScat")})
+KINDS.update({n: "float3" for n in ("Sun", "CamV", "LocalCm", "Org", "N", "Flow", "Vcam", "FoamSky", "LakeAbs", "LakeScat", "Rel", "AX", "AY", "AZ", "SunLight", "SkyLight")})
+VAPOUR_KINDS = dict(KINDS, Pixel="float2", Size="float4", Shade="float2")
 
 
 def main() -> int:
@@ -29,6 +31,10 @@ def main() -> int:
         ("river body", "frag", wrap(river.BODY_HLSL, typed(river.BODY_INPUTS), [], [(t, n) for n, t in river.BODY_OUTPUTS], "float3", "frag")),
         ("waterfall, towards the camera", "vert", wrap(falls.WPO_HLSL, typed(falls.WPO_INPUTS), [], [], "float3", "vert")),
     ]
+    maps = [("Texture2D", t, True) for t in vapour.TEXTURES]
+    seen = [(VAPOUR_KINDS.get(n, "float"), n) for n in vapour.INPUTS]
+    for name, code in (("mist", vapour.MIST_HLSL), ("spray", vapour.SPRAY_HLSL)):
+        nodes.append((name, "frag", wrap(code, seen, maps, [(t, n) for n, t in vapour.OUTPUTS], "float3", "frag")))
     glslang = shutil.which("glslangValidator")
     if not glslang:
         print("glslangValidator not found: compile check skipped")

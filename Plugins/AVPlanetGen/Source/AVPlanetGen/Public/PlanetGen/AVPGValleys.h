@@ -397,7 +397,17 @@ namespace AV::PlanetGen
 				Ledges(130.0, 380.0, Fold, 0.55 * Shows * Over, GAmount * 0.55, Wall, GWall);
 				if (MinWave < 6.0)
 				{
-					Ledges(12.0, 16.0, Courses(Seed, Q, MinWave), 0.5 * Over, GWall * (0.5 * DOver), Wall, GWall);
+					// Thin beds. They follow the folds of the rock, not the height: level ones drew contour lines of grass along the
+					// slopes. And they only show where the rock is fresh (Kanpeki, 2026-12-29).
+					const NoiseSample Bed = Courses(Seed, Q, MinWave);
+					NoiseSample Lie;
+					Lie.Value = Bed.Value + 9.0 * Fold.Value;
+					Lie.Gradient = Bed.Gradient + Fold.Gradient * 9.0;
+					double DFresh = 0.0;
+					const NoiseLayer Patches{NoiseKind::Fbm, 210.0, 3, 2.0, 0.5, 0.0, 0xF4E5ull};
+					const NoiseSample Patch = EvalLayer(Patches, Seed, Q, MinWave);
+					const double Fresh = SmoothStep(-0.05, 0.3, Patch.Value, &DFresh);
+					Ledges(12.0, 16.0, Lie, 0.5 * Over * Fresh, GWall * (0.5 * DOver * Fresh) + Patch.Gradient * (0.5 * Over * DFresh), Wall, GWall);
 				}
 			}
 			Out.Height = S.Level + Floor + Wall;

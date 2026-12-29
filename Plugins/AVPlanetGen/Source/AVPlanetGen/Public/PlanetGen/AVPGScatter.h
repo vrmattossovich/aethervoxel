@@ -396,7 +396,7 @@ namespace AV::PlanetGen
 				// Density follows light, soil and slope without a threshold (AVPGEcology.h).
 				const double Beside = (Lod <= TrailScatterLod ? G.TrailSurvival(*V, S, Dir, Ctx) : 1.0) * (1.0 - S.Stream) * (1.0 - S.Snow) *
 					(V->Kind == VegetationKind::Tree ? 1.0 - 0.75 * S.Meadow : 1.0);
-				if (HashToUnit(Mix64(H ^ 0xC)) >= Ecology::Niche(A.Ecology, *V, S.Open, S.Light, S.Soil, S.Slope) * Beside)
+				if (HashToUnit(Mix64(H ^ 0xC)) >= Ecology::Niche(A.Ecology, *V, S.Open, S.Light, S.Soil, S.Slope * S.Footing) * Beside)
 				{
 					continue;
 				}
@@ -406,7 +406,7 @@ namespace AV::PlanetGen
 			{
 				continue;
 			}
-			if (S.Slope > V->MaxSlope || S.Height < V->MinAltitude || S.Height > V->MaxAltitude || S.TemperatureC < V->MinTempC || S.TemperatureC > V->MaxTempC)
+			if (S.Slope * S.Footing > V->MaxSlope || S.Height < V->MinAltitude || S.Height > V->MaxAltitude || S.TemperatureC < V->MinTempC || S.TemperatureC > V->MaxTempC)
 			{
 				continue;
 			}

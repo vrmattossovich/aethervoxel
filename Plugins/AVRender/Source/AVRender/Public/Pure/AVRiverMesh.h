@@ -32,6 +32,8 @@ namespace AV::Render::River
 	{
 		std::vector<DVec3> Positions, Normals, Flow; // Flow: unit, the way the water runs
 		std::vector<float> Speed, Foam, Edge, Depth; // Edge: 0 in the middle, 1 at the bank
+		// Clockwise from above, which is Unreal's front. The other way round no stream showed at all: its material has one
+		// side (Kanpeki, 2026-12-29).
 		std::vector<int32_t> Triangles;
 	};
 
@@ -249,12 +251,12 @@ namespace AV::Render::River
 					const bool bUpper = J + 1 >= Columns || (I + 1 < ColumnsBefore && (I + 1) * (Columns - 1) <= (J + 1) * (ColumnsBefore - 1));
 					if (bUpper)
 					{
-						for (const int32_t V : {Before + I, First + J, Before + I + 1}) Out.Flat.Triangles.push_back(V);
+						for (const int32_t V : {Before + I, Before + I + 1, First + J}) Out.Flat.Triangles.push_back(V);
 						++I;
 					}
 					else
 					{
-						for (const int32_t V : {Before + I, First + J, First + J + 1}) Out.Flat.Triangles.push_back(V);
+						for (const int32_t V : {Before + I, First + J + 1, First + J}) Out.Flat.Triangles.push_back(V);
 						++J;
 					}
 				}

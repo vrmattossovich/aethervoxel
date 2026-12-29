@@ -40,6 +40,8 @@ private:
 	void CountShaders(double Now, bool bWait, bool bStands);
 	void ShowNotice(bool bShow);
 	int32 Jobs = 0;               // shader compile jobs left (development builds)
+	int32 Assets = 0;             // textures and meshes to build (development builds)
+	double AssetsMovedAt = 0.0;
 	int32 Pipelines = 0;          // pipeline states being built
 	double JobsMovedAt = 0.0;     // real seconds either count last changed: a count that is stuck is not waited for
 	double PipelinesMovedAt = 0.0;

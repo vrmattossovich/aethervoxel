@@ -3,21 +3,24 @@
 // UAVValleySubsystem — the moving water and the mist of alpine valleys (IAVPlanetSurface::GetValleys).
 //
 // Each valley near the camera gets one mesh for its stream, pools and falls (Pure/AVRiverMesh.h, AVFallingWater.h;
-// M_AVRiver, M_AVWaterfall), banks of local fog over its lake that thicken towards dawn, and one where each fall lands. The lakes
-// themselves belong to UAVWaterSubsystem, the roar to AVAudio.
+// M_AVRiver, M_AVWaterfall), a layer of mist over its lake that thickens towards dawn (M_AVValleyMist) and spray where each
+// fall lands (M_AVFallSpray). Both are boxes whose material walks the ray through them (av_vapour_hlsl.py); the shadow of the
+// mountains on them comes from the ground itself (Pure/AVVapour.h). The lakes belong to UAVWaterSubsystem, the roar to AVAudio.
 
 #pragma once
 
 #include "CoreMinimal.h"
 #include "Contracts/AVPlanetSurface.h"
 #include "Pure/AVRiverMesh.h"
+#include "Pure/AVVapour.h"
 #include "Subsystems/WorldSubsystem.h"
 #include "Tasks/Task.h"
 #include "AVValleySubsystem.generated.h"
 
-class ULocalFogVolumeComponent;
 class UMaterialInstanceDynamic;
+class UMaterialInterface;
 class UProceduralMeshComponent;
+class UTexture2D;
 
 UCLASS()
 class AVRENDER_API UAVValleySubsystem final : public UTickableWorldSubsystem
@@ -41,12 +44,20 @@ private:
 		FAVValley Valley;
 		AV::Render::River::Water Water; // metres from the lake's centre
 	};
-	/** A bank of mist. */
-	struct FBank
+	/** A box of mist or spray. */
+	struct FVapour
 	{
-		TWeakObjectPtr<ULocalFogVolumeComponent> Fog;
+		TWeakObjectPtr<UProceduralMeshComponent> Box;
+		TWeakObjectPtr<UMaterialInstanceDynamic> Material; // kept by the box
 		AV::DVec3 At; // m from Lake
-		double Radius = 0.0, Strength = 0.0, Phase = 0.0;
+	};
+	/** How high the land stands against the sky towards the sun, as tangents. */
+	struct FHorizon
+	{
+		uint64 Id = 0;
+		AV::DVec3 Way;       // the sun's level direction it holds for
+		TArray<float> Lake;  // Vapour::ShadeCells squared, along the axis first
+		TArray<FVector2f> Feet; // at the pool, at the top of the spray
 	};
 	struct FShown
 	{
@@ -55,26 +66,39 @@ private:
 		double LakeRadius = 0.0;
 		std::vector<AV::Render::Falls::Foot> Feet; // from Lake
 		TWeakObjectPtr<UProceduralMeshComponent> Water;
-		TArray<FBank> Mist;
-		TArray<TWeakObjectPtr<ULocalFogVolumeComponent>> Spray;
+		AV::DVec3 Up, Axis;
+		FVapour Mist;
+		TWeakObjectPtr<UTexture2D> ShadeMap; // kept by the mist's material
+		TArray<FVapour> Spray;               // one per foot
+		FHorizon Horizon;
+		TArray<uint8> Shade;                 // what the map holds
 	};
 
 	static TArray<FBuilt> Build(const IAVPlanetSurface* Surface, const FVector3d& At, const TArray<uint64>& Known, int32 Layers);
 	void Show(const FBuilt& Built);
 	void Remove(FShown& Shown);
 	void Clear();
-	void UpdateMist(const AV::DVec3& Camera);
+	static FHorizon FindHorizon(const IAVPlanetSurface* Surface, uint64 Id, const AV::DVec3& Lake, const AV::DVec3& Axis, double LakeRadius,
+		const std::vector<AV::Render::Falls::Foot>& Feet, const AV::DVec3& Sun);
+	void UpdateVapour(const IAVPlanetSurface* Surface, const AV::DVec3& Camera);
 	void WaitForQuery();
-	ULocalFogVolumeComponent* MakeFog(const AV::DVec3& Up);
+	UMaterialInterface* LoadVapour(const TSoftObjectPtr<UMaterialInterface>& From);
+	FVapour MakeVapour(UMaterialInterface* From, const AV::DVec3& At, const AV::DVec3& Lo, const AV::DVec3& Hi, const AV::DVec3& AxisX, const AV::DVec3& Up);
 	void CollectOverlay(TArray<FString>& Lines) const;
 
 	UPROPERTY(Transient) TObjectPtr<AActor> Actor = nullptr;
 	UPROPERTY(Transient) TObjectPtr<UMaterialInstanceDynamic> Material = nullptr;
+	UPROPERTY(Transient) TObjectPtr<UMaterialInterface> MistMaterial = nullptr;
+	UPROPERTY(Transient) TObjectPtr<UMaterialInterface> SprayMaterial = nullptr;
+	UPROPERTY(Transient) TObjectPtr<UTexture2D> Noise = nullptr;
 	bool bMaterialMissing = false;
+	bool bVapourTried = false;
 
 	TArray<FShown> Valleys;
 	UE::Tasks::TTask<TArray<FBuilt>> Query;
 	bool bQueryInFlight = false;
+	UE::Tasks::TTask<FHorizon> HorizonQuery;
+	bool bHorizonInFlight = false;
 	bool bAsked = false;
 	AV::DVec3 AskedAt;
 	FName Body;

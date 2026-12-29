@@ -1,0 +1,132 @@
+# Copyright AetherVoxel. All rights reserved.
+"""
+av_vapour_hlsl.py - mist over mountain lakes (M_AVValleyMist) and spray at the feet of falls (M_AVFallSpray).
+
+Plain Python, so Tools/check_falls_hlsl.py can compile it in CI without the editor. UAVValleySubsystem draws the inside of
+a box and this walks the ray through it, from the camera (or where the ray enters) to the far side or the first solid
+thing. Local fog volumes did this before: they are perfect balls, know no shadow, and looked like balls (Kanpeki,
+2026-12-29). Here noise tears the outline, nothing in the density has a hard edge, and the light is that of the place:
+the share of the sun that comes over the mountains (Pure/AVVapour.h), thinned by the air it came through.
+
+Local metres. Mist: x up the valley, y across, z above the lake. Spray: x away from the rock, z above the pool.
+UV0, UV1.x: the point on the far side of the box. Noise: value noise in one tap (green = red moved by 37, 17).
+"""
+
+_FUNCTIONS = r"""
+struct AVVapour
+{
+    // Smooth 3D value noise, 0..1, repeats after 256 cells.
+    float Noise(Texture2D Tex, SamplerState Smp, float3 P)
+    {
+        float3 I = floor(P), F = P - I;
+        F = F * F * (3.0 - 2.0 * F);
+        float2 At = (I.xy + float2(37.0, 17.0) * I.z + F.xy + 0.5) / 256.0;
+        float2 V = Tex.SampleLevel(Smp, At, 0.0).xy;
+        return lerp(V.x, V.y, F.z);
+    }
+    // Where the ray from C along D (unit) is inside the box. x > y: nowhere.
+    float2 Box(float3 C, float3 D, float3 Lo, float3 Hi)
+    {
+        float3 S = float3(D.x < 0.0 ? -1.0 : 1.0, D.y < 0.0 ? -1.0 : 1.0, D.z < 0.0 ? -1.0 : 1.0);
+        float3 Inv = S / max(abs(D), 1.0e-5);
+        float3 A = (Lo - C) * Inv, B = (Hi - C) * Inv;
+        float3 N = min(A, B), X = max(A, B);
+        return float2(max(max(N.x, N.y), max(N.z, 0.0)), min(X.x, min(X.y, X.z)));
+    }
+    // Droplets send most light onwards: towards the sun mist glows, away from it it is dull. Thick mist evens that out.
+    float Phase(float C)
+    {
+        const float G = 0.55;
+        float D = 1.0 + G * G - 2.0 * G * C;
+        return 0.10 + 0.55 * (1.0 - G * G) / (12.566 * D * sqrt(D));
+    }
+    float Jitter(float2 Pixel, float T)
+    {
+        float Frame = floor(frac(T) * 60.0);
+        return frac(52.9829189 * frac(dot(floor(Pixel) + 5.588238 * Frame, float2(0.06711056, 0.00583715))));
+    }
+};
+"""
+
+INPUTS = ["UV0", "UV1", "Rel", "AX", "AY", "AZ", "Pixel", "SceneZ", "PixelZ", "T", "Sun", "SunLight", "SkyLight", "Size", "Amount", "Shade"]
+TEXTURES = ["NoiseTex", "ShadeTex"]
+OUTPUTS = [("Opacity", "float")]
+MIST_STEPS, SPRAY_STEPS = 16, 14
+
+# Rel: from the camera to the far side, world cm. AX, AY, AZ: the box's axes in the world.
+_RAY = r"""
+AVVapour Vp;
+float3 Exit = float3(UV0.x, UV0.y, UV1.x);
+float3 Way = float3(dot(Rel, AX), dot(Rel, AY), dot(Rel, AZ)) * 0.01;
+float Far = max(length(Way), 0.01);
+float3 C = Exit - Way, D = Way / Far;
+float Solid = Far * SceneZ / max(PixelZ, 1.0);      // m along the ray to what stands there
+float3 SunL = float3(dot(Sun, AX), dot(Sun, AY), dot(Sun, AZ));
+float Glow = Vp.Phase(dot(D, SunL)), Jit = Vp.Jitter(Pixel, T);
+Opacity = 0.0;
+"""
+
+# Size: lake radius, top of the box. Amount: extinction per m where it is thickest. Shade: not used.
+MIST_HLSL = _FUNCTIONS + _RAY + r"""
+float R = Size.x, Top = Size.y;
+float2 In = Vp.Box(C, D, float3(-1.5 * R, -1.5 * R, -2.0), float3(1.5 * R, 1.5 * R, Top));
+In.y = min(In.y, Solid);
+if (In.x >= In.y) { return float3(0, 0, 0); }
+float Clear = 1.0, Lit = 0.0;
+float Long = In.y - In.x, Before = 0.0;
+[loop] for (int K = 0; K < 16; ++K)
+{
+    // Short steps near the eye, long ones far off.
+    float S1 = (float(K) + 1.0) / 16.0, After = Long * S1 * (0.35 + 0.65 * S1), Step = After - Before;
+    float3 P = C + D * (In.x + Before + Step * Jit);
+    Before = After;
+    float Coarse = saturate(1.6 - Step / 30.0), Fine = saturate(1.5 - Step / 9.0);
+    // Banks: some of the lake is covered, some is not, and they reach over the shore where it is flat.
+    float Bank = Vp.Noise(NoiseTex, NoiseTexSampler, float3(P.xy / (0.42 * R) + float2(T * 0.0035 + 31.0, 57.0), T * 0.004 + 3.0));
+    float Wisp = Vp.Noise(NoiseTex, NoiseTexSampler, float3(P.xy / 38.0 + float2(T * 0.018 + 11.0, 90.0), P.z / 17.0 + T * 0.012 + 20.0));
+    float Shred = Fine > 0.0 ? Vp.Noise(NoiseTex, NoiseTexSampler, float3(P.xy / 11.0 + float2(T * 0.07 + 73.0, 21.0), P.z / 5.0 + T * 0.04 + 40.0)) : 0.5;
+    float Torn = lerp(0.5, Wisp, Coarse) * 0.68 + lerp(0.5, Shred, Fine) * 0.32;
+    float Out = length(P.xy) / R;
+    float Cover = smoothstep(0.42, 1.02, 1.18 * Bank + 0.62 * (1.0 - Out) + 0.55 * (Torn - 0.5));
+    Cover *= saturate((1.5 - Out) * 4.0);
+    // It lies on the water and lifts off in tongues.
+    float High = max((1.5 + 20.0 * Cover * Bank) * (0.12 + 3.2 * Torn * Torn), 0.5), Z = max(P.z, 0.0);
+    float Dense = Cover * exp(-Z / High * 1.2) * smoothstep(0.18, 0.62, Torn + 0.25 * Cover) * saturate((Top - P.z) * 0.2);
+    float Hide = 1.0 - exp(-Dense * Amount * Step);
+    float Sunny = ShadeTex.SampleLevel(ShadeTexSampler, P.xy / (3.0 * R) + 0.5, 0.0).x;
+    Lit += Clear * Hide * Sunny;
+    Clear *= 1.0 - Hide;
+}
+Opacity = 1.0 - Clear;
+return SunLight * (Glow * Lit / max(Opacity, 1.0e-4)) + SkyLight;
+"""
+
+# Size: how far it reaches from the rock, to each side, up; half the width of the fall there. Shade: sun at the pool and at
+# the top of the cloud.
+SPRAY_HLSL = _FUNCTIONS + _RAY + r"""
+float2 In = Vp.Box(C, D, float3(-0.45 * Size.x, -Size.y, -1.0), float3(Size.x, Size.y, Size.z));
+In.y = min(In.y, Solid);
+if (In.x >= In.y) { return float3(0, 0, 0); }
+float Clear = 1.0, Lit = 0.0, Step = (In.y - In.x) / 14.0;
+float Cell = max(0.16 * Size.z, 1.2);                       // m: billows grow with the fall
+[loop] for (int K = 0; K < 14; ++K)
+{
+    float3 P = C + D * (In.x + (float(K) + Jit) * Step);
+    // The falling water drives air down and outwards: the spray rolls away from the rock, rises and thins out.
+    float3 Q = P / Cell - float3(0.55, 0.0, 0.32) * T * (3.0 / Cell) + float3(300.0, 97.0, 200.0);
+    Q -= 256.0 * floor(Q / 256.0);
+    float N1 = Vp.Noise(NoiseTex, NoiseTexSampler, Q);
+    float N2 = Vp.Noise(NoiseTex, NoiseTexSampler, Q * 2.7 + float3(17.0, 5.0, T * 0.35));
+    float N3 = Vp.Noise(NoiseTex, NoiseTexSampler, Q * 6.9 + float3(43.0, 71.0, T * 0.8));
+    float Torn = 0.52 * N1 + 0.31 * N2 + 0.17 * N3;
+    float X = P.x > 0.0 ? P.x / Size.x : -P.x / (0.45 * Size.x), Y = max(abs(P.y) - Size.w, 0.0) / max(Size.y - Size.w, 1.0), Z = max(P.z, 0.0) / Size.z;
+    float Near = exp(-2.6 * X * X - 3.0 * Y * Y - 2.6 * Z);   // 1 where the water lands
+    Near *= saturate((1.0 - X) * 4.0) * saturate((1.0 - Y) * 4.0) * saturate((1.0 - Z) * 4.0);
+    float Dense = Near * smoothstep(0.58 - 0.56 * Near, 0.95 - 0.45 * Near, Torn);
+    float Hide = 1.0 - exp(-Dense * Amount * Step);
+    Lit += Clear * Hide * lerp(Shade.x, Shade.y, saturate(Z));
+    Clear *= 1.0 - Hide;
+}
+Opacity = 1.0 - Clear;
+return SunLight * (Glow * Lit / max(Opacity, 1.0e-4)) + SkyLight;
+"""

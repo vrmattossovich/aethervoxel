@@ -2392,7 +2392,7 @@ namespace AV::PlanetGen::Tests
 	}
 
 	/** The home planet's own map (Content/AVPlanets/Aster.avmap), for runners that can read the file. */
-	inline constexpr uint64_t GoldenMapHash = 0xd3543a016cd7521full;
+	inline constexpr uint64_t GoldenMapHash = 0x3f976e11dd2dcc03ull;
 	inline void HomeMap(Reporter& R, const std::shared_ptr<const TerrainMap>& Map)
 	{
 		// The calibration points that came with the map: column, row (from the north-west), sample code.
@@ -2413,7 +2413,7 @@ namespace AV::PlanetGen::Tests
 		R.True("Home map: golden hash matches", Hash == GoldenMapHash);
 		if (Hash != GoldenMapHash)
 		{
-			std::printf("      GoldenMapHash = 0x%016llxull\n", static_cast<unsigned long long>(Hash));
+			std::printf("      GoldenMapHash = 0x3f976e11dd2dcc03%016llxull\n", static_cast<unsigned long long>(Hash));
 		}
 		int Land = 0, Forest = 0;
 		constexpr int N = 20000;

@@ -34,6 +34,7 @@ namespace AV::Render::Falls
 		DVec3 P;
 		double Drop = 0.0; // m
 		double HalfWidth = 0.0;
+		DVec3 Forward;       // unit, level, away from the rock
 	};
 
 	/** The lip of a fall and the rock below it. */
@@ -119,7 +120,7 @@ namespace AV::Render::Falls
 			}
 			Landing += Reach / Layers;
 		}
-		Foot F{L.P + L.Forward * Landing - L.Up * L.Drop, L.Drop, SheetWidth(L.HalfWidth, L.Drop)};
+		Foot F{L.P + L.Forward * Landing - L.Up * L.Drop, L.Drop, SheetWidth(L.HalfWidth, L.Drop), L.Forward};
 		if (L.Drop < 2.0)
 		{
 			return F;

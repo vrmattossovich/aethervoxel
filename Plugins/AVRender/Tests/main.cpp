@@ -10,6 +10,7 @@
 #include "Pure/AVLooseStones.h"
 #include "Pure/AVPlantSizes.h"
 #include "Pure/AVRiverMesh.h"
+#include "Pure/AVVapour.h"
 #include "Pure/AVTrunk.h"
 #include "Pure/AVWaterMesh.h"
 #include "Pure/AVWeatherModel.h"
@@ -2166,11 +2167,60 @@ namespace
 		}
 		Check(!F.Positions.empty() && bFlat && bIn, "stream: lies flat between the falls");
 		Check(bBoil, "stream: the pools boil under the falls");
+		size_t Seen = 0;
+		for (size_t T = 0; T + 2 < F.Triangles.size(); T += 3)
+		{
+			const DVec3 A = F.Positions[size_t(F.Triangles[T])], B = F.Positions[size_t(F.Triangles[T + 1])], C = F.Positions[size_t(F.Triangles[T + 2])];
+			Seen += Dot(Cross(C - A, B - A), Up) >= 0.0;
+		}
+		Check(Seen * 3 == F.Triangles.size(), "stream: every triangle shows its front to the sky (clockwise, Unreal culls the rest)");
 		River::Water One;
 		River::BuildStream(In, Up, 2.0, 1, One);
 		Check(One.Falling.Positions.size() < N, "falls: fewer layers, fewer vertices");
 		Check(Falls::ValleyMist(2.0, true, 0.8, 1.0) > 4.0 * Falls::ValleyMist(50.0, true, 0.8, 1.0), "mist: thick at dawn, thin at noon");
 		Check(Falls::ValleyMist(2.0, true, 0.8, 12.0) < 0.01, "mist: wind clears it");
+	}
+}
+
+namespace
+{
+	/** Mist and spray: shadow of the mountains, colour of the low sun, the noise's second channel, a box seen from inside. */
+	void VapourLight()
+	{
+		namespace VP = AV::Render::Vapour;
+		constexpr double R = 500000.0;
+		const DVec3 At{0, 0, R + 100.0}, Way{1, 0, 0};
+		const double Flat = VP::Horizon(At, Way, R, [](const DVec3&) { return 100.0; });
+		const double Wall = VP::Horizon(At, Way, R, [](const DVec3& P) { return P.X > 900.0 ? 1100.0 : 100.0; });
+		Check(Flat <= 0.0 && Flat > -0.03, "horizon: level ground does not rise");
+		Check(Wall > 0.75 && Wall < 1.15, "horizon: a wall 1 km high and 1 km off stands at about 45 degrees");
+		Check(VP::SunOver(0.3, Wall) == 0.0 && VP::SunOver(1.5, Wall) == 1.0, "horizon: the sun behind a wall gives no light, over it all of it");
+		const DVec3 High = VP::SunThroughAir(1.0, 1.0), Low = VP::SunThroughAir(0.035, 1.0), Down = VP::SunThroughAir(-0.05, 1.0);
+		Check(High.X > 0.9 && High.Z > 0.7, "sun: nearly white overhead");
+		Check(Low.X < 0.6 && Low.X > 4.0 * Low.Z && Low.X > Low.Y && Low.Y > Low.Z, "sun: weak and red over the horizon");
+		Check(Down.X == 0.0, "sun: none after sunset");
+		const std::vector<uint8_t> N = VP::NoiseBytes();
+		bool bMoved = N.size() == 256u * 256u * 2u;
+		double Mean = 0.0;
+		for (int Y = 0; Y < 256; ++Y)
+		{
+			for (int X = 0; X < 256; ++X)
+			{
+				bMoved = bMoved && N[size_t(Y * 256 + X) * 2 + 1] == N[size_t(((Y + 17) % 256) * 256 + (X + 37) % 256) * 2];
+				Mean += N[size_t(Y * 256 + X) * 2] / 65536.0;
+			}
+		}
+		Check(bMoved && std::fabs(Mean - 127.5) < 3.0, "noise: green is red moved by (37, 17), evenly spread");
+		const VP::Box B = VP::InsideOf({-3, -2, -1}, {5, 4, 9});
+		bool bInside = B.Triangles.size() == 36;
+		double Area = 0.0;
+		for (size_t T = 0; T < B.Triangles.size(); T += 3)
+		{
+			const DVec3 A = B.Corners[size_t(B.Triangles[T])], Front = Cross(B.Corners[size_t(B.Triangles[T + 2])] - A, B.Corners[size_t(B.Triangles[T + 1])] - A);
+			bInside = bInside && Dot(Front, DVec3{1, 1, 4} - A) > 0.0;
+			Area += 0.5 * Front.Length();
+		}
+		Check(bInside && std::fabs(Area - 2.0 * (8 * 6 + 8 * 10 + 6 * 10)) < 1.0e-6, "box: closed, its front faces inwards");
 	}
 }
 
@@ -2199,6 +2249,7 @@ int main()
 		{"GroundScan", GroundScan},
 		{"RainShaftSearch", RainShaftSearch},
 		{"FallingWater", FallingWater},
+		{"VapourLight", VapourLight},
 		{"HazardOverlay", HazardOverlay},
 		{"PrecipitationStopsAboveTheClouds", PrecipitationStopsAboveTheClouds},
 		{"TrailMaterialTable", TrailMaterialTable},
