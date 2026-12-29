@@ -30,7 +30,8 @@ namespace
 	constexpr float FadeSeconds = 0.8f;
 	constexpr double StuckSeconds = 4.0;    // a count that hasn't changed for this long is not waited for
 	constexpr double PipelineSeconds = 3.0; // pipeline states trickle in at every start: this long after the place stands
-	constexpr double NoticeSeconds = 5.0;   // black for longer than this needs a word
+	constexpr double NoticeSeconds = 5.0;   // compiling for longer than this needs a word; shaders from the cache take 2 s
+	constexpr double AskSeconds = 2.0;      // materials load bit by bit: ask for the shaders of the new ones this often
 }
 
 bool UAVStartCurtainSubsystem::DoesSupportWorldType(const EWorldType::Type WorldType) const
@@ -49,14 +50,17 @@ void UAVStartCurtainSubsystem::Deinitialize()
 	Super::Deinitialize();
 }
 
-void UAVStartCurtainSubsystem::CountShaders(double Now, bool bSubmit)
+void UAVStartCurtainSubsystem::CountShaders(double Now, bool bWait, bool bStands)
 {
 	int32 NewJobs = 0;
 #if WITH_EDITOR
-	if (bSubmit && !bSubmitted)
+	if (bWait && !bAskedLast && (bStands || Now >= NextAsk))
 	{
 		// Materials compile when they are first drawn. The ground round the feet is first drawn some steps into a walk.
-		bSubmitted = true;
+		// Asked for while the ground still loads: even shaders from the cache take 2 s, on every start (Kanpeki). The last
+		// time is when the near plants stand, because every material of the start is loaded then.
+		bAskedLast = bStands;
+		NextAsk = Now + AskSeconds;
 		UMaterialInterface::SubmitRemainingJobsForWorld(nullptr, EMaterialShaderPrecompileMode::Background);
 	}
 	NewJobs = GShaderCompilingManager ? GShaderCompilingManager->GetNumRemainingJobs() : 0;
@@ -132,15 +136,15 @@ void UAVStartCurtainSubsystem::Tick(float DeltaTime)
 	}
 	const double Stood = ReadySince > 0.0 ? Now - ReadySince : 0.0;
 	const float Extra = FMath::Max(0.0f, CVarStartCurtainShaders.GetValueOnGameThread());
-	// Near plants stand: every material of the start is loaded, so all shaders can be asked for at once.
-	CountShaders(Now, Extra > 0.0f && Stood > 0.0);
+	CountShaders(Now, Extra > 0.0f, ReadySince > 0.0);
 	const bool bCompiling = Extra > 0.0f && Jobs > 0 && Now - JobsMovedAt < StuckSeconds;
+	CompilingSince = !bCompiling ? 0.0 : CompilingSince > 0.0 ? CompilingSince : Now;
 	const bool bPipelines = Extra > 0.0f && Pipelines > 0 && Now - PipelinesMovedAt < StuckSeconds && Stood < PipelineSeconds;
 	const bool bReady = Stood >= SettleSeconds && (Stood >= MiddleSeconds || Vegetation->IsPlaceReady(2)) && !bCompiling && !bPipelines;
 	// The usual limit counts from the end of the compiling: meshes wait for their shaders, and plants for their meshes.
 	BusyAt = bCompiling ? Now : FMath::Max(BusyAt, StartedAt);
 	const bool bGiveUp = Now - BusyAt >= Longest || Now - StartedAt >= Longest + Extra;
-	ShowNotice(!bReady && !bGiveUp && bCompiling && Now - StartedAt >= NoticeSeconds);
+	ShowNotice(!bReady && !bGiveUp && bCompiling && Now - CompilingSince >= NoticeSeconds);
 	if (Now - LoggedAt >= 1.0)
 	{
 		LoggedAt = Now;

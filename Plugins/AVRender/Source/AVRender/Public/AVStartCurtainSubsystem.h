@@ -36,14 +36,16 @@ private:
 	double LoggedAt = 0.0;   // real seconds
 	double NextLook = 0.0;
 
-	/** Compile jobs and pipeline states still on their way; asks once for all shaders of the loaded materials. */
-	void CountShaders(double Now, bool bSubmit);
+	/** Compile jobs and pipeline states still on their way. bWait: also asks for the shaders of all loaded materials, until the near place stands. */
+	void CountShaders(double Now, bool bWait, bool bStands);
 	void ShowNotice(bool bShow);
 	int32 Jobs = 0;               // shader compile jobs left (development builds)
 	int32 Pipelines = 0;          // pipeline states being built
 	double JobsMovedAt = 0.0;     // real seconds either count last changed: a count that is stuck is not waited for
 	double PipelinesMovedAt = 0.0;
 	double BusyAt = 0.0;          // last time first-start work was under way
-	bool bSubmitted = false;
+	double CompilingSince = 0.0;  // real seconds, 0 = nothing compiles
+	double NextAsk = 0.0;
+	bool bAskedLast = false;
 	TSharedPtr<class SWidget> Notice;
 };
