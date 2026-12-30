@@ -17,6 +17,7 @@
 #include "Frames/AVFrameSubsystem.h"
 #include "Pure/AVFlightSpawnPlanner.h"
 #include "Services/AVServiceRegistry.h"
+#include "Services/AVStartHoldSubsystem.h"
 #include "Components/InstancedStaticMeshComponent.h"
 #include "Engine/Engine.h"
 #include "Engine/StaticMesh.h"
@@ -982,6 +983,11 @@ bool UAVFlightSubsystem::SpawnNearPlayer()
 
 void UAVFlightSubsystem::Tick(float DeltaTime)
 {
+	if (UAVStartHoldSubsystem* Hold = GetWorld()->GetSubsystem<UAVStartHoldSubsystem>())
+	{
+		// Up to the first answer only: with no take-off site near, the next try is 10 s away.
+		Hold->SetPending(AV::Start::Work::Aircraft, PlanJob.IsValid());
+	}
 	if (PlanJob.IsValid())
 	{
 		if (PlanJob->bDone.load(std::memory_order_acquire))

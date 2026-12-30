@@ -18,6 +18,7 @@
 #include "Pure/AVParking.h"
 #include "Pure/AVGasGiantAtmosphere.h"
 #include "Services/AVServiceRegistry.h"
+#include "Services/AVStartHoldSubsystem.h"
 #include "Time/AVUniversalClockSubsystem.h"
 
 #include "Engine/Engine.h"
@@ -1129,20 +1130,34 @@ void UAVSaucerSubsystem::Tick(float DeltaTime)
 	TickSoak(DeltaTime);
 	TickJumpTour(DeltaTime);
 	TickParkTest(DeltaTime);
-	if (bAutoSpawnDone || CVarSaucerAutoSpawn.GetValueOnGameThread() == 0)
+	const APlayerController* PC = GetWorld()->GetFirstPlayerController();
+	const APawn* Pawn = PC ? PC->GetPawn() : nullptr;
+	const bool bWanted = !bAutoSpawnDone && CVarSaucerAutoSpawn.GetValueOnGameThread() != 0;
+	const bool bOnFoot = Pawn && !Pawn->IsA<AAVAircraft>() && !Pawn->IsA<AAVSaucer>() && !Pawn->IsA<AAVRocket>();
+	UAVStartHoldSubsystem* Hold = GetWorld()->GetSubsystem<UAVStartHoldSubsystem>();
+	const AV::Start::Phase Phase = Hold ? Hold->GetPhase() : AV::Start::Phase::Open;
+	if (Hold)
+	{
+		Hold->SetPending(AV::Start::Work::Saucer, bWanted && bOnFoot && AutoTries == 0 && Pawn->GetVelocity().Size() < 50.0); // nobody who already walks is kept waiting
+	}
+	if (!bWanted)
 	{
 		return;
 	}
-	const APlayerController* PC = GetWorld()->GetFirstPlayerController();
-	const APawn* Pawn = PC ? PC->GetPawn() : nullptr;
-	if (!Pawn || Pawn->IsA<AAVAircraft>() || Pawn->IsA<AAVSaucer>() || Pawn->IsA<AAVRocket>())
+	if (!bOnFoot)
 	{
 		StillSeconds = 0.0f;
 		return;
 	}
 	StillSeconds = Pawn->GetVelocity().Size() < 50.0 ? StillSeconds + DeltaTime : 0.0f;
 	RetrySeconds -= DeltaTime;
-	if (StillSeconds < 4.0f || RetrySeconds > 0.0f)
+	// Behind the start curtain: not before the trees round the player are solid, then at once. After the aircraft, as always.
+	const bool bHidden = Phase == AV::Start::Phase::PlaceStands;
+	if (Phase == AV::Start::Phase::Loading || (bHidden && Hold->GetHolds().IsPending(AV::Start::Work::Aircraft)))
+	{
+		return;
+	}
+	if (StillSeconds < (bHidden ? 1.0f : 4.0f) || RetrySeconds > 0.0f)
 	{
 		return;
 	}

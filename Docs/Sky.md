@@ -188,6 +188,8 @@ log and on screen. Run it at the spawn, at 2 km and from orbit.
 | `AV.Vegetation.GeneratedSwayLod` | 2 | coarsest chunk LOD whose generated trees and shrubs sway; farther ones use Nanite's faster rasteriser (99 = all) |
 | `AV.Vegetation.MaskDistance` | 0 | metres past which Nanite plants skip their leaf masks (0 = never); `AV.Perf.Bench` prices it |
 | `AV.Quality.Preset` | 0 | 0 = cinematic (settings as the graphics menu has them), 1 = gameplay (60 fps on foot; items and savings in `Pure/AVQualityPreset.h`). Also in the menu under Display, Preset |
+| `AV.Render.StartCurtain` | 15 | the picture stays black at the start until the ground and the plants near the player stand, at most this many seconds; 0 = off |
+| `AV.Render.StartCurtainCraft` | 5 | seconds it may stay down longer until the saucer and the rocket are placed (`Pure/AVStartHold.h`); 0 = don't wait |
 | `AV.Weather.Enable` | 1 | weather model, atlas, effects |
 | `AV.Weather.AtlasSeconds` | 2 | real seconds between atlas rebuilds (at most 120 game s apart) |
 | `AV.Weather.Wind` | 1 | scale of the weather wind given to aircraft, player and audio |
