@@ -498,6 +498,26 @@ namespace AV::PlanetGen
 		/** Standard deviation of the heights within about three kilometres on a 500 km world, m on the map's scale. Smooth. */
 		double Ruggedness(const Place& P) const { return Filter<false>(Rug, P, MetresPerCode).Value; }
 
+		/** 0 where no texel of the sea lies within about 600 m (on a 500 km world), 1 out on it. Smooth. */
+		double SeaShare(const Place& P) const
+		{
+			const Mip& G = Mips[0];
+			const double FX = (P.Lon * InvTwoPi + 0.5) * W - 0.5, FY = (P.Down * InvPi + 0.5) * H - 0.5;
+			const int32_t X0 = Floor(FX), Y0 = Floor(FY);
+			double WX[4], WY[4], DX[4], DY[4];
+			BSpline(FX - X0, WX, DX);
+			BSpline(FY - Y0, WY, DY);
+			double Sum = 0.0;
+			for (int32_t J = 0; J < 4; ++J)
+			{
+				for (int32_t I = 0; I < 4; ++I)
+				{
+					Sum += G.Data[Index(G, X0 + I - 1, Y0 + J - 1)] < 0 ? WX[I] * WY[J] : 0.0;
+				}
+			}
+			return Sum;
+		}
+
 		double Moisture(const Place& P) const
 		{
 			const ByteGrid G{MoistW, MoistH, Moist.data()};

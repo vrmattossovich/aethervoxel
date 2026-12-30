@@ -73,6 +73,22 @@ namespace AV::PlanetGen
 		/** Take the place of ClimateModel's. A curve above 1: warm to the 40th parallel, quickly colder past the 60th. */
 		double LatitudeCurve = 1.5;
 		double EquatorTempC = 28.0;
+		/**
+		 * Wide biome borders: takes the place of PlanetArchetype::BiomeBlendWidth and brings in a third biome, so that nothing
+		 * jumps where the second one changes. 0 = the archetype's two biomes.
+		 */
+		double BiomeBlendWidth = 0.8;
+		/** Tree lines and other limits at a height fade over this many times BiomeDef's metres. */
+		double HighFadeScale = 8.0;
+		/** Lets borders wander instead of following one contour line. */
+		NoiseLayer Borders{NoiseKind::Fbm, 420.0, 2, 2.0, 0.55, 0.0, 841};
+		double BorderTempC = 0.6;
+		double BorderMoisture = 0.015;
+		/** Mountains (AVPGCrags.h): depth of the gullies in shares of their spacing, and the beds of hard rock; 0 = smooth. */
+		double Gullies = 0.18;
+		double Beds = 0.9;
+		/** Metres of sand between the open sea and the plants on level ground. */
+		double SandWidth = 60.0;
 		/** From this LOD on (voxels of 64 m) a lake is flat ground of water material, not a bed. */
 		int32_t FlatLakesFromLod = 7;
 	};

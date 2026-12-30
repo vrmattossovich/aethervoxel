@@ -30,6 +30,7 @@
 #pragma once
 
 #include "AVPGArchetype.h"
+#include "AVPGCrags.h"
 #include "AVPGEcology.h"
 #include "AVPGNoise.h"
 #include "AVPGTrails.h"
@@ -61,6 +62,8 @@ namespace AV::PlanetGen
 		int32_t Biome = -1;
 		int32_t Biome2 = -1;
 		double Blend2 = 0.0;          // weight of Biome2, 0..0.5
+		int32_t Biome3 = -1;          // only on worlds with a terrain map
+		double Blend3 = 0.0;          // weight of Biome3, 0..1/3; the first biome has what is left
 		bool bUnderwater = false;
 		double StrataOffset = 0.0;    // m added to depth before the strata lookup (folds, outcrops)
 		double CaveRegion = -1.0;     // cave-system mask; caves exist where > CaveDef::RegionThreshold
@@ -193,6 +196,8 @@ namespace AV::PlanetGen
 		double CaveRegion = -1.0;
 		double StrataOffset = 0.0;
 		double Rugged = 0.0;          // local relief of the terrain map, m (0 without one)
+		double DryLand = 0.0;         // m above the sea that land of the map keeps, whatever relief is added
+		double Inland = 0.0;          // 0 beside the open sea .. 1 beyond its sand
 	};
 
 	/** The two tunnel fields at a cave-lattice node. */
@@ -690,15 +695,19 @@ namespace AV::PlanetGen
 			// Climate and biome from the pre-detail height (so detail does not speckle biomes).
 			Climate(Dir, Mc, H, Cv, S);
 			S.TemperatureC -= Arch.Valleys.PeakChill * Vs.Peak * Vs.Weight;
-			PickBiome(H, S);
+			PickBiome(H, S, Q, MinWave, Mc.Inland);
 
 			// Biome relief, blended across the border.
 			if (S.Biome >= 0)
 			{
-				AddRelief(Arch.Biomes[static_cast<size_t>(S.Biome)], 1.0 - S.Blend2, Q, MinWave, H, G);
+				AddRelief(Arch.Biomes[static_cast<size_t>(S.Biome)], 1.0 - S.Blend2 - S.Blend3, Q, MinWave, H, G);
 				if (S.Biome2 >= 0 && S.Blend2 > 0.0)
 				{
 					AddRelief(Arch.Biomes[static_cast<size_t>(S.Biome2)], S.Blend2, Q, MinWave, H, G);
+				}
+				if (S.Biome3 >= 0 && S.Blend3 > 0.0)
+				{
+					AddRelief(Arch.Biomes[static_cast<size_t>(S.Biome3)], S.Blend3, Q, MinWave, H, G);
 				}
 			}
 
@@ -709,6 +718,15 @@ namespace AV::PlanetGen
 				const double Amount = T.DetailHeight * (1.0 + Crags) * (1.0 - 0.7 * Vs.Calm); // valley floors were levelled by ice
 				H += D.Value * Amount;
 				G += D.Gradient * Amount;
+			}
+			if (Map && Vs.Weight < 1.0)
+			{
+				// Gullies, ribs and beds of rock. Valleys have their own.
+				Crags::Add(T.Map.Gullies, T.Map.Beds, 1.0 - Vs.Weight, Mc.Rugged, Seed, Dir, Q, MinWave, Mc.BaseGrad, H, G);
+			}
+			if (Mc.DryLand > 0.0)
+			{
+				KeepDry(Mc.DryLand, H, G);
 			}
 
 			// Height stamps: craters and mesas.
@@ -877,6 +895,8 @@ namespace AV::PlanetGen
 			S.Biome = Nodes[Dominant]->Biome;
 			S.Biome2 = Nodes[Dominant]->Biome2;
 			S.Blend2 = Nodes[Dominant]->Blend2;
+			S.Biome3 = Nodes[Dominant]->Biome3;
+			S.Blend3 = Nodes[Dominant]->Blend3;
 			S.bUnderwater = S.Height < S.WaterLevel;
 			return S;
 		}
@@ -1824,12 +1844,28 @@ namespace AV::PlanetGen
 			return M;
 		}
 
+		/** Ground under Floor sinks no deeper than halfway to the sea: a plain keeps its dips, as wet meadow. */
+		static void KeepDry(double Floor, double& H, DVec3& G)
+		{
+			const double D = Floor - H;
+			if (D <= 0.0)
+			{
+				return;
+			}
+			// At most Deep under the floor. Towards the map's waterline (Floor 0) that grows without end, so the bed has no step there.
+			const double Deep = 0.5 * Floor + (Floor < 1.0 ? 0.4 * (1.0 - Floor) * (1.0 - Floor) / Floor : 0.0);
+			const double T = 1.0 / (Deep + D); // starts with the ground's own slope, so no crease shows
+			H = Floor - Deep * D * T;
+			G = G * (Deep * Deep * T * T);
+		}
+
 		/** The macro fields of a world with a terrain map: the map, bent and roughened between its texels. */
 		void EvalMapNode(const DVec3& Q, double MinWave, MacroInfo& M) const
 		{
 			const TerrainMapDef& D = Arch.Terrain.Map;
 			const ClimateModel& Cm = Arch.Climate;
 			DVec3 At = Q;
+			double Bend = 0.0;
 			if (D.WarpAmplitude > 0.0)
 			{
 				NoiseLayer W = D.Warp;
@@ -1839,6 +1875,7 @@ namespace AV::PlanetGen
 				W.Salt += 1000;
 				const double WZ = EvalLayer(W, Seed, Q, MinWave).Value;
 				At += DVec3{WX, WY, WZ} * D.WarpAmplitude;
+				Bend = WX;
 			}
 			const TerrainMap::Place P = TerrainMap::Locate(At.Normalized());
 			const TerrainMap::Sample S = Map->HeightAt(P, 0.5 * MinWave / Radius);
@@ -1863,6 +1900,22 @@ namespace AV::PlanetGen
 				H += Hl.Value * D.HillHeight * Shore;
 				G += Hl.Gradient * (D.HillHeight * Shore);
 			}
+			// Land of the map stays land: hills and dips together put a fifth of the lowest plains under water, as ponds of the sea.
+			const double Land = S.Value * D.HeightScale;
+			// The curve through the texels can also dip under the sea where no texel does (Share 0): that is land too.
+			const double Coast = SmoothStep(0.0, 0.03, Map->SeaShare(P)); // 0 where no sea is near
+			M.DryLand = Land > 0.0 ? 2.4 * Land / (Land + 1.2) : 0.0;
+			M.DryLand = M.DryLand > 1.0 - Coast ? M.DryLand : 1.0 - Coast;
+			if (M.DryLand > 0.0)
+			{
+				KeepDry(M.DryLand, H, G);
+			}
+			// Sand lies beside the open sea, as wide as the slope and the wind make it. By height alone every low plain was a beach.
+			// The way to the sea: the map's height over its slope; true near a coast.
+			const double Steep = S.Gradient.Length() * (D.HeightScale / Radius);
+			const double ToSea = Land <= 0.0 ? 0.0 : Land / (Steep > 1.0e-4 ? Steep : 1.0e-4);
+			const double Sand = D.SandWidth * (1.0 + 0.8 * Bend);
+			M.Inland = 1.0 - (1.0 - SmoothStep(Sand, Sand + 160.0, ToSea)) * Coast;
 			M.BaseHeight = H;
 			M.BaseGrad = G;
 			M.TempNoise = Cm.TemperatureNoiseC > 0.0 ? EvalLayer(Cm.TemperatureNoise, Seed, Q).Value : 0.0;
@@ -1919,6 +1972,8 @@ namespace AV::PlanetGen
 				Out.CaveRegion += Hit->CaveRegion * W;
 				Out.StrataOffset += Hit->StrataOffset * W;
 				Out.Rugged += Hit->Rugged * W;
+				Out.DryLand += Hit->DryLand * W;
+				Out.Inland += Hit->Inland * W;
 			}
 			return Out;
 		}
@@ -2770,6 +2825,12 @@ namespace AV::PlanetGen
 			const double DetailMax = T.DetailHeight * (Map ? 1.0 + CragsMax : 1.0);
 			Hi += NoisePeak * DetailMax;
 			Lo -= NoisePeak * DetailMax;
+			if (Map)
+			{
+				const double Most = Crags::Most(T.Map.Gullies, T.Map.Beds);
+				Hi += Most;
+				Lo -= Most;
+			}
 			for (const LandmarkLayer& L : Arch.Landmarks)
 			{
 				switch (L.Kind)
@@ -2878,12 +2939,14 @@ namespace AV::PlanetGen
 			}
 			const BiomeDef& A = Arch.Biomes[static_cast<size_t>(S.Biome)];
 			const BiomeDef& B = Arch.Biomes[static_cast<size_t>(S.Biome2 >= 0 ? S.Biome2 : S.Biome)];
-			T.Width = Lerp(A.TrailWidth, B.TrailWidth, S.Blend2);
-			T.Depth = Lerp(A.TrailDepth, B.TrailDepth, S.Blend2);
+			const BiomeDef& C = Arch.Biomes[static_cast<size_t>(S.Biome3 >= 0 ? S.Biome3 : S.Biome)];
+			auto Mix = [&](double Va, double Vb, double Vc) { return Lerp(Va, Vb, S.Blend2) + (Vc - Va) * S.Blend3; };
+			T.Width = Mix(A.TrailWidth, B.TrailWidth, C.TrailWidth);
+			T.Depth = Mix(A.TrailDepth, B.TrailDepth, C.TrailDepth);
 			// Light traffic already marks the ground; none (ice, salt, beach) leaves no trace.
-			T.Traffic = Lerp(A.TrailTraffic, B.TrailTraffic, S.Blend2);
+			T.Traffic = Mix(A.TrailTraffic, B.TrailTraffic, C.TrailTraffic);
 			T.Mark = T.Traffic < 0.3 ? T.Traffic / 0.3 : 1.0;
-			T.Braid = Lerp(A.TrailBraid, B.TrailBraid, S.Blend2);
+			T.Braid = Mix(A.TrailBraid, B.TrailBraid, C.TrailBraid);
 			return T;
 		}
 
@@ -3313,15 +3376,15 @@ namespace AV::PlanetGen
 			S.Open = Ecology::Openness(E, Seed, Q, MinWave);
 			S.Open += (1.0 - S.Open) * S.Meadow;
 			double Crowns = 0.0;
-			const int32_t Ids[2] = {S.Biome, S.Biome2 >= 0 ? S.Biome2 : S.Biome};
-			const double Weights[2] = {1.0 - S.Blend2, S.Blend2};
-			for (int32_t K = 0; K < 2; ++K)
+			const int32_t Ids[3] = {S.Biome, S.Biome2 >= 0 ? S.Biome2 : S.Biome, S.Biome3 >= 0 ? S.Biome3 : S.Biome};
+			const double Weights[3] = {1.0 - S.Blend2 - S.Blend3, S.Blend2, S.Blend3};
+			for (int32_t K = 0; K < 3; ++K)
 			{
 				Crowns += Weights[K] * BiomeCrowns[static_cast<size_t>(Ids[K])];
 			}
 			S.Light = 1.0 - Ecology::Canopy(Crowns * Ecology::TreeSurvival(E, S.Open));
 			S.Turf = 0.0;
-			for (int32_t K = 0; K < 2 && !S.bUnderwater; ++K)
+			for (int32_t K = 0; K < 3 && !S.bUnderwater; ++K)
 			{
 				const BiomeDef& B = Arch.Biomes[static_cast<size_t>(Ids[K])];
 				if (Weights[K] > 0.0 && B.CoverMaterial != Mat::None)
@@ -3338,8 +3401,76 @@ namespace AV::PlanetGen
 			S.Turf *= (1.0 - S.Trail) * (1.0 - S.Stream) * (1.0 - S.Spray) * (1.0 - S.Snow);
 		}
 
-		void PickBiome(double H, SurfaceInfo& S) const
+		/** Biomes of a world with a terrain map: the three that fit best, each weighing nothing at the moment it drops out. */
+		void PickMapBiomes(double H, SurfaceInfo& S, const DVec3& Q, double MinWave, double Inland) const
 		{
+			const TerrainMapDef& D = Arch.Terrain.Map;
+			double Warm = S.TemperatureC, Wet = S.Moisture;
+			const double Stray = EvalLayer(D.Borders, Seed, Q, MinWave).Value;
+			Warm += D.BorderTempC * Stray;
+			Wet += D.BorderMoisture * Stray;
+			const double Soft = Arch.BiomeAltitudeSoftness, Limits = D.BiomeBlendWidth / Arch.BiomeBlendWidth; // coasts stay as narrow as they are
+			double Score[4] = {1e300, 1e300, 1e300, 1e300};
+			int32_t Ids[4] = {-1, -1, -1, -1};
+			for (size_t I = 0; I < Arch.Biomes.size(); ++I)
+			{
+				const BiomeDef& B = Arch.Biomes[I];
+				const double DT = (Warm - B.TempCenterC) / B.TempRangeC;
+				const double DM = (Wet - B.MoistureCenter) / B.MoistureRange;
+				double Past = 0.0, Fade = 0.0, Limit = 0.0;
+				if (H < B.MinAltitude)
+				{
+					Past = B.MinAltitude - H;
+					Fade = B.MinAltitudeFade;
+					Limit = B.MinAltitude;
+				}
+				else if (H > B.MaxAltitude)
+				{
+					Past = H - B.MaxAltitude;
+					Fade = B.MaxAltitudeFade;
+					Limit = B.MaxAltitude;
+				}
+				if (Limit > 100.0)
+				{
+					Past /= D.HighFadeScale;
+				}
+				else if (Limit >= 0.0 && H < Limit)
+				{
+					Past *= 1.0 - Inland; // plants keep off the shore, not off low plains behind it
+				}
+				const double Out = Past / Soft;
+				const double Outside = Past >= Fade ? (Past > 0.0 ? 1.0 : 0.0) : Past / Fade;
+				double Sc = DT * DT + DM * DM + (Out * Out + Outside) * Limits;
+				Sc += B.MaxAltitude < 10.0 ? 2.2 * Inland : 0.0; // the sea's floor and its sand stay by the sea
+				int32_t At = 4;
+				while (At > 0 && Sc < Score[At - 1]) --At;
+				for (int32_t K = 3; K > At; --K)
+				{
+					Score[K] = Score[K - 1];
+					Ids[K] = Ids[K - 1];
+				}
+				if (At < 4)
+				{
+					Score[At] = Sc;
+					Ids[At] = static_cast<int32_t>(I);
+				}
+			}
+			auto Weight = [&](int32_t K) { return Ids[K] >= 0 ? Saturate(1.0 - (Score[K] - Score[0]) / D.BiomeBlendWidth) : 0.0; };
+			const double Fourth = Weight(3), W0 = 1.0 + 1.0e-6 - Fourth, W1 = Weight(1) - Fourth, W2 = Weight(2) - Fourth, Sum = W0 + W1 + W2;
+			S.Biome = Ids[0];
+			S.Biome2 = Ids[1];
+			S.Biome3 = Ids[2];
+			S.Blend2 = Ids[1] >= 0 ? W1 / Sum : 0.0;
+			S.Blend3 = Ids[2] >= 0 ? W2 / Sum : 0.0;
+		}
+
+		void PickBiome(double H, SurfaceInfo& S, const DVec3& Q, double MinWave, double Inland) const
+		{
+			if (Map && Arch.Terrain.Map.BiomeBlendWidth > 0.0)
+			{
+				PickMapBiomes(H, S, Q, MinWave, Inland);
+				return;
+			}
 			double Best = 1e300, Second = 1e300;
 			int32_t IBest = -1, ISecond = -1;
 			const double Soft = Arch.BiomeAltitudeSoftness;
@@ -3491,6 +3622,8 @@ namespace AV::PlanetGen
 			double CaveMinDepth = 0.0; // CaveDef::MinDepth, deeper under low shores and the sea bed
 			SpireSet Spires;
 			RuinSet Ruins;
+			bool bTopsoil = false; // Topsoil is worked out: it is the same at every depth, and several samples of a column ask for it
+			VoxelSample Topsoil;   // materials only
 		};
 
 		/** Everything about a direction that does not depend on the radius. Bit-identical for both paths. */
@@ -3538,6 +3671,7 @@ namespace AV::PlanetGen
 					++Out.Ruins.Num;
 				}
 			}
+			Out.bTopsoil = false;
 			Out.bValid = true;
 		}
 
@@ -3578,10 +3712,10 @@ namespace AV::PlanetGen
 		}
 
 		/** The volume at P = Dir * R inside the radius bounds, given its prepared column. A new shape here also belongs in ColumnBounds. */
-		VoxelSample SampleRockyColumn(const DVec3& P, double R, int32_t Lod, SampleContext* Ctx, const ColumnGround& Col) const
+		VoxelSample SampleRockyColumn(const DVec3& P, double R, int32_t Lod, SampleContext* Ctx, ColumnGround& Col) const
 		{
 			VoxelSample Out;
-			const ColumnGround* Column = &Col;
+			ColumnGround* Column = &Col;
 			const SurfaceInfo& S = Column->Surface;
 			const double Depth = (Radius + S.Height) - R; // > 0 below ground
 			double D = -Depth / Column->SlopeNorm;
@@ -3636,7 +3770,7 @@ namespace AV::PlanetGen
 			}
 
 			Out.Distance = static_cast<float>(D);
-			AssignMaterial(S, Depth, bSpire, bCave, Lod, Out);
+			AssignMaterial(*Column, Depth, bSpire, bCave, Lod, Out);
 			if (RuinWinner >= 0 && D < 2.0 * VoxelSize(Lod))
 			{
 				AssignRuinMaterial(Column->Ruins.Sites[RuinWinner], RuinAbove, RuinNoise, Out);
@@ -4129,12 +4263,12 @@ namespace AV::PlanetGen
 
 		/**
 		 * Topsoil of a world with an ecology: rock by slope, turf by the plants that grow there and bare
-		 * ground between, for both biomes. A sample holds two materials, so the two heaviest stay.
+		 * ground between, for each biome. A sample holds two materials, so the two heaviest stay.
 		 */
 		void AssignEcologyGround(const SurfaceInfo& S, const BiomeDef& B1, const BiomeDef& B2, VoxelSample& Out) const
 		{
-			uint8_t Ids[11] = {};
-			double Weights[11] = {};
+			uint8_t Ids[16] = {};
+			double Weights[16] = {};
 			int32_t Num = 0;
 			auto Add = [&](uint8_t Material, double W)
 			{
@@ -4164,13 +4298,15 @@ namespace AV::PlanetGen
 			}
 			// Where only one of the two biomes has turf, S.Turf already carries that biome's weight.
 			const bool bT1 = B1.CoverMaterial != Mat::None, bT2 = B2.CoverMaterial != Mat::None;
-			const double WithTurf = (bT1 ? 1.0 - S.Blend2 : 0.0) + (bT2 ? S.Blend2 : 0.0);
+			const BiomeDef& B3 = Arch.Biomes[static_cast<size_t>(S.Biome3 >= 0 ? S.Biome3 : S.Biome)];
+			const double WithTurf = (bT1 ? 1.0 - S.Blend2 - S.Blend3 : 0.0) + (bT2 ? S.Blend2 : 0.0) + (B3.CoverMaterial != Mat::None ? S.Blend3 : 0.0);
 			const double Turf = WithTurf > 1e-6 ? Saturate(S.Turf / WithTurf) : 0.0;
-			const BiomeDef* Biomes[2] = {&B1, &B2};
-			for (int32_t K = 0; K < 2; ++K)
+			const BiomeDef* Biomes[3] = {&B1, &B2, &B3};
+			const double Shares[3] = {1.0 - S.Blend2 - S.Blend3, S.Blend2, S.Blend3};
+			for (int32_t K = 0; K < (S.Blend3 > 0.0 ? 3 : 2); ++K)
 			{
 				const BiomeDef& B = *Biomes[K];
-				const double W = K == 0 ? 1.0 - S.Blend2 : S.Blend2;
+				const double W = Shares[K];
 				// Scree and tufts between turf and bare rock: a quick change drew pale patches on every hill (Kanpeki, 2026-12-29).
 				const double Rock = SmoothStep(0.8 * B.CliffSlope, 1.45 * B.CliffSlope, (S.Slope > S.Crag ? S.Slope : S.Crag) * S.Footing);
 				const double Green = B.CoverMaterial != Mat::None ? Turf * (1.0 - Rock) : 0.0;
@@ -4202,8 +4338,9 @@ namespace AV::PlanetGen
 			}
 		}
 
-		void AssignMaterial(const SurfaceInfo& S, double Depth, bool bSpire, bool bCave, int32_t Lod, VoxelSample& Out) const
+		void AssignMaterial(ColumnGround& Column, double Depth, bool bSpire, bool bCave, int32_t Lod, VoxelSample& Out) const
 		{
+			const SurfaceInfo& S = Column.Surface;
 			if (S.Biome < 0)
 			{
 				Out.Material = StrataMaterial(Depth + S.StrataOffset);
@@ -4276,7 +4413,15 @@ namespace AV::PlanetGen
 			}
 			if (Depth < Topsoil && Arch.Ecology.bEnabled)
 			{
-				AssignEcologyGround(S, B1, B2, Out);
+				if (!Column.bTopsoil)
+				{
+					Column.Topsoil = VoxelSample{};
+					AssignEcologyGround(S, B1, B2, Column.Topsoil);
+					Column.bTopsoil = true;
+				}
+				Out.Material = Column.Topsoil.Material;
+				Out.SecondaryMaterial = Column.Topsoil.SecondaryMaterial;
+				Out.Blend = Column.Topsoil.Blend;
 				return;
 			}
 			if (Depth < Topsoil)
@@ -4370,7 +4515,7 @@ namespace AV::PlanetGen
 			const DVec3 Dir = P / R;
 			const double Alt = R - Radius;
 			Climate(Dir, EvalMacroNode(Dir, 0), Alt, 0.0, S);
-			PickBiome(Alt, S);
+			PickBiome(Alt, S, P, 0.0, 0.0);
 			return S.Biome >= 0 ? Arch.Biomes[static_cast<size_t>(S.Biome)].SurfaceMaterial : Arch.Gas.IslandRockMaterial;
 		}
 	};
