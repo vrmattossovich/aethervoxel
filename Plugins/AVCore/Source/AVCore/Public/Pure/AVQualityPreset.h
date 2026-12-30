@@ -33,8 +33,9 @@ namespace AV::Quality
 		// Sun shadows a little softer (-1.5 is the engine's Epic): 1.0 to 2.8 ms.
 		{"r.Shadow.Virtual.ResolutionLodBiasDirectional", Rule::AtLeast, -0.5},
 		{"r.Shadow.Virtual.ResolutionLodBiasDirectionalMoving", Rule::AtLeast, -0.5},
-		// Shadows of trees sway only within 4 m of the eye (other plants: 25 m): 0.3 ms.
-		{"AV.Vegetation.ShadowSwayTreeDistance", Rule::Exactly, 4.0},
+		// The shadows of plants stand still (the plants go on swaying): lets the 3D resolution stay 3 points higher, and 59 % of
+		// the frames of a forest walk come in 16.7 ms instead of 46 %.
+		{"AV.Vegetation.ShadowCache", Rule::Exactly, 1.0},
 		// Half the cloud samples: 0.8 to 1.0 ms, a trace of grain at cloud edges. A third is visibly grainy.
 		{"AV.Clouds.SampleScale", Rule::AtMost, 0.5},
 		// Lumen's gather at half resolution: 0.2 ms.

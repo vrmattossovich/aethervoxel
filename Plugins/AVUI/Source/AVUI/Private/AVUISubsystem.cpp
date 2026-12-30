@@ -1167,6 +1167,22 @@ void UAVUISubsystem::ApplyQualityPreset()
 	}
 }
 
+bool UAVUISubsystem::IsGameplayPreset() const
+{
+	const IConsoleVariable* V = IConsoleManager::Get().FindConsoleVariable(TEXT("AV.Quality.Preset"));
+	return (V ? V->GetInt() : Model->Settings.QualityPreset) == 1;
+}
+
+void UAVUISubsystem::SetGameplayPreset(bool bOn)
+{
+	// A choice in the menu counts even after one typed in the console.
+	if (IConsoleVariable* V = IConsoleManager::Get().FindConsoleVariable(TEXT("AV.Quality.Preset")))
+	{
+		V->SetWithCurrentPriority(bOn ? TEXT("1") : TEXT("0"));
+	}
+	EditSettings([bOn](AV::UI::Settings& S) { S.QualityPreset = bOn ? 1 : 0; });
+}
+
 void UAVUISubsystem::ApplyCameraSettings()
 {
 	APlayerController* PC = GetPlayerController();
