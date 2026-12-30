@@ -97,7 +97,12 @@ and is culled at 800 m (cabin 150 m). It is built once and shared by all rockets
   of its take-off run. First it waits for
   the terrain around the aircraft and measures the clear ground. It needs the still-air take-off roll plus
   30 %, more with the wind behind it (`CheckPilot::StripLength`). It uses the heading the spawn planner gave
-  the aircraft when that is long enough, else the best other one. With no strip long enough it does not fly
+  the aircraft when that is long enough, and gives the terrain there 40 s to load before it takes the best other one.
+  Only the first 100 m must have collision before the roll: around a standing aircraft the two finest terrain
+  levels reach about 240 m after a minute, so beyond that the generator's surface is measured, as the spawn planner
+  does. During the roll, climb and landing the log has a line a second: place, speed, height, wheels, whether the ground
+  below is loaded or the generator's, and how far ahead terrain has collision.
+  Plants too far away to have collision are taken from the scatter. With no strip long enough it does not fly
   and the log says so.
 - `AV.Flight.Input` also takes pitch and roll.
 

@@ -356,8 +356,8 @@ namespace AV::PlanetGen
 
 			if (!V)
 			{
-				const bool bUseSecond = S.Biome2 >= 0 && HashToUnit(Mix64(H ^ 0x3)) < S.Blend2;
-				BiomeIndex = bUseSecond ? S.Biome2 : S.Biome;
+				const double Lot = HashToUnit(Mix64(H ^ 0x3));
+				BiomeIndex = S.Biome2 >= 0 && Lot < S.Blend2 ? S.Biome2 : (S.Biome3 >= 0 && Lot < S.Blend2 + S.Blend3 ? S.Biome3 : S.Biome);
 				const BiomeDef& B = A.Biomes[static_cast<size_t>(BiomeIndex)];
 				const double Total = Pass.BiomeTotals[static_cast<size_t>(BiomeIndex)];
 				if (Total <= 0.0 || HashToUnit(Mix64(H ^ 0x4)) >= Total * SurvivalScale)
@@ -403,6 +403,11 @@ namespace AV::PlanetGen
 			}
 			// Reeds line a lake in stands, and leave the meadows at a valley's lake alone.
 			if (bShore && HashToUnit(Mix64(H ^ 0xD)) < S.Meadow)
+			{
+				continue;
+			}
+			// Neither trees nor rocks nor logs on the meadow by the start: an aircraft takes off there.
+			if (!Pass.bSmall && HashToUnit(Mix64(H ^ 0xF)) < G.StartMeadow(Dir))
 			{
 				continue;
 			}

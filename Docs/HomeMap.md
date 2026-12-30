@@ -10,7 +10,9 @@ planet of Earth's size, so slopes are about 13 times steeper here: half of the l
     + bend, 130 m           coastlines and ridges lose the texels' smooth curves
     + spurs, up to 170 m    where the map is rugged (local relief x 0.5)    1600 m and finer
     + hills, 26 m           everywhere, a fifth of it along the coasts      1800 m and finer
+    + dry floor             land of the map does not sink under the sea     see "Coasts"
     + detail                8 m on flat land, up to 21 m on rugged land     300 m and finer
+    + gullies               steep, rugged land: ribs and gullies            270 m to 25 m, AVPGCrags.h
     + biome relief, mesas, caves, ruins, small lakes                        as before
     lakes of the map        last: water, bed and rim
 
@@ -46,6 +48,42 @@ the mean, none in water):
 | Temperate grassland | 7.4 % | 2.6 % | 18 deg |
 | Wetland | 1.6 % | 0.4 % | 5 deg |
 
+## Mountains, borders and coasts
+
+**Gullies** (`AVPGCrags.h`, `TerrainMapDef::Gullies`). Below the map's texels a mountain used to be a
+smooth dome: relief at 50 m was a third of that at 400 m. Four sizes of gullies now run down the fall line, 270 m from
+rib to rib and finer, each following the slope that the larger ones left. They need a slope of 0.08 and
+local relief of 55 m on the map, so plains stay as they were. The stored slope leaves out that the fall line itself
+turns: it is within a quarter of the true one on 95 % of the mountains.
+
+Two things that went wrong first (seen in the game, 2026-12-30). The fall line came from the ground's own gradient, which
+turns about on a sharp crest: through the 4 m lattice that is a saw blade, and the slopes below got rows of equal
+ripples. It now comes from the map and the two largest spurs with their crests rounded (`SpurSlope`), worked out on the
+coarse lattice and the same at every LOD. Layers of hard rock at one spacing drew even dark bands across every snow
+mountain and appeared all at once at one LOD: they are gone.
+
+**Borders** (`BiomeBlendWidth`, `Borders`). Three biomes are blended, not two: with two the ground jumped wherever the
+second one changed its name. The weight of the fourth best is taken off all three, so each drops out at nothing.
+Altitude limits above 100 m (tree lines) fade eight times as far as on worlds without a map; a shift of 0.6 C and
+1.5 % moisture over 420 m keeps borders from running along contour lines.
+
+**Coasts.** Hills and dips together put a fifth of the map's lowest plains under water, as ponds at sea level up to
+15 km inland. Such land now keeps its dips above the sea (`KeepDry`). Beach sand went by height alone; it now also asks
+for the sea, `SandWidth` (60 m on the slope of the coast, and wider with the wind) from the waterline.
+
+| | before | now |
+| --- | --- | --- |
+| Relief at 50 m / at 400 m, alpine | 0.29 | 0.55 |
+| Inland border on gentle land, median width | 825 m | 2.3 km |
+| Inland borders under 200 m wide | 21 % | 1 % |
+| Weight changes over 0.1 in 25 m, per 100 km walked | 3.8 | 1.3 |
+| Map land 0 to 5 m high under water | 19 % | 2 % |
+| Beach, share of land | 2.8 % | 0.7 % |
+| One terrain chunk (35^3), LOD 0 / 2 / 4 | 1.66 / 1.58 / 1.50 ms | 1.73 / 1.71 / 1.64 ms |
+| The same around the start | 2.41 / 1.62 / 0.90 ms | 2.25 / 1.50 / 0.77 ms |
+
+`MapLandLooksNatural` in the tests holds these.
+
 ## Lakes
 
 4,549 inland waters of three texels (about 1 km) or more, each with one level. Smaller ones in the package stay dry
@@ -58,9 +96,11 @@ Not used from the package: its river strengths. Rivers are not in the game yet.
 ## Limits and switches
 
 - `AV.PlanetGen.TerrainMap 0` before BeginPlay brings the old noise continents back. So does a missing file, with an error in the log.
-- The start is chosen by hand (`StartLatitude` 43.07, `StartLongitude` 59.19): forest 28 m above a sandy coast, room for a
-  take-off run 420 m away and a cave at 850 m. On this steeper land a quick search finds none of these. If a new map puts the
+- The start is chosen by hand (`StartLatitude` 43.07, `StartLongitude` 59.19): forest 28 m above a low plain with lakes, room for a
+  take-off run 325 m away (the start meadow) and a cave at 850 m. On this steeper land a quick search finds none of these. If a new map puts the
   place under water or on a slope, the search takes over and a test fails.
+- 460 m from the start the forest opens into a long meadow (`MeadowEast` and the values after it): nothing taller than grass
+  on 440 m of level ground, so an aircraft can take off. It used to roll along a false beach, which is forest now.
 - A new game begins in daylight: with the sun below 20 degrees at the start the clock is set on to `AV.Player.StartHour` (10; -1 = as it falls).
 - `AV.Player.GotoMap` over a sea or an open lake stands at the water's surface, not on the bed.
 - The map takes about 90 MB of memory and is decoded on all cores when the world starts (1.5 s of work).

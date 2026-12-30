@@ -70,9 +70,31 @@ namespace AV::PlanetGen
 		// Where a game starts, degrees; both 0 = found by FindSpawnDirection. A map is one certain world, so its start
 		// is chosen by hand: for what lies around it, which a quick search can't weigh.
 		double StartLatitude = 0.0, StartLongitude = 0.0;
+		/**
+		 * A long meadow in the forest near that start, on level ground: without one no aircraft can take off there. Metres
+		 * east and north of the start, degrees of its long axis from north, half its length and width. Width 0 = none.
+		 */
+		double MeadowEast = 280.0, MeadowNorth = -370.0;
+		double MeadowAxis = 15.0;
+		double MeadowHalfLength = 360.0, MeadowHalfWidth = 95.0;
 		/** Take the place of ClimateModel's. A curve above 1: warm to the 40th parallel, quickly colder past the 60th. */
 		double LatitudeCurve = 1.5;
 		double EquatorTempC = 28.0;
+		/**
+		 * Wide biome borders: takes the place of PlanetArchetype::BiomeBlendWidth and brings in a third biome, so that nothing
+		 * jumps where the second one changes. 0 = the archetype's two biomes.
+		 */
+		double BiomeBlendWidth = 0.8;
+		/** Tree lines and other limits at a height fade over this many times BiomeDef's metres. */
+		double HighFadeScale = 8.0;
+		/** Lets borders wander instead of following one contour line. */
+		NoiseLayer Borders{NoiseKind::Fbm, 420.0, 2, 2.0, 0.55, 0.0, 841};
+		double BorderTempC = 0.6;
+		double BorderMoisture = 0.015;
+		/** Mountains (AVPGCrags.h): depth of the gullies in shares of their spacing; 0 = smooth. */
+		double Gullies = 0.2;
+		/** Metres of sand between the open sea and the plants on level ground. */
+		double SandWidth = 60.0;
 		/** From this LOD on (voxels of 64 m) a lake is flat ground of water material, not a bed. */
 		int32_t FlatLakesFromLod = 7;
 	};

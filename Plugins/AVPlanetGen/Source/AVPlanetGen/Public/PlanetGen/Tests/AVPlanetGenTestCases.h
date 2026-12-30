@@ -1464,7 +1464,8 @@ namespace AV::PlanetGen::Tests
 	}
 
 	/** Alpine valleys, which need the mountains of a real map: a lake that holds, a stream that only descends, real falls, high snowy walls, true gradients. */
-	inline void ValleysAreAlpine(Reporter& R, const PlanetGenerator& G)
+	/** Smooth: the same planet without gullies, whose stored slope is only close (MapLandLooksNatural). */
+	inline void ValleysAreAlpine(Reporter& R, const PlanetGenerator& G, const PlanetGenerator& Smooth)
 	{
 		std::vector<ValleySite> Sites;
 		for (int I = 0; I < 400 && Sites.size() < 24; ++I)
@@ -1549,11 +1550,11 @@ namespace AV::PlanetGen::Tests
 				{
 					continue; // steps and stream: sharper than the difference below
 				}
-				const SurfaceInfo S0 = G.QuerySurface(D, 2);
+				const SurfaceInfo S0 = Smooth.QuerySurface(D, 2);
 				for (const DVec3& Dir : {V.Axis, V.Side})
 				{
 					const DVec3 T = (Dir - D * Dot(D, Dir)).Normalized();
-					const double Up = G.QuerySurface((D * G.GetRadius() + T * 0.05).Normalized(), 2).Height, Down = G.QuerySurface((D * G.GetRadius() - T * 0.05).Normalized(), 2).Height;
+					const double Up = Smooth.QuerySurface((D * G.GetRadius() + T * 0.05).Normalized(), 2).Height, Down = Smooth.QuerySurface((D * G.GetRadius() - T * 0.05).Normalized(), 2).Height;
 					const double E = std::fabs((Up - Down) / 0.1 - Dot(S0.Gradient, T)) / (1.0 + S0.Slope);
 					// Crests and gullies have sharp edges, where a slope has two values: compare elsewhere.
 					const bool bEdge = std::fabs((Up - S0.Height) - (S0.Height - Down)) / 0.05 > 0.1 * (1.0 + S0.Slope);
@@ -2484,14 +2485,126 @@ namespace AV::PlanetGen::Tests
 		}
 	}
 
-	inline PlanetGenerator MakeMapPlanet(const std::shared_ptr<const TerrainMap>& Map)
+	inline PlanetGenerator MakeMapPlanet(const std::shared_ptr<const TerrainMap>& Map, bool bGullies = true)
 	{
 		PlanetDesc D;
 		D.Archetype = Presets::Make(Presets::Id::TemperateHome);
 		D.Seed = Presets::HomePlanetSeed;
 		D.Map = Map;
 		D.Archetype.Trails.bEnabled = false; // tested on their own: they would be made at every place asked about
+		if (!bGullies)
+		{
+			D.Archetype.Terrain.Map.Gullies = 0.0;
+		}
 		return PlanetGenerator(D);
+	}
+
+	/** Borders, mountains and coasts of the home planet, as numbers: what they were before is in Docs/HomeMap.md. */
+	inline void MapLandLooksNatural(Reporter& R, const PlanetGenerator& G, const TerrainMap& Map)
+	{
+		const std::vector<BiomeDef>& Biomes = G.Archetype().Biomes;
+		auto Ask = [&](const DVec3& D, int32_t Lod) { return G.QuerySurface(D, Lod, nullptr, PlanetGenerator::TrailUse::None); };
+		const double Radius = G.GetRadius();
+		double Lo = 0.0, Hi = 0.0;
+		G.GetRadiusBounds(Lo, Hi);
+		constexpr int N = 24000;
+		int Low = 0, Ponds = 0, Sand = 0, InlandSand = 0, Slopes = 0, WrongSlopes = 0, Alpine = 0;
+		double Near = 0.0, Far = 0.0;
+		bool bInside = true, bWeights = true;
+		for (int I = 0; I < N; ++I)
+		{
+			const DVec3 D = Fibonacci(I, N);
+			const SurfaceInfo S = Ask(D, 1);
+			bInside &= Radius + S.Height > Lo && Radius + S.Height < Hi;
+			bWeights &= S.Blend3 >= 0.0 && S.Blend2 >= S.Blend3 && S.Blend2 + 2.0 * S.Blend3 <= 1.0 + 1.0e-9 && (S.Blend3 == 0.0 || S.Biome3 >= 0);
+			if (S.bUnderwater || Biomes[static_cast<size_t>(S.Biome)].Name != "Alpine")
+			{
+				continue;
+			}
+			++Alpine;
+			const DVec3 X = Cross(D, DVec3{0.3, 0.5, 0.8}).Normalized();
+			auto Beside = [&](double M) { return Ask((D * Radius + X * M).Normalized(), 1).Height; };
+			const double Bend50 = Beside(50.0) + Beside(-50.0) - 2.0 * S.Height, Bend400 = Beside(400.0) + Beside(-400.0) - 2.0 * S.Height;
+			Near += Bend50 * Bend50 / (50.0 * 50.0);
+			Far += Bend400 * Bend400 / (400.0 * 400.0);
+			++Slopes;
+			WrongSlopes += std::fabs((Beside(0.05) - Beside(-0.05)) / 0.1 - Dot(S.Gradient, X)) / (1.0 + S.Slope) > 0.25 ? 1 : 0;
+		}
+		// Low coasts are rare: many places, but the ground is only asked for on them.
+		constexpr int Coasts = 150000;
+		for (int I = 0; I < Coasts; ++I)
+		{
+			const DVec3 D = Fibonacci(I, Coasts);
+			const auto Place = TerrainMap::Locate(D);
+			const double Drawn = Map.HeightAt(Place).Value;
+			if (Drawn < -30.0 || Drawn > 30.0)
+			{
+				continue;
+			}
+			const SurfaceInfo S = Ask(D, 3);
+			if (Drawn > 0.0 && Drawn < 5.0 && S.LakeId == 0)
+			{
+				++Low;
+				Ponds += S.Height < 0.0 ? 1 : 0;
+			}
+			if (!S.bUnderwater && Biomes[static_cast<size_t>(S.Biome)].Name == "Beach")
+			{
+				++Sand;
+				InlandSand += Map.SeaShare(Place) <= 0.0 ? 1 : 0;
+			}
+		}
+		R.True("Home map: rock and gullies stay inside the planet's bounds", bInside);
+		R.True("Home map: weights of the three biomes are in order", bWeights);
+		R.True("Home map: no sea water on low plains (3%)", Low > 500 && Ponds * 100 <= 3 * Low);
+		R.True("Home map: sand lies by the sea (8%)", Sand > 200 && InlandSand * 100 <= 8 * Sand);
+		R.True("Home map: mountains are broken at 50 m, half as much as at 400 m or more", Alpine > 300 && std::sqrt(Near / Far) > 0.5);
+		R.True("Home map: the stored slope is close on 93% of the mountains", WrongSlopes * 100 <= 7 * Slopes);
+
+		// The fall line turns slowly, also over a crest: where it jumped, gullies broke into rows of equal ripples.
+		double Turn = 0.0;
+		for (int I = 0; I < 20000; ++I)
+		{
+			const DVec3 D = Fibonacci(I, 20000), Q = D * Radius, X = Cross(D, DVec3{0.3, 0.5, 0.8}).Normalized() * 4.0;
+			const TerrainMapDef& Def = G.Archetype().Terrain.Map;
+			Turn = std::fmax(Turn, (Crags::SpurSlope(Def.Ridges, Presets::HomePlanetSeed, Q + X) - Crags::SpurSlope(Def.Ridges, Presets::HomePlanetSeed, Q)).Length() * Def.RidgeMax);
+		}
+		R.True("Home map: the fall line turns slowly over crests", Turn < 0.1);
+
+		// Walks across the land: nothing under the feet changes from one step to the next.
+		constexpr double Step = 25.0;
+		int Steps = 0, Jumps = 0;
+		for (int I = 0; I < 160; ++I)
+		{
+			const DVec3 D = Fibonacci(I, 160), X = Cross(D, DVec3{0.3, 0.5, 0.8}).Normalized();
+			SurfaceInfo Last;
+			bool bLast = false;
+			for (int K = 0; K < 200; ++K)
+			{
+				const SurfaceInfo S = Ask((D * Radius + X * (K * Step)).Normalized(), 3);
+				const bool bCounts = !S.bUnderwater && S.Slope < 0.4;
+				if (bCounts && bLast)
+				{
+					double Most = 0.0;
+					bool bShore = false;
+					for (int32_t B = 0; B < static_cast<int32_t>(Biomes.size()); ++B)
+					{
+						auto Weight = [B](const SurfaceInfo& P)
+						{
+							return (P.Biome == B ? 1.0 - P.Blend2 - P.Blend3 : 0.0) + (P.Biome2 == B ? P.Blend2 : 0.0) + (P.Biome3 == B ? P.Blend3 : 0.0);
+						};
+						const double A = Weight(S), C = Weight(Last);
+						bShore |= Biomes[static_cast<size_t>(B)].Name == "Beach" && A + C > 0.0;
+						Most = std::fmax(Most, std::fabs(A - C));
+					}
+					++Steps;
+					Jumps += !bShore && Most > 0.1 ? 1 : 0;
+				}
+				Last = S;
+				bLast = bCounts;
+			}
+		}
+		R.True("Home map: biomes change slowly on foot (one step of 25 m in 1,000 by more than a tenth)", Steps > 2000 && Jumps * 1000 <= Steps);
+		std::printf("      ponds %d/%d, inland sand %d/%d, relief %.2f, turn %.3f, slopes %d/%d, jumps %d/%d\n", Ponds, Low, InlandSand, Sand, std::sqrt(Near / Far), Turn, WrongSlopes, Slopes, Jumps, Steps);
 	}
 
 	inline void MapShapesThePlanet(Reporter& R)
@@ -2511,7 +2624,57 @@ namespace AV::PlanetGen::Tests
 	}
 
 	/** The home planet's own map (Content/AVPlanets/Aster.avmap), for runners that can read the file. */
-	inline constexpr uint64_t GoldenMapHash = 0x07a79735e3e666c4ull;
+	inline constexpr uint64_t GoldenMapHash = 0xb10be27d5b3f4aceull;
+	/** The forest at the start leaves room for a take-off: 440 m of level grass, 50 m wide, without a tree, a rock or a log. */
+	inline void StartMeadowTakesAnAircraft(Reporter& R, const PlanetGenerator& G, const DVec3& Start)
+	{
+		const TerrainMapDef& M = G.Archetype().Terrain.Map;
+		const double Radius = G.GetRadius();
+		const DVec3 North = (DVec3{0.0, 0.0, -1.0} - Start * -Start.Z).Normalized();
+		const DVec3 East = DVec3{-Start.Y, Start.X, 0.0}.Normalized();
+		const double Turn = M.MeadowAxis * 3.14159265358979323846 / 180.0, Sn = std::sin(Turn), Cs = std::cos(Turn);
+		auto At = [&](double Along, double Across)
+		{
+			return (Start * Radius + East * (M.MeadowEast + Along * Sn + Across * Cs) + North * (M.MeadowNorth + Along * Cs - Across * Sn)).Normalized();
+		};
+		const VegetationCatalog Catalog(G.Archetype());
+		auto Tall = [&](double A0, double A1, double C0, double C1)
+		{
+			DVec3 Q[4] = {At(A0, C0), At(A1, C0), At(A1, C1), At(A0, C1)};
+			if (Dot(Cross(Q[0], Q[1]), Q[2]) < 0.0)
+			{
+				const DVec3 Swap = Q[1];
+				Q[1] = Q[3];
+				Q[3] = Swap;
+			}
+			std::vector<ScatterInstance> All;
+			ScatterQuad(G, Catalog, Q, 2, All); // no grass at this LOD
+			return All.size();
+		};
+		size_t OnRun = 0, Beside = 0;
+		for (double A = -220.0; A < 219.0; A += 55.0)
+		{
+			OnRun += Tall(A, A + 55.0, -25.0, 25.0);
+			Beside += Tall(A, A + 55.0, 110.0, 160.0);
+		}
+		double Low = 1e9, High = -1e9, Steep = 0.0, Turf = 1.0;
+		for (double A = -220.0; A <= 220.0; A += 10.0)
+		{
+			for (double C = -20.0; C <= 20.0; C += 10.0)
+			{
+				const SurfaceInfo S = G.QuerySurface(At(A, C), 0);
+				Low = std::fmin(Low, S.Height);
+				High = std::fmax(High, S.Height);
+				Steep = std::fmax(Steep, S.bUnderwater ? 9.0 : S.Slope);
+				Turf = std::fmin(Turf, S.Turf);
+			}
+		}
+		R.True("Home map: nothing stands on the take-off run by the start", OnRun == 0);
+		R.True("Home map: the forest stands beside it", Beside > 50);
+		R.True("Home map: the run is level grass", Steep < 0.17 && High - Low < 6.0 && Turf > 0.5);
+		R.True("Home map: the start itself stays in the forest", G.StartMeadow(Start) == 0.0);
+	}
+
 	inline void HomeMap(Reporter& R, const std::shared_ptr<const TerrainMap>& Map)
 	{
 		// The calibration points that came with the map: column, row (from the north-west), sample code.
@@ -2559,8 +2722,10 @@ namespace AV::PlanetGen::Tests
 		const TerrainMapDef& Def = G.Archetype().Terrain.Map;
 		R.True("Home map: it is the start chosen by hand", std::abs(std::asin(-Start.Z) * 57.29577951308232 - Def.StartLatitude) < 1e-6
 			&& std::abs(std::atan2(Start.Y, Start.X) * 57.29577951308232 - Def.StartLongitude) < 1e-6);
+		StartMeadowTakesAnAircraft(R, G, Start);
 		MapLakesHold(R, G, "Home map", 97);
-		ValleysAreAlpine(R, G);
+		ValleysAreAlpine(R, G, MakeMapPlanet(Map, false));
+		MapLandLooksNatural(R, G, *Map);
 	}
 
 	inline void RunAll(Reporter& R)
