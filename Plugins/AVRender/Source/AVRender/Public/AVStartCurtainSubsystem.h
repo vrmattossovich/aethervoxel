@@ -8,6 +8,9 @@
 //
 // The first start after an update compiles shaders: without them the ground is flat grey and freezes on its way in. The
 // curtain waits longer for that (AV.Render.StartCurtainShaders) and says so on the black picture.
+//
+// Placing the saucer and the rocket takes a frame of 100 to 200 ms each. AVFlight does that once the place stands, and the
+// curtain waits for it (AV.Render.StartCurtainCraft; AVCore's UAVStartHoldSubsystem carries the word between the two).
 
 #pragma once
 
@@ -33,6 +36,7 @@ private:
 	bool bDown = false;
 	double StartedAt = 0.0;  // real seconds
 	double ReadySince = 0.0; // real seconds the near ground and plants stand since, 0 = not yet
+	double CraftSince = 0.0; // real seconds all but the craft is ready since, 0 = not yet
 	double LoggedAt = 0.0;   // real seconds
 	double NextLook = 0.0;
 
