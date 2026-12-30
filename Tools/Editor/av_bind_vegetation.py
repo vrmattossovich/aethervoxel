@@ -205,13 +205,75 @@ def lie_snow(mat, lib, node, link, prop, colour, rough, rough_out):
     prop(w, "RoughOut", unreal.MaterialProperty.MP_ROUGHNESS)
 
 
+def plant_look(mat, lib, node, link, prop, colour, colour_out, sss, sss_out, plant):
+    """
+    A scanned herb in our own light and wind: {"tall": height in the mesh (m), "clear": light let through, "sway": 0..1}.
+    Packs bend plants round the world's Z axis, which is wrong on a planet, and carry their own rain and snow switches.
+    Returns the colour to lay snow on.
+    """
+    if HERE not in sys.path:
+        sys.path.insert(0, HERE)
+    import av_mpc
+    import av_plant_hlsl
+    import av_trails
+    f3 = unreal.CustomMaterialOutputType.CMOT_FLOAT3
+
+    def custom(x, y, desc, code, sources, outputs=()):
+        c = node(unreal.MaterialExpressionCustom, x, y, description=desc, code=code, output_type=f3)
+        pins, outs = [], []
+        for n in sources:
+            i = unreal.CustomInput()
+            i.set_editor_property("input_name", n)
+            pins.append(i)
+        c.set_editor_property("inputs", pins)
+        for n in outputs:
+            o = unreal.CustomOutput()
+            o.set_editor_property("output_name", n)
+            o.set_editor_property("output_type", f3)
+            outs.append(o)
+        c.set_editor_property("additional_outputs", outs)
+        for n, (src, out) in sources.items():
+            link(src, out, c, n)
+        return c
+
+    mat.set_editor_property("shading_model", unreal.MaterialShadingModel.MSM_TWO_SIDED_FOLIAGE)
+    mat.set_editor_property("two_sided", True)
+    number = lambda v, x, y: (node(unreal.MaterialExpressionConstant, x, y, r=float(v)), "")
+    leaf = custom(150, 0, "AV scanned leaf", av_plant_hlsl.SCAN_LEAF, {
+        "Base": (colour, colour_out), "Sss": (sss or colour, sss_out if sss else colour_out),
+        "Rand": (node(unreal.MaterialExpressionPerInstanceRandom, -50, 260), ""), "Clear": number(plant.get("clear", 0.8), -50, 340)}, ("Through",))
+    prop(leaf, "Through", unreal.MaterialProperty.MP_SUBSURFACE_COLOR)
+
+    mpc = av_mpc.ensure_sky_mpc()
+    path = av_trails.TRAIL_DIR + "/MF_AVGrassInteraction"
+    if EAL.does_asset_exist(path):
+        press = node(unreal.MaterialExpressionMaterialFunctionCall, 0, 1700)
+        press.set_material_function(EAL.load_asset(path))
+        press = (press, "WPO")
+    else:
+        warn("%s: MF_AVGrassInteraction missing (run av_setup_trails.py first): it will not bend underfoot" % mat.get_name())
+        press = (node(unreal.MaterialExpressionConstant3Vector, 0, 1700, constant=unreal.LinearColor(0.0, 0.0, 0.0, 0.0)), "")
+    wind = custom(400, 1200, "AV wind on a scan", av_plant_hlsl.SCAN_WIND, {
+        "Local": (node(unreal.MaterialExpressionPreSkinnedPosition, 0, 1200), ""),
+        "Tall": number(plant.get("tall", 1.0), 0, 1280),
+        "Obj": (node(unreal.MaterialExpressionObjectPositionWS, 0, 1360), ""),
+        "T": (node(unreal.MaterialExpressionTime, 0, 1440), ""),
+        "Wind": (av_mpc.collection_param(lib, mat, mpc, "Wind", 0, 1520), ""),
+        "Sway": number(plant.get("sway", 1.0), 0, 1600),
+        "Press": press})
+    prop(wind, "", unreal.MaterialProperty.MP_WORLD_POSITION_OFFSET)
+    mat.set_editor_property("max_world_position_offset_displacement", 60.0)
+    return leaf
+
+
 def make_look(type_name, look):
     """
     Material for a type whose scans show another stone: {"colour", "normal", "roughness": texture paths
     (":G" picks a channel), "uv": repeats, "tint": [r, g, b], "grey": 0..1 desaturation,
     "rough": roughness without a texture, "opengl_normal": true,
     "lift": [r, g, b, amount] blend towards a plain colour, "glow_through": [r, g, b, opacity] light passing
-    through, as in ice or snow}. Written next to the local library.
+    through, as in ice or snow, "plant": see plant_look, with "sss" for the light through its leaves}. Written next to
+    the local library.
     """
     lib = unreal.MaterialEditingLibrary
     name = "M_AVLook_" + "".join(ch for ch in type_name if ch.isalnum())
@@ -277,8 +339,13 @@ def make_look(type_name, look):
             last = node(unreal.MaterialExpressionLinearInterpolate, 100, 0, const_alpha=float(v[3]))
             link(clamp, "", last, "A")
             link(node(unreal.MaterialExpressionConstant3Vector, -50, 160, constant=unreal.LinearColor(v[0], v[1], v[2], 1.0)), "", last, "B")
+        if "plant" in look:
+            sss, sss_out, _ = sample("sss", 1000) if "sss" in look else (None, "", None)
+            last = plant_look(mat, lib, node, link, prop, last, "", sss, sss_out, look["plant"])
         prop(last, "", unreal.MaterialProperty.MP_BASE_COLOR)
-    if "glow_through" in look:
+    if "plant" in look:
+        pass # lit as leaves already
+    elif "glow_through" in look:
         # Subsurface is an opaque shading model, so Nanite draws it; real translucency it cannot.
         v = look["glow_through"]
         mat.set_editor_property("shading_model", unreal.MaterialShadingModel.MSM_SUBSURFACE)

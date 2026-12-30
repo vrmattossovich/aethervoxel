@@ -159,8 +159,8 @@ listings before shipping; we do not restate legal terms here.
    first time) and builds the terrain, water, ice and placeholder materials.
    Then run `Tools/Editor/av_setup_plants.py`: it bakes the generated plants and rocks (several
    minutes the first time, one mesh at a time; run it again if it was interrupted).
-3. Run `Tools/Editor/av_bind_vegetation.py`. It matches mesh names to the 53 archetype vegetation
-   names by keyword (`av_vegetation_keywords.json`) and writes `DA_AVVegetationLibrary`. It keeps
+3. Run `Tools/Editor/av_bind_vegetation.py`. It matches mesh names to the archetypes'
+   vegetation names by keyword (`av_vegetation_keywords.json`) and writes `DA_AVVegetationLibrary`. It keeps
    any binding you edited by hand.
 
 Fantasy types (Balloon Tree, Glowcap, Spore Puff, Crystal Cluster, Floating Grass) have no scanned
@@ -181,6 +181,12 @@ Paid or licensed packs (Fab, Marketplace) must never be committed: the repositor
   Only the types the keyword file lists are replaced, with no kind fallbacks unless it lists
   `"kinds"`. Keep the keyword file next to the pack, not in the repo. A type may set `scale`,
   `cull` (m) and `sink` (m).
+* From a large pack whose materials don't fit (flat-world wind, virtual textures), take single meshes
+  and textures with `av_extract_pack.py`, run inside the pack's own project. It copies them without
+  their materials to one folder under `/Game/ThirdParty`. A `"look"` with a `"plant"` block in the keyword
+  file then draws them with our shader: their textures, our wind along the planet's surface, light through the
+  leaves, rain and snow. `tall` is the plant's height in metres, `clear` how
+  much light its leaves let through and `sway` how far the wind bends it (0 to 1, normally 1).
 * `UAVRenderSettings::FindLocalVegetationLibrary` picks that asset. AVRender looks a type up
   by name in the local library, then by name in the shared one, then by kind in each. A missing
   asset or mesh falls through to the shared library and the placeholders, so CI and public clones

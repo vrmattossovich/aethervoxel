@@ -219,12 +219,14 @@ return C;
 # Works in the plant's own size: archetypes scale plants by a third or so, which wind does not show.
 # Rooted: nothing moves at the ground.
 WIND_INPUTS = ["UV1", "UV2", "UV3", "Obj", "T", "Wind", "Sway", "Press"]
-WIND = r"""
+_BAKED = r"""
 float3 P = float3(UV2, UV3.x);
 // Flex and the plant's height share UV1.x (Plants::PackSway): Nanite has no fifth UV set.
 float Step8 = floor(UV1.x * 0.5);
 float Flex = saturate(UV1.x - 2.0 * Step8 - 0.5);
 float Height = max(0.04 * exp2(Step8 / 8.0), 0.05);
+"""
+_SWAY = r"""
 float Q = saturate(P.z / Height);
 float Zcm = max(P.z, 0.0) * 100.0;
 float Speed = min(length(Wind.xyz), 30.0);
@@ -245,6 +247,24 @@ Off += (Dir * 0.6 + float3(0.25, 0.25, 0.4)) * Bough + Jitter * Beat;
 Off *= Sway * saturate(Q * 8.0);
 // Trampled, parted and blown aside (MF_AVGrassInteraction): low plants only.
 return Off + (Height < 1.6 ? Press : 0.0);
+"""
+WIND = _BAKED + _SWAY
+
+# The same wind for a scanned plant, which carries no sway data: its own position (cm) says how high and how far
+# out a leaf is. Tall is the plant's height in its mesh, m. No axis of the world is used, so it holds anywhere on a planet.
+SCAN_WIND_INPUTS = ["Local", "Tall", "Obj", "T", "Wind", "Sway", "Press"]
+SCAN_WIND = r"""
+float3 P = Local * 0.01;
+float Height = max(Tall, 0.05);
+float Flex = saturate(P.z / Height) * saturate(0.25 + length(P.xy) / (0.35 * Height));
+""" + _SWAY
+
+# A scanned leaf: its own colour and the light it lets through, no two plants of a stand alike.
+SCAN_LEAF_INPUTS = ["Base", "Sss", "Rand", "Clear"]
+SCAN_LEAF = r"""
+float3 Tone = lerp(float3(1.08, 1.02, 0.86), float3(0.92, 0.99, 1.06), Rand) * (0.88 + 0.24 * frac(Rand * 7.31));
+Through = saturate(Sss * Tone * Clear);
+return saturate(Base * Tone);
 """
 
 # Rain and snow, as on the terrain (TERRAIN_WEATHER_HLSL in av_setup_environment.py).

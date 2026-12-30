@@ -18,7 +18,7 @@ sys.path.insert(0, str(ROOT / "Tools" / "Editor"))
 import av_plant_hlsl as plants  # noqa: E402
 
 TYPES = {"UV0": "float2", "UV1": "float2", "UV2": "float2", "UV3": "float2", "UV4": "float2", "Dux": "float2", "Duy": "float2",
-         "VC": "float4", "Wind": "float4", "Rand": "float", "Dist": "float", "Face": "float", "Rough": "float", "Centre": "float4", "Weather": "float4", "T": "float", "Sway": "float"}
+         "VC": "float4", "Wind": "float4", "Rand": "float", "Dist": "float", "Face": "float", "Rough": "float", "Centre": "float4", "Weather": "float4", "T": "float", "Sway": "float", "Tall": "float", "Clear": "float"}
 TEXTURES = ("TexCH", "TexNR")
 
 
@@ -59,6 +59,8 @@ def main() -> int:
          [("Roughness", "float"), ("NormalWS", "float3"), ("AO", "float"), ("Metal", "float"), ("Spec", "float")]),
         ("leaf", plants.LEAF, plants.LEAF_INPUTS, [("Roughness", "float"), ("NormalWS", "float3"), ("Through", "float3"), ("AO", "float"), ("Glow", "float3")]),
         ("wind", plants.WIND, plants.WIND_INPUTS, []),
+        ("scan wind", plants.SCAN_WIND, plants.SCAN_WIND_INPUTS, []),
+        ("scan leaf", plants.SCAN_LEAF, plants.SCAN_LEAF_INPUTS, [("Through", "float3")]),
         ("weather", plants.WEATHER, plants.WEATHER_INPUTS, [("RoughOut", "float")]),
     ]
     for name, code, inputs, outputs in cases:
