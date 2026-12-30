@@ -18,6 +18,7 @@
 #include "Components/ActorComponent.h"
 #include "CoreMinimal.h"
 #include "Kismet/BlueprintFunctionLibrary.h"
+#include "UObject/SoftObjectPath.h"
 #include "AVNaniteTwins.generated.h"
 
 class UProceduralMeshComponent;
@@ -46,6 +47,11 @@ public:
 	virtual void TickComponent(float DeltaTime, ELevelTick TickType, FActorComponentTickFunction* ThisTickFunction) override;
 
 	int32 NumTwins() const { return Twins.Num(); }
+	/** Every part has been looked up once: nothing is left to load for this vehicle. */
+	bool IsSettled() const;
+
+	/** Packages of all baked parts, to load ahead of the vehicles. Empty when nothing is baked or AV.Flight.Nanite is off. */
+	static void FindBaked(TArray<FSoftObjectPath>& Out);
 
 private:
 	/** Replaces one filled section. Returns false when it has to stay procedural. */

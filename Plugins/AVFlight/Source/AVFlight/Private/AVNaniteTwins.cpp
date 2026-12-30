@@ -67,6 +67,30 @@ UAVNaniteTwins::UAVNaniteTwins()
 	PrimaryComponentTick.TickGroup = TG_PostUpdateWork; // after the vehicle has posed and shown its parts
 }
 
+bool UAVNaniteTwins::IsSettled() const
+{
+	return bReported || !CVarNaniteVehicles.GetValueOnGameThread();
+}
+
+void UAVNaniteTwins::FindBaked(TArray<FSoftObjectPath>& Out)
+{
+	if (!CVarNaniteVehicles.GetValueOnGameThread())
+	{
+		return;
+	}
+	// Loose files only. In a packed game the list stays empty, and parts load when a vehicle asks for them.
+	TArray<FString> Files;
+	FPackageName::FindPackagesInDirectory(Files, FPackageName::LongPackageNameToFilename(AVNaniteTwinsPrivate::Folder));
+	for (const FString& File : Files)
+	{
+		FString Package;
+		if (FPackageName::TryConvertFilenameToLongPackageName(File, Package))
+		{
+			Out.Add(FSoftObjectPath(Package + TEXT(".") + FPackageName::GetShortName(Package)));
+		}
+	}
+}
+
 bool UAVNaniteTwins::Replace(UProceduralMeshComponent& Source, int32 Section)
 {
 	using namespace AVNaniteTwinsPrivate;
