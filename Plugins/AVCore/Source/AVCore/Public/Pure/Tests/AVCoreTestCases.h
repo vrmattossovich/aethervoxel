@@ -23,6 +23,7 @@
 #include "../AVGasGiantLook.h"
 #include "../AVGasGiantDepth.h"
 #include "../AVQualityPreset.h"
+#include "../AVStartHold.h"
 
 #include <cmath>
 #include <cstdint>
@@ -910,6 +911,23 @@ namespace AV::Tests
 		R.True("Chunk columns: nothing awaited holds nothing", !Set(Top).Overlaps(Pack(0, 0, 0, 0)));
 	}
 
+	/** The start curtain waits for the craft, and always ends. */
+	inline void StartHoldsEnd(Reporter& R)
+	{
+		using namespace AV::Start;
+		Holds H;
+		R.True("Start: nothing pending opens at once", !H.Waits(10.0, 10.0, 5.0));
+		H.Set(Work::Saucer, true, 8.0);
+		H.Set(Work::Rocket, true, 8.0);
+		H.Set(Work::Saucer, false, 11.0);
+		R.True("Start: waits for the last craft", H.IsPending(Work::Rocket) && !H.IsPending(Work::Saucer) && H.Waits(12.0, 10.0, 5.0));
+		R.True("Start: never past the limit", !H.Waits(15.0, 10.0, 5.0));
+		H.Set(Work::Rocket, false, 12.0);
+		H.Set(Work::Rocket, false, 12.4); // said every frame: must not start the pause again
+		R.True("Start: a moment more for the upload, then opens", H.Waits(12.3, 10.0, 5.0) && !H.Waits(12.6, 10.0, 5.0));
+		R.True("Start: limit 0 doesn't wait", !H.Waits(12.1, 12.1, 0.0));
+	}
+
 	inline void QualityPresetHolds(Reporter& R)
 	{
 		using namespace AV::Quality;
@@ -933,6 +951,7 @@ namespace AV::Tests
 	{
 		QualityPresetHolds(R);
 		ChunkColumnsOverlap(R);
+		StartHoldsEnd(R);
 		BodyResidencyRules(R);
 		UniverseAccumulation(R);
 		UniverseNormalizeInvariant(R);

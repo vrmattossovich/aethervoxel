@@ -12,6 +12,7 @@
 #include "Contracts/AVWaterQuery.h"
 #include "Debug/AVDebugSubsystem.h"
 #include "Services/AVServiceRegistry.h"
+#include "Services/AVStartHoldSubsystem.h"
 #include "Frames/AVFrameAnchorComponent.h"
 #include "Frames/AVFrameSubsystem.h"
 
@@ -963,13 +964,21 @@ void UAVRocketSubsystem::Tick(float DeltaTime)
 			AutoSearch = FPadSearch();
 		}
 	}
-	if (bAutoSpawnDone || CVarRocketAutoSpawn.GetValueOnGameThread() == 0)
+	const APlayerController* PC = GetWorld()->GetFirstPlayerController();
+	const APawn* Pawn = PC ? PC->GetPawn() : nullptr;
+	const bool bWanted = !bAutoSpawnDone && CVarRocketAutoSpawn.GetValueOnGameThread() != 0;
+	const bool bOnFoot = Pawn && !Pawn->IsA<AAVAircraft>() && !Pawn->IsA<AAVSaucer>() && !Pawn->IsA<AAVRocket>();
+	UAVStartHoldSubsystem* Hold = GetWorld()->GetSubsystem<UAVStartHoldSubsystem>();
+	const AV::Start::Phase Phase = Hold ? Hold->GetPhase() : AV::Start::Phase::Open;
+	if (Hold)
+	{
+		Hold->SetPending(AV::Start::Work::Rocket, bWanted && bOnFoot && AutoTries == 0 && Pawn->GetVelocity().Size() < 50.0); // nobody who already walks is kept waiting
+	}
+	if (!bWanted)
 	{
 		return;
 	}
-	const APlayerController* PC = GetWorld()->GetFirstPlayerController();
-	const APawn* Pawn = PC ? PC->GetPawn() : nullptr;
-	if (!Pawn || Pawn->IsA<AAVAircraft>() || Pawn->IsA<AAVSaucer>() || Pawn->IsA<AAVRocket>())
+	if (!bOnFoot)
 	{
 		StillSeconds = 0.0f;
 		return;
@@ -981,7 +990,13 @@ void UAVRocketSubsystem::Tick(float DeltaTime)
 	}
 	RetrySeconds -= DeltaTime;
 	// After the aircraft (2 s) and the saucer (4 s): their pads are taken into account here.
-	if (StillSeconds < 6.0f || RetrySeconds > 0.0f)
+	// Behind the start curtain the same order holds, but without the pauses.
+	const bool bHidden = Phase == AV::Start::Phase::PlaceStands;
+	if (Phase == AV::Start::Phase::Loading || (bHidden && (Hold->GetHolds().IsPending(AV::Start::Work::Aircraft) || Hold->GetHolds().IsPending(AV::Start::Work::Saucer))))
+	{
+		return;
+	}
+	if (StillSeconds < (bHidden ? 1.0f : 6.0f) || RetrySeconds > 0.0f)
 	{
 		return;
 	}
@@ -997,7 +1012,7 @@ void UAVRocketSubsystem::Tick(float DeltaTime)
 		BeginPadSearch(*Pawn, AutoSearch);
 	}
 	FVector Ground, Up, Dorsal;
-	const int32 Result = StepPadSearch(AutoSearch, FMath::Max(0.1, double(CVarRocketPadSearchBudgetMs.GetValueOnGameThread())) / 1000.0, Ground, Up, Dorsal);
+	const int32 Result = StepPadSearch(AutoSearch, FMath::Max(bHidden ? 20.0 : 0.1, double(CVarRocketPadSearchBudgetMs.GetValueOnGameThread())) / 1000.0, Ground, Up, Dorsal);
 	if (Result == 0)
 	{
 		return; // more next frame

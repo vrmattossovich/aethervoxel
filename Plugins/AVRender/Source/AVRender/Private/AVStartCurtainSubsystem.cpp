@@ -11,6 +11,7 @@
 #include "HAL/IConsoleManager.h"
 #include "Materials/MaterialInterface.h"
 #include "PipelineStateCache.h"
+#include "Services/AVStartHoldSubsystem.h"
 #include "Styling/CoreStyle.h"
 #include "Widgets/Layout/SBox.h"
 #include "Widgets/Text/STextBlock.h"
@@ -23,6 +24,8 @@ static TAutoConsoleVariable<float> CVarStartCurtain(TEXT("AV.Render.StartCurtain
 	TEXT("At the start of a game the picture stays black until the ground around the player and its plants stand, at most this many seconds. 0 = show everything from the first frame."));
 static TAutoConsoleVariable<float> CVarStartCurtainShaders(TEXT("AV.Render.StartCurtainShaders"), 240.0f,
 	TEXT("Seconds the start curtain may stay down longer while shaders compile and textures are built, on the first start after an update. 0 = don't wait for them."));
+static TAutoConsoleVariable<float> CVarStartCurtainCraft(TEXT("AV.Render.StartCurtainCraft"), 5.0f,
+	TEXT("Seconds the start curtain may stay down longer until the saucer and the rocket are placed. 0 = don't wait for them."));
 
 namespace
 {
@@ -151,21 +154,34 @@ void UAVStartCurtainSubsystem::Tick(float DeltaTime)
 	const bool bCompiling = bBuilding || (Extra > 0.0f && Jobs > 0 && Now - JobsMovedAt < StuckSeconds);
 	CompilingSince = !bCompiling ? 0.0 : CompilingSince > 0.0 ? CompilingSince : Now;
 	const bool bPipelines = Extra > 0.0f && Pipelines > 0 && Now - PipelinesMovedAt < StuckSeconds && Stood < PipelineSeconds;
-	const bool bReady = Stood >= SettleSeconds && (Stood >= MiddleSeconds || Vegetation->IsPlaceReady(2)) && !bCompiling && !bPipelines;
+	const bool bPlace = Stood >= SettleSeconds && (Stood >= MiddleSeconds || Vegetation->IsPlaceReady(2)) && !bCompiling && !bPipelines;
+	UAVStartHoldSubsystem* Hold = World->GetSubsystem<UAVStartHoldSubsystem>();
+	if (Hold)
+	{
+		Hold->SetPhase(Stood >= SettleSeconds ? AV::Start::Phase::PlaceStands : AV::Start::Phase::Loading);
+	}
+	// Counted from the first time, not again when new materials of the craft compile.
+	CraftSince = CraftSince <= 0.0 && bPlace ? Now : CraftSince;
+	const bool bCraft = Hold && CraftSince > 0.0 && Hold->GetHolds().Waits(Now, CraftSince, FMath::Max(0.0f, CVarStartCurtainCraft.GetValueOnGameThread()));
+	const bool bReady = bPlace && !bCraft;
 	// The usual limit counts from the end of the compiling: meshes wait for their shaders, and plants for their meshes.
-	BusyAt = bCompiling ? Now : FMath::Max(BusyAt, StartedAt);
+	BusyAt = bCompiling || bCraft ? Now : FMath::Max(BusyAt, StartedAt);
 	const bool bGiveUp = Now - BusyAt >= Longest || Now - StartedAt >= Longest + Extra;
 	ShowNotice(!bReady && !bGiveUp && bCompiling && Now - CompilingSince >= NoticeSeconds);
 	if (Now - LoggedAt >= 1.0)
 	{
 		LoggedAt = Now;
-		UE_LOG(LogAetherVoxel, Log, TEXT("AVRender: start curtain, %.1f s: %s; %d shaders to compile, %d textures and meshes to build, %d pipeline states to build."), Now - StartedAt, *Missing, Jobs, Assets, Pipelines);
+		UE_LOG(LogAetherVoxel, Log, TEXT("AVRender: start curtain, %.1f s: %s; %d shaders to compile, %d textures and meshes to build, %d pipeline states to build%s."), Now - StartedAt, *Missing, Jobs, Assets, Pipelines, bCraft ? TEXT("; craft to place") : TEXT(""));
 	}
 	if (bReady || bGiveUp)
 	{
 		if (Vegetation)
 		{
 			Vegetation->SetHurry(false);
+		}
+		if (Hold)
+		{
+			Hold->SetPhase(AV::Start::Phase::Open);
 		}
 		ShowNotice(false);
 		Camera->StartCameraFade(1.0f, 0.0f, FadeSeconds, FLinearColor::Black, /*bShouldFadeAudio*/ false, /*bHoldWhenFinished*/ false);
