@@ -2625,6 +2625,56 @@ namespace AV::PlanetGen::Tests
 
 	/** The home planet's own map (Content/AVPlanets/Aster.avmap), for runners that can read the file. */
 	inline constexpr uint64_t GoldenMapHash = 0xb10be27d5b3f4aceull;
+	/** The forest at the start leaves room for a take-off: 440 m of level grass, 50 m wide, without a tree, a rock or a log. */
+	inline void StartMeadowTakesAnAircraft(Reporter& R, const PlanetGenerator& G, const DVec3& Start)
+	{
+		const TerrainMapDef& M = G.Archetype().Terrain.Map;
+		const double Radius = G.GetRadius();
+		const DVec3 North = (DVec3{0.0, 0.0, -1.0} - Start * -Start.Z).Normalized();
+		const DVec3 East = DVec3{-Start.Y, Start.X, 0.0}.Normalized();
+		const double Turn = M.MeadowAxis * 3.14159265358979323846 / 180.0, Sn = std::sin(Turn), Cs = std::cos(Turn);
+		auto At = [&](double Along, double Across)
+		{
+			return (Start * Radius + East * (M.MeadowEast + Along * Sn + Across * Cs) + North * (M.MeadowNorth + Along * Cs - Across * Sn)).Normalized();
+		};
+		const VegetationCatalog Catalog(G.Archetype());
+		auto Tall = [&](double A0, double A1, double C0, double C1)
+		{
+			DVec3 Q[4] = {At(A0, C0), At(A1, C0), At(A1, C1), At(A0, C1)};
+			if (Dot(Cross(Q[0], Q[1]), Q[2]) < 0.0)
+			{
+				const DVec3 Swap = Q[1];
+				Q[1] = Q[3];
+				Q[3] = Swap;
+			}
+			std::vector<ScatterInstance> All;
+			ScatterQuad(G, Catalog, Q, 2, All); // no grass at this LOD
+			return All.size();
+		};
+		size_t OnRun = 0, Beside = 0;
+		for (double A = -220.0; A < 219.0; A += 55.0)
+		{
+			OnRun += Tall(A, A + 55.0, -25.0, 25.0);
+			Beside += Tall(A, A + 55.0, 110.0, 160.0);
+		}
+		double Low = 1e9, High = -1e9, Steep = 0.0, Turf = 1.0;
+		for (double A = -220.0; A <= 220.0; A += 10.0)
+		{
+			for (double C = -20.0; C <= 20.0; C += 10.0)
+			{
+				const SurfaceInfo S = G.QuerySurface(At(A, C), 0);
+				Low = std::fmin(Low, S.Height);
+				High = std::fmax(High, S.Height);
+				Steep = std::fmax(Steep, S.bUnderwater ? 9.0 : S.Slope);
+				Turf = std::fmin(Turf, S.Turf);
+			}
+		}
+		R.True("Home map: nothing stands on the take-off run by the start", OnRun == 0);
+		R.True("Home map: the forest stands beside it", Beside > 50);
+		R.True("Home map: the run is level grass", Steep < 0.17 && High - Low < 6.0 && Turf > 0.5);
+		R.True("Home map: the start itself stays in the forest", G.StartMeadow(Start) == 0.0);
+	}
+
 	inline void HomeMap(Reporter& R, const std::shared_ptr<const TerrainMap>& Map)
 	{
 		// The calibration points that came with the map: column, row (from the north-west), sample code.
@@ -2672,6 +2722,7 @@ namespace AV::PlanetGen::Tests
 		const TerrainMapDef& Def = G.Archetype().Terrain.Map;
 		R.True("Home map: it is the start chosen by hand", std::abs(std::asin(-Start.Z) * 57.29577951308232 - Def.StartLatitude) < 1e-6
 			&& std::abs(std::atan2(Start.Y, Start.X) * 57.29577951308232 - Def.StartLongitude) < 1e-6);
+		StartMeadowTakesAnAircraft(R, G, Start);
 		MapLakesHold(R, G, "Home map", 97);
 		ValleysAreAlpine(R, G, MakeMapPlanet(Map, false));
 		MapLandLooksNatural(R, G, *Map);

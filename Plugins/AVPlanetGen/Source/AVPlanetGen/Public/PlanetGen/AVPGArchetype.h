@@ -70,6 +70,13 @@ namespace AV::PlanetGen
 		// Where a game starts, degrees; both 0 = found by FindSpawnDirection. A map is one certain world, so its start
 		// is chosen by hand: for what lies around it, which a quick search can't weigh.
 		double StartLatitude = 0.0, StartLongitude = 0.0;
+		/**
+		 * A long meadow in the forest near that start, on level ground: without one no aircraft can take off there. Metres
+		 * east and north of the start, degrees of its long axis from north, half its length and width. Width 0 = none.
+		 */
+		double MeadowEast = 280.0, MeadowNorth = -370.0;
+		double MeadowAxis = 15.0;
+		double MeadowHalfLength = 360.0, MeadowHalfWidth = 95.0;
 		/** Take the place of ClimateModel's. A curve above 1: warm to the 40th parallel, quickly colder past the 60th. */
 		double LatitudeCurve = 1.5;
 		double EquatorTempC = 28.0;

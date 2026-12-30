@@ -406,6 +406,11 @@ namespace AV::PlanetGen
 			{
 				continue;
 			}
+			// Neither trees nor rocks nor logs on the meadow by the start: an aircraft takes off there.
+			if (!Pass.bSmall && HashToUnit(Mix64(H ^ 0xF)) < G.StartMeadow(Dir))
+			{
+				continue;
+			}
 			if (S.Slope * S.Footing > V->MaxSlope || S.Height < V->MinAltitude || S.Height > V->MaxAltitude || S.TemperatureC < V->MinTempC || S.TemperatureC > V->MaxTempC)
 			{
 				continue;

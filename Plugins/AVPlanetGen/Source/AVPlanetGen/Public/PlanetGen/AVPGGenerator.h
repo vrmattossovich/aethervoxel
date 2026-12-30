@@ -598,8 +598,30 @@ namespace AV::PlanetGen
 			{
 				BiomeCrowns.push_back(Ecology::CrownPerGround(B));
 			}
+			PlaceStartMeadow();
 			ComputeBounds();
 			FreezeMapLakes();
+		}
+
+		/** 0..1: how far a point lies in the meadow by the start (TerrainMapDef::MeadowEast); 1 = nothing taller than grass. */
+		double StartMeadow(const DVec3& Dir) const
+		{
+			const TerrainMapDef& M = Arch.Terrain.Map;
+			const DVec3 Off = (Dir - MeadowCentre) * Radius;
+			if (!bStartMeadow || Off.LengthSquared() >= M.MeadowHalfLength * M.MeadowHalfLength)
+			{
+				return 0.0;
+			}
+			const double P = Dot(Off, MeadowAlong) / M.MeadowHalfLength, W = Dot(Off, MeadowAcross) / M.MeadowHalfWidth;
+			const double T = P * P + W * W;
+			if (T >= 1.0)
+			{
+				return 0.0;
+			}
+			// An oval with a crooked edge.
+			const NoiseLayer Edge{NoiseKind::Fbm, 90.0, 3, 2.0, 0.5, 0.0, 0x3EAD0ull};
+			const double S = std::sqrt(T), N = EvalLayer(Edge, Seed, Dir * Radius, 0.0).Value;
+			return 1.0 - SmoothStep(0.78, 1.0, S + S * (1.0 - S) * N);
 		}
 
 		/**
@@ -1728,6 +1750,26 @@ namespace AV::PlanetGen
 		};
 		std::vector<RuinLayerRt> RuinRt;
 		std::shared_ptr<Trails::Cache> TrailCells = std::make_shared<Trails::Cache>();
+		void PlaceStartMeadow()
+		{
+			const TerrainMapDef& M = Arch.Terrain.Map;
+			bStartMeadow = Map && M.MeadowHalfLength > 0.0 && M.MeadowHalfWidth > 0.0 && (M.StartLatitude != 0.0 || M.StartLongitude != 0.0);
+			if (!bStartMeadow)
+			{
+				return;
+			}
+			constexpr double Rad = 3.14159265358979323846 / 180.0;
+			const double Lat = M.StartLatitude * Rad, Lon = M.StartLongitude * Rad, Axis = M.MeadowAxis * Rad;
+			const DVec3 Start{std::cos(Lat) * std::cos(Lon), std::cos(Lat) * std::sin(Lon), -std::sin(Lat)};
+			const DVec3 East{-std::sin(Lon), std::cos(Lon), 0.0};
+			const DVec3 North{-std::sin(Lat) * std::cos(Lon), -std::sin(Lat) * std::sin(Lon), -std::cos(Lat)}; // north = -Z
+			MeadowCentre = (Start * Radius + East * M.MeadowEast + North * M.MeadowNorth).Normalized();
+			MeadowAlong = East * std::sin(Axis) + North * std::cos(Axis);
+			MeadowAcross = East * std::cos(Axis) - North * std::sin(Axis);
+		}
+
+		bool bStartMeadow = false;
+		DVec3 MeadowCentre, MeadowAlong, MeadowAcross;
 		std::vector<double> BiomeCrowns; // crown area per ground area of each biome's trees (Ecology::CrownPerGround)
 		uint32_t Id = NextCacheId();
 
@@ -3380,6 +3422,10 @@ namespace AV::PlanetGen
 				const NoiseLayer Outcrops{NoiseKind::Fbm, 200.0, 5, 2.0, 0.9, 0.0, 0xF007ull};
 				const double F = 0.82 + 2.6 * EvalLayer(Outcrops, Seed, Q, MinWave).Value;
 				S.Footing = F < 0.5 ? 0.5 : (F > 1.0 ? 1.0 : F);
+			}
+			if (const double Field = StartMeadow(Dir); Field > S.Meadow)
+			{
+				S.Meadow = Field;
 			}
 			S.Open = Ecology::Openness(E, Seed, Q, MinWave);
 			S.Open += (1.0 - S.Open) * S.Meadow;
