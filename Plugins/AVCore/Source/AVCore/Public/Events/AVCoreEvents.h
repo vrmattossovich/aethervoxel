@@ -107,6 +107,8 @@ struct AVCORE_API FAVTerrainChunkInfo
 	 */
 	double MinRadius = 0.0;
 	double MaxRadius = 0.0;
+	/** The ground it stands on, for finding what replaces what (Pure/AVChunkColumn.h). */
+	uint64 Column = 0;
 };
 
 /**

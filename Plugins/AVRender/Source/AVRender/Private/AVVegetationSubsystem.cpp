@@ -12,6 +12,7 @@
 #include "Debug/AVDebugSubsystem.h"
 #include "Debug/AVStats.h"
 #include "Frames/AVFrameSubsystem.h"
+#include "Pure/AVChunkColumn.h"
 #include "Pure/AVHash.h"
 #include "Pure/AVPlantSizes.h"
 #include "Pure/AVTrunk.h"
@@ -143,8 +144,9 @@ static TAutoConsoleVariable<int32> CVarVegGrassBands(TEXT("AV.Vegetation.GrassBa
 	TEXT("Grass thins out toward its draw distance in this many steps, tufts picked at random. 1 = all of it ends at one ring. Changing it re-scatters."));
 static TAutoConsoleVariable<bool> CVarVegGenerated(TEXT("AV.Vegetation.Generated"), true,
 	TEXT("Draw the baked generated plants and rocks (av_setup_plants.py) for species with no scan bound. 0 = placeholder shapes."));
-static TAutoConsoleVariable<float> CVarVegHoldSeconds(TEXT("AV.Vegetation.HoldSeconds"), 2.5f,
-	TEXT("Longest time a replaced chunk keeps its vegetation while the new chunks scatter."));
+static TAutoConsoleVariable<float> CVarVegHoldSeconds(TEXT("AV.Vegetation.HoldSeconds"), 30.0f,
+	TEXT("A replaced chunk keeps its vegetation until that of the new chunks on the same ground is on screen, but no longer than this (s).\n")
+	TEXT("At 2.5 the ground near a walker could lose its plants before the new ones came."));
 
 namespace
 {
@@ -155,6 +157,16 @@ namespace
 			if (const UAVVegetationSubsystem* V = World ? World->GetSubsystem<UAVVegetationSubsystem>() : nullptr)
 			{
 				V->Report();
+			}
+		}));
+
+	FAutoConsoleCommandWithWorld GVegQueueCmd(TEXT("AV.Vegetation.Queue"),
+		TEXT("Log what the plants round the camera are waiting for, and how many chunks within 100 m stand bare."),
+		FConsoleCommandWithWorldDelegate::CreateLambda([](UWorld* World)
+		{
+			if (const UAVVegetationSubsystem* V = World ? World->GetSubsystem<UAVVegetationSubsystem>() : nullptr)
+			{
+				V->ReportQueue();
 			}
 		}));
 
@@ -468,6 +480,7 @@ void UAVVegetationSubsystem::OnChunksChanged(const FAVTerrainChunksChangedEvent&
 		// New body or full restream: everything displayed so far is gone.
 		Wanted.Reset();
 		PendingLaunch.Reset();
+		Awaited.Reset();
 		WantedBody = E.BodyId;
 		bResetRequested = true;
 		if (E.bReset)
@@ -487,7 +500,6 @@ void UAVVegetationSubsystem::OnChunksChanged(const FAVTerrainChunksChangedEvent&
 		}
 	}
 
-	FDeferredRemoval Group;
 	for (const FAVTerrainChunkInfo& C : E.Added)
 	{
 		if (Kept.Contains(C.Key))
@@ -495,17 +507,19 @@ void UAVVegetationSubsystem::OnChunksChanged(const FAVTerrainChunksChangedEvent&
 			continue;
 		}
 		Wanted.Add(C.Key, C);
+		Deferred.Remove(C.Key); // shown again before its plants went
 		// (Chunks too coarse for plants stay out once that limit is known; ResetBody starts over from Wanted.)
 		if ((MaxScatterLod < 0 || C.Lod <= MaxScatterLod) && !Chunks.Contains(C.Key) && !Launched.Contains(C.Key))
 		{
 			PendingLaunch.Add(C.Key); // duplicates are skipped at launch (Launched/Chunks checks)
 			bPendingLaunchSorted = false;
 		}
-		if (MaxScatterLod >= 0 && C.Lod <= MaxScatterLod && !Chunks.Contains(C.Key))
+		if (!Chunks.Contains(C.Key))
 		{
-			Group.WaitingFor.Add(C.Key);
+			Awaited.Add(C.Key); // (one too coarse for plants is dropped in ProcessDeferredRemovals)
 		}
 	}
+	const double GiveUp = FPlatformTime::Seconds() + CVarVegHoldSeconds.GetValueOnGameThread();
 	for (uint64 Key : E.Removed)
 	{
 		if (Kept.Contains(Key))
@@ -513,30 +527,13 @@ void UAVVegetationSubsystem::OnChunksChanged(const FAVTerrainChunksChangedEvent&
 			continue;
 		}
 		Wanted.Remove(Key); // its PendingLaunch entry is skipped at launch: searching the list for each of 1,000 keys was slow
-		for (FDeferredRemoval& D : Deferred)
-		{
-			D.WaitingFor.Remove(Key); // a chunk that is itself gone can no longer be waited for
-		}
+		Awaited.Remove(Key); // whatever stands on its ground now is waited for in its place
 		if (Chunks.Contains(Key))
 		{
-			Group.Keys.Add(Key);
+			Deferred.Add(Key, GiveUp);
 		}
 	}
-	if (!Group.Keys.IsEmpty())
-	{
-		if (Group.WaitingFor.IsEmpty())
-		{
-			for (uint64 Key : Group.Keys)
-			{
-				ReleaseChunk(Key);
-			}
-		}
-		else
-		{
-			Group.Deadline = FPlatformTime::Seconds() + CVarVegHoldSeconds.GetValueOnGameThread();
-			Deferred.Add(MoveTemp(Group));
-		}
-	}
+	bHandoverChanged = true;
 }
 
 void UAVVegetationSubsystem::ResetBody()
@@ -569,6 +566,7 @@ void UAVVegetationSubsystem::ResetBody()
 	ColliderQueue.Reset();
 	bCollidersDirty = true;
 	Deferred.Reset();
+	Awaited.Reset();
 	const UAVFrameSubsystem* Frames = UAVFrameSubsystem::Get(this);
 	const FName NewBody = Frames ? Frames->GetActiveFrameId() : NAME_None;
 	SlotMeshes.Reset();
@@ -603,6 +601,7 @@ void UAVVegetationSubsystem::ResetBody()
 	{
 		Wanted.GetKeys(PendingLaunch);
 		bPendingLaunchSorted = false;
+		Awaited.Append(PendingLaunch);
 	}
 }
 
@@ -1292,6 +1291,7 @@ void UAVVegetationSubsystem::BuildChunk(FAVVegetationJobResult& R)
 	}
 	FChunkVegetation& Chunk = Chunks.Add(R.Key);
 	Chunk.Lod = R.Lod;
+	Chunk.Column = Info->Column;
 	Chunk.Serial = ++NextChunkSerial;
 	Chunk.Dir = (Info->Corners[0] + Info->Corners[1] + Info->Corners[2] + Info->Corners[3]).GetSafeNormal();
 	Chunk.ChunkAngle = (Info->Corners[1] - Info->Corners[0]).Length();
@@ -1338,9 +1338,18 @@ void UAVVegetationSubsystem::RebuildDirtyClusters(int32 InstanceBudget, double D
 	int32 Spent = 0;
 	const double Now = FPlatformTime::Seconds();
 	const double Settle = FMath::Max(0.0, double(CVarVegSettleMs.GetValueOnGameThread())) * 0.001;
-	for (auto It = DirtyClusters.CreateIterator(); It; ++It)
+	// Nearest first: a gap there shows most, and in the set's own order one could wait behind the whole backlog.
+	TArray<TPair<double, uint64>> Order;
+	Order.Reserve(DirtyClusters.Num());
+	for (const uint64 Key : DirtyClusters)
 	{
-		const uint64 Key = *It;
+		const FCluster* Cluster = Clusters.Find(Key);
+		Order.Emplace(Cluster && bHaveRingCamera ? (Cluster->AnchorM - CoverEyeM).SquaredLength() : 0.0, Key);
+	}
+	Order.Sort([](const TPair<double, uint64>& A, const TPair<double, uint64>& B) { return A.Key < B.Key; });
+	for (const TPair<double, uint64>& Next : Order)
+	{
+		const uint64 Key = Next.Value;
 		FCluster* Cluster = Clusters.Find(Key);
 		if (Cluster)
 		{
@@ -1371,19 +1380,16 @@ void UAVVegetationSubsystem::RebuildDirtyClusters(int32 InstanceBudget, double D
 			}
 			// Only now are these plants on screen. The chunks they replace wait for this, not for
 			// BuildChunk: with rebuilds spread over frames, trees would be gone for a few of them.
-			for (FDeferredRemoval& D : Deferred)
+			for (uint64 C : Cluster->Chunks)
 			{
-				for (uint64 C : Cluster->Chunks)
-				{
-					D.WaitingFor.Remove(C);
-				}
+				bHandoverChanged |= Awaited.Remove(C) > 0;
 			}
 			if (Cluster->Chunks.IsEmpty())
 			{
 				Clusters.Remove(Key);
 			}
 		}
-		It.RemoveCurrent();
+		DirtyClusters.Remove(Key);
 	}
 }
 
@@ -2584,22 +2590,104 @@ void UAVVegetationSubsystem::ReleaseChunk(uint64 Key)
 
 void UAVVegetationSubsystem::ProcessDeferredRemovals(bool bForceAll)
 {
-	const double Now = FPlatformTime::Seconds();
-	for (int32 I = Deferred.Num() - 1; I >= 0; --I)
+	if (Deferred.IsEmpty())
 	{
-		FDeferredRemoval& D = Deferred[I];
-		if (bForceAll || D.WaitingFor.IsEmpty() || Now >= D.Deadline)
+		return;
+	}
+	const double Now = FPlatformTime::Seconds();
+	if (!bForceAll && Now - LastHandoverTime < (bHandoverChanged ? 0.1 : 1.0))
+	{
+		return;
+	}
+	LastHandoverTime = Now;
+	bHandoverChanged = false;
+
+	// A cluster gives up its replaced chunks together: each time one goes, the others are uploaded again.
+	TSet<uint64> Held;
+	int32 GivenUp = 0;
+	if (!bForceAll)
+	{
+		AV::ChunkColumn::Set Missing(uint32(FMath::Max(MaxScatterLod, 0)));
+		for (auto It = Awaited.CreateIterator(); It; ++It)
 		{
-			for (uint64 Key : D.Keys)
+			const FAVTerrainChunkInfo* C = Wanted.Find(*It);
+			if (!C || C->Lod > MaxScatterLod)
 			{
-				if (!Wanted.Contains(Key)) // shown again since: keep it
+				It.RemoveCurrent(); // no plants will come
+				continue;
+			}
+			Missing.Add(C->Column);
+		}
+		for (const TPair<uint64, double>& D : Deferred)
+		{
+			const FChunkVegetation* V = Chunks.Find(D.Key);
+			if (V && Missing.Overlaps(V->Column))
+			{
+				if (Now < D.Value)
 				{
-					ReleaseChunk(Key);
+					Held.Add(V->Cluster);
+				}
+				else
+				{
+					++GivenUp;
 				}
 			}
-			Deferred.RemoveAtSwap(I, EAllowShrinking::No);
 		}
 	}
+	for (auto It = Deferred.CreateIterator(); It; ++It)
+	{
+		const FChunkVegetation* V = Chunks.Find(It.Key());
+		if (V && Now < It.Value() && Held.Contains(V->Cluster))
+		{
+			continue;
+		}
+		ReleaseChunk(It.Key());
+		It.RemoveCurrent();
+	}
+	if (GivenUp > 0)
+	{
+		UE_LOG(LogAetherVoxel, Log, TEXT("AVRender: %d chunks lost their plants after AV.Vegetation.HoldSeconds, before the new ones came (%d still awaited)."), GivenUp, Awaited.Num());
+	}
+}
+
+void UAVVegetationSubsystem::ReportQueue() const
+{
+	if (!Surface || MaxScatterLod < 0)
+	{
+		UE_LOG(LogAetherVoxel, Log, TEXT("AVVegQueue: no plants yet"));
+		return;
+	}
+	AV::ChunkColumn::Set Covered{uint32(MaxScatterLod)}; // ground that still has the plants of a replaced chunk
+	for (const TPair<uint64, double>& D : Deferred)
+	{
+		if (const FChunkVegetation* V = Chunks.Find(D.Key))
+		{
+			Covered.Add(V->Column);
+		}
+	}
+	int32 Near = 0, NearWaiting = 0, NearBare = 0;
+	for (const TPair<uint64, FAVTerrainChunkInfo>& W : Wanted)
+	{
+		const FAVTerrainChunkInfo& C = W.Value;
+		if (C.Lod > MaxScatterLod)
+		{
+			continue;
+		}
+		const FVector3d Middle = (C.Corners[0] + C.Corners[1] + C.Corners[2] + C.Corners[3]).GetSafeNormal() * (0.5 * (C.MinRadius + C.MaxRadius));
+		if ((Middle - CoverEyeM).Length() - 0.75 * (C.MaxRadius - C.MinRadius) > 100.0)
+		{
+			continue;
+		}
+		++Near;
+		if (Awaited.Contains(W.Key))
+		{
+			++NearWaiting;
+			NearBare += Covered.Overlaps(C.Column) ? 0 : 1;
+		}
+	}
+	UE_LOG(LogAetherVoxel, Log, TEXT("AVVegQueue: within 100 m %d chunks, %d wait for new plants, %d of them bare | all: %d awaited, %d to launch, %d jobs, %d to build, %d clusters dirty, %d chunks held | last job %.1f ms, adopt %.2f ms, %d instances"),
+		Near, NearWaiting, NearBare, Awaited.Num(), PendingLaunch.Num(), Jobs.IsValid() ? Jobs->InFlight.load() : 0, ReadyToBuild.Num(), DirtyClusters.Num(), Deferred.Num(),
+		LastJobMs, LastAdoptMs, TotalInstances);
 }
 
 void UAVVegetationSubsystem::CollectOverlay(TArray<FString>& Lines) const

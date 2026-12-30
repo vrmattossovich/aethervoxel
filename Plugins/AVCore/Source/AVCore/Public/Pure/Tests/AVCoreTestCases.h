@@ -12,6 +12,7 @@
 #include "../AVMath.h"
 #include "../AVCoordinates.h"
 #include "../AVFrames.h"
+#include "../AVChunkColumn.h"
 #include "../AVClock.h"
 #include "../AVEnvironmentModel.h"
 #include "../AVDensity.h"
@@ -872,6 +873,43 @@ namespace AV::Tests
 		R.True("BodyResidency: home -> Moon -> giant -> home leaves, stays away, returns", bTrip && !bAway);
 	}
 
+	/** Shared ground of chunk columns, against the plain definition on a small face. */
+	inline void ChunkColumnsOverlap(Reporter& R)
+	{
+		using namespace AV::ChunkColumn;
+		constexpr uint32_t Top = 3;
+		const auto Shares = [](uint32_t La, uint32_t Xa, uint32_t Ya, uint32_t Lb, uint32_t Xb, uint32_t Yb)
+		{
+			return La <= Lb ? (Xa >> (Lb - La)) == Xb && (Ya >> (Lb - La)) == Yb : (Xb >> (La - Lb)) == Xa && (Yb >> (La - Lb)) == Ya;
+		};
+		bool bAll = true, bFace = true;
+		for (uint32_t La = 0; La <= Top; ++La)
+		{
+			for (uint32_t A = 0; A < (64u >> (2 * La)); ++A)
+			{
+				const uint32_t Na = 8u >> La, Xa = A % Na, Ya = A / Na;
+				Set S(Top);
+				S.Add(Pack(2, La, Xa, Ya));
+				for (uint32_t Lb = 0; Lb <= Top; ++Lb)
+				{
+					for (uint32_t B = 0; B < (64u >> (2 * Lb)); ++B)
+					{
+						const uint32_t Nb = 8u >> Lb, Xb = B % Nb, Yb = B / Nb;
+						bAll &= S.Overlaps(Pack(2, Lb, Xb, Yb)) == Shares(La, Xa, Ya, Lb, Xb, Yb);
+						bFace &= !S.Overlaps(Pack(3, Lb, Xb, Yb));
+					}
+				}
+			}
+		}
+		R.True("Chunk columns: a cell shares ground with the cells inside it and round it, and no others", bAll);
+		R.True("Chunk columns: another cube face is other ground", bFace);
+		// A refined chunk (LOD 1) goes only when the last of its four children has come.
+		Set Awaited(Top);
+		Awaited.Add(Pack(0, 0, 5, 2));
+		R.True("Chunk columns: one missing child holds its parent, not the parent's neighbour", Awaited.Overlaps(Pack(0, 1, 2, 1)) && !Awaited.Overlaps(Pack(0, 1, 3, 1)));
+		R.True("Chunk columns: nothing awaited holds nothing", !Set(Top).Overlaps(Pack(0, 0, 0, 0)));
+	}
+
 	inline void QualityPresetHolds(Reporter& R)
 	{
 		using namespace AV::Quality;
@@ -894,6 +932,7 @@ namespace AV::Tests
 	inline void RunAll(Reporter& R)
 	{
 		QualityPresetHolds(R);
+		ChunkColumnsOverlap(R);
 		BodyResidencyRules(R);
 		UniverseAccumulation(R);
 		UniverseNormalizeInvariant(R);

@@ -7,6 +7,7 @@
 #include "AVTerrainLayer.h"
 #include "AVTerrainMeshComponent.h"
 #include "Pure/AVHeightShell.h"
+#include "Pure/AVChunkColumn.h"
 #include "Pure/AVStreamBudget.h"
 #include "Pure/AVSurfaceNets.h"
 #include "Pure/AVVoxelField.h"
@@ -394,6 +395,7 @@ namespace AVVoxelPrivate
 		FAVTerrainChunkInfo I;
 		I.Key = Key;
 		I.Lod = K.Lod;
+		I.Column = AV::ChunkColumn::Pack(K.Face, K.Lod, uint32(K.X), uint32(K.Y));
 		// Counter-clockwise seen from outside (face axes satisfy U x V = N).
 		const double A[4] = {A0, A0 + S, A0 + S, A0};
 		const double B[4] = {B0, B0, B0 + S, B0 + S};
