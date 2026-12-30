@@ -18,7 +18,7 @@
 namespace
 {
 	TAutoConsoleVariable<int32> CVarQualityPreset(TEXT("AV.Quality.Preset"), 0,
-		TEXT("0 = cinematic: every setting as the graphics menu has it. 1 = gameplay: cheaper Lumen and sun shadows for 60 fps on foot."));
+		TEXT("0 = cinematic: every setting as the graphics menu has it. 1 = gameplay: cheaper Lumen, clouds and sun shadows, and a 3D resolution that follows the load, for 60 fps on foot."));
 
 	constexpr int32 NumItems = UE_ARRAY_COUNT(AV::Quality::GameplayItems);
 	AV::Quality::Held GHeld[NumItems];
@@ -76,6 +76,12 @@ namespace
 		{
 			GHolding = bOn;
 			UE_LOG(LogAetherVoxel, Display, TEXT("AV quality: %s preset."), bOn ? TEXT("gameplay") : TEXT("cinematic"));
+			for (int32 I = 0; bOn && I < NumItems; ++I)
+			{
+				const IConsoleVariable* V = Find(I);
+				UE_LOG(LogAetherVoxel, Display, TEXT("AV quality:   %s = %s%s"), UTF8_TO_TCHAR(AV::Quality::GameplayItems[I].Name),
+					V ? *V->GetString() : TEXT("MISSING"), V && TypedInConsole(*V) ? TEXT(" (from the console)") : TEXT(""));
+			}
 		}
 		return true;
 	}

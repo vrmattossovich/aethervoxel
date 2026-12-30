@@ -241,7 +241,7 @@ followed by `AVVoxel: commit N swap: worst frame X ms over the next 4`.
 ## Console
 
 `AV.Voxel.Enable`, `AV.Voxel.PixelError`, `AV.Voxel.Hysteresis`, `AV.Voxel.MaxNewChunks`,
-`AV.Voxel.MaxJobs`, `AV.Voxel.SkipEmpty`, `AV.Voxel.GameThreadBudgetMs`, `AV.Voxel.CollisionMaxLod`, `AV.Voxel.MeshCacheMB`,
+`AV.Voxel.MaxJobs`, `AV.Voxel.CalmJobs`, `AV.Voxel.SkipEmpty`, `AV.Voxel.GameThreadBudgetMs`, `AV.Voxel.CollisionMaxLod`, `AV.Voxel.MeshCacheMB`,
 `AV.Voxel.SampleCacheMB`, `AV.Voxel.GpuBudgetMB`, `AV.Voxel.Freeze`, `AV.Voxel.FlipWinding`,
 `AV.Voxel.Material`, `AV.Voxel.RayTracing`; rendering `AV.Voxel.Renderer`, `AV.Voxel.ClusterLevels`,
 `AV.Voxel.StaticDrawPath`, `AV.Voxel.ShadowMaxLod`, `AV.Voxel.CollisionWaitMs`; frustum

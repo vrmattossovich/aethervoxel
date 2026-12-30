@@ -33,6 +33,22 @@ namespace AV::Quality
 		// Sun shadows a little softer (-1.5 is the engine's Epic): 1.0 to 2.8 ms.
 		{"r.Shadow.Virtual.ResolutionLodBiasDirectional", Rule::AtLeast, -0.5},
 		{"r.Shadow.Virtual.ResolutionLodBiasDirectionalMoving", Rule::AtLeast, -0.5},
+		// Shadows of trees sway only within 4 m of the eye (other plants: 25 m): 0.3 ms.
+		{"AV.Vegetation.ShadowSwayTreeDistance", Rule::Exactly, 4.0},
+		// Half the cloud samples: 0.8 to 1.0 ms, a trace of grain at cloud edges. A third is visibly grainy.
+		{"AV.Clouds.SampleScale", Rule::AtMost, 0.5},
+		// Lumen's gather at half resolution: 0.2 ms.
+		{"r.Lumen.ScreenProbeGather.IntegrateDownsampleFactor", Rule::AtLeast, 2.0},
+		// Nanite triangles up to 1.5 pixels: 0.4 ms. At 2 the generated palms fall apart.
+		{"r.Nanite.MaxPixelsPerEdge", Rule::AtLeast, 1.5},
+		// The 3D resolution follows the load: the usual 73 % where the graphics card has time, down to 58 % where a
+		// frame would miss 16.7 ms. The card may take 5 % less than that, because the frame is about 0.7 ms longer.
+		// While this is on, the menu's resolution scale has no effect.
+		{"r.DynamicRes.MinScreenPercentage", Rule::Exactly, 58.0},
+		{"r.DynamicRes.MaxScreenPercentage", Rule::Exactly, 73.0},
+		{"r.DynamicRes.FrameTimeBudget", Rule::Exactly, 16.7},
+		{"r.DynamicRes.TargetedGPUHeadRoomPercentage", Rule::Exactly, 5.0},
+		{"r.DynamicRes.OperationMode", Rule::Exactly, 2.0},
 	};
 
 	inline double Wanted(const Item& I, double Base)
