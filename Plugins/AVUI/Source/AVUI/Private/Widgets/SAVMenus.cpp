@@ -323,6 +323,9 @@ void SAVSettingsMenu::BuildRows()
 					ApplyEngine(false);
 				}
 			}});
+		List.Add({LOCTEXT("Preset", "Preset"),
+			[Weak]() { return Weak.IsValid() && Weak->IsGameplayPreset() ? LOCTEXT("PresetGameplay", "Gameplay (60 fps)") : LOCTEXT("PresetCinematic", "Cinematic (best look)"); },
+			[Weak](int32) { if (Weak.IsValid()) { Weak->SetGameplayPreset(!Weak->IsGameplayPreset()); } }});
 		List.Add({LOCTEXT("ResScale", "Resolution scale"),
 			[]() {
 				// Show the real screen percentage; the normalized value is 0 at the engine's minimum, not 0 %.

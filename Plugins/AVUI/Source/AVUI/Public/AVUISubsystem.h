@@ -96,6 +96,9 @@ public:
 	// --- Settings --------------------------------------------------------------------------------
 	/** Edit AVUI's settings (clamped, applied and saved by the call). */
 	void EditSettings(TFunctionRef<void(AV::UI::Settings&)> Edit);
+	/** The preset in force (AV.Quality.Preset), also when it was typed in the console and not chosen in the menu. */
+	bool IsGameplayPreset() const;
+	void SetGameplayPreset(bool bOn);
 	void SaveSettings();
 	void SetHudVisible(bool bVisible);
 
@@ -119,6 +122,7 @@ private:
 	void UninstallCockpit(FCockpitInstall& Install, bool bHostAlive);
 	void EnsureHud();
 	void RemoveHud();
+	void ApplyQualityPreset();
 	void ApplyCameraSettings();
 	void ApplyAudioSettings();
 	void LoadSettings();

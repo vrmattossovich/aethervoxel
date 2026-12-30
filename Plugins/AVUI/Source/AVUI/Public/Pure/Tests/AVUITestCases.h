@@ -322,16 +322,18 @@ namespace AV::Tests::UI
 		S.DisplayBrightness = 2.0;
 		S.FieldOfView = 95.0;
 		S.RadioVolume = 0.35;
+		S.QualityPreset = 1;
 		Settings Back;
 		FromPairs(ToPairs(S), Back);
-		R.True("Settings: round trip", Back.UnitSystem == Units::Aviation && !Back.bHud && Back.HudScale == 1.25
+		R.True("Settings: round trip", Back.UnitSystem == Units::Aviation && !Back.bHud && Back.HudScale == 1.25 && Back.QualityPreset == 1
 			&& Back.DisplayBrightness == 2.0 && Back.FieldOfView == 95.0 && std::fabs(Back.RadioVolume - 0.35) < 1e-9);
 
 		Settings Bad;
 		FromPairs({{"HudScale", "9"}, {"Units", "7"}, {"MasterVolume", "-2"}, {"FieldOfView", "10"}, {"Hud", "maybe"},
-			{"RadioVolume", "0.5abc"}, {"Nonsense", "1"}, {"DisplayBrightness", "nan"}}, Bad);
+			{"RadioVolume", "0.5abc"}, {"Nonsense", "1"}, {"DisplayBrightness", "nan"}, {"QualityPreset", "1e20"}}, Bad);
 		const Settings Def;
 		R.True("Settings: out-of-range values clamp", Bad.HudScale == 1.5 && Bad.MasterVolume == 0.0);
+		R.True("Settings: unknown preset means cinematic", Bad.QualityPreset == 0);
 		R.True("Settings: bad enum falls back to metric", Bad.UnitSystem == Units::Metric);
 		R.True("Settings: FOV under 30 means 'camera default'", Bad.FieldOfView == 0.0);
 		R.True("Settings: malformed values keep the default", Bad.bHud == Def.bHud && Bad.RadioVolume == Def.RadioVolume

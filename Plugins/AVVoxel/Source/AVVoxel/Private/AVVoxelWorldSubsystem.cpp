@@ -7,6 +7,7 @@
 #include "AVTerrainLayer.h"
 #include "AVTerrainMeshComponent.h"
 #include "Pure/AVHeightShell.h"
+#include "Pure/AVChunkColumn.h"
 #include "Pure/AVStreamBudget.h"
 #include "Pure/AVSurfaceNets.h"
 #include "Pure/AVVoxelField.h"
@@ -91,7 +92,10 @@ static TAutoConsoleVariable<float> CVarChurnSeconds(TEXT("AV.Voxel.ChurnSeconds"
 	TEXT("Stress test: request a full restream every N seconds (0 = off), so whole terrain sets swap and thousands of ")
 	TEXT("proxies are dropped mid-stream. Runs AV.Voxel.ChurnCycles times; each start logs 'AVVoxel churn: cycle k/n'."));
 static TAutoConsoleVariable<int32> CVarChurnCycles(TEXT("AV.Voxel.ChurnCycles"), 40, TEXT("Restreams the AV.Voxel.ChurnSeconds stress test runs."));
-static TAutoConsoleVariable<int32> CVarMaxJobs(TEXT("AV.Voxel.MaxJobs"), 0, TEXT("Mesh jobs in flight; 0 = 2 x worker threads."));
+static TAutoConsoleVariable<int32> CVarMaxJobs(TEXT("AV.Voxel.MaxJobs"), 0, TEXT("Mesh jobs in flight; 0 = 2 x worker threads on arrival and in fast flight, AV.Voxel.CalmJobs otherwise."));
+static TAutoConsoleVariable<int32> CVarCalmJobs(TEXT("AV.Voxel.CalmJobs"), 0,
+	TEXT("Mesh jobs in flight on foot, more than 20 s after an arrival or jump and below 30 m/s; 0 = half the worker threads. ")
+	TEXT("More of them slow the render thread: 60 against 16 cost a walk 1 ms a frame and 10 hitches a minute (Kanpeki)."));
 static TAutoConsoleVariable<bool> CVarSkipEmpty(TEXT("AV.Voxel.SkipEmpty"), true,
 	TEXT("Mesh jobs first look up where the ground of their column lies and leave out chunks wholly in rock or in the air (9 in 10 on the home planet). The terrain is the same."));
 static TAutoConsoleVariable<float> CVarSelectInterval(TEXT("AV.Voxel.SelectInterval"), 0.1f, TEXT("Seconds between LOD selections."));
@@ -391,6 +395,7 @@ namespace AVVoxelPrivate
 		FAVTerrainChunkInfo I;
 		I.Key = Key;
 		I.Lod = K.Lod;
+		I.Column = AV::ChunkColumn::Pack(K.Face, K.Lod, uint32(K.X), uint32(K.Y));
 		// Counter-clockwise seen from outside (face axes satisfy U x V = N).
 		const double A[4] = {A0, A0 + S, A0 + S, A0};
 		const double B[4] = {B0, B0, B0 + S, B0 + S};
@@ -637,7 +642,18 @@ const AV::Voxel::CubeSphereLattice* UAVVoxelWorldSubsystem::GetLattice() const
 
 int32 UAVVoxelWorldSubsystem::MaxJobs() const
 {
-	return CVarMaxJobs.GetValueOnGameThread() > 0 ? CVarMaxJobs.GetValueOnGameThread() : FMath::Max(2, FTaskGraphInterface::Get().GetNumWorkerThreads() * 2);
+	if (CVarMaxJobs.GetValueOnGameThread() > 0)
+	{
+		return CVarMaxJobs.GetValueOnGameThread();
+	}
+	const int32 Workers = FTaskGraphInterface::Get().GetNumWorkerThreads();
+	// "movement" only times the catch-up of somebody who set off again; it is no arrival.
+	const bool bArriving = SettleEpochStart < 0.0 || (SettleEpochReason != TEXT("movement") && FPlatformTime::Seconds() - SettleEpochStart < 20.0);
+	if (bArriving || FocusSpeed > 30.0)
+	{
+		return FMath::Max(2, Workers * 2);
+	}
+	return CVarCalmJobs.GetValueOnGameThread() > 0 ? CVarCalmJobs.GetValueOnGameThread() : FMath::Max(2, Workers / 2);
 }
 
 double UAVVoxelWorldSubsystem::ShellAltitude() const

@@ -111,6 +111,8 @@ public:
 	int32 GetComponentCount() const;
 	/** AV.Vegetation.Report: per mesh slot, instances, components, Nanite, shadows and cull, largest first. */
 	void Report() const;
+	/** Logs what the plants round the camera are waiting for (AV.Vegetation.Queue). */
+	void ReportQueue() const;
 
 	/**
 	 * The fine ground round the player is there and everything that grows on it out to chunk LOD MaxLod (1: about 350 m,
@@ -174,6 +176,7 @@ private:
 	{
 		int32 Lod = 0;
 		uint64 Cluster = 0;
+		uint64 Column = 0;                         // the ground it stands on (FAVTerrainChunkInfo)
 		int32 Instances = 0;
 		FVector3d Dir = FVector3d::ZeroVector;    // unit direction of the chunk centre (cluster cell)
 		double ChunkAngle = 0.0;                  // chunk width on the unit cube face
@@ -215,14 +218,6 @@ private:
 		int32 FillingNext = 0;
 		UInstancedStaticMeshComponent* Filling = nullptr; // also in Components
 		TArray<TObjectPtr<UInstancedStaticMeshComponent>> Components;
-	};
-
-	/** Chunks removed by one event, kept until that event's added chunks have vegetation. */
-	struct FDeferredRemoval
-	{
-		TArray<uint64> Keys;
-		TSet<uint64> WaitingFor;
-		double Deadline = 0.0;
 	};
 
 	void OnChunksChanged(const FAVTerrainChunksChangedEvent& E);
@@ -364,7 +359,11 @@ private:
 	TArray<uint64> PendingLaunch;               // wanted, not yet launched (finest LOD last, once sorted)
 	bool bPendingLaunchSorted = false;
 	TSet<uint64> Launched;                      // job in flight
-	TArray<FDeferredRemoval> Deferred;
+	/** Chunks that left the terrain and keep their plants until those of every chunk on the same ground are on screen; when to give up. */
+	TMap<uint64, double> Deferred;
+	TSet<uint64> Awaited;                       // wanted, plants not on screen yet
+	bool bHandoverChanged = false;              // Awaited or Deferred changed since the last look
+	double LastHandoverTime = 0.0;
 	TArray<TSharedPtr<FAVVegetationJobResult>> ReadyToBuild;
 
 	TSharedPtr<FAVVegetationJobContext, ESPMode::ThreadSafe> Jobs;

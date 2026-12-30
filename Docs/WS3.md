@@ -110,8 +110,9 @@ never includes AVPlanetGen or AVVoxel. It reads the surface contract and the chu
   match the ground. Trunks collide as capsules, stones as one hull. A bound scan always wins, by name
   or by kind; `AV.Vegetation.Generated 0` goes back to placeholder shapes (read when a body's
   vegetation is resolved). Raise `Plants::Version` when a shape changes.
-* **No popping**: a refined chunk keeps its vegetation until its children have theirs, or until
-  `AV.Vegetation.HoldSeconds` passes.
+* **No popping**: a replaced chunk keeps its vegetation until that of every new chunk on the same ground
+  (`Pure/AVChunkColumn.h`) is on screen, at most `AV.Vegetation.HoldSeconds`. `AV.Vegetation.Queue`
+  logs the backlog and how many chunks within 100 m stand bare.
 * **Mesh lookup**: the archetype entry's own mesh first, then `DA_AVVegetationLibrary` by type
   name, then by kind. If none of those exists, a tinted engine shape is used, so worlds are
   readable before any art is imported.
@@ -244,7 +245,7 @@ needs DX12 with SM6 and an editor restart. GPUs without ray tracing fall back to
 | `AV.Vegetation.InstancesPerFrame` | 40000 | adoption budget |
 | `AV.Vegetation.CullScale` | 1.0 | scales every cull distance |
 | `AV.Vegetation.CollisionMaxLod` | 1 | coarsest chunk LOD with vegetation collision |
-| `AV.Vegetation.HoldSeconds` | 2.5 | longest no-pop handover |
+| `AV.Vegetation.HoldSeconds` | 30 | longest no-pop handover |
 | `AV.Vegetation.Thinning` | 0.35 | share kept per LOD step past full density |
 | `AV.Vegetation.ShadowMaxLod` | 4 | coarsest chunk LOD whose vegetation casts shadows |
 | `AV.Vegetation.ShadowCache` | 2 | 0 engine default (swaying foliage re-renders its cached shadow pages every frame), 1 rigid everywhere (shadows stop swaying), 2 rigid outside a ring round the camera |
