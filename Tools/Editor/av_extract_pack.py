@@ -49,6 +49,12 @@ def wears(mesh):
             for v in mat.get_editor_property("texture_parameter_values"):
                 tex = v.get_editor_property("parameter_value")
                 used.append("%s=%s" % (v.get_editor_property("parameter_info").get_editor_property("name"), tex.get_name() if tex else "none"))
+            # The pack's own tints say how much darker or greener it shows its textures than they are.
+            for v in mat.get_editor_property("vector_parameter_values"):
+                c = v.get_editor_property("parameter_value")
+                used.append("%s=(%.3f %.3f %.3f)" % (v.get_editor_property("parameter_info").get_editor_property("name"), c.r, c.g, c.b))
+            for v in mat.get_editor_property("scalar_parameter_values"):
+                used.append("%s=%.3f" % (v.get_editor_property("parameter_info").get_editor_property("name"), v.get_editor_property("parameter_value")))
         log("  %s: %s: %s" % (mesh.get_name(), mat.get_name(), ", ".join(used) or "no texture of its own"))
 
 

@@ -186,7 +186,8 @@ Paid or licensed packs (Fab, Marketplace) must never be committed: the repositor
   their materials to one folder under `/Game/ThirdParty`. A `"look"` with a `"plant"` block in the keyword
   file then draws them with our shader: their textures, our wind along the planet's surface, light through the
   leaves, rain and snow. `tall` is the plant's height in metres, `clear` how
-  much light its leaves let through and `sway` how far the wind bends it (0 to 1, normally 1).
+  much light its leaves let through (`albedo` and `through` in the look bring pale textures to a real leaf's mean
+  colour, measured on the mesh) and `sway` how far the wind bends it (0 to 1, normally 1).
 * `UAVRenderSettings::FindLocalVegetationLibrary` picks that asset. AVRender looks a type up
   by name in the local library, then by name in the shared one, then by kind in each. A missing
   asset or mesh falls through to the shared library and the placeholders, so CI and public clones

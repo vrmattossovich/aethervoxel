@@ -3,6 +3,8 @@
 #include "AVMaterialCheckLibrary.h"
 #include "AVCoreModule.h"
 
+#include "Engine/StaticMesh.h"
+#include "Engine/Texture2D.h"
 #include "HAL/IConsoleManager.h"
 #include "MaterialShared.h"
 #include "Materials/Material.h"
@@ -12,6 +14,9 @@
 
 #if WITH_EDITOR
 #include "AssetRegistry/AssetRegistryModule.h"
+#include "ImageCore.h"
+#include "MeshDescription.h"
+#include "StaticMeshAttributes.h"
 #endif
 
 namespace AV::Render::MaterialCheck
@@ -92,4 +97,48 @@ FString UAVMaterialCheckLibrary::DescribeMaterial(UMaterialInterface* Material)
 	case EAVMaterialState::Failed: return TEXT("failed: ") + FString::Join(Errors, TEXT(" | "));
 	default: return TEXT("unknown");
 	}
+}
+
+FLinearColor UAVMaterialCheckLibrary::MeanColourOnMesh(UStaticMesh* Mesh, UTexture2D* Texture)
+{
+	const FLinearColor Unread(0.0f, 0.0f, 0.0f, 0.0f);
+#if WITH_EDITOR
+	const FMeshDescription* Shape = Mesh ? Mesh->GetMeshDescription(0) : nullptr;
+	FImage Source, Picture;
+	if (!Shape || !Texture || !Texture->Source.IsValid() || !Texture->Source.GetMipImage(Source, 0) || Source.SizeX <= 0 || Source.SizeY <= 0)
+	{
+		return Unread;
+	}
+	constexpr int32 M = 1024;
+	Source.ResizeTo(Picture, M, M, ERawImageFormat::RGBA32F, EGammaSpace::Linear);
+	const TArrayView64<FLinearColor> Texels = Picture.AsRGBA32F();
+	const FStaticMeshConstAttributes A(*Shape);
+	const TVertexAttributesConstRef<FVector3f> Positions = A.GetVertexPositions();
+	const TVertexInstanceAttributesConstRef<FVector2f> UVs = A.GetVertexInstanceUVs();
+	if (!UVs.IsValid() || UVs.GetNumChannels() < 1 || Texels.Num() < int64(M) * M)
+	{
+		return Unread;
+	}
+	const auto At = [&Texels](const FVector2f& UV)
+	{
+		const int32 X = FMath::Clamp(int32(FMath::Frac(UV.X) * float(M)), 0, M - 1), Y = FMath::Clamp(int32(FMath::Frac(UV.Y) * float(M)), 0, M - 1);
+		return Texels[int64(Y) * M + X];
+	};
+	FVector3d Sum = FVector3d::ZeroVector;
+	double Total = 0.0;
+	for (const FTriangleID T : Shape->Triangles().GetElementIDs())
+	{
+		const TArrayView<const FVertexInstanceID> C = Shape->GetTriangleVertexInstances(T);
+		const FVector3f P0 = Positions[Shape->GetVertexInstanceVertex(C[0])], P1 = Positions[Shape->GetVertexInstanceVertex(C[1])], P2 = Positions[Shape->GetVertexInstanceVertex(C[2])];
+		const double Area = 0.5 * double(FVector3f::CrossProduct(P1 - P0, P2 - P0).Size());
+		const FVector2f U0 = UVs.Get(C[0], 0), U1 = UVs.Get(C[1], 0), U2 = UVs.Get(C[2], 0);
+		// Inside the triangle, not at its corners: those lie on the edge of the leaf's picture.
+		const FLinearColor Mean = (At((U0 + U1 + U2) / 3.0f) + At(U0 * 0.6f + U1 * 0.2f + U2 * 0.2f) + At(U0 * 0.2f + U1 * 0.6f + U2 * 0.2f) + At(U0 * 0.2f + U1 * 0.2f + U2 * 0.6f)) * 0.25f;
+		Sum += FVector3d(Mean.R, Mean.G, Mean.B) * Area;
+		Total += Area;
+	}
+	return Total > 0.0 ? FLinearColor(float(Sum.X / Total), float(Sum.Y / Total), float(Sum.Z / Total), 1.0f) : Unread;
+#else
+	return Unread;
+#endif
 }

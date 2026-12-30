@@ -225,6 +225,7 @@ float3 P = float3(UV2, UV3.x);
 float Step8 = floor(UV1.x * 0.5);
 float Flex = saturate(UV1.x - 2.0 * Step8 - 0.5);
 float Height = max(0.04 * exp2(Step8 / 8.0), 0.05);
+float3 UpW = 0;
 """
 _SWAY = r"""
 float Q = saturate(P.z / Height);
@@ -243,20 +244,28 @@ float Bough = Flex * min(Speed, 18.0) * 0.45 * saturate(Height * 0.4) * sin(T * 
 // Leaves: quick, small, each on its own beat.
 float Beat = Flex * min(Speed, 14.0) * 0.10 * saturate(Height * 3.0) * (0.4 + Wind.w);
 float3 Jitter = float3(sin(T * 9.0 + Where * 17.0), sin(T * 11.0 + Where * 23.0 + 2.0), sin(T * 10.0 + Where * 19.0 + 4.0));
-Off += (Dir * 0.6 + float3(0.25, 0.25, 0.4)) * Bough + Jitter * Beat;
+bool Upright = dot(UpW, UpW) > 0.5; // which way is up is known
+float3 Loose = Upright ? cross(UpW, Dir) * 0.35 + UpW * 0.4 : float3(0.25, 0.25, 0.4);
+Off += (Dir * 0.6 + Loose) * Bough + Jitter * Beat;
 Off *= Sway * saturate(Q * 8.0);
+// A stem that bends does not grow: its tip comes down by what the curve takes.
+float Lean = dot(Off, Dir);
+float Steep = Lean / max(Zcm, 1.0), Short = 1.0 / sqrt(1.0 + Steep * Steep);
+if (Upright) Off -= Dir * (Lean * (1.0 - Short)) + UpW * (1.3 * Zcm * (1.0 - Short));
 // Trampled, parted and blown aside (MF_AVGrassInteraction): low plants only.
 return Off + (Height < 1.6 ? Press : 0.0);
 """
 WIND = _BAKED + _SWAY
 
 # The same wind for a scanned plant, which carries no sway data: its own position (cm) says how high and how far
-# out a leaf is. Tall is the plant's height in its mesh, m. No axis of the world is used, so it holds anywhere on a planet.
-SCAN_WIND_INPUTS = ["Local", "Tall", "Obj", "T", "Wind", "Sway", "Press"]
+# out a leaf is. Tall is the plant's height in its mesh, m; Centre the planet's middle. No axis of the world is used but
+# for the leaves' flutter, so it holds anywhere on a planet (Tools/check_plant_hlsl.py bends stems at the equator and the pole).
+SCAN_WIND_INPUTS = ["Local", "Tall", "Obj", "Centre", "T", "Wind", "Sway", "Press"]
 SCAN_WIND = r"""
 float3 P = Local * 0.01;
 float Height = max(Tall, 0.05);
 float Flex = saturate(P.z / Height) * saturate(0.25 + length(P.xy) / (0.35 * Height));
+float3 UpW = normalize(Obj - Centre.xyz);
 """ + _SWAY
 
 # A scanned leaf: its own colour and the light it lets through, no two plants of a stand alike.
@@ -291,3 +300,9 @@ RoughOut = lerp(Rough, min(Rough, lerp(0.55, 0.38, Flat)), Wet * 0.8);
 }
 return C;
 """
+
+# The same for scanned herbs. Wet leaves shine and look deeper: a film of water fills the hairs and wax that make them dull.
+_DRY_SHEEN = "lerp(0.55, 0.38, Flat)"
+_DARKEN = "lerp(0.85, 0.6, saturate(Rough)), Wet * (0.4 + 0.6 * Flat)"
+assert _DRY_SHEEN in WEATHER and _DARKEN in WEATHER
+WEATHER_LEAF = WEATHER.replace(_DRY_SHEEN, "lerp(0.42, 0.27, Flat)").replace(_DARKEN, "0.62, Wet * (0.6 + 0.4 * Flat)")
