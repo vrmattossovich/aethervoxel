@@ -37,6 +37,38 @@ namespace
 		bool bAnalytic = false;
 		double AnalyticRadius = 0.0;
 
+		// The edge of the loaded terrain: the centre of mass can stand over solid ground while the nose wheel is
+		// already past it. Set while the aircraft is low over solid ground; nothing is looked up until a ray misses.
+		const IAVPlanetSurface* Edge = nullptr;
+		mutable double EdgeRadius = 0.0; // analytic ground under the first ray that missed, m
+
+		/** A ray that met nothing: is it past the edge of the loaded terrain, with ground there all the same? */
+		bool PastEdge(const AV::DVec3& Start, const AV::DVec3& Dir, double Length, AV::Flight::GroundHit& Out) const
+		{
+			auto RadiusUnder = [this](const AV::DVec3& P)
+			{
+				const AV::DVec3 D = P.Normalized();
+				return Edge->GetMeanRadius() + Edge->QuerySurface(FVector3d(D.X, D.Y, D.Z), 0).Height;
+			};
+			if (EdgeRadius <= 0.0)
+			{
+				EdgeRadius = RadiusUnder(Start);
+			}
+			if (Start.Length() - Length > EdgeRadius + 2.0) // the other rays start a few metres away
+			{
+				return false; // simply in the air
+			}
+			if (!AV::Flight::SphereGround(RadiusUnder(Start)).Raycast(Start, Dir, Length, Out))
+			{
+				return false;
+			}
+			// Ground by the generator, none by the ray: either it has been dug away there, or it has no collision yet.
+			const FVector Up = AV::ToFVector(Start.Normalized()) * AV::MetresToUU;
+			const FVector At = Frames->FrameLocalToEngine(Start);
+			FHitResult Hit;
+			return !World->LineTraceSingleByObjectType(Hit, At + Up * 20.0, At - Up * 100.0, Objects, Params);
+		}
+
 		virtual bool Raycast(const AV::DVec3& Start, const AV::DVec3& Dir, double Length, AV::Flight::GroundHit& Out) const override
 		{
 			const FVector From = Frames->FrameLocalToEngine(Start);
@@ -52,7 +84,7 @@ namespace
 			{
 				return AV::Flight::SphereGround(AnalyticRadius).Raycast(Start, Dir, Length, Out);
 			}
-			return false;
+			return Edge && PastEdge(Start, Dir, Length, Out);
 		}
 	};
 
@@ -66,6 +98,7 @@ namespace
 
 	constexpr double GroundProbeLength = 300.0; // m
 	constexpr double UnknownGround = 1.0e9;
+	constexpr double EdgeProbeHeight = 10.0; // m, below this wheels may touch down past the edge of the loaded terrain
 }
 
 UAVFlightMovementComponent::UAVFlightMovementComponent()
@@ -357,10 +390,22 @@ void UAVFlightMovementComponent::OnFixedStep(double UniversalTime, double StepSe
 	Ground.Objects = GroundObjects();
 	Ground.bAnalytic = bAnalyticGround;
 	Ground.AnalyticRadius = AnalyticGroundRadius;
+	if (!bAnalyticGround && GroundDistance < EdgeProbeHeight && CVarFlightAnalyticGround.GetValueOnGameThread() != 0)
+	{
+		const UAVServiceRegistry* Registry = UAVServiceRegistry::Get(this);
+		const IAVPlanetSurface* Surface = Registry ? Registry->Get<IAVPlanetSurface>(Frames->GetActiveFrameId()) : nullptr;
+		Ground.Edge = Surface && Surface->HasSolidSurface() ? Surface : nullptr;
+	}
 
 	// Skip contact work entirely when far above any ground.
 	const bool bNearGround = GroundDistance < 50.0; // negative = below the analytic surface: still contacts
 	AV::Flight::Step(Spec, Controls, Env, bNearGround ? &Ground : nullptr, StepSeconds, Sim, &LastDiag);
+	if (Sim.Phase == AV::Flight::FlightPhase::Crashed && PrevSim.Phase != AV::Flight::FlightPhase::Crashed)
+	{
+		UE_LOG(LogAVFlight, Log, TEXT("%s crashed on the ground: %.1f m/s, sinking %.1f m/s, centre %.1f m above %s ground."), *GetOwner()->GetName(),
+			PrevSim.Velocity.Length(), -AV::Dot(PrevSim.Velocity, PrevSim.Position.Normalized()), GroundDistance,
+			bAnalyticGround ? TEXT("not yet loaded") : TEXT("loaded"));
+	}
 
 	// Obstacles the contact rays could tunnel past at speed.
 	const double Speed = Sim.Velocity.Length();
