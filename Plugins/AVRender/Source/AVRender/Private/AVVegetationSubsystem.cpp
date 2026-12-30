@@ -213,6 +213,16 @@ namespace
 			}
 		}));
 
+	FAutoConsoleCommandWithWorld GVegKeepCmd(TEXT("AV.Vegetation.KeepCheck"),
+		TEXT("Collect garbage now, then look whether every mesh and material the plants use is still in memory, PASS/FAIL. One long frame."),
+		FConsoleCommandWithWorldDelegate::CreateLambda([](UWorld* World)
+		{
+			if (const UAVVegetationSubsystem* V = World ? World->GetSubsystem<UAVVegetationSubsystem>() : nullptr)
+			{
+				V->CheckKept();
+			}
+		}));
+
 	/** Per-kind defaults: placeholder size (m), cull distance (m), collision. */
 	struct FKindDefaults
 	{
@@ -579,6 +589,7 @@ void UAVVegetationSubsystem::ResetBody()
 		LastBodyMeshes = MoveTemp(LoadedMeshes); // a jump back finds them in memory
 	}
 	LoadedMeshes.Reset();
+	LoadedMaterials.Reset();
 	PackWind = nullptr;
 	PackSnow = nullptr;
 	Visuals.Reset();
@@ -824,6 +835,7 @@ void UAVVegetationSubsystem::ResolveVisuals()
 			if (!V.Meshes.IsEmpty() && !B->Material.IsNull())
 			{
 				V.OverrideMaterial = B->Material.LoadSynchronous();
+				LoadedMaterials.AddUnique(V.OverrideMaterial);
 			}
 		}
 		// No scan bound: the generated species of that name. Bound scans keep first place.
@@ -2009,6 +2021,44 @@ void UAVVegetationSubsystem::CheckSolid()
 		}
 	}
 	UE_LOG(LogAetherVoxel, Log, TEXT("AV.Vegetation.Solid: %s, %d plants and rocks of %d meshes checked, %d not solid."), Checked > 0 && Failed == 0 ? TEXT("PASS") : TEXT("FAIL"), Checked, Near.Num(), Failed);
+}
+
+void UAVVegetationSubsystem::CheckKept() const
+{
+	// Visuals is no UPROPERTY, so whatever it points at must be held elsewhere (LoadedMeshes, LoadedMaterials,
+	// PlaceholderMaterials). Weak pointers and names only: after the collection its own pointers may be dead.
+	struct FUsed
+	{
+		TWeakObjectPtr<const UObject> Asset;
+		FString Name;
+	};
+	TArray<FUsed> Used;
+	const auto Add = [&Used](const UObject* Asset)
+	{
+		if (Asset)
+		{
+			Used.Add({Asset, Asset->GetPathName()});
+		}
+	};
+	for (const FTypeVisual& V : Visuals)
+	{
+		for (const TObjectPtr<UStaticMesh>& M : V.Meshes)
+		{
+			Add(M);
+		}
+		Add(V.OverrideMaterial);
+	}
+	CollectGarbage(GARBAGE_COLLECTION_KEEPFLAGS);
+	int32 Lost = 0;
+	for (const FUsed& U : Used)
+	{
+		if (!U.Asset.IsValid())
+		{
+			++Lost;
+			UE_LOG(LogAetherVoxel, Error, TEXT("AV.Vegetation.KeepCheck: %s is gone; the next plant that uses it crashes the game."), *U.Name);
+		}
+	}
+	UE_LOG(LogAetherVoxel, Log, TEXT("AV.Vegetation.KeepCheck: %s, %d meshes and materials in use, %d lost."), Lost == 0 && !Used.IsEmpty() ? TEXT("PASS") : TEXT("FAIL"), Used.Num(), Lost);
 }
 
 void UAVVegetationSubsystem::GotoPlant(const FString& Name)
