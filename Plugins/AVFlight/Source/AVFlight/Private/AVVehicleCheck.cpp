@@ -323,9 +323,11 @@ namespace AVVehicleCheck
 	/**
 	 * Metres of dry, even, open ground ahead of a point (up to Wanted), as the wheels will meet it: a step
 	 * of more than 0.45 m in 2.5 m (a channel's edge, a tree's trunk or crown, a rock) ends it, and so does water.
+	 * OutEnd says what ended it, for the log.
 	 */
-	double ClearRunAhead(const AActor* Aircraft, const FVector& Start, const FVector& Heading, const FVector& Up, double Wanted)
+	double ClearRunAhead(const AActor* Aircraft, const FVector& Start, const FVector& Heading, const FVector& Up, double Wanted, const TCHAR*& OutEnd)
 	{
+		OutEnd = TEXT("nothing in the way");
 		constexpr double StepM = 2.5, MaxRiseM = 0.45; // the planner allows 10 deg = 0.44 m
 		const UWorld* World = Aircraft->GetWorld();
 		const UAVFrameSubsystem* Frames = UAVFrameSubsystem::Get(Aircraft);
@@ -345,10 +347,29 @@ namespace AVVehicleCheck
 		{
 			const FVector Near = (K == 0 ? Start : Last + Heading * (StepM * AV::MetresToUU));
 			FHitResult Hit;
-			if (!World->LineTraceSingleByObjectType(Hit, Near + Up * (4.0 * AV::MetresToUU), Near - Up * (8.0 * AV::MetresToUU), Objects, Params)
-				|| (K > 0 && FMath::Abs(FVector::DotProduct(Hit.ImpactPoint - Last, Up)) > MaxRiseM * AV::MetresToUU)
-				|| FVector::DotProduct(Hit.ImpactNormal, Up) < 0.95
-				|| World->OverlapAnyTestByObjectType(Hit.ImpactPoint + Hit.ImpactNormal * (2.0 * AV::MetresToUU), FRotationMatrix::MakeFromZX(Hit.ImpactNormal, Heading).ToQuat(), Objects, FCollisionShape::MakeBox(HalfBox), Params))
+			bool bOpen = false;
+			if (!World->LineTraceSingleByObjectType(Hit, Near + Up * (4.0 * AV::MetresToUU), Near - Up * (8.0 * AV::MetresToUU), Objects, Params))
+			{
+				OutEnd = TEXT("no loaded ground");
+				return FMath::Max(0.0, (K - 1) * StepM);
+			}
+			if (K > 0 && FMath::Abs(FVector::DotProduct(Hit.ImpactPoint - Last, Up)) > MaxRiseM * AV::MetresToUU)
+			{
+				OutEnd = TEXT("a step");
+			}
+			else if (FVector::DotProduct(Hit.ImpactNormal, Up) < 0.95)
+			{
+				OutEnd = TEXT("a slope");
+			}
+			else if (World->OverlapAnyTestByObjectType(Hit.ImpactPoint + Hit.ImpactNormal * (2.0 * AV::MetresToUU), FRotationMatrix::MakeFromZX(Hit.ImpactNormal, Heading).ToQuat(), Objects, FCollisionShape::MakeBox(HalfBox), Params))
+			{
+				OutEnd = TEXT("an obstacle");
+			}
+			else
+			{
+				bOpen = true;
+			}
+			if (!bOpen)
 			{
 				return FMath::Max(0.0, (K - 1) * StepM);
 			}
@@ -358,6 +379,7 @@ namespace AVVehicleCheck
 				const AV::DVec3 D = Frames->EngineToFrameLocal(Last).Normalized();
 				if (Surface->QuerySurface(FVector3d(D.X, D.Y, D.Z), 0).bUnderwater)
 				{
+					OutEnd = TEXT("water");
 					return FMath::Max(0.0, (K - 4) * StepM);
 				}
 			}
@@ -406,6 +428,7 @@ namespace AVVehicleCheck
 			double Run = 0.0;  // m of clear ground
 			double Need = 0.0; // m the check needs in this wind
 			double Tail = 0.0; // m/s of wind from behind
+			const TCHAR* End = TEXT(""); // what ends the run
 			bool IsLongEnough() const { return Run >= Need; }
 		};
 
@@ -416,7 +439,8 @@ namespace AVVehicleCheck
 
 		/**
 		 * The strip to use: straight ahead if that is long enough, because the spawn planner chose that heading for
-		 * its take-off run; else the direction with the most ground in hand. Needs follow from the aircraft's
+		 * its take-off run (it waits for the terrain there: Kanpeki, PR 67, turned across a meadow into the trees
+		 * most likely before the far end of the planned run had loaded); else the direction with the most ground in hand. Needs follow from the aircraft's
 		 * still-air roll here and the wind (CheckPilot::StripLength).
 		 */
 		FStrip FindStrip(const AAVAircraft& A, const UAVFlightMovementComponent& Move) const
@@ -427,6 +451,9 @@ namespace AVVehicleCheck
 			{
 				return Best;
 			}
+			constexpr double PlantHalfWidth = 6.0; // m, to the plants' footprints; the planner keeps 10 m
+			constexpr float AheadPatience = 40.0f; // s for the ground straight ahead to load before another direction may do
+			const UAVFlightSubsystem* Flight = A.GetWorld()->GetSubsystem<UAVFlightSubsystem>();
 			const FVector At = A.GetActorLocation();
 			const FVector Up = AV::ToFVector(Frames->EngineToFrameLocal(At).Normalized());
 			const FVector Ahead = FVector::VectorPlaneProject(A.GetActorForwardVector(), Up).GetSafeNormal();
@@ -437,10 +464,17 @@ namespace AVVehicleCheck
 				const FVector Heading = Ahead.RotateAngleAxis(S.Turn, Up);
 				S.Tail = TailWind(Move, Heading);
 				S.Need = AV::Flight::CheckPilot::StripLength(StillAirRoll, Move.GetState().Air.StallSpeed, S.Tail);
-				S.Run = ClearRunAhead(&A, At, Heading, Up, S.Need + 60.0);
-				if (I == 0 && S.IsLongEnough())
+				S.Run = ClearRunAhead(&A, At, Heading, Up, S.Need + 60.0, S.End);
+				// Plants have collision only near the camera: ask the scatter for the ones farther down the strip.
+				if (Flight && S.IsLongEnough())
 				{
-					return S;
+					const double Clear = Flight->ClearOfPlants(A, Heading, S.Run, PlantHalfWidth);
+					S.End = Clear < S.Run ? TEXT("a plant") : S.End;
+					S.Run = Clear;
+				}
+				if (I == 0 && (S.IsLongEnough() || WaitSeconds < AheadPatience))
+				{
+					return S; // too short may only mean that the terrain has not loaded yet: the caller looks again
 				}
 				if (I == 0 || S.Run - S.Need > Best.Run - Best.Need + 5.0)
 				{
@@ -496,6 +530,11 @@ namespace AVVehicleCheck
 				}
 			}
 			const FStrip Strip = FindStrip(A, Move);
+			if (!Strip.IsLongEnough())
+			{
+				UE_LOG(LogAVFlight, Log, TEXT("AV.Flight.FlightTest: after %.0f s %.0f m clear of %.0f m needed, %.0f deg from the nose, then %s."),
+					WaitSeconds, Strip.Run, Strip.Need, Strip.Turn, Strip.End);
+			}
 			GoodLooks = Strip.IsLongEnough() ? GoodLooks + 1 : 0;
 			if (GoodLooks < 3)
 			{

@@ -111,7 +111,7 @@ namespace AV::Flight
 				break;
 			case CheckPhase::Climb:
 				C.Throttle = 1.0;
-				Hold(4.0);
+				Hold(Height < Rest + 40.0 ? 6.5 : 4.0); // over the trees at the strip's end first
 				if (Height > Rest + 10.0) { C.bGearDown = false; }
 				if (Height > Rest + 40.0) { C.FlapStage = 0; }
 				bGearWentUp = bGearWentUp || St.GearExtension < 0.01;

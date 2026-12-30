@@ -1073,6 +1073,96 @@ void UAVFlightSubsystem::Tick(float DeltaTime)
 
 // --- Run check (diagnostic) -------------------------------------------------------------------------
 
+namespace AVFlightSpawnSearch
+{
+	/**
+	 * Every obstacle of the scatter at LOD 0 in a box ahead of Origin (engine space), From..To metres along Fwd and
+	 * HalfWidthM to each side, in 64 m segments, nearest segment first: Visit(Along, Lat, Radius, Instance), false
+	 * stops after its segment. Returns how many segments cross a cube face (ScatterVegetation cannot do those).
+	 */
+	int32 ForEachObstacle(const IAVPlanetSurface& Surface, const UAVFrameSubsystem& Frames, const FVector& Origin, const FVector& Fwd, const FVector& Right,
+		double From, double To, double HalfWidthM, TFunctionRef<bool(double, double, double, const FAVScatterInstance&)> Visit)
+	{
+		const TConstArrayView<FAVVegetationType> Types = Surface.GetVegetationTypes();
+		int32 Unchecked = 0;
+		bool bGoOn = true;
+		for (double A0 = From; A0 < To && bGoOn; A0 += 64.0)
+		{
+			const double A1 = FMath::Min(A0 + 64.0, To);
+			auto Dir = [&](double Along, double Lat)
+			{
+				return Frames.EngineToFrameLocal(Origin + (Fwd * Along + Right * Lat) * AV::MetresToUU).Normalized();
+			};
+			AV::DVec3 C[4] = {Dir(A0, -HalfWidthM), Dir(A0, HalfWidthM), Dir(A1, HalfWidthM), Dir(A1, -HalfWidthM)};
+			if (AV::Dot(AV::Cross(C[0], C[1]), C[2]) < 0.0)
+			{
+				Swap(C[1], C[3]);
+			}
+			const int32 Face = CubeFace((C[0] + C[1] + C[2] + C[3]).Normalized());
+			bool bOneFace = true;
+			for (const AV::DVec3& D : C)
+			{
+				bOneFace &= CubeFace(D) == Face;
+			}
+			if (!bOneFace)
+			{
+				++Unchecked;
+				continue;
+			}
+			const FVector3d Corners[4] = {FVector3d(C[0].X, C[0].Y, C[0].Z), FVector3d(C[1].X, C[1].Y, C[1].Z),
+				FVector3d(C[2].X, C[2].Y, C[2].Z), FVector3d(C[3].X, C[3].Y, C[3].Z)};
+			TArray<FAVScatterInstance> Instances;
+			Surface.ScatterVegetation(Corners, 0, Instances);
+			for (const FAVScatterInstance& I : Instances)
+			{
+				if (!Types.IsValidIndex(I.Type) || Types[I.Type].bAquatic)
+				{
+					continue;
+				}
+				const double Footprint = FootprintRadius(Types[I.Type].Kind);
+				if (Footprint <= 0.0)
+				{
+					continue;
+				}
+				const FVector D = (Frames.FrameLocalToEngine(AV::DVec3{I.Position.X, I.Position.Y, I.Position.Z}) - Origin) * AV::UUToMetres;
+				const double Along = FVector::DotProduct(D, Fwd);
+				if (Along >= A0 && Along < A1)
+				{
+					bGoOn &= Visit(Along, FVector::DotProduct(D, Right), Footprint * FMath::Max(0.3, double(I.Scale)), I);
+				}
+			}
+		}
+		return Unchecked;
+	}
+} // namespace AVFlightSpawnSearch
+
+double UAVFlightSubsystem::ClearOfPlants(const AAVAircraft& Aircraft, const FVector& Heading, double LengthM, double HalfWidthM) const
+{
+	const UWorld* World = GetWorld();
+	const UAVFrameSubsystem* Frames = UAVFrameSubsystem::Get(World);
+	const UAVServiceRegistry* Registry = UAVServiceRegistry::Get(World);
+	const IAVPlanetSurface* Surface = (Frames && Registry) ? Registry->Get<IAVPlanetSurface>(Frames->GetActiveFrameId()) : nullptr;
+	if (!Surface || !Surface->HasSolidSurface())
+	{
+		return LengthM;
+	}
+	constexpr double WidestCrown = 6.0; // m: the scatter gives plants by their stem, and a crown reaches in from beside the strip
+	const FVector Origin = Aircraft.GetActorLocation();
+	const FVector Up = AV::ToFVector(Frames->EngineToFrameLocal(Origin).Normalized());
+	double Clear = LengthM;
+	AVFlightSpawnSearch::ForEachObstacle(*Surface, *Frames, Origin, Heading, FVector::CrossProduct(Up, Heading), 0.0, LengthM, HalfWidthM + WidestCrown,
+		[&](double Along, double Lat, double Size, const FAVScatterInstance&)
+		{
+			if (FMath::Abs(Lat) < HalfWidthM + Size)
+			{
+				Clear = FMath::Min(Clear, FMath::Max(0.0, Along - Size));
+				return false;
+			}
+			return true;
+		});
+	return Clear;
+}
+
 void UAVFlightSubsystem::LogRunCheck(const AAVAircraft& Aircraft, double LengthM, double HalfWidthM) const
 {
 	UWorld* World = GetWorld();
@@ -1097,55 +1187,19 @@ void UAVFlightSubsystem::LogRunCheck(const AAVAircraft& Aircraft, double LengthM
 	};
 	struct FHitLine { double Along, Lat, Size; FString What; };
 
-	// 1. The analytic scatter, the planner's source, in 64 m segments (one cube face each).
+	// 1. The analytic scatter, the planner's source.
 	TArray<FHitLine> Scatter;
 	const TConstArrayView<FAVVegetationType> Types = Surface->GetVegetationTypes();
-	int32 Unchecked = 0;
-	for (double A0 = -10.0; A0 < LengthM; A0 += 64.0)
-	{
-		const double A1 = FMath::Min(A0 + 64.0, LengthM);
-		auto Dir = [&](double Along, double Lat)
+	const int32 Unchecked = AVFlightSpawnSearch::ForEachObstacle(*Surface, *Frames, Origin, Fwd, Right, -10.0, LengthM, HalfWidthM,
+		[&](double Along, double Lat, double Size, const FAVScatterInstance& I)
 		{
-			return Frames->EngineToFrameLocal(Origin + (Fwd * Along + Right * Lat) * AV::MetresToUU).Normalized();
-		};
-		AV::DVec3 C[4] = {Dir(A0, -HalfWidthM), Dir(A0, HalfWidthM), Dir(A1, HalfWidthM), Dir(A1, -HalfWidthM)};
-		if (AV::Dot(AV::Cross(C[0], C[1]), C[2]) < 0.0)
-		{
-			Swap(C[1], C[3]);
-		}
-		const int32 Face = AVFlightSpawnSearch::CubeFace((C[0] + C[1] + C[2] + C[3]).Normalized());
-		bool bOneFace = true;
-		for (const AV::DVec3& D : C)
-		{
-			bOneFace &= AVFlightSpawnSearch::CubeFace(D) == Face;
-		}
-		if (!bOneFace)
-		{
-			++Unchecked;
-			continue;
-		}
-		const FVector3d Corners[4] = {FVector3d(C[0].X, C[0].Y, C[0].Z), FVector3d(C[1].X, C[1].Y, C[1].Z),
-			FVector3d(C[2].X, C[2].Y, C[2].Z), FVector3d(C[3].X, C[3].Y, C[3].Z)};
-		TArray<FAVScatterInstance> Instances;
-		Surface->ScatterVegetation(Corners, 0, Instances);
-		for (const FAVScatterInstance& I : Instances)
-		{
-			const EAVVegetationKind Kind = Types.IsValidIndex(I.Type) ? Types[I.Type].Kind : EAVVegetationKind::Grass;
-			const double Footprint = AVFlightSpawnSearch::FootprintRadius(Kind);
-			if (Footprint <= 0.0 || (Types.IsValidIndex(I.Type) && Types[I.Type].bAquatic))
+			if (FMath::Abs(Lat) <= HalfWidthM)
 			{
-				continue;
+				Scatter.Add({Along, Lat, Size, FString::Printf(TEXT("%s (%s, scale %.2f)"), *Types[I.Type].Name.ToString(),
+					*UEnum::GetDisplayValueAsText(Types[I.Type].Kind).ToString(), I.Scale)});
 			}
-			double Along, Lat;
-			RunCoords(Frames->FrameLocalToEngine(AV::DVec3{I.Position.X, I.Position.Y, I.Position.Z}), Along, Lat);
-			if (Along >= A0 && Along < A1 && FMath::Abs(Lat) <= HalfWidthM)
-			{
-				Scatter.Add({Along, Lat, Footprint * FMath::Max(0.3, double(I.Scale)),
-					FString::Printf(TEXT("%s (%s, scale %.2f)"), Types.IsValidIndex(I.Type) ? *Types[I.Type].Name.ToString() : TEXT("?"),
-						*UEnum::GetDisplayValueAsText(Kind).ToString(), I.Scale)});
-			}
-		}
-	}
+			return true;
+		});
 
 	// 2. What is rendered: every instanced mesh of the vegetation actor inside the same box.
 	TArray<FHitLine> Rendered;

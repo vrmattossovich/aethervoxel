@@ -70,6 +70,13 @@ public:
 	 */
 	void LogRunCheck(const AAVAircraft& Aircraft, double LengthM = 400.0, double HalfWidthM = 25.0) const;
 
+	/**
+	 * Metres from the aircraft along Heading (engine space, level) to the first tree, shrub or rock whose footprint
+	 * comes within HalfWidthM of the line, up to LengthM. From the scatter, so it also sees plants too far away to
+	 * have collision. About a tile of scatter per 100 m: not for every frame.
+	 */
+	double ClearOfPlants(const AAVAircraft& Aircraft, const FVector& Heading, double LengthM, double HalfWidthM) const;
+
 	UFUNCTION(BlueprintPure, Category = "AetherVoxel|Flight")
 	AAVAircraft* GetSpawnedAircraft() const { return Spawned.Get(); }
 
