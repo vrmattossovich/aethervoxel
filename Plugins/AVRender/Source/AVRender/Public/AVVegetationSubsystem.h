@@ -169,6 +169,7 @@ private:
 		UStaticMesh* Mesh = nullptr;
 		int32 Type = -1;    // first type that uses it
 		float Reach = 1.0f; // share of the type's draw distance (AV::Vegetation::BandReach)
+		int32 Range = INDEX_NONE; // its draw distance in DrawRanges; none: ground cover, or always made
 	};
 
 	/** Vegetation of one displayed chunk: its transforms, kept so its cluster can be rebuilt. */
@@ -203,7 +204,9 @@ private:
 		int32 Instances = 0;
 		FVector3d MiddleM = FVector3d::ZeroVector; // of its chunks, frame-local metres
 		double RadiusM = 0.0;
+		double SpreadM = 0.0;     // added to RadiusM where plants stand high above their chunk's anchor
 		bool bCoverAsked = false; // near enough for its grass (AV::Vegetation::WantsCover)
+		uint64 Asked = 0;         // near enough for the plants of these draw distances (bits of DrawRanges)
 		double ChangedFirst = 0.0; // a chunk came or went, since the last rebuild (AV.Vegetation.SettleMs)
 		double ChangedLast = 0.0;
 	};
@@ -238,6 +241,8 @@ private:
 	void BuildChunk(FAVVegetationJobResult& R);
 	/** Whether the camera is near enough for this cluster's grass and flowers. */
 	bool WantsCover(const FCluster& Cluster) const;
+	/** Which of DrawRanges reach this cluster, as bits. */
+	uint64 WantsRanges(const FCluster& Cluster) const;
 	/** Middle and radius of a cluster from its chunks. */
 	void MeasureCluster(FCluster& Cluster) const;
 	void MarkChanged(uint64 Key, FCluster& Cluster);
@@ -323,6 +328,9 @@ private:
 	double CoverEyeSeconds = 0.0;
 	double CoverMarginM = 20.0;
 	double CoverReachM = 0.0; // farthest any ground cover is drawn
+	/** The different draw distances of everything but ground cover, at most 64. */
+	struct FDrawRange { float CullM = 0.0f; bool bTree = false; };
+	TArray<FDrawRange> DrawRanges;
 
 	UPROPERTY() TObjectPtr<AActor> LineUpActor;
 	UPROPERTY() TArray<TObjectPtr<UMaterialInterface>> PlaceholderMaterials;
