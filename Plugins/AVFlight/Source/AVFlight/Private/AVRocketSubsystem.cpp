@@ -7,6 +7,7 @@
 #include "AVRocket.h"
 #include "AVRocketMovementComponent.h"
 #include "AVSaucer.h"
+#include "AVNaniteTwins.h"
 #include "AVCoreConversions.h"
 #include "Contracts/AVPlanetSurface.h"
 #include "Contracts/AVWaterQuery.h"
@@ -970,9 +971,12 @@ void UAVRocketSubsystem::Tick(float DeltaTime)
 	const bool bOnFoot = Pawn && !Pawn->IsA<AAVAircraft>() && !Pawn->IsA<AAVSaucer>() && !Pawn->IsA<AAVRocket>();
 	UAVStartHoldSubsystem* Hold = GetWorld()->GetSubsystem<UAVStartHoldSubsystem>();
 	const AV::Start::Phase Phase = Hold ? Hold->GetPhase() : AV::Start::Phase::Open;
+	const bool bHidden = Phase == AV::Start::Phase::PlaceStands;
 	if (Hold)
 	{
-		Hold->SetPending(AV::Start::Work::Rocket, bWanted && bOnFoot && AutoTries == 0 && Pawn->GetVelocity().Size() < 50.0); // nobody who already walks is kept waiting
+		// Placed is not enough behind the curtain: its parts still turn into Nanite meshes over the next frames.
+		const UAVNaniteTwins* Twins = bHidden && Spawned.IsValid() ? Spawned->FindComponentByClass<UAVNaniteTwins>() : nullptr;
+		Hold->SetPending(AV::Start::Work::Rocket, (bWanted && bOnFoot && AutoTries == 0) || (Twins && !Twins->IsSettled()));
 	}
 	if (!bWanted)
 	{
@@ -984,19 +988,19 @@ void UAVRocketSubsystem::Tick(float DeltaTime)
 		return;
 	}
 	StillSeconds = Pawn->GetVelocity().Size() < 50.0 ? StillSeconds + DeltaTime : 0.0f;
-	if (StillSeconds <= 0.0f)
+	if (StillSeconds <= 0.0f && !bHidden)
 	{
 		AutoSearch.bActive = false; // the player moved: search again around where they stop
 	}
 	RetrySeconds -= DeltaTime;
 	// After the aircraft (2 s) and the saucer (4 s): their pads are taken into account here.
 	// Behind the start curtain the same order holds, but without the pauses.
-	const bool bHidden = Phase == AV::Start::Phase::PlaceStands;
 	if (Phase == AV::Start::Phase::Loading || (bHidden && (Hold->GetHolds().IsPending(AV::Start::Work::Aircraft) || Hold->GetHolds().IsPending(AV::Start::Work::Saucer))))
 	{
 		return;
 	}
-	if (StillSeconds < (bHidden ? 1.0f : 6.0f) || RetrySeconds > 0.0f)
+	// Nobody sees it there, so a player who already walks gets it as well, not half a minute later in full view.
+	if ((!bHidden && StillSeconds < 6.0f) || RetrySeconds > 0.0f)
 	{
 		return;
 	}

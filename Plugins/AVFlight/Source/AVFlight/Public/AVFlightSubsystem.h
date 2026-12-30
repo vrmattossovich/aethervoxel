@@ -41,6 +41,7 @@
 class AAVAircraft;
 class APawn;
 struct FAVSpawnPlanJob;
+struct FStreamableHandle;
 
 UCLASS()
 class AVFLIGHT_API UAVFlightSubsystem final : public UTickableWorldSubsystem
@@ -87,6 +88,8 @@ private:
 	bool StartPlan(const APawn& Pawn);
 	void FinishPlan();
 	void CancelPlan();
+	/** Loads what the aircraft, saucer and rocket will need, in the background. */
+	void PreloadCraft();
 	bool PlaceAircraft(const FVector& Location, const FQuat& Rotation, const FString& Why);
 	void CollectOverlay(TArray<FString>& Lines) const;
 
@@ -94,6 +97,7 @@ private:
 	TSharedPtr<FAVSpawnPlanJob, ESPMode::ThreadSafe> PlanJob;
 	UE::Tasks::FTask PlanTask;
 	FString SpawnNote;
+	TSharedPtr<FStreamableHandle> CraftAssets; // keeps them loaded until a craft uses them
 	FDelegateHandle OverlayHandle;
 	FAVEventHandle ServiceHandle;
 	FAVEventHandle HandoffHandle;

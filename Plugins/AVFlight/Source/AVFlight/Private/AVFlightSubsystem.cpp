@@ -6,6 +6,7 @@
 #include "AVSaucer.h"
 #include "AVAircraftSpec.h"
 #include "AVFlightModule.h"
+#include "AVNaniteTwins.h"
 #include "AVFlightMovementComponent.h"
 #include "AVCoreConversions.h"
 #include "Contracts/AVEnvironmentQuery.h"
@@ -19,14 +20,19 @@
 #include "Services/AVServiceRegistry.h"
 #include "Services/AVStartHoldSubsystem.h"
 #include "Components/InstancedStaticMeshComponent.h"
+#include "Engine/AssetManager.h"
 #include "Engine/Engine.h"
 #include "Engine/StaticMesh.h"
+#include "Engine/StreamableManager.h"
 #include "Engine/World.h"
 #include "EngineUtils.h"
 #include "GameFramework/Pawn.h"
 #include "GameFramework/PlayerController.h"
 #include "HAL/IConsoleManager.h"
 #include "HAL/PlatformTime.h"
+#include "Materials/MaterialInterface.h"
+#include "Misc/PackageName.h"
+#include "UObject/UnrealType.h"
 #include "Async/ParallelFor.h"
 #include <atomic>
 #include <vector>
@@ -596,6 +602,7 @@ void UAVFlightSubsystem::OnWorldBeginPlay(UWorld& InWorld)
 		AAVAircraft::PrewarmGeometry();
 		AAVSaucer::PrewarmGeometry();
 		AAVRocket::PrewarmGeometry();
+		PreloadCraft();
 	}
 	if (UAVEventBus* Bus = UAVEventBus::Get(this))
 	{
@@ -616,9 +623,44 @@ void UAVFlightSubsystem::OnWorldBeginPlay(UWorld& InWorld)
 	}
 }
 
+void UAVFlightSubsystem::PreloadCraft()
+{
+	TArray<FSoftObjectPath> Paths;
+	UAVNaniteTwins::FindBaked(Paths);
+	const int32 Parts = Paths.Num();
+	// The materials are soft pointers on the classes. Setup scripts make them, so any may be missing.
+	for (const UClass* Class : {AAVAircraft::StaticClass(), AAVSaucer::StaticClass(), AAVRocket::StaticClass()})
+	{
+		for (TFieldIterator<FSoftObjectProperty> It(Class); It; ++It)
+		{
+			if (!It->PropertyClass || !It->PropertyClass->IsChildOf(UMaterialInterface::StaticClass()))
+			{
+				continue;
+			}
+			const FSoftObjectPath Path = It->GetPropertyValue_InContainer(Class->GetDefaultObject()).ToSoftObjectPath();
+			if (!Path.IsNull() && FPackageName::DoesPackageExist(Path.GetLongPackageName()))
+			{
+				Paths.AddUnique(Path);
+			}
+		}
+	}
+	if (Paths.IsEmpty())
+	{
+		return;
+	}
+	const int32 Total = Paths.Num();
+	const double T0 = FPlatformTime::Seconds();
+	// Ahead of the plants' few hundred packages: the aircraft comes first of all.
+	CraftAssets = UAssetManager::GetStreamableManager().RequestAsyncLoad(MoveTemp(Paths), FStreamableDelegate::CreateLambda([Total, Parts, T0]()
+	{
+		UE_LOG(LogAVFlight, Log, TEXT("Craft loaded ahead: %d parts and %d materials after %.1f s."), Parts, Total - Parts, FPlatformTime::Seconds() - T0);
+	}), FStreamableManager::AsyncLoadHighPriority);
+}
+
 void UAVFlightSubsystem::Deinitialize()
 {
 	CancelPlan();
+	CraftAssets.Reset();
 	if (UAVEventBus* Bus = UAVEventBus::Get(this))
 	{
 		Bus->Unsubscribe(ServiceHandle);
