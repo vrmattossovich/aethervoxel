@@ -73,4 +73,20 @@ namespace AV::Vegetation
 	{
 		return NearestM < ReachM + MarginM + (bHasIt ? 40.0 : 0.0);
 	}
+
+	/**
+	 * The reach a tree is made for, given the reach it is drawn at now: from the air half a step more, because the next
+	 * step of a climb asks for a wide ring of trees at once. On the ground nothing is made ahead.
+	 */
+	constexpr double MadeReach(double Reach, double MaxReach)
+	{
+		const double Ahead = Reach > 1.0 ? Reach + 0.5 : Reach;
+		return Ahead < MaxReach ? Ahead : (Reach > MaxReach ? Reach : MaxReach);
+	}
+
+	/**
+	 * How far a chunk's plants can stand from its anchor, the middle of its lower face: half a diagonal to the side and
+	 * a whole width up.
+	 */
+	constexpr double PlantSpread(double ChunkM) { return 1.25 * ChunkM; }
 } // namespace AV::Vegetation

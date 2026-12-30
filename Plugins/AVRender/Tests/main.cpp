@@ -1305,6 +1305,19 @@ namespace
 		Check(Flips == 0, "a bumpy level flight never flips the reach");
 		Check(VG::BandReach(0, 1) == 1.0 && VG::BandReach(0, 4) == 0.5 && VG::BandReach(3, 4) == 1.0 && VG::BandReach(1, 4) < VG::BandReach(2, 4), "grass thins out over the outer half of its reach");
 		// Made before it can be seen, at any speed on foot or in low flight; kept while someone walks to and fro at the edge.
+		Check(VG::MadeReach(1.0, 3.0) == 1.0 && VG::MadeReach(1.0, 1.0) == 1.0, "on the ground no tree is made ahead of its draw distance");
+		Check(VG::MadeReach(1.25, 3.0) == 1.75 && VG::MadeReach(3.0, 3.0) == 3.0 && VG::MadeReach(2.75, 3.0) == 3.0, "in the air trees are made two steps of the climb ahead, never past the limit");
+		Check(VG::PlantSpread(32.0) * VG::PlantSpread(32.0) >= 1.5 * 32.0 * 32.0, "no plant of a chunk stands outside the spread");
+		{
+			// A rock drawn to 1,200 m that is walked towards is made before it is shown, and not given up on the way back at once.
+			bool bMade = false, bGap = false;
+			for (double D = 2000.0; D > 0.0; D -= 1.0)
+			{
+				bMade = VG::WantsCover(bMade, D, 1200.0, VG::CoverMargin(0.0));
+				bGap |= VG::WantsDraw(false, D, 1200.0) && !bMade;
+			}
+			Check(!bGap && VG::WantsCover(true, 1230.0, 1200.0, 20.0) && !VG::WantsCover(true, 1261.0, 1200.0, 20.0), "plants are made before they are due and kept a little past it");
+		}
 		Check(VG::CoverMargin(0.0) == 20.0 && VG::CoverMargin(6.7) > 33.0 && VG::CoverMargin(300.0) == 150.0, "grass is made two seconds ahead of the walker");
 		Check(VG::WantsCover(false, 100.0, 90.0, 20.0) && !VG::WantsCover(false, 115.0, 90.0, 20.0) && VG::WantsCover(true, 115.0, 90.0, 20.0) && !VG::WantsCover(true, 160.0, 90.0, 20.0), "grass comes near its reach and goes well past it");
 		namespace PS = AV::Render::PlantSizes;

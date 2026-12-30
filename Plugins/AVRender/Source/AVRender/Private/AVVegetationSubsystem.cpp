@@ -59,6 +59,9 @@ static TAutoConsoleVariable<bool> CVarVegSeaLifePlaceholders(TEXT("AV.Vegetation
 static TAutoConsoleVariable<bool> CVarVegHideOutOfRange(TEXT("AV.Vegetation.HideOutOfRange"), true,
 	TEXT("Hide plant components that are wholly past their draw distance. They draw nothing either way, but the render thread ")
 	TEXT("still pays for each one in view, shadow and ray-tracing setup. 0 = keep them all (for comparison)."));
+static TAutoConsoleVariable<bool> CVarVegMakeInRange(TEXT("AV.Vegetation.MakeInRange"), true,
+	TEXT("Make instances only of plants that are near enough to be drawn; the others follow when the camera comes near. ")
+	TEXT("0 = make all of every chunk at once (for comparison)."));
 static TAutoConsoleVariable<bool> CVarVegSeaPlants(TEXT("AV.Vegetation.SeaPlants"), true,
 	TEXT("Draw what grows under water (corals, kelp, seagrass, sea boulders). Live, so one run can price the reef on its own."));
 static TAutoConsoleVariable<int32> CVarVegMaxJobs(TEXT("AV.Vegetation.MaxJobs"), 8,
@@ -945,6 +948,22 @@ void UAVVegetationSubsystem::ResolveVisuals()
 		CoverReachM = V.bGroundCover ? FMath::Max(CoverReachM, double(V.CullDistance)) : CoverReachM;
 	}
 	PlantTable = Table;
+	DrawRanges.Reset();
+	for (FMeshSlot& Slot : SlotMeshes)
+	{
+		const FTypeVisual& V = Visuals[Slot.Type];
+		const float CullM = V.CullDistance * Slot.Reach;
+		Slot.Range = INDEX_NONE;
+		if (V.bGroundCover || CullM <= 0.0f) // no draw distance: always made
+		{
+			continue;
+		}
+		Slot.Range = DrawRanges.IndexOfByPredicate([&](const FDrawRange& D) { return D.CullM == CullM && D.bTree == V.bTree; });
+		if (Slot.Range == INDEX_NONE && DrawRanges.Num() < 64)
+		{
+			Slot.Range = DrawRanges.Add(FDrawRange{CullM, V.bTree});
+		}
+	}
 	int32 NaniteSlots = 0;
 	for (const FMeshSlot& Slot : SlotMeshes)
 	{
@@ -1407,6 +1426,27 @@ void UAVVegetationSubsystem::MeasureCluster(FCluster& Cluster) const
 	}
 	Cluster.MiddleM = Box.IsValid ? Box.GetCenter() : Cluster.AnchorM;
 	Cluster.RadiusM = (Box.IsValid ? Box.GetExtent().Length() : 0.0) + Half;
+	Cluster.SpreadM = AV::Vegetation::PlantSpread(Half / 0.75) - Half;
+}
+
+uint64 UAVVegetationSubsystem::WantsRanges(const FCluster& Cluster) const
+{
+	if (!bHaveRingCamera || !CVarVegMakeInRange.GetValueOnGameThread())
+	{
+		return ~uint64(0);
+	}
+	const double Nearest = FMath::Max((Cluster.MiddleM - CoverEyeM).Length() - Cluster.RadiusM - Cluster.SpreadM, 0.0);
+	const double Density = CVarVegDensity.GetValueOnGameThread();
+	const double TreeReach = AV::Vegetation::MadeReach(AirReach, CVarVegAirReach.GetValueOnGameThread());
+	uint64 Out = 0;
+	for (int32 I = 0; I < DrawRanges.Num(); ++I)
+	{
+		const FDrawRange& D = DrawRanges[I];
+		const double ReachM = (D.bTree ? AV::Vegetation::TreeCull(D.CullM, TreeReach) : double(D.CullM)) * Density;
+		const uint64 Bit = uint64(1) << I;
+		Out |= AV::Vegetation::WantsCover((Cluster.Asked & Bit) != 0, Nearest, ReachM, CoverMarginM) ? Bit : 0;
+	}
+	return Out;
 }
 
 bool UAVVegetationSubsystem::WantsCover(const FCluster& Cluster) const
@@ -1426,6 +1466,7 @@ bool UAVVegetationSubsystem::RebuildCluster(uint64 ClusterKey, FCluster& Cluster
 	int32 Instances = 0;
 	MeasureCluster(Cluster);
 	Cluster.bCoverAsked = WantsCover(Cluster);
+	Cluster.Asked = WantsRanges(Cluster);
 	for (uint64 C : Cluster.Chunks)
 	{
 		if (const FChunkVegetation* V = Chunks.Find(C))
@@ -1435,6 +1476,10 @@ bool UAVVegetationSubsystem::RebuildCluster(uint64 ClusterKey, FCluster& Cluster
 				if (!Cluster.bCoverAsked && SlotMeshes.IsValidIndex(P.Key) && Visuals.IsValidIndex(SlotMeshes[P.Key].Type) && Visuals[SlotMeshes[P.Key].Type].bGroundCover)
 				{
 					continue; // too far off to be drawn: made when the camera comes near (UpdateCameraRings)
+				}
+				if (const int32 Range = SlotMeshes.IsValidIndex(P.Key) ? SlotMeshes[P.Key].Range : INDEX_NONE; Range != INDEX_NONE && (Cluster.Asked & (uint64(1) << Range)) == 0)
+				{
+					continue; // the same for logs, rocks, bushes and trees
 				}
 				Signatures.FindOrAdd(P.Key) += AV::Mix64(V->Serial);
 				Instances += P.Value.Num();
@@ -2201,6 +2246,7 @@ void UAVVegetationSubsystem::Report() const
 	struct FRow { int32 Slot = 0; int32 Instances = 0; int32 Components = 0; int32 Hidden = 0; int32 AutoComponents = 0; int32 AutoInstances = 0; };
 	TArray<FRow> Rows;
 	int32 Hidden = 0;
+	int32 Made = 0;
 	Rows.SetNum(SlotMeshes.Num());
 	for (int32 I = 0; I < Rows.Num(); ++I)
 	{
@@ -2226,6 +2272,7 @@ void UAVVegetationSubsystem::Report() const
 				const int32 Off = P.Value && P.Value->bHiddenInGame ? 1 : 0;
 				Rows[P.Key].Hidden += Off;
 				Hidden += Off;
+				Made += P.Value ? P.Value->GetInstanceCount() : 0;
 				if (P.Value && P.Value->ShadowCacheInvalidationBehavior != EShadowCacheInvalidationBehavior::Rigid)
 				{
 					Rows[P.Key].AutoComponents += 1;
@@ -2277,7 +2324,7 @@ void UAVVegetationSubsystem::Report() const
 	}
 	Rows.Sort([](const FRow& A, const FRow& B) { return A.Instances > B.Instances; });
 	const TConstArrayView<FAVVegetationType> Types = Surface ? Surface->GetVegetationTypes() : TConstArrayView<FAVVegetationType>();
-	UE_LOG(LogAetherVoxel, Display, TEXT("AV veg report: %d slots, %d instances, %d components, %d of them hidden (out of range or switched off)"), Rows.Num(), TotalInstances, GetComponentCount(), Hidden);
+	UE_LOG(LogAetherVoxel, Display, TEXT("AV veg report: %d slots, %d instances (%d made, the others are out of range), %d components, %d of them hidden (out of range or switched off)"), Rows.Num(), TotalInstances, Made, GetComponentCount(), Hidden);
 	UE_LOG(LogAetherVoxel, Display, TEXT("AV veg  %-22s %-40s %-7s %6s %9s %6s %6s %6s %8s"), TEXT("type"), TEXT("mesh"), TEXT("kind"), TEXT("nanite"), TEXT("instances"), TEXT("comps"), TEXT("hidden"), TEXT("shadow"), TEXT("cull m"));
 	UE_LOG(LogAetherVoxel, Display, TEXT("AV veg  (each row ends with: Auto comps / Auto instances = components that keep swaying shadows)"));
 	for (const FRow& R : Rows)
@@ -2439,9 +2486,9 @@ void UAVVegetationSubsystem::UpdateCameraRings()
 	int32 ReachBudget = 200; // components that take a new distance per frame
 	for (TPair<uint64, FCluster>& It : Clusters)
 	{
-		if (It.Value.RadiusM > 0.0 && WantsCover(It.Value) != It.Value.bCoverAsked)
+		if (It.Value.RadiusM > 0.0 && (WantsCover(It.Value) != It.Value.bCoverAsked || WantsRanges(It.Value) != It.Value.Asked))
 		{
-			DirtyClusters.Add(It.Key); // its grass comes or goes
+			DirtyClusters.Add(It.Key); // its grass comes or goes, or its rocks or trees
 		}
 		for (TPair<int32, TObjectPtr<UInstancedStaticMeshComponent>>& P : It.Value.Components)
 		{
