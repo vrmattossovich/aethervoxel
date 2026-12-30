@@ -663,9 +663,7 @@ const UAVVegetationLibrary* UAVVegetationSubsystem::LoadLocalLibrary() const
 {
 	// Machine-local third-party bindings (never in the repo): only touched when the package exists,
 	// so public builds log nothing and behave exactly as before.
-	const TSoftObjectPtr<UAVVegetationLibrary>& Path = GetDefault<UAVRenderSettings>()->LocalVegetationLibrary;
-	return CVarVegLocalLibrary.GetValueOnGameThread() && !Path.IsNull() && FPackageName::DoesPackageExist(Path.ToSoftObjectPath().GetLongPackageName())
-		? Path.LoadSynchronous() : nullptr;
+	return CVarVegLocalLibrary.GetValueOnGameThread() ? GetDefault<UAVRenderSettings>()->FindLocalVegetationLibrary().LoadSynchronous() : nullptr;
 }
 
 void UAVVegetationSubsystem::BeginMeshLoad()
@@ -753,7 +751,7 @@ void UAVVegetationSubsystem::ResolveVisuals()
 	}
 	if (LocalLibrary)
 	{
-		UE_LOG(LogAetherVoxel, Log, TEXT("AVRender: local vegetation library '%s' in use."), *Settings->LocalVegetationLibrary.ToString());
+		UE_LOG(LogAetherVoxel, Log, TEXT("AVRender: local vegetation library '%s' in use."), *LocalLibrary->GetPathName());
 	}
 	// Pack wind/snow bridge: the local library's if it names a collection, else the shared one's.
 	PackWind = nullptr;

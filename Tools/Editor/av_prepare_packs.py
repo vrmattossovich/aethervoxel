@@ -31,7 +31,7 @@ import unreal
 
 EAL = unreal.EditorAssetLibrary
 MEL = unreal.MaterialEditingLibrary
-LIBRARIES = ("/Game/ThirdParty/AVLocal/DA_AVVegetationLibrary_Local", "/Game/AVRender/Vegetation/DA_AVVegetationLibrary")
+LIBRARIES = ("/Game/AVLocal/DA_AVVegetationLibrary_Local", "/Game/ThirdParty/AVLocal/DA_AVVegetationLibrary_Local", "/Game/AVRender/Vegetation/DA_AVVegetationLibrary")
 CONTENT = unreal.Paths.convert_relative_path_to_full(unreal.Paths.project_content_dir())
 BACKUP = os.path.join(unreal.Paths.convert_relative_path_to_full(unreal.Paths.project_saved_dir()), "AetherVoxel", "PackBackup")
 ROCK_WORDS = ("rock", "cliff", "stone", "boulder", "spire", "pebble", "stump", "trunk", "log")

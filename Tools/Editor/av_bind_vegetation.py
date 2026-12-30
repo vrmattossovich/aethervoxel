@@ -21,8 +21,10 @@ Megascans plants are authored at real size and are Nanite-ready; keep ScaleMulti
 
 Licensed packs (Fab) live under the gitignored /Game/ThirdParty and must never be referenced by a
 committed asset. Bind them with --local: it scans /Game/ThirdParty and writes
-/Game/ThirdParty/AVLocal/DA_AVVegetationLibrary_Local, which AVRender prefers when it exists
-(UAVRenderSettings::LocalVegetationLibrary) and ignores when it is missing.
+/Game/AVLocal/DA_AVVegetationLibrary_Local, which AVRender prefers when it exists
+(UAVRenderSettings::OwnVegetationLibrary) and ignores when it is missing. That folder belongs to one copy of
+the game. The first run starts it as a copy of the library all copies share, /Game/ThirdParty/AVLocal/..., and
+nothing here writes to the shared one: an older copy of the game keeps its plants.
     py "D:/AetherVoxel/Tools/Editor/av_bind_vegetation.py" --local [--keywords file.json]
 Add --add to replace only the types the file lists and keep every other binding, scripted ones too.
 --keywords names a keyword file (same layout as av_vegetation_keywords.json). With --local it is
@@ -42,7 +44,8 @@ import unreal
 HERE = os.path.dirname(os.path.abspath(__file__))
 LIB_DIR = "/Game/AVRender/Vegetation"
 LIB_NAME = "DA_AVVegetationLibrary"
-LOCAL_LIB_DIR = "/Game/ThirdParty/AVLocal"
+LOCAL_LIB_DIR = "/Game/AVLocal"
+SHARED_LIB_DIR = "/Game/ThirdParty/AVLocal"
 LOCAL_LIB_NAME = "DA_AVVegetationLibrary_Local"
 MAX_VARIANTS = 4
 AUTO_TAG = "AVAutoBound"
@@ -74,7 +77,7 @@ def static_meshes(root):
     for a in reg.get_assets(flt):
         name = str(a.asset_name)
         pkg = str(a.package_name)
-        if pkg.startswith("/Game/AVRender") or pkg.startswith(LOCAL_LIB_DIR):
+        if pkg.startswith("/Game/AVRender") or pkg.startswith((LOCAL_LIB_DIR, SHARED_LIB_DIR)):
             continue
         out.append((name.lower(), pkg + "." + name))
     out.sort()
@@ -99,6 +102,15 @@ def load_or_create_library(lib_dir, lib_name):
         return EAL.load_asset(full)
     if not EAL.does_directory_exist(lib_dir):
         EAL.make_directory(lib_dir)
+    shared = SHARED_LIB_DIR + "/" + lib_name
+    if lib_dir == LOCAL_LIB_DIR and EAL.does_asset_exist(shared):
+        own = EAL.duplicate_asset(shared, full)
+        if not own:
+            raise RuntimeError("could not copy " + shared)
+        # Which bindings are scripted: a copy without the tag would take them all for hand-made and keep them.
+        EAL.set_metadata_tag(own, AUTO_TAG, EAL.get_metadata_tag(EAL.load_asset(shared), AUTO_TAG) or "")
+        log("started %s from the shared library: %d bindings" % (full, len(own.get_editor_property("bindings"))))
+        return own
     factory = unreal.DataAssetFactory()
     factory.set_editor_property("data_asset_class", unreal.AVVegetationLibrary)
     return unreal.AssetToolsHelpers.get_asset_tools().create_asset(lib_name, lib_dir, unreal.AVVegetationLibrary, factory)

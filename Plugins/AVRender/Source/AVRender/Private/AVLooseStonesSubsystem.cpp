@@ -67,7 +67,7 @@ bool UAVLooseStonesSubsystem::ResolveMeshes()
 	const UAVRenderSettings* Settings = GetDefault<UAVRenderSettings>();
 	const TArray<FName> Pebbles = {TEXT("Loose Stones")};
 	const TArray<FName> Boulders = {TEXT("Ejecta Boulder"), TEXT("Sea Boulder"), TEXT("Basalt Boulder")};
-	for (const TSoftObjectPtr<UAVVegetationLibrary>& Soft : {Settings->LocalVegetationLibrary, Settings->VegetationLibrary})
+	for (const TSoftObjectPtr<UAVVegetationLibrary>& Soft : {Settings->FindLocalVegetationLibrary(), Settings->VegetationLibrary})
 	{
 		const UAVVegetationLibrary* Library = Soft.IsNull() || !FPackageName::DoesPackageExist(Soft.GetLongPackageName()) ? nullptr : Soft.LoadSynchronous();
 		for (const TArray<FName>& Names : {Pebbles, Boulders})

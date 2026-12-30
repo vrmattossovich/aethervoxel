@@ -20,7 +20,7 @@ import unreal
 
 EAL = unreal.EditorAssetLibrary
 MEL = unreal.MaterialEditingLibrary
-LIBRARIES = ("/Game/ThirdParty/AVLocal/DA_AVVegetationLibrary_Local", "/Game/AVRender/Vegetation/DA_AVVegetationLibrary")
+LIBRARIES = ("/Game/AVLocal/DA_AVVegetationLibrary_Local", "/Game/ThirdParty/AVLocal/DA_AVVegetationLibrary_Local", "/Game/AVRender/Vegetation/DA_AVVegetationLibrary")
 
 
 def log(msg):

@@ -55,6 +55,17 @@ public:
 	UPROPERTY(Config, EditAnywhere, Category = "Vegetation")
 	TSoftObjectPtr<UAVVegetationLibrary> LocalVegetationLibrary = TSoftObjectPtr<UAVVegetationLibrary>(FSoftObjectPath(TEXT("/Game/ThirdParty/AVLocal/DA_AVVegetationLibrary_Local.DA_AVVegetationLibrary_Local")));
 
+	/**
+	 * This game copy's own version of LocalVegetationLibrary, in its gitignored Content/AVLocal/ folder. Several copies
+	 * on one machine share Content/ThirdParty through a link, but not always the same code: bindings made for one
+	 * must not change the others. The script starts it from the shared library, which it never writes again.
+	 */
+	UPROPERTY(Config, EditAnywhere, Category = "Vegetation")
+	TSoftObjectPtr<UAVVegetationLibrary> OwnVegetationLibrary = TSoftObjectPtr<UAVVegetationLibrary>(FSoftObjectPath(TEXT("/Game/AVLocal/DA_AVVegetationLibrary_Local.DA_AVVegetationLibrary_Local")));
+
+	/** The machine-local library to use: this copy's own when it has one, else the shared one. Null when neither exists. */
+	TSoftObjectPtr<UAVVegetationLibrary> FindLocalVegetationLibrary() const;
+
 	/** With no mesh bound for a type, show engine primitives (cones for trees, spheres for shrubs and rocks). */
 	UPROPERTY(Config, EditAnywhere, Category = "Vegetation")
 	bool bUsePlaceholderMeshes = true;

@@ -26,6 +26,8 @@ __pycache__/
 Content/ThirdParty/
 # Packs whose assets must keep their original folder (e.g. Megaplants' Nanite Assembly parts).
 Content/Megaplant_Library/
+# What one game copy has bound out of those packs (av_bind_vegetation.py --local), and its ground.json.
+Content/AVLocal/
 # Where the editor's Fab window puts what it imports.
 Content/Fab/
 Content/Megascans/

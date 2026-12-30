@@ -174,11 +174,14 @@ Paid or licensed packs (Fab, Marketplace) must never be committed: the repositor
   move its folder there inside the editor (`EditorAssetLibrary.rename_directory`) so internal
   references follow.
 * Bind them with `av_bind_vegetation.py --local --keywords <pack>.json`. This writes
-  `/Game/ThirdParty/AVLocal/DA_AVVegetationLibrary_Local`, which only scans `/Game/ThirdParty`.
+  `/Game/AVLocal/DA_AVVegetationLibrary_Local` and the looks it needs, and only scans `/Game/ThirdParty`.
+  `Content/AVLocal/` is gitignored and belongs to one copy of the game. Copies that share
+  `Content/ThirdParty` through a link also share `/Game/ThirdParty/AVLocal`, but may run different code. So the script
+  copies the shared library on its first run and never writes to it; a copy without its own uses the shared one.
   Only the types the keyword file lists are replaced, with no kind fallbacks unless it lists
   `"kinds"`. Keep the keyword file next to the pack, not in the repo. A type may set `scale`,
   `cull` (m) and `sink` (m).
-* `UAVRenderSettings::LocalVegetationLibrary` points at that asset. AVRender looks a type up
+* `UAVRenderSettings::FindLocalVegetationLibrary` picks that asset. AVRender looks a type up
   by name in the local library, then by name in the shared one, then by kind in each. A missing
   asset or mesh falls through to the shared library and the placeholders, so CI and public clones
   behave as before. `AV.Vegetation.UseLocalLibrary 0` turns it off for A/B tests (read when a
@@ -190,7 +193,7 @@ Paid or licensed packs (Fab, Marketplace) must never be committed: the repositor
 * `av_check_pack_materials.py` lists every bound mesh with its materials and names the ones that will
   draw in the engine's grey checker in game: empty slots, or materials never flagged for instancing or
   Nanite (the editor flags them by itself, `-game` cannot). `--fix` sets the flags and saves.
-* **Ground**: `Content/ThirdParty/AVLocal/ground.json` names the pack textures that replace generated
+* **Ground**: `Content/AVLocal/ground.json`, or else `Content/ThirdParty/AVLocal/ground.json`, names the pack textures that replace generated
   ground surfaces. `av_setup_environment.py` reads it and bakes them into the terrain's texture arrays,
   which are gitignored too. Surfaces it does not name, and textures that cannot be read, stay
   generated; `--no-scans` ignores the file. A changed file bakes again. `:R/G/B/A` picks a channel:
