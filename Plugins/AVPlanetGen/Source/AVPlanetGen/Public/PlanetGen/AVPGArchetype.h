@@ -84,9 +84,8 @@ namespace AV::PlanetGen
 		NoiseLayer Borders{NoiseKind::Fbm, 420.0, 2, 2.0, 0.55, 0.0, 841};
 		double BorderTempC = 0.6;
 		double BorderMoisture = 0.015;
-		/** Mountains (AVPGCrags.h): depth of the gullies in shares of their spacing, and the beds of hard rock; 0 = smooth. */
-		double Gullies = 0.18;
-		double Beds = 0.9;
+		/** Mountains (AVPGCrags.h): depth of the gullies in shares of their spacing; 0 = smooth. */
+		double Gullies = 0.2;
 		/** Metres of sand between the open sea and the plants on level ground. */
 		double SandWidth = 60.0;
 		/** From this LOD on (voxels of 64 m) a lake is flat ground of water material, not a bed. */

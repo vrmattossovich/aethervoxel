@@ -5,9 +5,9 @@
 // A terrain map ends at its texels (some 380 m) and the ridges between them at 200 m. Below that a mountain was a smooth
 // dome: relief at 50 m was a third of that at 400 m. Real slopes are cut at every scale, and the cuts have a direction:
 //
-//   gullies  run down the fall line, with sharp ribs between them. Each size follows the slope that the larger ones have
-//            left, so small gullies run into large ones.
-//   beds     hard layers of the rock stand out as bands of cliff over ledges, tilted and folded, here and not there
+// gullies run down the fall line, with sharp ribs between them, and each size follows the slope that the larger ones have
+// left, so small gullies run into large ones. (Beds of hard rock at one spacing were tried: from the air every snow
+// mountain wore even dark bands, Kanpeki, 2026-12-30.)
 //
 // Gully noise: every corner of a lattice cell carries waves whose crests run down the slope, with a phase of its own; the
 // eight are blended and the blend's phase is taken. Where neighbours disagree a crest ends or splits, as ribs do.
@@ -26,11 +26,33 @@ namespace AV::PlanetGen::Crags
 	constexpr double Spacing = 270.0; // m from rib to rib of the largest gullies
 	constexpr int32_t Sizes = 4;      // each less than half as wide as the one before
 	constexpr double Shrink = 0.45;
-	constexpr double Band = 58.0;     // m from cliff to cliff
-	constexpr double Tilt = 230.0;    // m the beds rise and fall in their folds
 
 	/** Highest and lowest the shapes here can reach over the ground that was there, m. */
-	constexpr double Most(double Gullies, double Beds) { return 1.3 * Gullies * Spacing / (1.0 - Shrink) + Beds * Band; }
+	constexpr double Most(double Gullies) { return 1.3 * Gullies * Spacing / (1.0 - Shrink); }
+
+	/**
+	 * Gradient of the two largest octaves of a ridged layer with their crests rounded: the way down its spurs. The layer's
+	 * own gradient turns about on the crest line. Seen through a lattice that is a saw blade, and every gully took its
+	 * direction from it: rows of equal ripples along the crests (Kanpeki, 2026-12-30).
+	 */
+	inline DVec3 SpurSlope(const NoiseLayer& L, uint64_t Seed, const DVec3& Q)
+	{
+		constexpr double Round = 0.15;
+		const uint64_t LayerSeed = SubSeed(Seed, L.Salt); // the octaves of EvalLayer
+		double Amp = 1.0 / L.AmplitudeSum(), Weight = 1.0, Freq = 1.0 / L.Wavelength;
+		DVec3 Out{};
+		for (int32_t I = 0; I < 2 && I < L.Octaves; ++I)
+		{
+			const DVec3 Shift{I * 17.31, I * -9.77, I * 4.13};
+			const NoiseSample N = GradientNoise(SubSeed(LayerSeed, static_cast<uint64_t>(I) + 1), Q * Freq + Shift);
+			const double Size = std::sqrt(N.Value * N.Value + Round * Round), Rise = Size < 1.0 ? 1.0 - Size : 0.0;
+			Out += N.Gradient * (-2.0 * Rise * N.Value / Size * Amp * Weight * Freq);
+			Weight = Rise * Rise;
+			Amp *= L.Gain;
+			Freq *= L.Lacunarity;
+		}
+		return Out;
+	}
 
 	/** Sine and cosine of a whole turn times T; within 1e-4. No branches: the quadrant is random, and it is asked for in eights. */
 	inline void Turn(double T, double& OutSin, double& OutCos)
@@ -89,10 +111,10 @@ namespace AV::PlanetGen::Crags
 	}
 
 	/**
-	 * Adds gullies and beds to the ground H with gradient G. Share: of the whole effect. Rugged: local relief of the map, m.
-	 * Slope: gradient of the ground's large shapes, which is the same at every LOD: the fall line is taken from it.
+	 * Adds gullies to the ground H with gradient G. Share: of the whole effect. Rugged: local relief of the map, m.
+	 * Slope: smooth gradient of the ground's large shapes, the same at every LOD: the fall line is taken from it.
 	 */
-	inline void Add(double Gullies, double Beds, double Share, double Rugged, uint64_t Seed, const DVec3& Dir, const DVec3& Q, double MinWave, const DVec3& Slope,
+	inline void Add(double Gullies, double Share, double Rugged, uint64_t Seed, const DVec3& Dir, const DVec3& Q, double MinWave, const DVec3& Slope,
 		double& H, DVec3& G)
 	{
 		if (Rugged <= 55.0 || H <= 15.0 || MinWave >= Spacing)
@@ -128,26 +150,6 @@ namespace AV::PlanetGen::Crags
 			// The next size runs down the sides of this one. Its smooth wave, not the corner: that would tear the small gullies.
 			Fall = Fall + N.Gradient * (0.45 * Deep);
 			Fall = Fall - Dir * Dot(Fall, Dir);
-		}
-		const double Amount = Beds * Wild * SmoothStep(0.3, 0.8, Steep) * Saturate(0.5 * Band / MinWave - 1.0);
-		if (Amount > 0.0)
-		{
-			const NoiseLayer Folds{NoiseKind::Fbm, 900.0, 3, 2.0, 0.5, 0.0, 0xBED5ull}, Shown{NoiseKind::Fbm, 330.0, 2, 2.2, 0.55, 0.0, 0x5E05ull};
-			const NoiseSample Show = EvalLayer(Shown, Seed, Q, MinWave);
-			double DShow = 0.0;
-			const double Shows = SmoothStep(-0.05, 0.3, Show.Value, &DShow);
-			if (Shows > 0.0)
-			{
-				const NoiseSample Fold = EvalLayer(Folds, Seed, Q, MinWave);
-				// No two layers are equally hard: a few make cliffs, most a mere step. Even bands look like terraces dug by hand.
-				const double X = (H + Tilt * Fold.Value) / Band, Bed = FastFloor(X), F = X - Bed;
-				const uint64_t Draw = CornerHash(SubSeed(Seed, 0xBED6ull), static_cast<int64_t>(Bed), 0, 0);
-				const double Hard = HashToUnit(Draw), Foot = 0.1 + 0.45 * HashToUnit(SubSeed(Draw, 1));
-				double DStep = 0.0;
-				const double Step = SmoothStep(Foot, Foot + 0.45, F, &DStep), Stand = Amount * Hard * Hard;
-				H += Stand * Shows * Band * (Step - F);
-				G = G + (G + Fold.Gradient * Tilt) * (Stand * Shows * (DStep - 1.0)) + Show.Gradient * (Stand * DShow * Band * (Step - F));
-			}
 		}
 	}
 } // namespace AV::PlanetGen::Crags

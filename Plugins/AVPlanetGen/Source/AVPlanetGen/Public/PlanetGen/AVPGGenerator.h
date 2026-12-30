@@ -191,6 +191,7 @@ namespace AV::PlanetGen
 		double Continentalness = 0.0; // c, bias included
 		double BaseHeight = 0.0;      // continents + mountains + hills, m
 		DVec3 BaseGrad;               // d(BaseHeight)/dQ
+		DVec3 Fall;                   // gradient of the land's large shapes, without a crease anywhere (with a terrain map)
 		double TempNoise = 0.0;
 		double MoistNoise = 0.0;
 		double CaveRegion = -1.0;
@@ -198,6 +199,7 @@ namespace AV::PlanetGen
 		double Rugged = 0.0;          // local relief of the terrain map, m (0 without one)
 		double DryLand = 0.0;         // m above the sea that land of the map keeps, whatever relief is added
 		double Inland = 0.0;          // 0 beside the open sea .. 1 beyond its sand
+		double Stray = 0.0;           // TerrainMapDef::Borders
 	};
 
 	/** The two tunnel fields at a cave-lattice node. */
@@ -695,7 +697,7 @@ namespace AV::PlanetGen
 			// Climate and biome from the pre-detail height (so detail does not speckle biomes).
 			Climate(Dir, Mc, H, Cv, S);
 			S.TemperatureC -= Arch.Valleys.PeakChill * Vs.Peak * Vs.Weight;
-			PickBiome(H, S, Q, MinWave, Mc.Inland);
+			PickBiome(H, S, Mc.Stray, Mc.Inland);
 
 			// Biome relief, blended across the border.
 			if (S.Biome >= 0)
@@ -721,8 +723,8 @@ namespace AV::PlanetGen
 			}
 			if (Map && Vs.Weight < 1.0)
 			{
-				// Gullies, ribs and beds of rock. Valleys have their own.
-				Crags::Add(T.Map.Gullies, T.Map.Beds, 1.0 - Vs.Weight, Mc.Rugged, Seed, Dir, Q, MinWave, Mc.BaseGrad, H, G);
+				// Gullies and ribs. Valleys have their own.
+				Crags::Add(T.Map.Gullies, 1.0 - Vs.Weight, Mc.Rugged, Seed, Dir, Q, MinWave, Mc.Fall, H, G);
 			}
 			if (Mc.DryLand > 0.0)
 			{
@@ -1881,6 +1883,7 @@ namespace AV::PlanetGen
 			const TerrainMap::Sample S = Map->HeightAt(P, 0.5 * MinWave / Radius);
 			double H = S.Value * D.HeightScale;
 			DVec3 G = S.Gradient * (D.HeightScale / Radius);
+			M.Fall = G;
 			M.Continentalness = H >= 0.0 ? H / 2000.0 : H / 5000.0;
 			M.Rugged = Map->Ruggedness(P) * D.HeightScale;
 
@@ -1893,6 +1896,7 @@ namespace AV::PlanetGen
 				const NoiseSample R = EvalLayer(D.Ridges, Seed, Q, MinWave);
 				H += (R.Value - 0.4) * Ridge; // about as much below the map's surface as above it
 				G += R.Gradient * Ridge;
+				M.Fall += Crags::SpurSlope(D.Ridges, Seed, Q) * Ridge;
 			}
 			if (D.HillHeight > 0.0)
 			{
@@ -1916,6 +1920,7 @@ namespace AV::PlanetGen
 			const double ToSea = Land <= 0.0 ? 0.0 : Land / (Steep > 1.0e-4 ? Steep : 1.0e-4);
 			const double Sand = D.SandWidth * (1.0 + 0.8 * Bend);
 			M.Inland = 1.0 - (1.0 - SmoothStep(Sand, Sand + 160.0, ToSea)) * Coast;
+			M.Stray = EvalLayer(D.Borders, Seed, Q, MinWave).Value;
 			M.BaseHeight = H;
 			M.BaseGrad = G;
 			M.TempNoise = Cm.TemperatureNoiseC > 0.0 ? EvalLayer(Cm.TemperatureNoise, Seed, Q).Value : 0.0;
@@ -1967,6 +1972,7 @@ namespace AV::PlanetGen
 				Out.Continentalness += Hit->Continentalness * W;
 				Out.BaseHeight += Hit->BaseHeight * W;
 				Out.BaseGrad += Hit->BaseGrad * W;
+				Out.Fall += Hit->Fall * W;
 				Out.TempNoise += Hit->TempNoise * W;
 				Out.MoistNoise += Hit->MoistNoise * W;
 				Out.CaveRegion += Hit->CaveRegion * W;
@@ -1974,6 +1980,7 @@ namespace AV::PlanetGen
 				Out.Rugged += Hit->Rugged * W;
 				Out.DryLand += Hit->DryLand * W;
 				Out.Inland += Hit->Inland * W;
+				Out.Stray += Hit->Stray * W;
 			}
 			return Out;
 		}
@@ -2774,6 +2781,7 @@ namespace AV::PlanetGen
 			{
 				Limit(T.Map.Warp);
 				Limit(T.Map.Ridges);
+				Limit(T.Map.Borders);
 				Limit(T.Map.Hills);
 			}
 			else
@@ -2827,7 +2835,7 @@ namespace AV::PlanetGen
 			Lo -= NoisePeak * DetailMax;
 			if (Map)
 			{
-				const double Most = Crags::Most(T.Map.Gullies, T.Map.Beds);
+				const double Most = Crags::Most(T.Map.Gullies);
 				Hi += Most;
 				Lo -= Most;
 			}
@@ -3402,11 +3410,10 @@ namespace AV::PlanetGen
 		}
 
 		/** Biomes of a world with a terrain map: the three that fit best, each weighing nothing at the moment it drops out. */
-		void PickMapBiomes(double H, SurfaceInfo& S, const DVec3& Q, double MinWave, double Inland) const
+		void PickMapBiomes(double H, SurfaceInfo& S, double Stray, double Inland) const
 		{
 			const TerrainMapDef& D = Arch.Terrain.Map;
 			double Warm = S.TemperatureC, Wet = S.Moisture;
-			const double Stray = EvalLayer(D.Borders, Seed, Q, MinWave).Value;
 			Warm += D.BorderTempC * Stray;
 			Wet += D.BorderMoisture * Stray;
 			const double Soft = Arch.BiomeAltitudeSoftness, Limits = D.BiomeBlendWidth / Arch.BiomeBlendWidth; // coasts stay as narrow as they are
@@ -3464,11 +3471,11 @@ namespace AV::PlanetGen
 			S.Blend3 = Ids[2] >= 0 ? W2 / Sum : 0.0;
 		}
 
-		void PickBiome(double H, SurfaceInfo& S, const DVec3& Q, double MinWave, double Inland) const
+		void PickBiome(double H, SurfaceInfo& S, double Stray, double Inland) const
 		{
 			if (Map && Arch.Terrain.Map.BiomeBlendWidth > 0.0)
 			{
-				PickMapBiomes(H, S, Q, MinWave, Inland);
+				PickMapBiomes(H, S, Stray, Inland);
 				return;
 			}
 			double Best = 1e300, Second = 1e300;
@@ -4515,7 +4522,7 @@ namespace AV::PlanetGen
 			const DVec3 Dir = P / R;
 			const double Alt = R - Radius;
 			Climate(Dir, EvalMacroNode(Dir, 0), Alt, 0.0, S);
-			PickBiome(Alt, S, P, 0.0, 0.0);
+			PickBiome(Alt, S, 0.0, 0.0);
 			return S.Biome >= 0 ? Arch.Biomes[static_cast<size_t>(S.Biome)].SurfaceMaterial : Arch.Gas.IslandRockMaterial;
 		}
 	};

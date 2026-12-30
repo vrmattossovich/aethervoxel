@@ -12,7 +12,7 @@ planet of Earth's size, so slopes are about 13 times steeper here: half of the l
     + hills, 26 m           everywhere, a fifth of it along the coasts      1800 m and finer
     + dry floor             land of the map does not sink under the sea     see "Coasts"
     + detail                8 m on flat land, up to 21 m on rugged land     300 m and finer
-    + gullies and beds      steep, rugged land: ribs, gullies, ledges       270 m to 25 m, AVPGCrags.h
+    + gullies               steep, rugged land: ribs and gullies            270 m to 25 m, AVPGCrags.h
     + biome relief, mesas, caves, ruins, small lakes                        as before
     lakes of the map        last: water, bed and rim
 
@@ -50,11 +50,17 @@ the mean, none in water):
 
 ## Mountains, borders and coasts
 
-**Gullies and beds** (`AVPGCrags.h`, `TerrainMapDef::Gullies`, `Beds`). Below the map's texels a mountain used to be a
+**Gullies** (`AVPGCrags.h`, `TerrainMapDef::Gullies`). Below the map's texels a mountain used to be a
 smooth dome: relief at 50 m was a third of that at 400 m. Four sizes of gullies now run down the fall line, 270 m from
-rib to rib and finer, each following the slope that the larger ones left; layers of hard rock stand out as cliffs in
-places. They need a slope of 0.1 and local relief of 55 m on the map, so plains stay as they were. The stored slope
-leaves out that the fall line itself turns: it is within a quarter of the true one on 95 % of the mountains.
+rib to rib and finer, each following the slope that the larger ones left. They need a slope of 0.08 and
+local relief of 55 m on the map, so plains stay as they were. The stored slope leaves out that the fall line itself
+turns: it is within a quarter of the true one on 95 % of the mountains.
+
+Two things that went wrong first (seen in the game, 2026-12-30). The fall line came from the ground's own gradient, which
+turns about on a sharp crest: through the 4 m lattice that is a saw blade, and the slopes below got rows of equal
+ripples. It now comes from the map and the two largest spurs with their crests rounded (`SpurSlope`), worked out on the
+coarse lattice and the same at every LOD. Layers of hard rock at one spacing drew even dark bands across every snow
+mountain and appeared all at once at one LOD: they are gone.
 
 **Borders** (`BiomeBlendWidth`, `Borders`). Three biomes are blended, not two: with two the ground jumped wherever the
 second one changed its name. The weight of the fourth best is taken off all three, so each drops out at nothing.
@@ -67,13 +73,14 @@ for the sea, `SandWidth` (60 m on the slope of the coast, and wider with the win
 
 | | before | now |
 | --- | --- | --- |
-| Relief at 50 m / at 400 m, alpine | 0.29 | 0.57 |
+| Relief at 50 m / at 400 m, alpine | 0.29 | 0.55 |
 | Inland border on gentle land, median width | 825 m | 2.3 km |
 | Inland borders under 200 m wide | 21 % | 1 % |
 | Weight changes over 0.1 in 25 m, per 100 km walked | 3.8 | 1.3 |
 | Map land 0 to 5 m high under water | 19 % | 2 % |
 | Beach, share of land | 2.8 % | 0.7 % |
-| One terrain chunk (35^3), LOD 0 / 2 / 4 | 1.66 / 1.58 / 1.50 ms | 1.80 / 1.78 / 1.70 ms |
+| One terrain chunk (35^3), LOD 0 / 2 / 4 | 1.66 / 1.58 / 1.50 ms | 1.73 / 1.71 / 1.64 ms |
+| The same around the start | 2.41 / 1.62 / 0.90 ms | 2.25 / 1.50 / 0.77 ms |
 
 `MapLandLooksNatural` in the tests holds these.
 

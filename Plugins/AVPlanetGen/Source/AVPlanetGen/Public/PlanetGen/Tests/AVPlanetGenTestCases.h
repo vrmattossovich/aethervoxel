@@ -2494,7 +2494,7 @@ namespace AV::PlanetGen::Tests
 		D.Archetype.Trails.bEnabled = false; // tested on their own: they would be made at every place asked about
 		if (!bGullies)
 		{
-			D.Archetype.Terrain.Map.Gullies = D.Archetype.Terrain.Map.Beds = 0.0;
+			D.Archetype.Terrain.Map.Gullies = 0.0;
 		}
 		return PlanetGenerator(D);
 	}
@@ -2560,6 +2560,16 @@ namespace AV::PlanetGen::Tests
 		R.True("Home map: mountains are broken at 50 m, half as much as at 400 m or more", Alpine > 300 && std::sqrt(Near / Far) > 0.5);
 		R.True("Home map: the stored slope is close on 93% of the mountains", WrongSlopes * 100 <= 7 * Slopes);
 
+		// The fall line turns slowly, also over a crest: where it jumped, gullies broke into rows of equal ripples.
+		double Turn = 0.0;
+		for (int I = 0; I < 20000; ++I)
+		{
+			const DVec3 D = Fibonacci(I, 20000), Q = D * Radius, X = Cross(D, DVec3{0.3, 0.5, 0.8}).Normalized() * 4.0;
+			const TerrainMapDef& Def = G.Archetype().Terrain.Map;
+			Turn = std::fmax(Turn, (Crags::SpurSlope(Def.Ridges, Presets::HomePlanetSeed, Q + X) - Crags::SpurSlope(Def.Ridges, Presets::HomePlanetSeed, Q)).Length() * Def.RidgeMax);
+		}
+		R.True("Home map: the fall line turns slowly over crests", Turn < 0.1);
+
 		// Walks across the land: nothing under the feet changes from one step to the next.
 		constexpr double Step = 25.0;
 		int Steps = 0, Jumps = 0;
@@ -2594,7 +2604,7 @@ namespace AV::PlanetGen::Tests
 			}
 		}
 		R.True("Home map: biomes change slowly on foot (one step of 25 m in 1,000 by more than a tenth)", Steps > 2000 && Jumps * 1000 <= Steps);
-		std::printf("      ponds %d/%d, inland sand %d/%d, relief %.2f, slopes %d/%d, jumps %d/%d\n", Ponds, Low, InlandSand, Sand, std::sqrt(Near / Far), WrongSlopes, Slopes, Jumps, Steps);
+		std::printf("      ponds %d/%d, inland sand %d/%d, relief %.2f, turn %.3f, slopes %d/%d, jumps %d/%d\n", Ponds, Low, InlandSand, Sand, std::sqrt(Near / Far), Turn, WrongSlopes, Slopes, Jumps, Steps);
 	}
 
 	inline void MapShapesThePlanet(Reporter& R)
@@ -2614,7 +2624,7 @@ namespace AV::PlanetGen::Tests
 	}
 
 	/** The home planet's own map (Content/AVPlanets/Aster.avmap), for runners that can read the file. */
-	inline constexpr uint64_t GoldenMapHash = 0x4089ef47069abcd4ull;
+	inline constexpr uint64_t GoldenMapHash = 0xb10be27d5b3f4aceull;
 	inline void HomeMap(Reporter& R, const std::shared_ptr<const TerrainMap>& Map)
 	{
 		// The calibration points that came with the map: column, row (from the north-west), sample code.
