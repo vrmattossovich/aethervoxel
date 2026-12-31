@@ -269,9 +269,13 @@ float3 UpW = normalize(Obj - Centre.xyz);
 """ + _SWAY
 
 # A scanned leaf: its own colour and the light it lets through, no two plants of a stand alike.
-SCAN_LEAF_INPUTS = ["Base", "Sss", "Rand", "Clear"]
+# Deep: 0..1, how dark it is at the foot of a dense tuft. Grass casts no shadow of its own (that was most of its cost), so
+# this is what gives it depth.
+SCAN_LEAF_INPUTS = ["Base", "Sss", "Rand", "Clear", "Deep", "Tall", "WP", "Obj", "Centre"]
 SCAN_LEAF = r"""
 float3 Tone = lerp(float3(1.08, 1.02, 0.86), float3(0.92, 0.99, 1.06), Rand) * (0.88 + 0.24 * frac(Rand * 7.31));
+float Up01 = saturate(dot(WP - Obj, normalize(Obj - Centre.xyz)) * 0.01 / (0.5 * max(Tall, 0.05)));
+Tone *= 1.0 - Deep * (1.0 - Up01) * (1.0 - Up01);
 Through = saturate(Sss * Tone * Clear);
 return saturate(Base * Tone);
 """

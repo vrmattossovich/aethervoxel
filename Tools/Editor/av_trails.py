@@ -568,7 +568,10 @@ if (AX.w > 0.5)
     }
 }
 
-// 2. Bodies pushing through: grass parts around them.
+// 2. Bodies pushing through: grass parts around them. A low tuft leans away whole. A tall one is as wide as the body:
+// its blades part one by one, each from where it stands, and the more the higher it is.
+float Tuft = saturate((Height - 50.0) / 50.0);
+float3 Part = 0;
 float4 Pp[4] = {Pu0, Pu1, Pu2, Pu3};
 [unroll] for (int i = 0; i < 4; ++i)
 {
@@ -579,7 +582,14 @@ float4 Pp[4] = {Pu0, Pu1, Pu2, Pu3};
     float R = Pp[i].w * 1.6;
     if (r < R && abs(dot(Pivot - Pp[i].xyz, Up)) < 250.0)
     {
-        B += (d / max(length(d), 1.0)) * (1.0 - r / R) * 1.1;
+        B += (d / max(length(d), 1.0)) * (1.0 - r / R) * 1.1 * (1.0 - Tuft);
+    }
+    float3 q = d + V - Up * Hv;
+    float Rq = (Pp[i].w * 1.6 + 0.25) * 100.0, rq = length(q);      // cm
+    if (Tuft > 0.0 && rq < Rq && abs(dot(Pivot - Pp[i].xyz, Up)) < 250.0)
+    {
+        float Go = min((Rq - rq) * 0.85, 50.0) * smoothstep(0.0, 60.0, Hv) * Tuft * Stiff;
+        Part += q / max(rq, 5.0) * Go - Up * (0.25 * Go);
     }
 }
 
@@ -616,13 +626,13 @@ float Phase = dot(Pivot, float3(0.0011, 0.0013, 0.0017));
 }
 
 float Ang = length(B);
-if (Ang < 1e-3) return Sunk;
+if (Ang < 1e-3) return Sunk + Part;
 Ang = min(Ang, 1.45) * Stiff;
 float3 Kx = normalize(cross(Up, B / max(length(B), 1e-4)));
 float Th = Ang * (0.35 + 0.65 * Frac);                    // blades curve: tips bend most
 float cs = cos(Th), sn = sin(Th);
 float3 Vr = V * cs + cross(Kx, V) * sn + Kx * dot(Kx, V) * (1.0 - cs);
-return Vr - V + Sunk;
+return Vr - V + Sunk + Part;
 """.replace("FRESH", "%.3f" % FRESH_SNOW_DEPTH)
 
 GRASS_MPC_INPUTS = TRAIL_MPC_INPUTS + [("Pu0", "TrailPusher0"), ("Pu1", "TrailPusher1"), ("Pu2", "TrailPusher2"), ("Pu3", "TrailPusher3"),

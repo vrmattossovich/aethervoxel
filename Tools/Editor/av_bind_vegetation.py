@@ -239,7 +239,8 @@ def matched(name, meshes, asset, target, what, most=2.0):
 def plant_look(mat, lib, node, link, prop, colour, colour_out, sss, sss_out, plant):
     """
     A scanned herb in our own light and wind: {"tall": height in the mesh (m), "clear": light let through, "sway": 0..1,
-    "snow_grip": 0..0.5, how well snow holds on steep blades}.
+    "snow_grip": 0..0.5, how well snow holds on steep blades,
+    "deep": 0..1, the dark at the foot of a tuft}.
     Packs bend plants round the world's Z axis, which is wrong on a planet, and carry their own rain and snow switches.
     Returns the colour to lay snow on.
     """
@@ -271,12 +272,15 @@ def plant_look(mat, lib, node, link, prop, colour, colour_out, sss, sss_out, pla
     mat.set_editor_property("shading_model", unreal.MaterialShadingModel.MSM_TWO_SIDED_FOLIAGE)
     mat.set_editor_property("two_sided", True)
     number = lambda v, x, y: (node(unreal.MaterialExpressionConstant, x, y, r=float(v)), "")
+    mpc = av_mpc.ensure_sky_mpc()
     leaf = custom(150, 0, "AV scanned leaf", av_plant_hlsl.SCAN_LEAF, {
         "Base": (colour, colour_out), "Sss": (sss or colour, sss_out if sss else colour_out),
-        "Rand": (node(unreal.MaterialExpressionPerInstanceRandom, -50, 260), ""), "Clear": number(plant.get("clear", 0.8), -50, 340)}, ("Through",))
+        "Rand": (node(unreal.MaterialExpressionPerInstanceRandom, -50, 260), ""), "Clear": number(plant.get("clear", 0.8), -50, 340),
+        "Deep": number(plant.get("deep", 0.0), -50, 420), "Tall": number(plant.get("tall", 1.0), -50, 500),
+        "WP": (node(unreal.MaterialExpressionWorldPosition, -50, 580), ""), "Obj": (node(unreal.MaterialExpressionObjectPositionWS, -50, 660), ""),
+        "Centre": (av_mpc.collection_param(lib, mat, mpc, "PlanetCentre", -50, 740), "")}, ("Through",))
     prop(leaf, "Through", unreal.MaterialProperty.MP_SUBSURFACE_COLOR)
 
-    mpc = av_mpc.ensure_sky_mpc()
     path = av_trails.TRAIL_DIR + "/MF_AVGrassInteraction"
     if EAL.does_asset_exist(path):
         press = node(unreal.MaterialExpressionMaterialFunctionCall, 0, 1700)
