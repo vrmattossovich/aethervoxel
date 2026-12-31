@@ -220,7 +220,20 @@ def lie_snow(mat, lib, node, link, prop, colour, rough, rough_out, leaf_rough=No
     prop(w, "RoughOut", unreal.MaterialProperty.MP_ROUGHNESS)
 
 
-def matched(name, meshes, asset, target, what, most=2.0):
+def cut_out(mesh):
+    """Whether a mesh's own material cuts its leaves out of cards with a mask."""
+    own = mesh.get_material(0) if mesh else None
+    if not own:
+        return False
+    if hasattr(own, "get_blend_mode"):
+        mode = own.get_blend_mode()
+    else:
+        base = own.get_base_material()
+        mode = base.get_editor_property("blend_mode") if base else None
+    return mode == unreal.BlendMode.BLEND_MASKED
+
+
+def matched(name, meshes, asset, target, what, most=2.0, grey=0.0):
     """
     The tint that gives a texture the mean colour of a real leaf. Packs paint pale textures and darken them in their
     own materials, which are left behind. target: linear [r, g, b], or None to only log what the texture shows.
@@ -232,6 +245,8 @@ def matched(name, meshes, asset, target, what, most=2.0):
         warn("%s: the mean %s colour could not be read%s" % (name, what, "; the texture is used as it is" if target else ""))
         return [1.0, 1.0, 1.0]
     mean = [seen.r, seen.g, seen.b]
+    plain = 0.3 * seen.r + 0.59 * seen.g + 0.11 * seen.b  # what the Desaturation node turns it towards
+    mean = [m + (plain - m) * grey for m in mean]
     tint = [min(max(t / max(m, 1.0e-3), 0.05), most) for t, m in zip(target, mean)] if target else [1.0, 1.0, 1.0]
     log("%s: %s colour on the mesh %.3f %.3f %.3f, tint %.2f %.2f %.2f" % tuple([name, what] + mean + tint))
     return tint
@@ -239,7 +254,7 @@ def matched(name, meshes, asset, target, what, most=2.0):
 
 def plant_look(mat, lib, node, link, prop, colour, colour_out, sss, sss_out, plant):
     """
-    A scanned herb in our own light and wind: {"tall": height in the mesh (m), "clear": light let through, "sway": 0..1,
+    A scanned herb in our own light and wind: {"tall": height in the mesh (m; the first mesh is measured without it), "clear": light let through, "sway": 0..1,
     "snow_grip": 0..0.5, how well snow holds on steep blades,
     "deep": 0..1, the dark at the foot of a tuft}.
     Packs bend plants round the world's Z axis, which is wrong on a planet, and carry their own rain and snow switches.
@@ -312,7 +327,8 @@ def make_look(type_name, look, meshes=()):
     "lift": [r, g, b, amount] blend towards a plain colour, "glow_through": [r, g, b, opacity] light passing
     through, as in ice or snow, "plant": see plant_look, with "sss" for the light through its leaves,
     "albedo" and "through": linear [r, g, b] means which the colour and the light through are brought to, measured on
-    the first of the meshes}. Written next to the local library.
+    the first of the meshes, "mask": a texture channel such as "...:A" that cuts leaves out of cards, used only if the
+    mesh's own material is cut out too}. Written next to the local library.
     """
     lib = unreal.MaterialEditingLibrary
     name = "M_AVLook_" + "".join(ch for ch in type_name if ch.isalnum())
@@ -369,7 +385,7 @@ def make_look(type_name, look, meshes=()):
         tint = node(unreal.MaterialExpressionMultiply, -200, 0)
         t = look.get("tint", [1.0, 1.0, 1.0])
         if "plant" in look or "albedo" in look:
-            t = [a * b for a, b in zip(t, matched(name, meshes, look["colour"], look.get("albedo"), "leaf"))]
+            t = [a * b for a, b in zip(t, matched(name, meshes, look["colour"], look.get("albedo"), "leaf", 2.0, float(look.get("grey", 0.0))))]
         link(grey, "", tint, "A")
         link(node(unreal.MaterialExpressionConstant3Vector, -400, 220, constant=unreal.LinearColor(t[0], t[1], t[2], 1.0)), "", tint, "B")
         clamp = node(unreal.MaterialExpressionSaturate, -50, 0)
@@ -388,8 +404,22 @@ def make_look(type_name, look, meshes=()):
                 link(sss, sss_out, through, "A")
                 link(node(unreal.MaterialExpressionConstant3Vector, -600, 1240, constant=unreal.LinearColor(v[0], v[1], v[2], 1.0)), "", through, "B")
                 sss, sss_out = through, ""
-            last = plant_look(mat, lib, node, link, prop, last, "", sss, sss_out, look["plant"])
+            plant = dict(look["plant"])
+            if "tall" not in plant and meshes:
+                plant["tall"] = max(unreal.load_asset(meshes[0]).get_bounding_box().max.z * 0.01, 0.05)
+                log("%s: %.2f m tall in the mesh" % (name, plant["tall"]))
+            last = plant_look(mat, lib, node, link, prop, last, "", sss, sss_out, plant)
         prop(last, "", unreal.MaterialProperty.MP_BASE_COLOR)
+    if "mask" in look and meshes:
+        if cut_out(unreal.load_asset(meshes[0])):
+            cut, cut_channel, _ = sample("mask", 1400)
+            if cut:
+                mat.set_editor_property("blend_mode", unreal.BlendMode.BLEND_MASKED)
+                prop(cut, cut_channel, unreal.MaterialProperty.MP_OPACITY_MASK)
+                log("%s: leaves cut out by a mask, as in the pack" % name)
+        else:
+            mat.set_editor_property("blend_mode", unreal.BlendMode.BLEND_OPAQUE)
+            log("%s: the mesh is modelled blade by blade, no mask" % name)
     if "plant" in look:
         pass # lit as leaves already
     elif "glow_through" in look:

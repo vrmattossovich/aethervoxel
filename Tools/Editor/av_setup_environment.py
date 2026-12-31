@@ -322,7 +322,7 @@ float3 Pt = Pm;
 // Parallax: near the eye the ground has depth. March the view ray through the heaviest layer's
 // relief on the plane that faces it, and shift every sample to where the ray lands.
 float ParK = saturate(1.6 - Depth * 0.01 / 7.0) * saturate(1.0 - Lod) * Parallax;
-[branch] if (ParK > 0.01 && Top[0] > 0 && Top[0] < 29)
+[branch] if (ParK > 0.01 && Top[0] > 0 && Top[0] != 29)
 {
     int id0 = Top[0];
     float3 Vt = normalize(CamV);
@@ -366,7 +366,7 @@ float Hmax = -1.0;
     Hl[t3] = -1.0;
     [branch] if (TopW[t3] > 0.001)
     {
-        [branch] if (id > 0 && id < 29)
+        [branch] if (id > 0 && id != 29)
         {
             float4 Ch = 0, Nr = 0;
             float3 Ns = 0;
@@ -432,7 +432,7 @@ float AltM = length(Pp) * 0.01;
         // Past 25 m the relief blurs away and repeats could show: the same texture 7 x larger (and
         // turned) adds large, slow shape to the colour.
         float Broad = saturate(Depth * 0.01 / 40.0 - 0.6) * (1.0 - FarK);
-        [branch] if (Broad > 0.0 && id > 0 && id < 29)
+        [branch] if (Broad > 0.0 && id > 0 && id != 29)
         {
             int Plane2 = Bw.x > Bw.y ? (Bw.x > Bw.z ? 0 : 2) : (Bw.y > Bw.z ? 1 : 2);
             float2 q = Gs.Uv(Plane2, Pm) / (Tile[id] * 16.0), qx = Gs.Uv(Plane2, Dx) / (Tile[id] * 16.0), qy = Gs.Uv(Plane2, Dy) / (Tile[id] * 16.0);

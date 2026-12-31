@@ -79,6 +79,7 @@ namespace AV::Render::Stones
 		case Mat::ForestFloor: return 0.2;
 		case Mat::Mud: return 0.12;
 		case Mat::Sand: return 0.1;
+		case Mat::DryGrass: return 0.15;
 		case Mat::Grass: return 0.06;
 		default: return 0.0; // snow, ice, ash, crystal, worked stone, water
 		}

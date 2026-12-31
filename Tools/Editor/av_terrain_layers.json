@@ -454,6 +454,32 @@
    "roughness": 0.06,
    "bumpiness": 0.0,
    "tiling_m": 4
+  },
+  {
+   "id": 30,
+   "name": "DryGrass",
+   "turf": {
+    "color_srgb": [
+     112,
+     106,
+     64
+    ],
+    "near": 0.85,
+    "far": 0.8
+   },
+   "color_srgb": [
+    126,
+    112,
+    72
+   ],
+   "roughness": 0.9,
+   "bumpiness": 0.4,
+   "tiling_m": 4,
+   "far_color_srgb": [
+    126,
+    117,
+    75
+   ]
   }
  ]
 }

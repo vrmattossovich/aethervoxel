@@ -51,8 +51,9 @@ namespace AV::PlanetGen::Tests
 		// Re-pinned 2026-12-24: tunnels keep their cover under beaches and the sea bed.
 		// Home re-pinned 2026-12-26: turf and soft rock edges from the ecology (materials only, distances identical), then
 		// alpine valleys and lasting snow (heights change inside a valley's reach only, materials also on high cold ground).
+		// Home (with its trails and map) re-pinned 2026-12-31: dry grass in savanna, scrub, tundra and alps (materials only).
 		// Home and DuneWorld re-pinned 2026-12-25: tunnel mouths show soil and weathered rock (materials only).
-		{Presets::Id::TemperateHome, Presets::HomePlanetSeed, 0xef9c84266bd85c37ull},
+		{Presets::Id::TemperateHome, Presets::HomePlanetSeed, 0x0505a7cc3c361c71ull},
 		// The moon, DuneWorld and the volcanic world re-pinned 2026-12-24: every biome altitude limit fades (SoftenBiomeBorders).
 		{Presets::Id::AirlessMoon, Presets::MoonSeed, 0xa98ff1f2869dd8f0ull},
 		{Presets::Id::DuneWorld, Presets::HomePlanetSeed, 0x9efd15f9735ca20eull},
@@ -1142,7 +1143,8 @@ namespace AV::PlanetGen::Tests
 				if (S.Biome == Forest && At.Light > 0.8) Ground[1] += 1.0;
 				// Share of grass in what the mesh really shows.
 				const VoxelSample V = G.Sample(P * (G.GetRadius() + G.InterpolatedSurface(P, 0).Height - 0.1), 0);
-				Mean += ((V.Material == Mat::Grass ? 255.0 - V.Blend : 0.0) + (V.SecondaryMaterial == Mat::Grass ? V.Blend : 0.0)) / (64.0 * 255.0);
+				const auto IsTurf = [](uint8_t M) { return M == Mat::Grass || M == Mat::DryGrass; };
+				Mean += ((IsTurf(V.Material) ? 255.0 - V.Blend : 0.0) + (IsTurf(V.SecondaryMaterial) ? V.Blend : 0.0)) / (64.0 * 255.0);
 			}
 			Sx += Here; Sy += Mean; Sxx += Here * Here; Syy += Mean * Mean; Sxy += Here * Mean;
 		}
@@ -1286,7 +1288,7 @@ namespace AV::PlanetGen::Tests
 		}
 		return H;
 	}
-	inline constexpr uint64_t GoldenTrailHash = 0x56800aab1c54edcdull;
+	inline constexpr uint64_t GoldenTrailHash = 0xf573c3851bc93804ull;
 
 	/** Trails go where they should: gentle, dry, from place to place, the same whoever asks first. */
 	inline void TrailsConnectPlaces(Reporter& R)
@@ -2675,7 +2677,7 @@ namespace AV::PlanetGen::Tests
 	}
 
 	/** The home planet's own map (Content/AVPlanets/Aster.avmap), for runners that can read the file. */
-	inline constexpr uint64_t GoldenMapHash = 0xb10be27d5b3f4aceull;
+	inline constexpr uint64_t GoldenMapHash = 0xa76244008bb5bf3cull;
 	/** The forest at the start leaves room for a take-off: 440 m of level grass, 50 m wide, without a tree, a rock or a log. */
 	inline void StartMeadowTakesAnAircraft(Reporter& R, const PlanetGenerator& G, const DVec3& Start)
 	{

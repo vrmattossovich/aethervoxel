@@ -1282,7 +1282,7 @@ namespace AV::Render::Plants
 	// ------------------------------------------------------------------------------------------
 
 	/** Raise when any species changes: the setup script bakes the meshes again when it differs. */
-	constexpr int Version = 5;
+	constexpr int Version = 6;
 
 	struct Species
 	{

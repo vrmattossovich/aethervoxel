@@ -55,6 +55,8 @@ namespace AV
 		constexpr uint8_t SandstoneBlock = 28; // dressed sandstone (desert temples)
 		/** Open water seen from far away: lakes smaller than the voxel size (AVPlanetGen, coarse LODs). */
 		constexpr uint8_t Water = 29;
+		/** Turf of dry and cold country: straw and olive, never lawn green. */
+		constexpr uint8_t DryGrass = 30;
 	} // namespace Mat
 
 	inline constexpr TerrainMaterialInfo DefaultMaterialTable[] = {
@@ -88,6 +90,7 @@ namespace AV
 		{Mat::DarkMonolith, "DarkMonolith", 34, 33, 38},
 		{Mat::SandstoneBlock, "SandstoneBlock", 204, 160, 112},
 		{Mat::Water, "Water", 24, 48, 66},
+		{Mat::DryGrass, "DryGrass", 136, 124, 78},
 	};
 
 	constexpr int32_t DefaultMaterialCount = static_cast<int32_t>(sizeof(DefaultMaterialTable) / sizeof(DefaultMaterialTable[0]));

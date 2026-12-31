@@ -423,13 +423,14 @@ namespace AV::PlanetGen::Presets
 		Desert.ReliefHeight = 18.0;
 		Desert.CliffSlope = 0.9;
 		Desert.Vegetation = {
-			Veg("Saguaro", VK::Cactus, 0.15, 0.4, 0.7, 1.4),
-			Veg("Dry Shrub", VK::Shrub, 0.3, 0.6, 0.6, 1.2),
+			// Plants hold on where the sand lies still; between those places the dunes are bare.
+			Patchy(Veg("Saguaro", VK::Cactus, 0.12, 0.4, 0.7, 1.4), 260.0, 0.3, 31),
+			Patchy(Veg("Dry Shrub", VK::Shrub, 1.1, 0.6, 0.6, 1.2), 260.0, 0.3, 31),
 			Veg("Desert Boulder", VK::Rock, 0.1, 1.5, 0.5, 2.5, -1.0e9, 1.0e9, true)};
 
 		BiomeDef Savanna = Biome("Savanna", {170, 170, 80}, 21.0, 6.0, 0.36, 0.13, Mat::Dirt, Mat::Dirt, Mat::Rock);
 		Savanna.MinAltitude = 0.0;
-		Savanna.CoverMaterial = Mat::Grass;
+		Savanna.CoverMaterial = Mat::DryGrass;
 		Savanna.CoverDensity = 130.0;
 		Savanna.Vegetation = {
 			Veg("Acacia", VK::Tree, 0.2, 0.5, 0.8, 1.4),
@@ -439,13 +440,13 @@ namespace AV::PlanetGen::Presets
 
 		BiomeDef Tundra = Biome("Tundra", {140, 150, 120}, -6.0, 6.0, 0.45, 0.4, Mat::Permafrost, Mat::Gravel, Mat::Rock);
 		Tundra.MinAltitude = 0.0;
-		Tundra.CoverMaterial = Mat::Grass;
+		Tundra.CoverMaterial = Mat::DryGrass;
 		Tundra.CoverDensity = 170.0;
 		Tundra.Vegetation = {
 			Veg("Lichen Boulder", VK::Rock, 0.3, 1.2, 0.5, 2.0, -1.0e9, 1.0e9, true),
 			Veg("Dwarf Birch", VK::Shrub, 2.0, 0.6, 0.5, 1.0),
 			Patchy(In(Veg("Moss Carpet", VK::Grass, 40.0, 0.9, 0.7, 1.2, -1.0e9, 1.0e9, true), 0.0, 1.0, 0.45), 12.0, 0.45, 12),
-			In(TurfOf("Tussock Grass", 90.0, 0.7, 0.6, 1.1), 0.0, 1.0, 0.25)};
+			In(TurfOf("Tussock Grass", 190.0, 0.7, 0.6, 1.1), 0.0, 1.0, 0.1)};
 
 		BiomeDef Glacier = Biome("Glacier", {236, 242, 250}, -24.0, 9.0, 0.5, 0.6, Mat::Snow, Mat::Ice, Mat::Ice);
 		Glacier.MinAltitude = -8.0;
@@ -454,7 +455,7 @@ namespace AV::PlanetGen::Presets
 		BiomeDef Alpine = Biome("Alpine", {128, 124, 118}, -2.0, 8.0, 0.5, 0.6, Mat::Gravel, Mat::Rock, Mat::Granite);
 		Alpine.MinAltitude = 1400.0;
 		Alpine.CliffSlope = 0.8;
-		Alpine.CoverMaterial = Mat::Grass;
+		Alpine.CoverMaterial = Mat::DryGrass;
 		VegetationEntry AlpineTurf = In(TurfOf("Tussock Grass", 170.0, 0.6, 0.5, 0.9), 0.0, 1.0, 0.35);
 		AlpineTurf.MinTempC = -4.0; // short turf on the lower, moist ledges
 		Alpine.Vegetation = {
@@ -515,7 +516,7 @@ namespace AV::PlanetGen::Presets
 		BiomeDef Scrub = Biome("Mediterranean Scrub", {150, 140, 80}, 20.0, 5.0, 0.26, 0.09, Mat::Dirt, Mat::Clay, Mat::Limestone);
 		Scrub.MinAltitude = 0.0;
 		Scrub.MaxAltitude = 1500.0;
-		Scrub.CoverMaterial = Mat::Grass;
+		Scrub.CoverMaterial = Mat::DryGrass;
 		Scrub.CoverDensity = 220.0;
 		Scrub.Vegetation = {
 			Veg("Olive Tree", VK::Tree, 0.3, 0.6, 0.7, 1.2),
