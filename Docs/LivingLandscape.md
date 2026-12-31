@@ -68,7 +68,7 @@ Grass thins out with distance one tuft at a time. Every tuft belongs to one of f
 being drawn at 50, 67, 83 and 100 % of the draw distance (`AV.Vegetation.GrassBands`). There is no ring where grass ends. The table
 below names the densities at which tufts close the ground; `TurfShare` (AVPGPresets.h) plants half of them, on ground tinted in their own colour and shade.
 
-Tall grass (`TallGrassOf`, one per biome) stands in closed stands 15 to 30 m across and takes the turf's place there: 85 % of the short tufts
+Tall grass (`TallGrassOf`, one per biome) stands in closed stands 15 to 30 m across and takes the turf's place there: 92 % of the short tufts
 make room for it. Two layers of grass on one spot cost twice and show once.
 Workers place the plants. A cluster gets its grass two seconds before the camera reaches its draw distance, not when its
 terrain arrives twice as far out.

@@ -134,7 +134,7 @@ namespace AV::PlanetGen
 	}
 
 	/** Share of the turf that tall grass crowds out where its patch is full. The rest fills the gaps between its tufts. */
-	constexpr double TallGrassCrowds = 0.85;
+	constexpr double TallGrassCrowds = 0.92;
 
 	inline bool InPass(const VegetationEntry& V, bool bSmall) { return IsSmallVegetation(V.Kind) == bSmall; }
 
