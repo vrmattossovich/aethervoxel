@@ -143,6 +143,10 @@ namespace
 			UE_LOG(LogAetherVoxel, Warning, TEXT("AVRender: %s can't cover ground (surface %d): %hs. The generated surface is used; take it out of ground.json."), *GetNameSafe(In.Colour), In.Surface, Fault);
 			return false;
 		}
+		if (const int32 Mended = AV::Render::Ground::MendEdges(Out))
+		{
+			UE_LOG(LogAetherVoxel, Log, TEXT("AVRender: the edges of %s did not meet (%s): mended."), *GetNameSafe(In.Normal), Mended == 3 ? TEXT("both ways") : (Mended == 1 ? TEXT("across") : TEXT("down")));
+		}
 		if (In.Tone.R + In.Tone.G + In.Tone.B > 0.0f)
 		{
 			AV::Render::Ground::SetTone(Out, {In.Tone.R, In.Tone.G, In.Tone.B});

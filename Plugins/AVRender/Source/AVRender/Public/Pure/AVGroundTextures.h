@@ -793,7 +793,7 @@ namespace AV::Render::Ground
 	constexpr int NumSurfaces = 35;
 
 	/** Raise when any surface changes: setup scripts bake again when it differs. */
-	constexpr int Version = 3;
+	constexpr int Version = 4;
 
 	/** Tile size, metres. Each divides 1024 (the texture-space wrap) and matches av_terrain_layers.json. */
 	inline float TileMetres(int Id)

@@ -137,6 +137,73 @@ namespace AV::Render::Ground
 		return Seam > 2.0 * Step + 0.002 ? "its edges do not meet" : nullptr;
 	}
 
+	/**
+	 * Makes the edges of a scan meet where its relief jumps there. White snow passes WhyNotGround whatever its normals do, and
+	 * against a low sun every edge was a thin bright line, a grid over the glacier (Kanpeki, 2026-12-31). Toward such an edge
+	 * the scan turns into itself moved by half a tile, which runs on across it. Returns the axes mended: 1 = across, 2 = down.
+	 */
+	inline int MendEdges(Scan& S)
+	{
+		const int M = S.M;
+		const size_t Count = size_t(M) * size_t(M);
+		if (M < 32 || S.Nx.size() != Count || S.Ny.size() != Count)
+		{
+			return 0;
+		}
+		int Mended = 0;
+		for (int Axis = 0; Axis < 2; ++Axis)
+		{
+			const auto At = [M, Axis](int Along, int Beside) { return Axis == 0 ? size_t(Beside) * size_t(M) + size_t(Along) : size_t(Along) * size_t(M) + size_t(Beside); };
+			// Mean change of the normal from one line of texels to the next. A damaged border can be a few texels wide.
+			double All = 0.0, Edge = 0.0;
+			for (int K = 0; K < M; ++K)
+			{
+				double Change = 0.0;
+				for (int B = 0; B < M; ++B)
+				{
+					const size_t I = At(K, B), J = At((K + 1) % M, B);
+					Change += double(std::fabs(S.Nx[I] - S.Nx[J]) + std::fabs(S.Ny[I] - S.Ny[J]));
+				}
+				All += Change;
+				Edge = K < 3 || K >= M - 4 ? std::max(Edge, Change) : Edge;
+			}
+			if (Edge * double(M) <= 1.4 * All + 1e-6)
+			{
+				continue;
+			}
+			Mended |= 1 << Axis;
+			const int Clear = std::max(M / 128, 4), Band = M / 8;
+			const auto Mix = [&](auto& V)
+			{
+				if (V.size() != Count)
+				{
+					return;
+				}
+				const auto From = V;
+				for (int K = 0; K < M; ++K)
+				{
+					const int Off = std::min(K, M - 1 - K);
+					if (Off >= Band)
+					{
+						continue;
+					}
+					const float X = float(std::max(Off - Clear, 0)) / float(Band - Clear), W = 1.0f - X * X * (3.0f - 2.0f * X);
+					for (int B = 0; B < M; ++B)
+					{
+						V[At(K, B)] = From[At(K, B)] * (1.0f - W) + From[At((K + M / 2) % M, B)] * W;
+					}
+				}
+			};
+			Mix(S.Colour);
+			Mix(S.Nx);
+			Mix(S.Ny);
+			Mix(S.Rough);
+			Mix(S.Ao);
+			Mix(S.Height);
+		}
+		return Mended;
+	}
+
 	/** Gives the colours another mean, to bring a scan to the tone of the rock it stands for; keeps their contrast. */
 	inline void SetTone(Scan& S, const Rgb& Tone)
 	{
