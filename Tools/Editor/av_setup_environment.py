@@ -405,7 +405,14 @@ float Hmax = -1.0;
             // sun that was a herringbone over the whole beach from 300 m up (Kanpeki). Fade it to the layer's mean.
             float Keep = saturate((Tile[id] / PixelM - 12.0) / 40.0);
             LCH[t3] = float4(lerp(max(Mean[id], 0.01), Ch.rgb, Keep), lerp(0.5, Ch.a, Keep));
-            LNR[t3] = float4(Nr.xy, Nr.z, lerp(0.95, Nr.w, Keep));
+            // The gloss repeats as well, and against a low sun it shows long before the colour does: rows of lines over bare tundra
+            // and snow, plain to see in the Roughness buffer (Kanpeki, 2026-12-31). It goes to its mean, the last mip, much earlier.
+            float KeepR = saturate((Tile[id] / PixelM - 40.0) / 120.0);
+            [branch] if (KeepR < 1.0)
+            {
+                Nr.z = lerp(TexNR.SampleLevel(TexNRSampler, float3(0.5, 0.5, id - 1), 16.0).z, Nr.z, KeepR);
+            }
+            LNR[t3] = float4(Nr.xyz, lerp(0.95, Nr.w, Keep));
             LN[t3] = normalize(lerp(Nv, normalize(Ns), Keep));
         }
         Hl[t3] = TopW[t3] + (LCH[t3].a - 0.5) * 0.6 * (1.0 - FarK);
