@@ -452,6 +452,17 @@ float AltM = length(Pp) * 0.01;
             // came out four times as bright as the tufts, and two fifths of that was the sky mirrored in the soil: pale
             // mint (Kanpeki). Blades scatter that mirror, so it goes too.
             float Away = smoothstep(20.0, 95.0, Depth * 0.01);
+            // No meadow is one green: dry, straw-coloured rises and steeper banks, deep green where water stays. At the feet
+            // the tufts have one colour of their own, so the ground holds back there.
+            float Dry = smoothstep(0.34, 0.72, Macro * 0.55 + Mid * 0.15 + F0 * 0.30 + 0.8 * saturate(1.0 - dot(Nv, Up) - 0.02));
+            Blades *= lerp(float3(1.0, 1.0, 1.0), lerp(float3(0.74, 0.88, 0.86), float3(1.62, 1.20, 1.42), Dry), lerp(0.35, 1.0, Away));
+            // Clumps with shade between them, where the tufts are too thin to hide the ground and past the last of them.
+            float Grain = saturate(2.0 - PixelM / 0.35);
+            [branch] if (Grain > 0.0)
+            {
+                float Clump = smoothstep(0.30, 0.68, Nz.Value(Pk / 0.55 + 11.0, 65536.0) * 0.55 + Nz.Value(Pk / 1.7 + 23.0, 65536.0) * 0.45);
+                Blades *= lerp(1.0, lerp(0.52, 1.36, Clump), Grain * lerp(0.6, 1.0, saturate(Depth * 0.0005)));
+            }
             a = lerp(a, Blades * lerp(0.3, 0.5, Away), lerp(TurfNear[id], TurfFar[id], Away));
             Matt += lerp(TurfNear[id], TurfFar[id], Away) * w;
         }
@@ -623,6 +634,7 @@ float F1 = Nz.Value(Pk / 1700.0, 4096.0);
 float F2 = Nz.Value(Pk / 6100.0 + 17.0, 4096.0);
 float F3 = Nz.Value(Pk / 23000.0 + 41.0, 4096.0);
 float Big = F1 * 0.3 + F2 * 0.35 + F3 * 0.35;
+float F0 = Nz.Value(Pk / 210.0 + 5.0, 4096.0);
 
 """
     code = code + (GROUND_HLSL if use_arrays else PROCEDURAL_HLSL) + CUT_STONE_HLSL + "\n"
@@ -658,7 +670,9 @@ float MudW = 0.0, SoakW = 0.0;
     SoakW += Drains[id5] * W[k5];
 }
 Soak = saturate(SoakW);
-Spec = lerp(0.5, 0.1, saturate(Matt / Wsum));
+// Below 0.25 the engine lowers the mirror at a flat angle as well. At 0.1 it still kept 40 %: meadows toward a low sun
+// were pale mint, not green.
+Spec = lerp(0.5, 0.02, max(saturate(Matt / Wsum), CanK));
 float PoolD = Depth * 0.01;
 [branch] if (MudW > 0.2 && PoolD < 250.0)
 {

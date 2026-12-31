@@ -59,7 +59,7 @@ namespace AV::Render::PlantSizes
 			{"Nettle", 0.6f, 1.6f, false},
 			{"Burdock", 0.7f, 1.8f, false},
 			{"Dry Stalks", 0.7f, 1.7f, false},
-			{"Wild Grass", 1.25f, 1.9f, false}, // to the tip of its seed stalks; the leaves reach two thirds of it,
+			{"Wild Grass", 1.5f, 2.2f, false}, // to the tip of its seed stalks; the leaves reach a good half of it,
 			// Grass, reeds and flowers
 			{"Meadow Grass", 0.25f, 0.6f, false},
 			{"Forest Grass", 0.15f, 0.4f, false},
