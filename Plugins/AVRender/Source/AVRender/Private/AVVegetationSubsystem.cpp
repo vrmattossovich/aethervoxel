@@ -183,13 +183,14 @@ namespace
 			}
 		}));
 
-	FAutoConsoleCommandWithWorld GVegLineUpCmd(TEXT("AV.Vegetation.LineUp"),
-		TEXT("Stand one full-grown plant of every species in a row before the camera, next to a 1.8 m post. Again = remove."),
-		FConsoleCommandWithWorldDelegate::CreateLambda([](UWorld* World)
+	FAutoConsoleCommandWithWorldAndArgs GVegLineUpCmd(TEXT("AV.Vegetation.LineUp"),
+		TEXT("Stand one full-grown plant of every species in a row before the camera, next to a 1.8 m post. Again = remove.\n")
+		TEXT("AV.Vegetation.LineUp <species>: that one alone, for looking at its colour or at the wind; the log gives the wind there."),
+		FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& Args, UWorld* World)
 		{
 			if (UAVVegetationSubsystem* V = World ? World->GetSubsystem<UAVVegetationSubsystem>() : nullptr)
 			{
-				V->LineUp();
+				V->LineUp(FString::Join(Args, TEXT(" ")));
 			}
 		}));
 
@@ -663,9 +664,7 @@ const UAVVegetationLibrary* UAVVegetationSubsystem::LoadLocalLibrary() const
 {
 	// Machine-local third-party bindings (never in the repo): only touched when the package exists,
 	// so public builds log nothing and behave exactly as before.
-	const TSoftObjectPtr<UAVVegetationLibrary>& Path = GetDefault<UAVRenderSettings>()->LocalVegetationLibrary;
-	return CVarVegLocalLibrary.GetValueOnGameThread() && !Path.IsNull() && FPackageName::DoesPackageExist(Path.ToSoftObjectPath().GetLongPackageName())
-		? Path.LoadSynchronous() : nullptr;
+	return CVarVegLocalLibrary.GetValueOnGameThread() ? GetDefault<UAVRenderSettings>()->FindLocalVegetationLibrary().LoadSynchronous() : nullptr;
 }
 
 void UAVVegetationSubsystem::BeginMeshLoad()
@@ -753,7 +752,7 @@ void UAVVegetationSubsystem::ResolveVisuals()
 	}
 	if (LocalLibrary)
 	{
-		UE_LOG(LogAetherVoxel, Log, TEXT("AVRender: local vegetation library '%s' in use."), *Settings->LocalVegetationLibrary.ToString());
+		UE_LOG(LogAetherVoxel, Log, TEXT("AVRender: local vegetation library '%s' in use."), *LocalLibrary->GetPathName());
 	}
 	// Pack wind/snow bridge: the local library's if it names a collection, else the shared one's.
 	PackWind = nullptr;
@@ -2116,7 +2115,7 @@ void UAVVegetationSubsystem::GotoPlant(const FString& Name)
 		*GetNameSafe(FoundMesh), Size.X * 0.01, Size.Y * 0.01, Size.Z * 0.01);
 }
 
-void UAVVegetationSubsystem::LineUp()
+void UAVVegetationSubsystem::LineUp(const FString& Only)
 {
 	if (IsValid(LineUpActor))
 	{
@@ -2151,7 +2150,7 @@ void UAVVegetationSubsystem::LineUp()
 	for (int32 T = 0; T < Types.Num() && T < Visuals.Num(); ++T)
 	{
 		const FTypeVisual& V = Visuals[T];
-		if (V.SizeMax <= 0.0f || V.MeshSizes.IsEmpty() || V.bSea || Seen.Contains(Types[T].Name))
+		if (V.SizeMax <= 0.0f || V.MeshSizes.IsEmpty() || V.bSea || Seen.Contains(Types[T].Name) || (!Only.IsEmpty() && !Types[T].Name.ToString().Equals(Only, ESearchCase::IgnoreCase)))
 		{
 			continue;
 		}
@@ -2170,7 +2169,7 @@ void UAVVegetationSubsystem::LineUp()
 	}
 	if (Row.IsEmpty())
 	{
-		UE_LOG(LogAetherVoxel, Warning, TEXT("AVPlantSizes: line-up: no plants are resolved yet; run it again once the terrain is in."));
+		UE_LOG(LogAetherVoxel, Warning, TEXT("AVPlantSizes: line-up: no such plants are resolved yet; run it again once the terrain is in."));
 		return;
 	}
 	Row.Sort([](const FPlant& A, const FPlant& B) { return A.Size < B.Size; });
@@ -2257,6 +2256,18 @@ void UAVVegetationSubsystem::LineUp()
 			Along += 0.5 * Gap;
 		}
 		First = End;
+	}
+	if (!Only.IsEmpty())
+	{
+		const UAVWeatherSubsystem* Weather = World->GetSubsystem<UAVWeatherSubsystem>();
+		const FVector Wind = Weather ? Weather->GetLocal().WindEngine : FVector::ZeroVector;
+		const FVector Along = FVector::VectorPlaneProject(Wind, Up).GetSafeNormal();
+		// Turn by this much before the command and the wind blows across the picture, left to right.
+		const double Turn = Along.IsNearlyZero() ? 0.0 : FMath::RadiansToDegrees(FMath::Atan2(-(Along | Forward), Along | Right));
+		UE_LOG(LogAetherVoxel, Log, TEXT("AVPlantSizes: %s alone: up %.4f %.4f %.4f; wind %.1f m/s along %.4f %.4f %.4f, %.2f degrees from straight up (90 = along the ground); it blows %.0f %% to the right and %.0f %% away from the camera; for a side view: AV.Player.Look 0 %.0f"),
+			*Only, Up.X, Up.Y, Up.Z, Wind.Size() / AV::MetresToUU, Along.X, Along.Y, Along.Z,
+			Wind.IsNearlyZero() ? 90.0 : FMath::RadiansToDegrees(FMath::Acos(FMath::Clamp(Wind.GetSafeNormal() | Up, -1.0, 1.0))),
+			100.0 * (Along | Right), 100.0 * (Along | Forward), Turn);
 	}
 	UE_LOG(LogAetherVoxel, Log, TEXT("AVPlantSizes: line-up of %d species, posts are 1.8 m; the other plants are hidden until the command is run again"), Row.Num());
 }

@@ -21,8 +21,10 @@ Megascans plants are authored at real size and are Nanite-ready; keep ScaleMulti
 
 Licensed packs (Fab) live under the gitignored /Game/ThirdParty and must never be referenced by a
 committed asset. Bind them with --local: it scans /Game/ThirdParty and writes
-/Game/ThirdParty/AVLocal/DA_AVVegetationLibrary_Local, which AVRender prefers when it exists
-(UAVRenderSettings::LocalVegetationLibrary) and ignores when it is missing.
+/Game/AVLocal/DA_AVVegetationLibrary_Local, which AVRender prefers when it exists
+(UAVRenderSettings::OwnVegetationLibrary) and ignores when it is missing. That folder belongs to one copy of
+the game. The first run starts it as a copy of the library all copies share, /Game/ThirdParty/AVLocal/..., and
+nothing here writes to the shared one: an older copy of the game keeps its plants.
     py "D:/AetherVoxel/Tools/Editor/av_bind_vegetation.py" --local [--keywords file.json]
 Add --add to replace only the types the file lists and keep every other binding, scripted ones too.
 --keywords names a keyword file (same layout as av_vegetation_keywords.json). With --local it is
@@ -42,7 +44,8 @@ import unreal
 HERE = os.path.dirname(os.path.abspath(__file__))
 LIB_DIR = "/Game/AVRender/Vegetation"
 LIB_NAME = "DA_AVVegetationLibrary"
-LOCAL_LIB_DIR = "/Game/ThirdParty/AVLocal"
+LOCAL_LIB_DIR = "/Game/AVLocal"
+SHARED_LIB_DIR = "/Game/ThirdParty/AVLocal"
 LOCAL_LIB_NAME = "DA_AVVegetationLibrary_Local"
 MAX_VARIANTS = 4
 AUTO_TAG = "AVAutoBound"
@@ -74,7 +77,7 @@ def static_meshes(root):
     for a in reg.get_assets(flt):
         name = str(a.asset_name)
         pkg = str(a.package_name)
-        if pkg.startswith("/Game/AVRender") or pkg.startswith(LOCAL_LIB_DIR):
+        if pkg.startswith("/Game/AVRender") or pkg.startswith((LOCAL_LIB_DIR, SHARED_LIB_DIR)):
             continue
         out.append((name.lower(), pkg + "." + name))
     out.sort()
@@ -99,6 +102,15 @@ def load_or_create_library(lib_dir, lib_name):
         return EAL.load_asset(full)
     if not EAL.does_directory_exist(lib_dir):
         EAL.make_directory(lib_dir)
+    shared = SHARED_LIB_DIR + "/" + lib_name
+    if lib_dir == LOCAL_LIB_DIR and EAL.does_asset_exist(shared):
+        own = EAL.duplicate_asset(shared, full)
+        if not own:
+            raise RuntimeError("could not copy " + shared)
+        # Which bindings are scripted: a copy without the tag would take them all for hand-made and keep them.
+        EAL.set_metadata_tag(own, AUTO_TAG, EAL.get_metadata_tag(EAL.load_asset(shared), AUTO_TAG) or "")
+        log("started %s from the shared library: %d bindings" % (full, len(own.get_editor_property("bindings"))))
+        return own
     factory = unreal.DataAssetFactory()
     factory.set_editor_property("data_asset_class", unreal.AVVegetationLibrary)
     return unreal.AssetToolsHelpers.get_asset_tools().create_asset(lib_name, lib_dir, unreal.AVVegetationLibrary, factory)
@@ -155,17 +167,21 @@ def sampler_type(tex):
     return getattr(unreal.MaterialSamplerType, "SAMPLERTYPE_" + name)
 
 
-def lie_snow(mat, lib, node, link, prop, colour, rough, rough_out):
-    """Snow and rain on a scan's own material: the generated rocks' weather node between its textures and the outputs."""
+def lie_snow(mat, lib, node, link, prop, colour, rough, rough_out, leaf_rough=None):
+    """
+    Snow and rain on a scan's own material: the generated rocks' weather node between its textures and the outputs.
+    leaf_rough: how dull the leaves of a "plant" look are when dry; they shine more in the wet than stone does.
+    """
     if HERE not in sys.path:
         sys.path.insert(0, HERE)
     import av_mpc
     import av_plant_hlsl
     f1, f3 = unreal.CustomMaterialOutputType.CMOT_FLOAT1, unreal.CustomMaterialOutputType.CMOT_FLOAT3
     mpc = av_mpc.ensure_sky_mpc()
-    w = node(unreal.MaterialExpressionCustom, 400, 0, description="AV snow and rain on a scan", code=av_plant_hlsl.WEATHER, output_type=f3)
+    w = node(unreal.MaterialExpressionCustom, 400, 0, description="AV snow and rain on a scan",
+             code=av_plant_hlsl.WEATHER if leaf_rough is None else av_plant_hlsl.WEATHER_LEAF, output_type=f3)
     pins = []
-    for n in av_plant_hlsl.WEATHER_INPUTS:
+    for n in av_plant_hlsl.WEATHER_INPUTS if leaf_rough is None else av_plant_hlsl.WEATHER_LEAF_INPUTS:
         i = unreal.CustomInput()
         i.set_editor_property("input_name", n)
         pins.append(i)
@@ -173,12 +189,21 @@ def lie_snow(mat, lib, node, link, prop, colour, rough, rough_out):
     o = unreal.CustomOutput()
     o.set_editor_property("output_name", "RoughOut")
     o.set_editor_property("output_type", f1)
-    w.set_editor_property("additional_outputs", [o])
+    outs = [o]
+    if leaf_rough is not None:
+        o = unreal.CustomOutput()
+        o.set_editor_property("output_name", "ThroughOut")
+        o.set_editor_property("output_type", f3)
+        outs.append(o)
+    w.set_editor_property("additional_outputs", outs)
+    if leaf_rough is not None: # colour is the leaf node of plant_look, which has the light through as its second output
+        link(colour, "Through", w, "Sss")
+        prop(w, "ThroughOut", unreal.MaterialProperty.MP_SUBSURFACE_COLOR)
     link(colour, "", w, "BaseColor")
     if rough:
         link(rough, "R" if rough_out == "RGB" else rough_out, w, "Rough")
     else:
-        link(node(unreal.MaterialExpressionConstant, 150, 300, r=0.85), "", w, "Rough")
+        link(node(unreal.MaterialExpressionConstant, 150, 300, r=0.85 if leaf_rough is None else float(leaf_rough)), "", w, "Rough")
     link(node(unreal.MaterialExpressionVertexNormalWS, 150, 380), "", w, "NormalWS")
     link(node(unreal.MaterialExpressionWorldPosition, 150, 460), "", w, "WP")
     link(av_mpc.collection_param(lib, mat, mpc, "PlanetCentre", 150, 540), "", w, "Centre")
@@ -193,13 +218,94 @@ def lie_snow(mat, lib, node, link, prop, colour, rough, rough_out):
     prop(w, "RoughOut", unreal.MaterialProperty.MP_ROUGHNESS)
 
 
-def make_look(type_name, look):
+def matched(name, meshes, asset, target, what):
+    """
+    The tint that gives a texture the mean colour of a real leaf. Packs paint pale textures and darken them in their
+    own materials, which are left behind. target: linear [r, g, b], or None to only log what the texture shows.
+    """
+    checker = getattr(unreal, "AVMaterialCheckLibrary", None)
+    tex = unreal.load_asset(asset.partition(":")[0])
+    seen = checker.mean_colour_on_mesh(unreal.load_asset(meshes[0]), tex) if checker and tex and meshes else None
+    if not seen or seen.a <= 0.0:
+        warn("%s: the mean %s colour could not be read%s" % (name, what, "; the texture is used as it is" if target else ""))
+        return [1.0, 1.0, 1.0]
+    mean = [seen.r, seen.g, seen.b]
+    tint = [min(max(t / max(m, 1.0e-3), 0.05), 2.0) for t, m in zip(target, mean)] if target else [1.0, 1.0, 1.0]
+    log("%s: %s colour on the mesh %.3f %.3f %.3f, tint %.2f %.2f %.2f" % tuple([name, what] + mean + tint))
+    return tint
+
+
+def plant_look(mat, lib, node, link, prop, colour, colour_out, sss, sss_out, plant):
+    """
+    A scanned herb in our own light and wind: {"tall": height in the mesh (m), "clear": light let through, "sway": 0..1}.
+    Packs bend plants round the world's Z axis, which is wrong on a planet, and carry their own rain and snow switches.
+    Returns the colour to lay snow on.
+    """
+    if HERE not in sys.path:
+        sys.path.insert(0, HERE)
+    import av_mpc
+    import av_plant_hlsl
+    import av_trails
+    f3 = unreal.CustomMaterialOutputType.CMOT_FLOAT3
+
+    def custom(x, y, desc, code, sources, outputs=()):
+        c = node(unreal.MaterialExpressionCustom, x, y, description=desc, code=code, output_type=f3)
+        pins, outs = [], []
+        for n in sources:
+            i = unreal.CustomInput()
+            i.set_editor_property("input_name", n)
+            pins.append(i)
+        c.set_editor_property("inputs", pins)
+        for n in outputs:
+            o = unreal.CustomOutput()
+            o.set_editor_property("output_name", n)
+            o.set_editor_property("output_type", f3)
+            outs.append(o)
+        c.set_editor_property("additional_outputs", outs)
+        for n, (src, out) in sources.items():
+            link(src, out, c, n)
+        return c
+
+    mat.set_editor_property("shading_model", unreal.MaterialShadingModel.MSM_TWO_SIDED_FOLIAGE)
+    mat.set_editor_property("two_sided", True)
+    number = lambda v, x, y: (node(unreal.MaterialExpressionConstant, x, y, r=float(v)), "")
+    leaf = custom(150, 0, "AV scanned leaf", av_plant_hlsl.SCAN_LEAF, {
+        "Base": (colour, colour_out), "Sss": (sss or colour, sss_out if sss else colour_out),
+        "Rand": (node(unreal.MaterialExpressionPerInstanceRandom, -50, 260), ""), "Clear": number(plant.get("clear", 0.8), -50, 340)}, ("Through",))
+    prop(leaf, "Through", unreal.MaterialProperty.MP_SUBSURFACE_COLOR)
+
+    mpc = av_mpc.ensure_sky_mpc()
+    path = av_trails.TRAIL_DIR + "/MF_AVGrassInteraction"
+    if EAL.does_asset_exist(path):
+        press = node(unreal.MaterialExpressionMaterialFunctionCall, 0, 1700)
+        press.set_material_function(EAL.load_asset(path))
+        press = (press, "WPO")
+    else:
+        warn("%s: MF_AVGrassInteraction missing (run av_setup_trails.py first): it will not bend underfoot" % mat.get_name())
+        press = (node(unreal.MaterialExpressionConstant3Vector, 0, 1700, constant=unreal.LinearColor(0.0, 0.0, 0.0, 0.0)), "")
+    wind = custom(400, 1200, "AV wind on a scan", av_plant_hlsl.SCAN_WIND, {
+        "Local": (node(unreal.MaterialExpressionPreSkinnedPosition, 0, 1200), ""),
+        "Tall": number(plant.get("tall", 1.0), 0, 1280),
+        "Obj": (node(unreal.MaterialExpressionObjectPositionWS, 0, 1360), ""),
+        "Centre": (av_mpc.collection_param(lib, mat, mpc, "PlanetCentre", 0, 1780), ""),
+        "T": (node(unreal.MaterialExpressionTime, 0, 1440), ""),
+        "Wind": (av_mpc.collection_param(lib, mat, mpc, "Wind", 0, 1520), ""),
+        "Sway": number(plant.get("sway", 1.0), 0, 1600),
+        "Press": press})
+    prop(wind, "", unreal.MaterialProperty.MP_WORLD_POSITION_OFFSET)
+    mat.set_editor_property("max_world_position_offset_displacement", 60.0)
+    return leaf
+
+
+def make_look(type_name, look, meshes=()):
     """
     Material for a type whose scans show another stone: {"colour", "normal", "roughness": texture paths
     (":G" picks a channel), "uv": repeats, "tint": [r, g, b], "grey": 0..1 desaturation,
     "rough": roughness without a texture, "opengl_normal": true,
     "lift": [r, g, b, amount] blend towards a plain colour, "glow_through": [r, g, b, opacity] light passing
-    through, as in ice or snow}. Written next to the local library.
+    through, as in ice or snow, "plant": see plant_look, with "sss" for the light through its leaves,
+    "albedo" and "through": linear [r, g, b] means which the colour and the light through are brought to, measured on
+    the first of the meshes}. Written next to the local library.
     """
     lib = unreal.MaterialEditingLibrary
     name = "M_AVLook_" + "".join(ch for ch in type_name if ch.isalnum())
@@ -255,6 +361,8 @@ def make_look(type_name, look):
         link(node(unreal.MaterialExpressionConstant, -550, 160, r=float(look.get("grey", 0.0))), "", grey, "Fraction")
         tint = node(unreal.MaterialExpressionMultiply, -200, 0)
         t = look.get("tint", [1.0, 1.0, 1.0])
+        if "plant" in look or "albedo" in look:
+            t = [a * b for a, b in zip(t, matched(name, meshes, look["colour"], look.get("albedo"), "leaf"))]
         link(grey, "", tint, "A")
         link(node(unreal.MaterialExpressionConstant3Vector, -400, 220, constant=unreal.LinearColor(t[0], t[1], t[2], 1.0)), "", tint, "B")
         clamp = node(unreal.MaterialExpressionSaturate, -50, 0)
@@ -265,8 +373,19 @@ def make_look(type_name, look):
             last = node(unreal.MaterialExpressionLinearInterpolate, 100, 0, const_alpha=float(v[3]))
             link(clamp, "", last, "A")
             link(node(unreal.MaterialExpressionConstant3Vector, -50, 160, constant=unreal.LinearColor(v[0], v[1], v[2], 1.0)), "", last, "B")
+        if "plant" in look:
+            sss, sss_out, _ = sample("sss", 1000) if "sss" in look else (None, "", None)
+            if sss:
+                v = matched(name, meshes, look["sss"], look.get("through"), "light-through")
+                through = node(unreal.MaterialExpressionMultiply, -400, 1000)
+                link(sss, sss_out, through, "A")
+                link(node(unreal.MaterialExpressionConstant3Vector, -600, 1240, constant=unreal.LinearColor(v[0], v[1], v[2], 1.0)), "", through, "B")
+                sss, sss_out = through, ""
+            last = plant_look(mat, lib, node, link, prop, last, "", sss, sss_out, look["plant"])
         prop(last, "", unreal.MaterialProperty.MP_BASE_COLOR)
-    if "glow_through" in look:
+    if "plant" in look:
+        pass # lit as leaves already
+    elif "glow_through" in look:
         # Subsurface is an opaque shading model, so Nanite draws it; real translucency it cannot.
         v = look["glow_through"]
         mat.set_editor_property("shading_model", unreal.MaterialShadingModel.MSM_SUBSURFACE)
@@ -290,7 +409,7 @@ def make_look(type_name, look):
     else:
         prop(node(unreal.MaterialExpressionConstant, -300, 750, r=float(look.get("rough", 0.85))), "", unreal.MaterialProperty.MP_ROUGHNESS)
     if col and "glow_through" not in look:
-        lie_snow(mat, lib, node, link, prop, last, rgh, out)
+        lie_snow(mat, lib, node, link, prop, last, rgh, out, look.get("rough", 0.85) if "plant" in look else None)
     lib.recompile_material(mat)
     # Says whether the finished material compiled: messages above this line may come from half-built steps.
     if HERE not in sys.path:
@@ -320,7 +439,7 @@ def make_binding(type_name, kind, paths, extra=None):
     b.set_editor_property("collision", kind in COLLIDES)
     b.set_editor_property("sink_depth", float(extra.get("sink", 0.25 if kind in ("Tree", "Rock") else 0.05)))
     if extra.get("look"):
-        b.set_editor_property("material", make_look(type_name, extra["look"]))
+        b.set_editor_property("material", make_look(type_name, extra["look"], paths))
     return b
 
 

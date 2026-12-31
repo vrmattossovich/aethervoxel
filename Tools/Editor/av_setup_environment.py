@@ -1360,7 +1360,11 @@ def build_placeholder_meshes():
 GROUND_TAG = "AVGround"
 # Which scanned surfaces of this machine's packs take the place of generated ones (Docs/WS3.md,
 # "Licensed packs stay machine-local"). Gitignored with the packs; without it everything is generated.
-GROUND_SCANS = os.path.join(HERE, "..", "..", "Content", "ThirdParty", "AVLocal", "ground.json")
+# A copy's own file comes before the one it shares with the other copies on this machine.
+CONTENT = os.path.join(HERE, "..", "..", "Content")
+GROUND_SCANS = os.path.join(CONTENT, "AVLocal", "ground.json")
+if not os.path.exists(GROUND_SCANS):
+    GROUND_SCANS = os.path.join(CONTENT, "ThirdParty", "AVLocal", "ground.json")
 
 
 def load_ground_scans(layers):

@@ -56,6 +56,9 @@ namespace AV::Render::PlantSizes
 			{"Alpine Cushion", 0.04f, 0.12f, false},
 			{"Fern", 0.4f, 1.1f, false},
 			{"Giant Fern", 1.5f, 3.5f, false},
+			{"Nettle", 0.6f, 1.6f, false},
+			{"Burdock", 0.7f, 1.8f, false},
+			{"Dry Stalks", 0.7f, 1.7f, false},
 			// Grass, reeds and flowers
 			{"Meadow Grass", 0.25f, 0.6f, false},
 			{"Forest Grass", 0.15f, 0.4f, false},
@@ -84,6 +87,7 @@ namespace AV::Render::PlantSizes
 			{"Fallen Log", 2.5f, 6.5f, true},
 			{"Fallen Branch", 2.5f, 5.0f, true},
 			{"Tree Stump", 0.35f, 0.9f, false},
+			{"Leaf Litter", 1.4f, 2.8f, true},
 			// Rocks
 			{"Mossy Boulder", 0.6f, 2.8f, true},
 			{"Sea Boulder", 0.6f, 3.0f, true},

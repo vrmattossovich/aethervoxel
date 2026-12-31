@@ -159,8 +159,8 @@ listings before shipping; we do not restate legal terms here.
    first time) and builds the terrain, water, ice and placeholder materials.
    Then run `Tools/Editor/av_setup_plants.py`: it bakes the generated plants and rocks (several
    minutes the first time, one mesh at a time; run it again if it was interrupted).
-3. Run `Tools/Editor/av_bind_vegetation.py`. It matches mesh names to the 53 archetype vegetation
-   names by keyword (`av_vegetation_keywords.json`) and writes `DA_AVVegetationLibrary`. It keeps
+3. Run `Tools/Editor/av_bind_vegetation.py`. It matches mesh names to the archetypes'
+   vegetation names by keyword (`av_vegetation_keywords.json`) and writes `DA_AVVegetationLibrary`. It keeps
    any binding you edited by hand.
 
 Fantasy types (Balloon Tree, Glowcap, Spore Puff, Crystal Cluster, Floating Grass) have no scanned
@@ -174,11 +174,21 @@ Paid or licensed packs (Fab, Marketplace) must never be committed: the repositor
   move its folder there inside the editor (`EditorAssetLibrary.rename_directory`) so internal
   references follow.
 * Bind them with `av_bind_vegetation.py --local --keywords <pack>.json`. This writes
-  `/Game/ThirdParty/AVLocal/DA_AVVegetationLibrary_Local`, which only scans `/Game/ThirdParty`.
+  `/Game/AVLocal/DA_AVVegetationLibrary_Local` and the looks it needs, and only scans `/Game/ThirdParty`.
+  `Content/AVLocal/` is gitignored and belongs to one copy of the game. Copies that share
+  `Content/ThirdParty` through a link also share `/Game/ThirdParty/AVLocal`, but may run different code. So the script
+  copies the shared library on its first run and never writes to it; a copy without its own uses the shared one.
   Only the types the keyword file lists are replaced, with no kind fallbacks unless it lists
   `"kinds"`. Keep the keyword file next to the pack, not in the repo. A type may set `scale`,
   `cull` (m) and `sink` (m).
-* `UAVRenderSettings::LocalVegetationLibrary` points at that asset. AVRender looks a type up
+* From a large pack whose materials don't fit (flat-world wind, virtual textures), take single meshes
+  and textures with `av_extract_pack.py`, run inside the pack's own project. It copies them without
+  their materials to one folder under `/Game/ThirdParty`. A `"look"` with a `"plant"` block in the keyword
+  file then draws them with our shader: their textures, our wind along the planet's surface, light through the
+  leaves, rain and snow. `tall` is the plant's height in metres, `clear` how
+  much light its leaves let through (`albedo` and `through` in the look bring pale textures to a real leaf's mean
+  colour, measured on the mesh) and `sway` how far the wind bends it (0 to 1, normally 1).
+* `UAVRenderSettings::FindLocalVegetationLibrary` picks that asset. AVRender looks a type up
   by name in the local library, then by name in the shared one, then by kind in each. A missing
   asset or mesh falls through to the shared library and the placeholders, so CI and public clones
   behave as before. `AV.Vegetation.UseLocalLibrary 0` turns it off for A/B tests (read when a
@@ -190,7 +200,7 @@ Paid or licensed packs (Fab, Marketplace) must never be committed: the repositor
 * `av_check_pack_materials.py` lists every bound mesh with its materials and names the ones that will
   draw in the engine's grey checker in game: empty slots, or materials never flagged for instancing or
   Nanite (the editor flags them by itself, `-game` cannot). `--fix` sets the flags and saves.
-* **Ground**: `Content/ThirdParty/AVLocal/ground.json` names the pack textures that replace generated
+* **Ground**: `Content/AVLocal/ground.json`, or else `Content/ThirdParty/AVLocal/ground.json`, names the pack textures that replace generated
   ground surfaces. `av_setup_environment.py` reads it and bakes them into the terrain's texture arrays,
   which are gitignored too. Surfaces it does not name, and textures that cannot be read, stay
   generated; `--no-scans` ignores the file. A changed file bakes again. `:R/G/B/A` picks a channel:

@@ -374,7 +374,12 @@ namespace AV::PlanetGen::Presets
 		Forest.Vegetation = {
 			Veg("Broadleaf Tree", VK::Tree, 2.5, 0.7, 0.8, 1.4),
 			Veg("Conifer", VK::Tree, 1.2, 0.9, 0.8, 1.5),
+			// Undergrowth: ferns in the shade, nettles in damp half shade where wood meets meadow, burdock in the open.
+			// Densities are those inside a patch: a nettle bed closes to about 40 % of the ground, the rest is gaps.
 			Patchy(In(Veg("Fern", VK::Shrub, 14.0, 1.0, 0.6, 1.3), 0.0, 0.6, 0.45), 16.0, 0.5, 11),
+			Patchy(In(Veg("Nettle", VK::Shrub, 9.0, 0.5, 0.7, 1.3), 0.25, 0.8, 0.5), 11.0, 0.3, 21),
+			Patchy(In(Veg("Burdock", VK::Shrub, 2.4, 0.5, 0.7, 1.3), 0.5, 1.0, 0.35, 0.9), 14.0, 0.25, 22),
+			In(Veg("Leaf Litter", VK::Shrub, 2.0, 0.45, 0.8, 1.3, -1.0e9, 1.0e9, true), 0.0, 0.5),
 			In(TurfOf("Forest Grass", 130.0, 0.8, 0.7, 1.2), 0.3, 1.0, 0.3),
 			In(TurfOf("Meadow Grass", 150.0, 0.8, 0.7, 1.2), 0.62, 1.0, 0.25),
 			Patchy(In(Veg("Moss Carpet", VK::Grass, 45.0, 1.2, 0.7, 1.3, -1.0e9, 1.0e9, true), 0.0, 0.55, 0.5), 9.0, 0.45, 12),
@@ -472,7 +477,10 @@ namespace AV::PlanetGen::Presets
 			In(TurfOf("Meadow Grass", 260.0, 0.9, 0.7, 1.3), 0.0, 1.0, 0.18),
 			Patchy(In(Veg("Wildflowers", VK::Flower, 34.0, 0.6, 0.7, 1.1, -1.0e9, 1.0e9, true), 0.0, 1.0, 0.2, 0.7), 18.0, 0.5, 13),
 			Veg("Lone Oak", VK::Tree, 0.04, 0.4, 0.9, 1.5),
-			Veg("Hedge Shrub", VK::Shrub, 0.5, 0.6, 0.7, 1.2)};
+			Veg("Hedge Shrub", VK::Shrub, 0.5, 0.6, 0.7, 1.2),
+			Patchy(In(Veg("Dry Stalks", VK::Shrub, 4.0, 0.5, 0.7, 1.3), 0.4, 1.0, 0.0, 0.5), 20.0, 0.25, 23),
+			Patchy(In(Veg("Burdock", VK::Shrub, 2.4, 0.5, 0.7, 1.3), 0.4, 1.0, 0.35, 0.9), 14.0, 0.2, 22),
+			Patchy(In(Veg("Nettle", VK::Shrub, 7.0, 0.5, 0.7, 1.3), 0.0, 1.0, 0.55), 11.0, 0.2, 21)};
 
 		BiomeDef Wetland = Biome("Wetland", {64, 110, 84}, 18.0, 6.0, 0.7, 0.1, Mat::Mud, Mat::Clay, Mat::Rock);
 		Wetland.MinAltitude = 0.0;
@@ -486,7 +494,8 @@ namespace AV::PlanetGen::Presets
 			In(TurfOf("Meadow Grass", 230.0, 0.8, 0.8, 1.3), 0.0, 1.0, 0.3, 0.78),
 			Patchy(In(Veg("Moss Carpet", VK::Grass, 40.0, 0.9, 0.7, 1.2, -1.0e9, 1.0e9, true), 0.0, 1.0, 0.6), 9.0, 0.45, 12),
 			Veg("Swamp Cypress", VK::Tree, 0.8, 0.4, 0.8, 1.4),
-			Veg("Marsh Shrub", VK::Shrub, 4.0, 0.5, 0.6, 1.1)};
+			Veg("Marsh Shrub", VK::Shrub, 4.0, 0.5, 0.6, 1.1),
+			Patchy(In(Veg("Nettle", VK::Shrub, 7.0, 0.5, 0.7, 1.3), 0.0, 1.0, 0.4, 0.8), 11.0, 0.3, 21)};
 
 		BiomeDef Scrub = Biome("Mediterranean Scrub", {150, 140, 80}, 20.0, 5.0, 0.26, 0.09, Mat::Dirt, Mat::Clay, Mat::Limestone);
 		Scrub.MinAltitude = 0.0;
@@ -496,6 +505,7 @@ namespace AV::PlanetGen::Presets
 		Scrub.Vegetation = {
 			Veg("Olive Tree", VK::Tree, 0.3, 0.6, 0.7, 1.2),
 			Veg("Maquis Shrub", VK::Shrub, 4.0, 0.8, 0.6, 1.2),
+			Patchy(In(Veg("Dry Stalks", VK::Shrub, 3.0, 0.5, 0.7, 1.3), 0.4, 1.0), 20.0, 0.25, 23),
 			In(TurfOf("Dry Grass", 150.0, 0.8, 0.6, 1.1), 0.0, 1.0, 0.12),
 			Veg("Limestone Boulder", VK::Rock, 0.2, 1.4, 0.5, 2.2, -1.0e9, 1.0e9, true)};
 

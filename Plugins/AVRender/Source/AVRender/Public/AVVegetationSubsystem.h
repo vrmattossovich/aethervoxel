@@ -125,8 +125,9 @@ public:
 	void ReportSizes() const;
 	/** Puts the player before the nearest plant of this species (AV.Vegetation.Goto). */
 	void GotoPlant(const FString& Name);
-	/** AV.Vegetation.LineUp: one full-grown plant of every species in a row before the camera, next to a 1.8 m post. */
-	void LineUp();
+	/** AV.Vegetation.LineUp: one full-grown plant of every species in a row before the camera, next to a 1.8 m post.
+	 *  With a name only that species, and the log says how the wind meets it and where to stand to see it lean from the side. */
+	void LineUp(const FString& Only = FString());
 	/** AV.Vegetation.Solid: walks the player's capsule at the nearest trees and rocks of every mesh and says what stopped it, and where. */
 	void CheckSolid();
 	/** AV.Vegetation.KeepCheck: collects garbage now and says whether every mesh and material the plants use is still there. */

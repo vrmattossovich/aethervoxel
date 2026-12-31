@@ -912,6 +912,94 @@ namespace AV::Render::Plants
 		}
 	}
 
+	/** Tall herbs: a clump of leafy stems, large leaves at the root, seed heads on top. Lengths in m. */
+	struct HerbShape
+	{
+		int Stems = 12;
+		float Radius = 0.3f, MinTall = 0.8f, MaxTall = 1.3f, Thick = 0.004f, Lean = 0.2f;
+		int Pairs = 7;                  // of opposite leaves on a stem, each pair turned by a quarter
+		float LeafLen = 0.11f, LeafWide = 0.055f;
+		int RootLeaves = 0;
+		float RootLen = 0.4f, RootWide = 0.26f;
+		int Heads = 0;                  // burrs or dry seed heads per stem
+		float HeadR = 0.014f;
+		Rgb Stem, LeafA, LeafB, Head;
+	};
+
+	inline void Herb(Mesh& M, const HerbShape& S, uint32_t Seed)
+	{
+		Random R(Seed);
+		for (int K = 0; K < S.Stems; ++K)
+		{
+			const float A = 2.4f * float(K) + R.Range(-0.4f, 0.4f), Q = std::sqrt((float(K) + 0.3f) / float(S.Stems)), F = A + R.Range(-0.8f, 0.8f);
+			const float Tall = R.Range(S.MinTall, S.MaxTall) * (1.0f - 0.2f * Q);
+			const Rgb Tone = S.Stem * R.Range(0.85f, 1.15f);
+			Vec P{std::cos(A) * Q * S.Radius, std::sin(A) * Q * S.Radius, -0.03f};
+			Vec D = Unit({std::cos(F) * S.Lean * Q, std::sin(F) * S.Lean * Q, 1.0f});
+			std::vector<Ring> Path;
+			constexpr int Steps = 8;
+			for (int J = 0; J <= Steps; ++J)
+			{
+				const float T = float(J) / float(Steps);
+				Path.push_back({P, S.Thick * (1.0f - 0.65f * T), T});
+				D = Unit(D + Vec{std::cos(F) * 0.05f + R.Range(-0.04f, 0.04f), std::sin(F) * 0.05f + R.Range(-0.04f, 0.04f), 0.0f});
+				P = P + D * (Tall / float(Steps));
+			}
+			Blade(M.Leaf, Path, {-std::sin(F), std::cos(F), 0.0f}, Tone * 0.75f, Tone, 0.4f, 0.8f);
+			const auto At = [&](float T) { const float X = T * float(Steps); const int I = std::min(int(X), Steps - 1); return Path[size_t(I)].P + (Path[size_t(I) + 1].P - Path[size_t(I)].P) * (X - float(I)); };
+			for (int J = 0; J < S.Pairs; ++J)
+			{
+				const float T = 0.22f + 0.76f * (float(J) + 0.5f) / float(S.Pairs), Big = (T < 0.45f ? 0.75f + 0.55f * T : 1.45f - T) * R.Range(0.85f, 1.15f), Turned = F + 1.571f * float(J);
+				for (int W = 0; W < 2; ++W)
+				{
+					const float Az = Turned + 3.1416f * float(W) + R.Range(-0.2f, 0.2f);
+					const Vec Out{std::cos(Az), std::sin(Az), 0.0f};
+					Leaf(M.Leaf, At(T), Unit(Out + Vec{0, 0, 0.35f}), {0, 0, 1}, S.LeafLen * Big, S.LeafWide * Big, Lerp(S.LeafA, S.LeafB, R.Next()) * (0.8f + 0.25f * T), 0.45f + 0.55f * T, Out, T, 0.35f, true);
+				}
+			}
+			for (int J = 0; J < S.Heads; ++J)
+			{
+				const float T = 1.0f - 0.32f * float(J) / float(S.Heads), Az = 2.4f * float(J) + F;
+				const Vec Side = Unit({std::cos(Az), std::sin(Az), 0.9f}), C = At(T) + Side * (J == 0 ? 0.0f : S.HeadR * 3.5f);
+				Blade(M.Leaf, {{At(T), 0.0012f, T}, {C, 0.0010f, T}}, Across(Side), Tone * 0.8f, Tone, 0.9f);
+				for (int H = 0; H < 14; ++H)
+				{
+					const float Z = 1.0f - 1.7f * float(H) / 13.0f, Xy = std::sqrt(std::max(0.0f, 1.0f - Z * Z));
+					const Vec N{std::cos(2.4f * float(H)) * Xy, std::sin(2.4f * float(H)) * Xy, Z};
+					Leaf(M.Leaf, C, N, Across(N), S.HeadR * R.Range(1.0f, 1.5f), S.HeadR * 0.6f, S.Head * R.Range(0.75f, 1.2f), 0.8f, N, T, 0.1f);
+				}
+			}
+		}
+		for (int K = 0; K < S.RootLeaves; ++K)
+		{
+			const float Az = 2.4f * float(K) + R.Range(-0.3f, 0.3f), El = R.Range(0.35f, 1.0f), Len = S.RootLen * R.Range(0.6f, 1.0f);
+			const Vec Out{std::cos(Az), std::sin(Az), 0.0f}, D = Unit(Out + Vec{0, 0, El}), P = Out * 0.03f, Foot = P + D * (0.55f * Len);
+			Blade(M.Leaf, {{P + Vec{0, 0, -0.03f}, 0.006f, 0.0f}, {Foot, 0.004f, 0.35f}}, {-Out.Y, Out.X, 0.0f}, S.Stem * 0.7f, S.Stem, 0.4f, 0.6f);
+			Leaf(M.Leaf, Foot, Unit(D + Vec{0, 0, -0.35f}), {0, 0, 1}, Len, S.RootWide * Len / S.RootLen, Lerp(S.LeafA, S.LeafB, R.Next()), 0.6f + 0.3f * R.Next(), {0, 0, 1}, 0.6f, 0.3f, true);
+		}
+	}
+
+	/** Fallen leaves in a loose drift, thickest in the middle, with a few twigs. */
+	inline void Litter(Mesh& M, float Radius, int Leaves, const Rgb& A, const Rgb& B, const Rgb& C, uint32_t Seed)
+	{
+		Random R(Seed);
+		for (int K = 0; K < Leaves; ++K)
+		{
+			const float Az = R.Next() * 2.0f * Pi, Q = std::pow(R.Next(), 0.7f), Edge = 0.75f + 0.25f * std::sin(3.0f * Az + float(Seed % 7u)), Turned = R.Next() * 2.0f * Pi;
+			const Vec P{std::cos(Az) * Q * Radius * Edge, std::sin(Az) * Q * Radius * Edge, 0.004f + 0.05f * (1.0f - Q) * R.Next()};
+			const Vec D = Unit({std::cos(Turned), std::sin(Turned), R.Range(-0.1f, 0.25f)}), N = Unit({R.Range(-0.35f, 0.35f), R.Range(-0.35f, 0.35f), 1.0f});
+			// Drawn one by one: compilers order the arguments of a call differently, and then each grew another drift.
+			const float L = R.Range(0.05f, 0.1f), Mix = R.Next(), Green = 0.35f * R.Next(), Tone = R.Range(0.7f, 1.2f), Shade = 0.6f + 0.4f * R.Next(), Curl = R.Range(-0.2f, 0.4f);
+			Leaf(M.Leaf, P, D, N, L, L * 0.62f, Lerp(Lerp(A, B, Mix), C, Green) * Tone, Shade, {0, 0, 1}, 0.0f, Curl, true);
+		}
+		for (int K = 0; K < 5; ++K)
+		{
+			const float Az = R.Next() * 2.0f * Pi, Turned = R.Next() * 2.0f * Pi, L = R.Range(0.1f, 0.25f), Q = 0.7f * Radius * R.Next();
+			const Vec P{std::cos(Az) * Q, std::sin(Az) * Q, 0.02f}, D{std::cos(Turned) * L, std::sin(Turned) * L, 0.0f};
+			Limb(M.Solid, {{P - D, 0.004f, 0}, {P + Vec{0, 0, 0.012f}, 0.0035f, 0}, {P + D, 0.0015f, 0}}, 5, BarkRidged, Rgb{0.72f, 0.62f, 0.52f});
+		}
+	}
+
 	/** Low cushion of leaves: moss, alpine plants, saltbush. */
 	inline void Cushion(Mesh& M, float Radius, float Tall, int Leaves, float LeafLen, const Rgb& A, const Rgb& B, int Flowers, const Rgb& Petal, uint32_t Seed)
 	{
@@ -1262,6 +1350,10 @@ namespace AV::Render::Plants
 			{"Alpine Cushion", 2, [](Mesh& M, uint32_t S, int F) { Cushion(M, 0.42f, 0.2f, 6400, 0.018f, Srgb(68, 88, 44), Srgb(98, 116, 60), 90, F == 0 ? Srgb(214, 120, 160) : Srgb(236, 232, 224), S); }},
 			{"Fern", 2, [](Mesh& M, uint32_t S, int) { Fern(M, 0.85f, 15, Srgb(70, 102, 38), Srgb(98, 128, 52), S); }},
 			{"Giant Fern", 2, [](Mesh& M, uint32_t S, int) { Fern(M, 1.9f, 18, Srgb(52, 88, 34), Srgb(82, 116, 46), S); }},
+			{"Nettle", 3, [](Mesh& M, uint32_t S, int F) { HerbShape H; H.Stems = 16 - 3 * F; H.Radius = 0.36f; H.Stem = Srgb(74, 78, 44); H.LeafA = Srgb(44, 72, 30); H.LeafB = Srgb(68, 98, 38); Herb(M, H, S); }},
+			{"Burdock", 2, [](Mesh& M, uint32_t S, int F) { HerbShape H; H.Stems = F == 0 ? 3 : 1; H.Radius = 0.12f; H.MinTall = 0.9f; H.MaxTall = 1.5f; H.Thick = 0.011f; H.Lean = 0.35f; H.Pairs = 6; H.LeafLen = 0.17f; H.LeafWide = 0.11f; H.RootLeaves = 9; H.Heads = 6; H.HeadR = 0.016f; H.Stem = Srgb(98, 84, 58); H.LeafA = Srgb(66, 92, 44); H.LeafB = Srgb(92, 116, 58); H.Head = Srgb(122, 84, 96); Herb(M, H, S); }},
+			{"Dry Stalks", 3, [](Mesh& M, uint32_t S, int F) { HerbShape H; H.Stems = 6 + 2 * F; H.Radius = 0.22f; H.MinTall = 0.8f; H.MaxTall = 1.5f; H.Thick = 0.005f; H.Lean = 0.4f; H.Pairs = 3; H.LeafLen = 0.07f; H.LeafWide = 0.02f; H.Heads = 7; H.HeadR = 0.013f; H.Stem = Srgb(146, 122, 84); H.LeafA = Srgb(132, 108, 70); H.LeafB = Srgb(160, 138, 96); H.Head = Srgb(104, 78, 52); Herb(M, H, S); }},
+			{"Leaf Litter", 3, [](Mesh& M, uint32_t S, int F) { Litter(M, 0.75f + 0.1f * float(F), 420, Srgb(118, 84, 50), Srgb(150, 114, 66), Srgb(92, 88, 46), S); }},
 			// Grasses
 			{"Meadow Grass", 3, [](Mesh& M, uint32_t S, int) { Grass(M, {190, 0.48f, 0.2f, 0.5f, 0.0075f, 1.1f, Srgb(62, 72, 34), Srgb(108, 124, 56), Srgb(136, 144, 72), 8, Srgb(168, 152, 100), 0.07f, 0.005f, 5}, S); }},
 			{"Tall Grass", 3, [](Mesh& M, uint32_t S, int) { Grass(M, {170, 0.45f, 0.5f, 1.15f, 0.0085f, 0.9f, Srgb(86, 84, 44), Srgb(150, 142, 80), Srgb(178, 160, 98), 16, Srgb(192, 170, 116), 0.14f, 0.008f, 6}, S); }},
