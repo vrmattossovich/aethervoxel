@@ -301,8 +301,35 @@ RoughOut = lerp(Rough, min(Rough, lerp(0.55, 0.38, Flat)), Wet * 0.8);
 return C;
 """
 
-# The same for scanned herbs. Wet leaves shine and look deeper: a film of water fills the hairs and wax that make them dull.
-_DRY_SHEEN = "lerp(0.55, 0.38, Flat)"
-_DARKEN = "lerp(0.85, 0.6, saturate(Rough)), Wet * (0.4 + 0.6 * Flat)"
-assert _DRY_SHEEN in WEATHER and _DARKEN in WEATHER
-WEATHER_LEAF = WEATHER.replace(_DRY_SHEEN, "lerp(0.42, 0.27, Flat)").replace(_DARKEN, "0.62, Wet * (0.6 + 0.4 * Flat)")
+# The same for scanned herbs. A film of water fills the hairs and wax that make a leaf dull: it turns deeper and more
+# saturated, on both sides, and mirrors the sky wherever the film lies smooth. Beads break the mirror up.
+# Sss: the light let through, which the water dims a little and snow stops.
+WEATHER_LEAF_INPUTS = WEATHER_INPUTS + ["Sss"]
+WEATHER_LEAF = NOISE + r"""
+float3 Up = normalize(WP - Centre.xyz);
+float Upward = dot(normalize(NormalWS), Up);
+float Flat = smoothstep(-0.2, 0.6, Upward);
+float Wet = saturate(Weather.x * 4.0);
+Wet *= 2.0 - Wet;
+AVPlantNoise Nz;
+float3 C = BaseColor * lerp(1.0, 0.56, Wet * (0.7 + 0.3 * Flat));
+C = max(lerp(dot(C, float3(0.3, 0.6, 0.1)), C, 1.0 + 0.25 * Wet), 0.0);
+ThroughOut = Sss * lerp(1.0, 0.75, Wet);
+RoughOut = Rough;
+[branch] if (Wet > 0.002)
+{
+    // Not below 0.2: from there on Lumen traces a ray for every leaf pixel.
+    float Bead = smoothstep(0.45, 0.75, Nz.At(P * 70.0));
+    RoughOut = lerp(Rough, min(Rough, lerp(0.36, 0.22, Flat) + 0.16 * Bead), Wet);
+}
+[branch] if (Weather.y > 0.002)
+{
+    float Clump = Nz.At(P * 5.0 + 3.0) * 0.6 + Nz.At(P * 17.0) * 0.4;
+    float Lay = saturate(Weather.y * 1.6) * smoothstep(-0.05, 0.65, Upward);
+    float Snow = smoothstep(Clump * 0.75 - 0.10, Clump * 0.75 + 0.10, Lay) * saturate(Lay * 20.0);
+    C = lerp(C, float3(0.86, 0.88, 0.92), Snow * 0.95);
+    RoughOut = lerp(RoughOut, 0.75, Snow);
+    ThroughOut *= 1.0 - 0.8 * Snow;
+}
+return C;
+"""

@@ -148,7 +148,7 @@ def main() -> int:
         ("scan wind", plants.SCAN_WIND, plants.SCAN_WIND_INPUTS, []),
         ("scan leaf", plants.SCAN_LEAF, plants.SCAN_LEAF_INPUTS, [("Through", "float3")]),
         ("weather", plants.WEATHER, plants.WEATHER_INPUTS, [("RoughOut", "float")]),
-        ("leaf weather", plants.WEATHER_LEAF, plants.WEATHER_INPUTS, [("RoughOut", "float")]),
+        ("leaf weather", plants.WEATHER_LEAF, plants.WEATHER_LEAF_INPUTS, [("RoughOut", "float"), ("ThroughOut", "float3")]),
     ]
     for name, code, inputs, outputs in cases:
         with tempfile.TemporaryDirectory() as tmp:

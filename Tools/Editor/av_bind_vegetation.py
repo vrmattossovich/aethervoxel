@@ -181,7 +181,7 @@ def lie_snow(mat, lib, node, link, prop, colour, rough, rough_out, leaf_rough=No
     w = node(unreal.MaterialExpressionCustom, 400, 0, description="AV snow and rain on a scan",
              code=av_plant_hlsl.WEATHER if leaf_rough is None else av_plant_hlsl.WEATHER_LEAF, output_type=f3)
     pins = []
-    for n in av_plant_hlsl.WEATHER_INPUTS:
+    for n in av_plant_hlsl.WEATHER_INPUTS if leaf_rough is None else av_plant_hlsl.WEATHER_LEAF_INPUTS:
         i = unreal.CustomInput()
         i.set_editor_property("input_name", n)
         pins.append(i)
@@ -189,7 +189,16 @@ def lie_snow(mat, lib, node, link, prop, colour, rough, rough_out, leaf_rough=No
     o = unreal.CustomOutput()
     o.set_editor_property("output_name", "RoughOut")
     o.set_editor_property("output_type", f1)
-    w.set_editor_property("additional_outputs", [o])
+    outs = [o]
+    if leaf_rough is not None:
+        o = unreal.CustomOutput()
+        o.set_editor_property("output_name", "ThroughOut")
+        o.set_editor_property("output_type", f3)
+        outs.append(o)
+    w.set_editor_property("additional_outputs", outs)
+    if leaf_rough is not None: # colour is the leaf node of plant_look, which has the light through as its second output
+        link(colour, "Through", w, "Sss")
+        prop(w, "ThroughOut", unreal.MaterialProperty.MP_SUBSURFACE_COLOR)
     link(colour, "", w, "BaseColor")
     if rough:
         link(rough, "R" if rough_out == "RGB" else rough_out, w, "Rough")
