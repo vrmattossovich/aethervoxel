@@ -455,7 +455,7 @@ float AltM = length(Pp) * 0.01;
             // No meadow is one green: dry, straw-coloured rises and steeper banks, deep green where water stays. At the feet
             // the tufts have one colour of their own, so the ground holds back there.
             float Dry = smoothstep(0.34, 0.72, Macro * 0.55 + Mid * 0.15 + F0 * 0.30 + 0.8 * saturate(1.0 - dot(Nv, Up) - 0.02));
-            Blades *= lerp(float3(1.0, 1.0, 1.0), lerp(float3(0.74, 0.88, 0.86), TurfDry[id], Dry), lerp(0.35, 1.0, Away));
+            Blades *= lerp(float3(1.0, 1.0, 1.0), lerp(TurfWet[id], TurfDry[id], Dry), lerp(0.35, 1.0, Away));
             // Clumps with shade between them, where the tufts are too thin to hide the ground and past the last of them. Half a
             // metre here, six metres there: all of one size they looked like camouflage from 30 m up (Kanpeki, 2026-12-31).
             float Grain = saturate(2.0 - PixelM / 0.35);
@@ -605,7 +605,9 @@ def terrain_hlsl(layers, ground=None):
     turf = [L.get("turf", {}) for L in layers]
     tables += hlsl_array("float3", "TurfCol", [[srgb_to_linear(c) for c in t.get("color_srgb", [0, 0, 0])] for t in turf],
                          lambda v: "float3(%.4f, %.4f, %.4f)" % tuple(v))
-    # What dry rises do to the colour of the blades. Straw has less far to go than green grass: with the same step it was rust.
+    # What dry rises and damp hollows do to the colour of the blades. Straw has less far to go than green grass: with the same
+    # steps it was rust on the rises and a lawn in the hollows (Kanpeki, 2026-12-31).
+    tables += hlsl_array("float3", "TurfWet", [t.get("wet", [0.74, 0.88, 0.86]) for t in turf], lambda v: "float3(%.2f, %.2f, %.2f)" % tuple(v))
     tables += hlsl_array("float3", "TurfDry", [t.get("dry", [1.62, 1.20, 1.42]) for t in turf], lambda v: "float3(%.2f, %.2f, %.2f)" % tuple(v))
     tables += hlsl_array("float", "TurfNear", [float(t.get("near", 0.0)) for t in turf], lambda v: "%.2f" % v)
     tables += hlsl_array("float", "TurfFar", [float(t.get("far", 0.0)) for t in turf], lambda v: "%.2f" % v)

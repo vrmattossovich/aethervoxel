@@ -424,8 +424,8 @@ namespace AV::PlanetGen::Presets
 		Desert.CliffSlope = 0.9;
 		Desert.Vegetation = {
 			// Plants hold on where the sand lies still; between those places the dunes are bare.
-			Patchy(Veg("Saguaro", VK::Cactus, 0.12, 0.4, 0.7, 1.4), 260.0, 0.3, 31),
-			Patchy(Veg("Dry Shrub", VK::Shrub, 1.1, 0.6, 0.6, 1.2), 260.0, 0.3, 31),
+			Patchy(Veg("Saguaro", VK::Cactus, 0.4, 0.4, 0.7, 1.4), 260.0, 0.4, 31),
+			Patchy(Veg("Dry Shrub", VK::Shrub, 0.8, 0.6, 0.6, 1.2), 260.0, 0.4, 31),
 			Veg("Desert Boulder", VK::Rock, 0.1, 1.5, 0.5, 2.5, -1.0e9, 1.0e9, true)};
 
 		BiomeDef Savanna = Biome("Savanna", {170, 170, 80}, 21.0, 6.0, 0.36, 0.13, Mat::Dirt, Mat::Dirt, Mat::Rock);
