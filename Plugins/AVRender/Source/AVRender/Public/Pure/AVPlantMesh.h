@@ -1357,6 +1357,7 @@ namespace AV::Render::Plants
 			// Grasses
 			{"Meadow Grass", 3, [](Mesh& M, uint32_t S, int) { Grass(M, {190, 0.48f, 0.2f, 0.5f, 0.0075f, 1.1f, Srgb(62, 72, 34), Srgb(108, 124, 56), Srgb(136, 144, 72), 8, Srgb(168, 152, 100), 0.07f, 0.005f, 5}, S); }},
 			{"Tall Grass", 3, [](Mesh& M, uint32_t S, int) { Grass(M, {170, 0.45f, 0.5f, 1.15f, 0.0085f, 0.9f, Srgb(86, 84, 44), Srgb(150, 142, 80), Srgb(178, 160, 98), 16, Srgb(192, 170, 116), 0.14f, 0.008f, 6}, S); }},
+			{"Wild Grass", 3, [](Mesh& M, uint32_t S, int F) { Grass(M, {260 - 50 * F, 0.62f, 0.6f, 1.25f, 0.009f, 1.2f, Srgb(66, 78, 38), Srgb(94, 118, 54), Srgb(128, 142, 74), 14, Srgb(166, 150, 104), 0.13f, 0.007f, 6}, S); }},
 			{"Forest Grass", 2, [](Mesh& M, uint32_t S, int) { Grass(M, {130, 0.42f, 0.15f, 0.4f, 0.0075f, 1.4f, Srgb(50, 66, 30), Srgb(88, 112, 46), Srgb(112, 132, 60), 0, Rgb{}, 0, 0, 5}, S); }},
 			{"Dry Grass", 3, [](Mesh& M, uint32_t S, int) { Grass(M, {130, 0.34f, 0.2f, 0.55f, 0.006f, 1.0f, Srgb(118, 100, 62), Srgb(176, 154, 102), Srgb(196, 174, 122), 8, Srgb(204, 184, 134), 0.08f, 0.005f, 5}, S); }},
 			{"Bunch Grass", 2, [](Mesh& M, uint32_t S, int) { Grass(M, {130, 0.14f, 0.3f, 0.6f, 0.0045f, 1.2f, Srgb(104, 94, 56), Srgb(158, 144, 92), Srgb(180, 164, 110), 10, Srgb(196, 178, 128), 0.1f, 0.006f, 5}, S); }},

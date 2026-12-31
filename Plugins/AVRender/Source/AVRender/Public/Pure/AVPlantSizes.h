@@ -59,6 +59,7 @@ namespace AV::Render::PlantSizes
 			{"Nettle", 0.6f, 1.6f, false},
 			{"Burdock", 0.7f, 1.8f, false},
 			{"Dry Stalks", 0.7f, 1.7f, false},
+			{"Wild Grass", 0.8f, 1.6f, false},
 			// Grass, reeds and flowers
 			{"Meadow Grass", 0.25f, 0.6f, false},
 			{"Forest Grass", 0.15f, 0.4f, false},
