@@ -153,6 +153,17 @@ namespace AV::PlanetGen::Presets
 		}
 
 		/** Grows in patches of this size (see VegetationEntry::PatchSize). */
+		/** Unmown grass, waist high. Density is the one inside a patch, where the tufts meet and little turf is left. */
+		inline VegetationEntry TallGrassOf(const char* Name, double Density, double MinLight, double MinSoil, double MaxSoil, double Cover)
+		{
+			VegetationEntry V = In(Veg(Name, VegetationKind::Grass, Density, 0.5, 0.7, 1.3), MinLight, 1.0, MinSoil, MaxSoil);
+			V.PatchSize = 15.0;
+			V.PatchCover = Cover;
+			V.PatchSalt = 24;
+			V.bTallGrass = true;
+			return V;
+		}
+
 		inline VegetationEntry Patchy(VegetationEntry V, double Size, double Cover, int32_t Salt)
 		{
 			V.PatchSize = Size;
@@ -379,8 +390,8 @@ namespace AV::PlanetGen::Presets
 			Patchy(In(Veg("Fern", VK::Shrub, 14.0, 1.0, 0.6, 1.3), 0.0, 0.6, 0.45), 16.0, 0.5, 11),
 			Patchy(In(Veg("Nettle", VK::Shrub, 9.0, 0.5, 0.7, 1.3), 0.25, 0.8, 0.5), 11.0, 0.3, 21),
 			Patchy(In(Veg("Burdock", VK::Shrub, 2.4, 0.5, 0.7, 1.3), 0.5, 1.0, 0.35, 0.9), 14.0, 0.25, 22),
-			// Unmown grass, waist high, in the glades and along the edge of the wood.
-			Patchy(In(Veg("Wild Grass", VK::Shrub, 5.0, 0.5, 0.7, 1.3), 0.45, 1.0, 0.35), 13.0, 0.25, 24),
+			// In the glades and along the edge of the wood.
+			TallGrassOf("Wild Grass", 26.0, 0.45, 0.3, 1.0, 0.25),
 			In(Veg("Leaf Litter", VK::Shrub, 2.0, 0.45, 0.8, 1.3, -1.0e9, 1.0e9, true), 0.0, 0.5),
 			In(TurfOf("Forest Grass", 130.0, 0.8, 0.7, 1.2), 0.3, 1.0, 0.3),
 			In(TurfOf("Meadow Grass", 150.0, 0.8, 0.7, 1.2), 0.62, 1.0, 0.25),
@@ -482,7 +493,7 @@ namespace AV::PlanetGen::Presets
 			Veg("Hedge Shrub", VK::Shrub, 0.5, 0.6, 0.7, 1.2),
 			Patchy(In(Veg("Dry Stalks", VK::Shrub, 4.0, 0.5, 0.7, 1.3), 0.4, 1.0, 0.0, 0.5), 20.0, 0.25, 23),
 			Patchy(In(Veg("Burdock", VK::Shrub, 2.4, 0.5, 0.7, 1.3), 0.4, 1.0, 0.35, 0.9), 14.0, 0.2, 22),
-			Patchy(In(Veg("Wild Grass", VK::Shrub, 5.0, 0.5, 0.7, 1.3), 0.3, 1.0, 0.4), 13.0, 0.25, 24),
+			TallGrassOf("Wild Grass", 26.0, 0.0, 0.25, 1.0, 0.35),
 			Patchy(In(Veg("Nettle", VK::Shrub, 7.0, 0.5, 0.7, 1.3), 0.0, 1.0, 0.55), 11.0, 0.2, 21)};
 
 		BiomeDef Wetland = Biome("Wetland", {64, 110, 84}, 18.0, 6.0, 0.7, 0.1, Mat::Mud, Mat::Clay, Mat::Rock);
@@ -495,7 +506,7 @@ namespace AV::PlanetGen::Presets
 			In(Veg("Reeds", VK::Grass, 110.0, 0.4, 0.8, 1.3, -1.0e9, 1.0e9, true), 0.0, 1.0, 0.98),
 			// It drowns in the wettest hollows: a few per cent of a wetland are open mud.
 			In(TurfOf("Meadow Grass", 230.0, 0.8, 0.8, 1.3), 0.0, 1.0, 0.3, 0.78),
-			Patchy(In(Veg("Wild Grass", VK::Shrub, 6.0, 0.5, 0.7, 1.3), 0.2, 1.0, 0.5), 13.0, 0.35, 24),
+			TallGrassOf("Wild Grass", 26.0, 0.2, 0.35, 0.85, 0.3),
 			Patchy(In(Veg("Moss Carpet", VK::Grass, 40.0, 0.9, 0.7, 1.2, -1.0e9, 1.0e9, true), 0.0, 1.0, 0.6), 9.0, 0.45, 12),
 			Veg("Swamp Cypress", VK::Tree, 0.8, 0.4, 0.8, 1.4),
 			Veg("Marsh Shrub", VK::Shrub, 4.0, 0.5, 0.6, 1.1),

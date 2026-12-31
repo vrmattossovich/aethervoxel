@@ -303,8 +303,9 @@ return C;
 
 # The same for scanned herbs. A film of water fills the hairs and wax that make a leaf dull: it turns deeper and more
 # saturated, on both sides, and mirrors the sky wherever the film lies smooth. Beads break the mirror up.
-# Sss: the light let through, which the water dims a little and snow stops.
-WEATHER_LEAF_INPUTS = WEATHER_INPUTS + ["Sss"]
+# Sss: the light let through, which the water dims a little and snow stops. Grip: how far down a steep blade snow holds
+# (0 for flat leaves; grass stands too steep to carry any without it).
+WEATHER_LEAF_INPUTS = WEATHER_INPUTS + ["Sss", "Grip"]
 WEATHER_LEAF = NOISE + r"""
 float3 Up = normalize(WP - Centre.xyz);
 float Upward = dot(normalize(NormalWS), Up);
@@ -325,7 +326,7 @@ RoughOut = Rough;
 [branch] if (Weather.y > 0.002)
 {
     float Clump = Nz.At(P * 5.0 + 3.0) * 0.6 + Nz.At(P * 17.0) * 0.4;
-    float Lay = saturate(Weather.y * 1.6) * smoothstep(-0.05, 0.65, Upward);
+    float Lay = saturate(Weather.y * 1.6) * smoothstep(-0.05, 0.65, Upward + Grip);
     float Snow = smoothstep(Clump * 0.75 - 0.10, Clump * 0.75 + 0.10, Lay) * saturate(Lay * 20.0);
     C = lerp(C, float3(0.86, 0.88, 0.92), Snow * 0.95);
     RoughOut = lerp(RoughOut, 0.75, Snow);

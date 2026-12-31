@@ -167,7 +167,7 @@ def sampler_type(tex):
     return getattr(unreal.MaterialSamplerType, "SAMPLERTYPE_" + name)
 
 
-def lie_snow(mat, lib, node, link, prop, colour, rough, rough_out, leaf_rough=None):
+def lie_snow(mat, lib, node, link, prop, colour, rough, rough_out, leaf_rough=None, grip=0.0):
     """
     Snow and rain on a scan's own material: the generated rocks' weather node between its textures and the outputs.
     leaf_rough: how dull the leaves of a "plant" look are when dry; they shine more in the wet than stone does.
@@ -198,6 +198,7 @@ def lie_snow(mat, lib, node, link, prop, colour, rough, rough_out, leaf_rough=No
     w.set_editor_property("additional_outputs", outs)
     if leaf_rough is not None: # colour is the leaf node of plant_look, which has the light through as its second output
         link(colour, "Through", w, "Sss")
+        link(node(unreal.MaterialExpressionConstant, 150, 700, r=float(grip)), "", w, "Grip")
         prop(w, "ThroughOut", unreal.MaterialProperty.MP_SUBSURFACE_COLOR)
     link(colour, "", w, "BaseColor")
     if rough:
@@ -218,7 +219,7 @@ def lie_snow(mat, lib, node, link, prop, colour, rough, rough_out, leaf_rough=No
     prop(w, "RoughOut", unreal.MaterialProperty.MP_ROUGHNESS)
 
 
-def matched(name, meshes, asset, target, what):
+def matched(name, meshes, asset, target, what, most=2.0):
     """
     The tint that gives a texture the mean colour of a real leaf. Packs paint pale textures and darken them in their
     own materials, which are left behind. target: linear [r, g, b], or None to only log what the texture shows.
@@ -230,14 +231,15 @@ def matched(name, meshes, asset, target, what):
         warn("%s: the mean %s colour could not be read%s" % (name, what, "; the texture is used as it is" if target else ""))
         return [1.0, 1.0, 1.0]
     mean = [seen.r, seen.g, seen.b]
-    tint = [min(max(t / max(m, 1.0e-3), 0.05), 2.0) for t, m in zip(target, mean)] if target else [1.0, 1.0, 1.0]
+    tint = [min(max(t / max(m, 1.0e-3), 0.05), most) for t, m in zip(target, mean)] if target else [1.0, 1.0, 1.0]
     log("%s: %s colour on the mesh %.3f %.3f %.3f, tint %.2f %.2f %.2f" % tuple([name, what] + mean + tint))
     return tint
 
 
 def plant_look(mat, lib, node, link, prop, colour, colour_out, sss, sss_out, plant):
     """
-    A scanned herb in our own light and wind: {"tall": height in the mesh (m), "clear": light let through, "sway": 0..1}.
+    A scanned herb in our own light and wind: {"tall": height in the mesh (m), "clear": light let through, "sway": 0..1,
+    "snow_grip": 0..0.5, how well snow holds on steep blades}.
     Packs bend plants round the world's Z axis, which is wrong on a planet, and carry their own rain and snow switches.
     Returns the colour to lay snow on.
     """
@@ -376,7 +378,7 @@ def make_look(type_name, look, meshes=()):
         if "plant" in look:
             sss, sss_out, _ = sample("sss", 1000) if "sss" in look else (None, "", None)
             if sss:
-                v = matched(name, meshes, look["sss"], look.get("through"), "light-through")
+                v = matched(name, meshes, look["sss"], look.get("through"), "light-through", 5.0) # packs paint this one nearly black
                 through = node(unreal.MaterialExpressionMultiply, -400, 1000)
                 link(sss, sss_out, through, "A")
                 link(node(unreal.MaterialExpressionConstant3Vector, -600, 1240, constant=unreal.LinearColor(v[0], v[1], v[2], 1.0)), "", through, "B")
@@ -409,7 +411,7 @@ def make_look(type_name, look, meshes=()):
     else:
         prop(node(unreal.MaterialExpressionConstant, -300, 750, r=float(look.get("rough", 0.85))), "", unreal.MaterialProperty.MP_ROUGHNESS)
     if col and "glow_through" not in look:
-        lie_snow(mat, lib, node, link, prop, last, rgh, out, look.get("rough", 0.85) if "plant" in look else None)
+        lie_snow(mat, lib, node, link, prop, last, rgh, out, look.get("rough", 0.85) if "plant" in look else None, look.get("plant", {}).get("snow_grip", 0.0))
     lib.recompile_material(mat)
     # Says whether the finished material compiled: messages above this line may come from half-built steps.
     if HERE not in sys.path:

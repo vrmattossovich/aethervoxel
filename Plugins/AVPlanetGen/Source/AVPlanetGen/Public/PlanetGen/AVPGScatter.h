@@ -91,6 +91,7 @@ namespace AV::PlanetGen
 		int32_t MaxLod = -1;      // coarsest LOD any entry of the pass reaches
 		std::vector<double> BiomeTotals; // pass density of each biome
 		std::vector<int32_t> BiomeBoulder; // entry of each biome's boulders, -1: none
+		std::vector<int32_t> BiomeTallGrass; // entry of each biome's tall grass, -1: none
 	};
 
 	/** LOD of the surface that decides biome, slope and water for a candidate (4 m voxels). */
@@ -119,6 +120,21 @@ namespace AV::PlanetGen
 		}
 		return -1;
 	}
+
+	inline int32_t TallGrassEntry(const std::vector<VegetationEntry>& List)
+	{
+		for (size_t E = 0; E < List.size(); ++E)
+		{
+			if (List[E].bTallGrass)
+			{
+				return static_cast<int32_t>(E);
+			}
+		}
+		return -1;
+	}
+
+	/** Share of the turf that tall grass crowds out where its patch is full. The rest fills the gaps between its tufts. */
+	constexpr double TallGrassCrowds = 0.85;
 
 	inline bool InPass(const VegetationEntry& V, bool bSmall) { return IsSmallVegetation(V.Kind) == bSmall; }
 
@@ -156,6 +172,7 @@ namespace AV::PlanetGen
 			P.MaxDensity = D > P.MaxDensity ? D : P.MaxDensity;
 			P.BiomeTotals.push_back(D);
 			P.BiomeBoulder.push_back(BoulderEntry(B.Vegetation));
+			P.BiomeTallGrass.push_back(TallGrassEntry(B.Vegetation));
 			Visit(B.Vegetation);
 		}
 		if (A.Lakes.bEnabled)
@@ -400,14 +417,25 @@ namespace AV::PlanetGen
 				{
 					continue;
 				}
+				// Two layers of grass on one spot cost twice and show once.
+				if (const int32_t Tall = V->bTurf ? Pass.BiomeTallGrass[static_cast<size_t>(BiomeIndex)] : -1; Tall >= 0)
+				{
+					const VegetationEntry& T = A.Biomes[static_cast<size_t>(BiomeIndex)].Vegetation[static_cast<size_t>(Tall)];
+					const double Lot = HashToUnit(Mix64(H ^ 0x10));
+					const double Stand = TallGrassCrowds * Ecology::Niche(A.Ecology, T, S.Open, S.Light, S.Soil, S.Slope * S.Footing) * (1.0 - G.StartMeadow(Dir));
+					if (Lot < Stand && Lot < Stand * PatchCoverAt(G, T, Dir))
+					{
+						continue;
+					}
+				}
 			}
 			// Reeds line a lake in stands, and leave the meadows at a valley's lake alone.
 			if (bShore && HashToUnit(Mix64(H ^ 0xD)) < S.Meadow)
 			{
 				continue;
 			}
-			// Neither trees nor rocks nor logs on the meadow by the start: an aircraft takes off there.
-			if (!Pass.bSmall && HashToUnit(Mix64(H ^ 0xF)) < G.StartMeadow(Dir))
+			// Neither trees nor rocks nor logs nor tall grass on the meadow by the start: an aircraft takes off there.
+			if ((!Pass.bSmall || V->bTallGrass) && HashToUnit(Mix64(H ^ 0xF)) < G.StartMeadow(Dir))
 			{
 				continue;
 			}

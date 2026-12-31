@@ -3112,7 +3112,7 @@ namespace AV::PlanetGen
 			}
 			const TrailShape Shape = TrailShapeAt(S);
 			const double Half = 0.5 * Shape.Width;
-			const double Clear = V.Kind == VegetationKind::Tree ? 1.6 : (IsSmallVegetation(V.Kind) ? 0.0 : 0.5);
+			const double Clear = V.Kind == VegetationKind::Tree ? 1.6 : (IsSmallVegetation(V.Kind) && !V.bTallGrass ? 0.0 : 0.5);
 			return 1.0 - (Clear > 0.0 ? 1.0 : T.Wear) * Shape.Mark * (1.0 - SmoothStep(Half * 0.7 + Clear, Half * 2.0 + Clear, T.Distance));
 		}
 
