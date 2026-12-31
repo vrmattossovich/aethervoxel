@@ -1173,6 +1173,34 @@ namespace AV::PlanetGen::Tests
 			}
 		}
 		R.True("Ecology: reeds stand in soaked soil only", Reeds > 20 && DryReeds == 0);
+		// Tall grass takes the turf's place: next to a tuft inside a stand there is little of it.
+		double Tufts[2] = {}, Short[2] = {}; // [0] outside the stands, [1] inside; quads, turf plants
+		const int Meadow = BiomeIndex(A, "Temperate Grassland");
+		const VegetationEntry& Tall = A.Biomes[static_cast<size_t>(Meadow)].Vegetation[static_cast<size_t>(TallGrassEntry(A.Biomes[static_cast<size_t>(Meadow)].Vegetation))];
+		for (int I = 0; I < 200000 && (Tufts[0] < 60.0 || Tufts[1] < 60.0); ++I)
+		{
+			const DVec3 D = Fibonacci(I, 200000);
+			const SurfaceInfo S = G.InterpolatedSurface(D, ScatterDecisionLod);
+			if (S.Biome != Meadow || S.Blend2 > 0.02 || S.bUnderwater || S.Slope > 0.2 || Ecology::Niche(A.Ecology, Tall, S.Open, S.Light, S.Soil, S.Slope) < 0.95)
+			{
+				continue;
+			}
+			const double In = PatchCoverAt(G, Tall, D);
+			if (In > 0.0 && In < 1.0)
+			{
+				continue;
+			}
+			DVec3 Q[4];
+			QuadAround(D, 1.0, G.GetRadius(), Q);
+			std::vector<ScatterInstance> Out;
+			ScatterQuad(G, Cat, Q, 0, Out);
+			Tufts[In > 0.0 ? 1 : 0] += 1.0;
+			for (const ScatterInstance& P : Out)
+			{
+				Short[In > 0.0 ? 1 : 0] += Cat.Types[static_cast<size_t>(P.Type)].Entry->bTurf ? 1.0 : 0.0;
+			}
+		}
+		R.True("Ecology: tall grass stands in the turf's place", Tufts[0] >= 60.0 && Tufts[1] >= 60.0 && Short[1] / Tufts[1] < 0.35 * Short[0] / Tufts[0]);
 		R.True("Ecology: no plant past its slope limit", OnCliff == 0);
 		R.Near("Ecology: grass on the ground is where grass stands (1 - correlation)", 1.0 - Agree, 0.2);
 	}

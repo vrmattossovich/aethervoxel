@@ -209,6 +209,8 @@ namespace AV::PlanetGen
 		double MaxSoil = 1.0;
 		/** Turf: where it stands, the ground takes the biome's CoverMaterial. */
 		bool bTurf = false;
+		/** Tall grass: in its patches it stands in the turf's place instead of on top of it (one entry per biome). */
+		bool bTallGrass = false;
 		/** Crown radius at scale 1, m: the shade it casts. 0 = default for the kind (trees 3 m, others none). */
 		double CrownRadius = 0.0;
 	};
