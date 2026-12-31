@@ -456,12 +456,26 @@ float AltM = length(Pp) * 0.01;
             // the tufts have one colour of their own, so the ground holds back there.
             float Dry = smoothstep(0.34, 0.72, Macro * 0.55 + Mid * 0.15 + F0 * 0.30 + 0.8 * saturate(1.0 - dot(Nv, Up) - 0.02));
             Blades *= lerp(float3(1.0, 1.0, 1.0), lerp(float3(0.74, 0.88, 0.86), float3(1.62, 1.20, 1.42), Dry), lerp(0.35, 1.0, Away));
-            // Clumps with shade between them, where the tufts are too thin to hide the ground and past the last of them.
+            // Clumps with shade between them, where the tufts are too thin to hide the ground and past the last of them. Half a
+            // metre here, six metres there: all of one size they looked like camouflage from 30 m up (Kanpeki, 2026-12-31).
             float Grain = saturate(2.0 - PixelM / 0.35);
             [branch] if (Grain > 0.0)
             {
-                float Clump = smoothstep(0.30, 0.68, Nz.Value(Pk / 0.55 + 11.0, 65536.0) * 0.55 + Nz.Value(Pk / 1.7 + 23.0, 65536.0) * 0.45);
-                Blades *= lerp(1.0, lerp(0.52, 1.36, Clump), Grain * lerp(0.6, 1.0, saturate(Depth * 0.0005)));
+                float Big1 = smoothstep(0.25, 0.75, Nz.Value(Pk / 31.0 + 37.0, 65536.0));
+                float Clump = Nz.Value(Pk / 0.55 + 11.0, 65536.0) * lerp(0.50, 0.15, Big1) + Nz.Value(Pk / 1.7 + 23.0, 65536.0) * 0.30
+                            + Nz.Value(Pk / 6.3 + 53.0, 65536.0) * lerp(0.20, 0.55, Big1);
+                Blades *= lerp(1.0, lerp(0.68, 1.26, smoothstep(0.22, 0.78, Clump)), Grain * lerp(0.6, 1.0, saturate(Depth * 0.0005)));
+            }
+            // Between the tufts at your feet: short blades a few centimetres apart with dark between them, not a smooth lawn.
+            float Fine = saturate(2.0 - PixelM / 0.012) * saturate(2.0 - Depth * 0.01 / 9.0);
+            [branch] if (Fine > 0.0)
+            {
+                // Strokes 1.5 cm wide and 12 cm long that cross, along two axes and one turned 45 degrees, all bent (whole
+                // waves to a metre, so that they meet where the 1024 m wrap).
+                float3 Pb = Pm + 0.045 * sin(6.2831853 * (Pm.yzx + 0.10 * sin(6.2831853 * 2.0 * Pm.zxy))) + 0.006 * sin(6.2831853 * 3.0 * Pm.zxy);
+                float Blade = max(Nz.Value(Pb * float3(64, 8, 64), 8192.0), max(Nz.Value(Pb.yzx * float3(64, 8, 64) + 71.0, 8192.0),
+                                  Nz.Value(float3((Pb.x + Pb.z) * 48.0, (Pb.x - Pb.z) * 8.0, Pb.y * 48.0) + 37.0, 8192.0)));
+                Blades *= lerp(1.0, lerp(0.35, 1.45, smoothstep(0.45, 0.95, Blade)), 0.8 * Fine);
             }
             a = lerp(a, Blades * lerp(0.3, 0.5, Away), lerp(TurfNear[id], TurfFar[id], Away));
             Matt += lerp(TurfNear[id], TurfFar[id], Away) * w;
