@@ -53,6 +53,10 @@ never includes AVPlanetGen or AVVoxel. It reads the surface contract and the chu
   packs reach up to three times farther (`AV.Vegetation.AirReach`). Layers with
   `canopy` in `av_terrain_layers.json` (forest floor, moss, half of mud) take their far colour already
   between 0.45 and 1.2 km, mottled at crown size, so a forest seen from the air has no edge there.
+  There the ground also takes the shape of crowns (`AVNoise.Tops`: 47 m groves, each with its own
+  kind of crown, 6.5 to 13 m wide): their
+  normals give each a sunlit side, their gaps are dark. Each size fades before it is smaller than a
+  pixel. It is shading only: a far ridge keeps a smooth outline, without treetops.
 * **Ponds from far away**: a lake narrower than two voxels at the LOD being generated is not carved
   (node-sized pits drew black holes from orbit, some deep enough for the ocean cap to show through).
   AVPlanetGen keeps that ground flat 1 m under the lake level and blends material 29 Water (Ice when

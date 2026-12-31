@@ -46,6 +46,29 @@ struct AVNoise
         Low += lerp(At(Pm, 2.0), 0.5, saturate(Dm / 60.0 - 0.5)) * 0.17;
         return Low + lerp(At(Pm, 8.0), 0.5, saturate(Dm / 20.0 - 0.5)) * 0.11;
     }
+    // Round tops side by side, as a forest shows from above; one to a cell, of many sizes. X in cells, N the ground's normal.
+    // xyz: how far the top falls away here, along the ground; w: 0 its middle .. 1 the gap beside it; Own: a number of its own.
+    float4 Tops(float3 X, float3 N, out float Own)
+    {
+        float3 B = floor(X - 0.5), Dir = 0;
+        float Best = 9.0;
+        Own = 0.5;
+        [unroll] for (int i = 0; i < 8; ++i)
+        {
+            float3 C = B + float3(i & 1, (i >> 1) & 1, (i >> 2) & 1);
+            uint3 U = uint3(C - 4096.0 * floor(C / 4096.0));
+            uint H = U.x * 1597334677u ^ U.y * 3812015801u ^ U.z * 2798796415u;
+            H = (H ^ (H >> 16)) * 0x7feb352du;
+            H = (H ^ (H >> 15)) * 0x846ca68bu;
+            H ^= H >> 16;
+            float R = float(H >> 24) / 255.0, Size = 0.62 + 0.6 * R;
+            float3 V = X - C - float3(H & 255u, (H >> 8) & 255u, (H >> 16) & 255u) / 255.0;
+            V -= N * (dot(V, N) * 0.7); // a cell is as deep as it is wide; its top still belongs to the surface
+            float D = dot(V, V) / (Size * Size);
+            if (D < Best) { Best = D; Dir = V / Size; Own = R; }
+        }
+        return float4(Dir - N * dot(Dir, N), sqrt(Best));
+    }
 };
 """
 

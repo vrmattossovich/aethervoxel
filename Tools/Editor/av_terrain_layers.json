@@ -192,9 +192,9 @@
    "bumpiness": 0.5,
    "tiling_m": 4,
    "far_color_srgb": [
-    40,
     66,
-    34
+    82,
+    43
    ]
   },
   {
@@ -339,9 +339,9 @@
    "bumpiness": 0.4,
    "tiling_m": 4,
    "far_color_srgb": [
-    30,
-    62,
-    32
+    53,
+    75,
+    39
    ]
   },
   {

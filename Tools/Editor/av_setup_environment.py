@@ -647,13 +647,32 @@ float F0 = Nz.Value(Pk / 210.0 + 5.0, 4096.0);
 // ground under them turns the colour of their crowns, in crown-sized light and dark, so that a forest
 // seen from the air goes on instead of ending in a line of bare floor.
 float CanK = smoothstep(450.0, 1200.0, Depth * 0.01) * saturate(Can / Wsum);
+float2 Step2 = 0.0; // metres a pixel covers, along and across the view
+#if PIXELSHADER
+Step2 = float2(length(ddx(Pp)), length(ddy(Pp))) * 0.01;
+#endif
 [branch] if (CanK > 0.0)
 {
     // Crowns shade each other, so a canopy is darker than its leaves: bright tops, dark gaps. Each size of
     // light and dark leaves before it is smaller than a pixel; from orbit only the far colour is left.
     float Dm = Depth * 0.01;
-    float Crowns = smoothstep(0.25, 0.75, Nz.Value(Pk / 9.0, 4096.0) * 0.6 + Nz.Value(Pk / 31.0 + 5.0, 4096.0) * 0.4);
-    float Shade = lerp(0.72, 0.30 + 0.85 * Crowns, saturate(1.0 - (Dm - 1500.0) / 4500.0));
+    // The crowns are round, so the sun lights one side of each: without that a forest past the last tree was a smooth cloth.
+    float Foot = max(sqrt(Step2.x * Step2.y), Dm * 0.0008);
+    float Grove = saturate(2.0 - Foot / 9.0), OwnT, OwnG;
+    float3 Bent = Pk + 3.5 * sin(Pk.yzx * 0.071 + 2.0 * sin(Pk.zxy * 0.023)); // no rows
+    float4 T2 = Nz.Tops(Bent / 47.0 + 7.0, Nv, OwnG);
+    // Each grove has its kind: narrow dark conifers, or broad crowns of two sizes. Crowns of one size read as cobblestones
+    // (Kanpeki, 2026-12-31), so their outlines are bent and their gaps ragged as well.
+    float Kind = frac(OwnG * 5.7), Cell = Kind < 0.35 ? 6.5 : (Kind < 0.75 ? 9.5 : 13.0);
+    float3 Wavy = 0.13 * Cell * sin(Pk.zxy * (4.4 / Cell) + 3.0 * sin(Pk.yzx * (1.7 / Cell)));
+    float4 T1 = Nz.Tops((Bent + Wavy) / Cell, Nv, OwnT);
+    float Tree = saturate(2.0 - Foot * 2.9 / max(Cell, 8.0));
+    float Gap = smoothstep(0.45, 0.95, T1.w + 0.35 * (Nz.Value(Pk / 2.1, 4096.0) - 0.5) * saturate(2.0 - Foot / 0.8));
+    Nw = normalize(lerp(Nw, normalize(Nv + T1.xyz * (1.1 * Tree * (1.0 - 0.5 * smoothstep(0.5, 1.0, T1.w)))
+                                         + T2.xyz * (0.3 * Grove * (1.0 - smoothstep(0.35, 0.9, T2.w)))), CanK));
+    float Shade = lerp(0.66, lerp(1.0, 0.12, Gap) * (0.55 + 0.9 * frac(OwnT * 7.3)), Tree);
+    Shade *= lerp(1.0, 0.8 + 0.5 * frac(OwnG * 3.1) - 0.2 * smoothstep(0.3, 1.0, T2.w), Grove);
+    FarAlb *= lerp(1.0, lerp(float3(1.15, 1.03, 0.85), float3(0.72, 0.92, 0.95), Kind < 0.35 ? 0.9 : 0.6 * frac(OwnT * 13.7)), 0.8 * Grove * CanK);
     Shade *= (0.70 + 0.60 * Nz.Value(Pk / 140.0 + 9.0, 4096.0)) * (0.80 + 0.40 * Nz.Value(Pk / 450.0 + 3.0, 4096.0));
     FarAlb *= lerp(1.0, Shade, CanK * saturate(1.0 - (Dm - 5000.0) / 15000.0));
     Rgh = lerp(Rgh, 0.95, CanK); // leaves face every way: no sheen toward the sun
