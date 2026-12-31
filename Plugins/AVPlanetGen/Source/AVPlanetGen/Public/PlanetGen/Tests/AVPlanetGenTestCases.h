@@ -2749,6 +2749,33 @@ namespace AV::PlanetGen::Tests
 		}
 		R.True("Marsh: its water comes as sheets that face up", Sheets.size() > 3 && Down == 0);
 		R.True("Marsh: no sheet hangs over lower ground, no pool is without one", Floating == 0 && Missing == 0);
+
+		const VegetationCatalog Catalog(G.Archetype());
+		int32_t InWater = 0, Trees = 0, Cattails = 0, HighAndDry = 0;
+		for (int32_t K = 0; K < 16; ++K)
+		{
+			const double A = (K % 4 - 2) * 32.0, B = (K / 4 - 2) * 32.0;
+			DVec3 Q[4];
+			QuadAround((D * Radius + X * A + Y * B).Normalized(), 32.0, Radius, Q);
+			std::vector<ScatterInstance> All;
+			ScatterQuad(G, Catalog, Q, 0, All);
+			for (const ScatterInstance& I : All)
+			{
+				const VegetationEntry& V = *Catalog.Types[static_cast<size_t>(I.Type)].Entry;
+				const bool bTree = V.Kind == VegetationKind::Tree, bCattail = V.Name == "Cattails";
+				if (!bTree && !bCattail)
+				{
+					continue;
+				}
+				const SurfaceInfo S = G.QuerySurface(I.Position.Normalized(), 0);
+				Trees += bTree ? 1 : 0;
+				Cattails += bCattail ? 1 : 0;
+				InWater += bTree && S.WaterLevel - S.Height > 0.1 ? 1 : 0;
+				HighAndDry += bCattail && S.Height - S.WaterLevel > 0.25 ? 1 : 0;
+			}
+		}
+		R.True("Marsh: trees stand on its hummocks, not in its pools", Trees > 10 && InWater == 0);
+		R.True("Marsh: cattails keep to the water", Cattails > 200 && HighAndDry * 50 < Cattails);
 	}
 
 	/** The home planet's own map (Content/AVPlanets/Aster.avmap), for runners that can read the file. */

@@ -154,6 +154,7 @@ private:
 	/** Ocean and lake instances of M_AVWater (each with its own sea state, shared ripples). */
 	UPROPERTY() TObjectPtr<UMaterialInstanceDynamic> OceanMID;
 	UPROPERTY() TObjectPtr<UMaterialInstanceDynamic> LakeMID;
+	UPROPERTY() TObjectPtr<UMaterialInstanceDynamic> PoolMID; // a marsh's dark water
 	UPROPERTY() TObjectPtr<UMaterialInstanceDynamic> RiverMID;
 	bool bRiverMaterialTried = false;
 
@@ -200,6 +201,7 @@ private:
 	UE::Tasks::TTask<TArray<FAVWaterBody>> PoolQuery;
 	bool bPoolQueryInFlight = false;
 	AV::DVec3 PoolsQueriedAt;
+	float PoolsQueriedWith = -1.0f; // the search radius they were found with
 	bool bPoolsQueried = false;
 	TArray<FAVWaterBody> FoundPools;
 

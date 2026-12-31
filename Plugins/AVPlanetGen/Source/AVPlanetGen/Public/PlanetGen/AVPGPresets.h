@@ -622,7 +622,7 @@ namespace AV::PlanetGen::Presets
 		A.Lakes.MinMoisture = 0.3;
 		A.Lakes.ShoreVegetation = {
 			Patchy(Veg("Reeds", VK::Grass, 140.0, 0.35, 0.8, 1.3, -1.0e9, 1.0e9, true), 38.0, 0.4, 21),
-			Patchy(Veg("Cattails", VK::Flower, 25.0, 0.35, 0.8, 1.2, -1.0e9, 1.0e9, true), 30.0, 0.35, 22),
+			Patchy(Veg("Cattails", VK::Flower, 220.0, 0.35, 0.8, 1.2, -1.0e9, 1.0e9, true), 6.0, 0.25, 22), // clumps
 			Veg("Willow", VK::Tree, 0.8, 0.3, 0.8, 1.3)};
 
 		A.Valleys.bEnabled = true;

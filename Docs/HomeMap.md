@@ -62,7 +62,9 @@ one level per cell were tried first: the first looked like craters in rows, the 
 
 The water is drawn as sheets of 300 m (`PoolsNear`), within `AV.Water.PoolSearchM` of the camera. From 8 m voxels on the
 marsh is flat ground a little over the water with water's colour blended in. `LakeT` follows the height over the water, so the lakes' reeds and
-cattails stand at every pool's edge. A test checks that no sheet hangs over lower ground and no pool is dry.
+cattails stand at every pool's edge: the cattails in clumps with wet feet, no tree deeper than 4 cm. Pools have water of their own
+(`Water::MarshSurfaceOptics`), dark with peat: in a lake's clear water the mud showed so well from above that full pools looked like bare
+ground. A test checks that no sheet hangs over lower ground and no pool is dry.
 
 ## Mountains, borders and coasts
 

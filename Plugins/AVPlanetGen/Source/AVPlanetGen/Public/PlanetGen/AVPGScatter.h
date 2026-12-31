@@ -448,6 +448,10 @@ namespace AV::PlanetGen
 			{
 				continue;
 			}
+			if (bShore && V->Kind == VegetationKind::Flower && S.Height > S.WaterLevel + 0.15)
+			{
+				continue; // cattails keep to the water's edge
+			}
 			const bool bAquatic = IsAquatic(*V);
 			double Scale = Lerp(V->MinScale, V->MaxScale, HashToUnit(Mix64(H ^ 0x6)));
 			if (bStone)
@@ -459,7 +463,8 @@ namespace AV::PlanetGen
 			if (S.bUnderwater)
 			{
 				const double WaterDepth = S.WaterLevel - S.Height;
-				const bool bWades = bShore && WaterDepth < 0.6; // reeds stand in the shallows
+				// Reeds stand in the shallows, trees and shrubs with their feet wet at most.
+				const bool bWades = bShore && WaterDepth < (V->Kind == VegetationKind::Tree || V->Kind == VegetationKind::Shrub ? 0.04 : 0.6);
 				if (!bAquatic && !bWades)
 				{
 					continue; // land plant under water

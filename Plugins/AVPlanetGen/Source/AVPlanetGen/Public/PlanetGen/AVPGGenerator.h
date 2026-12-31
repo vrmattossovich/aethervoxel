@@ -2689,7 +2689,7 @@ namespace AV::PlanetGen
 			DVec3 GN{}, GBroad{};
 			if (Lod < PoolFlatLod)
 			{
-				const NoiseLayer Hummocks{NoiseKind::Fbm, 120.0, 6, 2.0, 0.62, 0.0, 0x4A35ull};
+				const NoiseLayer Hummocks{NoiseKind::Fbm, 75.0, 6, 2.0, 0.62, 0.0, 0x4A35ull};
 				const NoiseSample N = EvalLayer(Hummocks, Seed, Q, 2.0 * VoxelSize(Lod));
 				// Flat beds and flat tops: x / (1 + |x|), with a deeper water side than a dry one.
 				const double X = 3.0 * N.Value + 0.05;
