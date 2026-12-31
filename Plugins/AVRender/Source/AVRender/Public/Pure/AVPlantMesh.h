@@ -986,10 +986,11 @@ namespace AV::Render::Plants
 		for (int K = 0; K < Leaves; ++K)
 		{
 			const float Az = R.Next() * 2.0f * Pi, Q = std::pow(R.Next(), 0.7f), Edge = 0.75f + 0.25f * std::sin(3.0f * Az + float(Seed % 7u)), Turned = R.Next() * 2.0f * Pi;
-			const Vec P{std::cos(Az) * Q * Radius * Edge, std::sin(Az) * Q * Radius * Edge, 0.004f + 0.035f * (1.0f - Q) * R.Next()};
+			const Vec P{std::cos(Az) * Q * Radius * Edge, std::sin(Az) * Q * Radius * Edge, 0.004f + 0.05f * (1.0f - Q) * R.Next()};
 			const Vec D = Unit({std::cos(Turned), std::sin(Turned), R.Range(-0.1f, 0.25f)}), N = Unit({R.Range(-0.35f, 0.35f), R.Range(-0.35f, 0.35f), 1.0f});
-			const float L = R.Range(0.05f, 0.1f);
-			Leaf(M.Leaf, P, D, N, L, L * 0.62f, Lerp(Lerp(A, B, R.Next()), C, 0.35f * R.Next()) * R.Range(0.7f, 1.2f), 0.6f + 0.4f * R.Next(), {0, 0, 1}, 0.0f, R.Range(-0.2f, 0.4f), true);
+			// Drawn one by one: compilers order the arguments of a call differently, and then each grew another drift.
+			const float L = R.Range(0.05f, 0.1f), Mix = R.Next(), Green = 0.35f * R.Next(), Tone = R.Range(0.7f, 1.2f), Shade = 0.6f + 0.4f * R.Next(), Curl = R.Range(-0.2f, 0.4f);
+			Leaf(M.Leaf, P, D, N, L, L * 0.62f, Lerp(Lerp(A, B, Mix), C, Green) * Tone, Shade, {0, 0, 1}, 0.0f, Curl, true);
 		}
 		for (int K = 0; K < 5; ++K)
 		{
