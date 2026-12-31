@@ -106,3 +106,13 @@ Not used from the package: its river strengths. Rivers are not in the game yet.
 - The map takes about 90 MB of memory and is decoded on all cores when the world starts (1.5 s of work).
 - Holes and mounds dug on the old home planet are kept in `Saved/AetherVoxel/Deltas` and turn up at the same coordinates of the new one.
 - Impact basins of the archetype are off on a world with a map: they would redraw it.
+
+## Update 2026-12-31: no creases along the lattice of the large shapes
+
+The map, the ridges and the hills are worked out every 16 voxels and joined in between. They were joined in straight
+lines, so the ground had a crease every 8 m: too small to see from above, but a low sun drew all of them as a grid over
+bare slopes. The height now runs through the 4 x 4 nodes around a place as a curve (Catmull-Rom, `MacroHeights`). Climate
+and the other slow fields are still joined in straight lines, because nobody sees their slope. Beyond the edge of a cube
+face there are no nodes, so the ground runs on straight there and both faces agree. The nodes are remembered, with room
+for 2,048 of them on each thread: a chunk takes as long as before at every LOD measured (0, 1, 2 and 4). All golden hashes
+of worlds with ground changed.

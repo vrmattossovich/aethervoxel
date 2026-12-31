@@ -51,15 +51,16 @@ namespace AV::PlanetGen::Tests
 		// Re-pinned 2026-12-24: tunnels keep their cover under beaches and the sea bed.
 		// Home re-pinned 2026-12-26: turf and soft rock edges from the ecology (materials only, distances identical), then
 		// alpine valleys and lasting snow (heights change inside a valley's reach only, materials also on high cold ground).
+		// Home (with its trails and map) re-pinned 2026-12-31: dry grass in savanna, scrub, tundra and alps (materials only).
 		// Home and DuneWorld re-pinned 2026-12-25: tunnel mouths show soil and weathered rock (materials only).
-		{Presets::Id::TemperateHome, Presets::HomePlanetSeed, 0xef9c84266bd85c37ull},
+		{Presets::Id::TemperateHome, Presets::HomePlanetSeed, 0xa443b5af44c544efull},
 		// The moon, DuneWorld and the volcanic world re-pinned 2026-12-24: every biome altitude limit fades (SoftenBiomeBorders).
-		{Presets::Id::AirlessMoon, Presets::MoonSeed, 0xa98ff1f2869dd8f0ull},
-		{Presets::Id::DuneWorld, Presets::HomePlanetSeed, 0x9efd15f9735ca20eull},
+		{Presets::Id::AirlessMoon, Presets::MoonSeed, 0x88dbfa34904b26ccull},
+		{Presets::Id::DuneWorld, Presets::HomePlanetSeed, 0x15e0cc59c25b4543ull},
 		{Presets::Id::CloudGiant, Presets::HomePlanetSeed, 0x8b0cfb35ef4138a4ull},
 		// Pinned 2026-12-09 when the volcanic world and the ice moon were added (volcano landmarks).
-		{Presets::Id::VolcanicWorld, Presets::CinderSeed, 0x5ff8a780f0de00d8ull},
-		{Presets::Id::FrozenMoon, Presets::RimeSeed, 0xbd214277d9e5142aull},
+		{Presets::Id::VolcanicWorld, Presets::CinderSeed, 0xd91f019d31b0f57eull},
+		{Presets::Id::FrozenMoon, Presets::RimeSeed, 0x8af5ecd92588a572ull},
 	};
 	inline constexpr uint64_t GoldenNoiseHash = 0xf6be9fb3e65c078cull;
 
@@ -1142,7 +1143,8 @@ namespace AV::PlanetGen::Tests
 				if (S.Biome == Forest && At.Light > 0.8) Ground[1] += 1.0;
 				// Share of grass in what the mesh really shows.
 				const VoxelSample V = G.Sample(P * (G.GetRadius() + G.InterpolatedSurface(P, 0).Height - 0.1), 0);
-				Mean += ((V.Material == Mat::Grass ? 255.0 - V.Blend : 0.0) + (V.SecondaryMaterial == Mat::Grass ? V.Blend : 0.0)) / (64.0 * 255.0);
+				const auto IsTurf = [](uint8_t M) { return M == Mat::Grass || M == Mat::DryGrass; };
+				Mean += ((IsTurf(V.Material) ? 255.0 - V.Blend : 0.0) + (IsTurf(V.SecondaryMaterial) ? V.Blend : 0.0)) / (64.0 * 255.0);
 			}
 			Sx += Here; Sy += Mean; Sxx += Here * Here; Syy += Mean * Mean; Sxy += Here * Mean;
 		}
@@ -1286,7 +1288,7 @@ namespace AV::PlanetGen::Tests
 		}
 		return H;
 	}
-	inline constexpr uint64_t GoldenTrailHash = 0x56800aab1c54edcdull;
+	inline constexpr uint64_t GoldenTrailHash = 0x6ba121f79f04f195ull;
 
 	/** Trails go where they should: gentle, dry, from place to place, the same whoever asks first. */
 	inline void TrailsConnectPlaces(Reporter& R)
@@ -2658,6 +2660,34 @@ namespace AV::PlanetGen::Tests
 		std::printf("      ponds %d/%d, inland sand %d/%d, relief %.2f, turn %.3f, slopes %d/%d, jumps %d/%d\n", Ponds, Low, InlandSand, Sand, std::sqrt(Near / Far), Turn, WrongSlopes, Slopes, Jumps, Steps);
 	}
 
+	/** The large shapes are worked out every 16 voxels: the ground may not bend more along those lines than between them. */
+	inline void MapGroundHasNoCreases(Reporter& R)
+	{
+		std::vector<int16_t> Codes;
+		const PlanetGenerator G = MakeMapPlanet(MakeSmallMap(Codes));
+		constexpr int32_t Lod = 1;
+		const int64_t N = CubeSphere::Resolution(G.GetRadius(), G.MacroSpacing(Lod));
+		double OnLine = 0.0, Between = 0.0;
+		int32_t Places = 0;
+		for (int32_t K = 0; K < 600; ++K)
+		{
+			const int64_t I = N / 8 + (N * 3 / 4) * ((K * 7) % 600) / 600;
+			const double V = CubeSphere::NodeCoord(N / 8 + (N * 3 / 4) * ((K * 131) % 600) / 600, N);
+			const auto Bend = [&](double At)
+			{
+				// A metre to each side: only a crease bends the ground there.
+				const auto Height = [&](double U) { return G.QuerySurface(CubeSphere::ToCube(K % 6, U, V).Normalized(), Lod).Height; };
+				const double Step = 0.125 / static_cast<double>(N);
+				return std::fabs(Height(At - Step) - 2.0 * Height(At) + Height(At + Step));
+			};
+			OnLine += Bend(CubeSphere::NodeCoord(I, N));
+			Between += Bend(CubeSphere::NodeCoord(I, N) + 1.0 / static_cast<double>(N));
+			++Places;
+		}
+		R.True("Home map: no creases along the lattice of the large shapes", OnLine < 1.2 * Between);
+		std::printf("      bend on the lines %.4f m, between them %.4f m (%d places)\n", OnLine / Places, Between / Places, Places);
+	}
+
 	inline void MapShapesThePlanet(Reporter& R)
 	{
 		std::vector<int16_t> Codes;
@@ -2675,7 +2705,7 @@ namespace AV::PlanetGen::Tests
 	}
 
 	/** The home planet's own map (Content/AVPlanets/Aster.avmap), for runners that can read the file. */
-	inline constexpr uint64_t GoldenMapHash = 0xb10be27d5b3f4aceull;
+	inline constexpr uint64_t GoldenMapHash = 0xc3bab54f39bec04eull;
 	/** The forest at the start leaves room for a take-off: 440 m of level grass, 50 m wide, without a tree, a rock or a log. */
 	inline void StartMeadowTakesAnAircraft(Reporter& R, const PlanetGenerator& G, const DVec3& Start)
 	{
@@ -2827,5 +2857,6 @@ namespace AV::PlanetGen::Tests
 		HazardProfiles(R);
 		TerrainMapReadsBack(R);
 		MapShapesThePlanet(R);
+		MapGroundHasNoCreases(R);
 	}
 } // namespace AV::PlanetGen::Tests

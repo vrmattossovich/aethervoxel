@@ -786,25 +786,25 @@ namespace AV::Render::Ground
 	// The materials (ids from AVCore's AVTerrainMaterials.h; they never change)
 	// ------------------------------------------------------------------------------------------
 
-	constexpr int NumMaterials = 30;
+	constexpr int NumMaterials = 31;
 
 	// Plant surfaces, baked behind the terrain's (AVPlantMesh.h). u runs round the trunk, v along it.
-	constexpr int BarkRidged = 30, BarkSmooth = 31, BarkPlates = 32, BarkBirch = 33;
-	constexpr int NumSurfaces = 34;
+	constexpr int BarkRidged = 31, BarkSmooth = 32, BarkPlates = 33, BarkBirch = 34;
+	constexpr int NumSurfaces = 35;
 
 	/** Raise when any surface changes: setup scripts bake again when it differs. */
-	constexpr int Version = 2;
+	constexpr int Version = 3;
 
 	/** Tile size, metres. Each divides 1024 (the texture-space wrap) and matches av_terrain_layers.json. */
 	inline float TileMetres(int Id)
 	{
-		static const float T[NumMaterials] = {4, 4, 8, 4, 4, 8, 16, 8, 4, 2, 4, 4, 8, 8, 4, 4, 4, 4, 8, 8, 4, 4, 8, 4, 4, 4, 4, 8, 4, 4};
+		static const float T[NumMaterials] = {4, 4, 8, 4, 4, 8, 16, 8, 4, 2, 4, 4, 8, 8, 4, 4, 4, 4, 8, 8, 4, 4, 8, 4, 4, 4, 4, 8, 4, 4, 4};
 		return Id >= NumMaterials ? 1.0f : T[Id < 0 ? 0 : Id];
 	}
 
 	inline void BuildRelief(int Id, Canvas& G)
 	{
-		const uint32_t S = 1000u * uint32_t(Id) + 7u;
+		const uint32_t S = 1000u * uint32_t(Id >= BarkRidged ? Id - 1 : Id) + 7u; // bark keeps the seeds it had before id 30
 		// Counts below are per square metre times the tile's area.
 		const float Area = G.TileM * G.TileM;
 		const auto Per = [Area](float Density) { return int(Density * Area); };
@@ -925,6 +925,13 @@ namespace AV::Render::Ground
 			break;
 		case 28: // Sandstone blocks
 			Rock(G, {Srgb(184, 146, 106), Srgb(158, 116, 80), Srgb(96, 66, 44), 0.014f, 0.006f, 5, 0.005f, 0.0022f, 0.11f, 0.003f, 0.4f, 0.0f, Rgb{}, 0.9f}, S);
+			break;
+		case 30: // Dry grass: straw and a little olive over bare earth
+			Soil(G, {Srgb(96, 76, 52), Srgb(120, 98, 68), 0.035f, 0.006f, 90, 0.95f}, S);
+			LayStones(G, {Per(90), 0.004f, 0.022f, 0.5f, 0.5f, Srgb(134, 122, 104), Srgb(100, 88, 72), 0.85f, S + 1u});
+			LayBlades(G, {Per(3400), 0.05f, 0.14f, 0.0030f, 0.014f, 0.9f, Srgb(110, 94, 58), Srgb(168, 146, 92), Srgb(128, 108, 66), 0.8f, S + 2u, 0.1f});
+			LayBlades(G, {Per(1500), 0.04f, 0.10f, 0.0034f, 0.026f, 0.8f, Srgb(70, 70, 36), Srgb(122, 116, 64), Srgb(98, 96, 52), 0.6f, S + 3u, 0.6f});
+			LayBlades(G, {Per(1700), 0.05f, 0.13f, 0.0036f, 0.040f, 0.8f, Srgb(122, 104, 64), Srgb(182, 160, 106), Srgb(140, 120, 74), 0.7f, S + 4u, 0.6f});
 			break;
 		case BarkRidged: Bark(G, BarkKind::Ridged, Srgb(114, 100, 84), Srgb(66, 56, 46), Srgb(98, 104, 74), S); break;
 		case BarkSmooth: Bark(G, BarkKind::Smooth, Srgb(138, 128, 114), Srgb(102, 92, 80), Srgb(110, 118, 88), S); break;

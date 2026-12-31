@@ -108,6 +108,7 @@ namespace AV::Render::Trails
 		case M::Gravel: return {0.0, 0.015, 0.0};
 		case M::ForestFloor: return {0.0, 0.04, 0.3};
 		case M::Grass: return {0.0, 0.03, 1.0};
+		case M::DryGrass: return {0.0, 0.03, 1.0};
 		case M::Moss: return {0.0, 0.035, 0.5};
 		case M::SkyLoam: return {0.0, 0.03, 0.8};
 		case M::Salt: return {0.0, 0.006, 0.0};

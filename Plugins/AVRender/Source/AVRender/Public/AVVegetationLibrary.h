@@ -40,6 +40,11 @@ struct AVRENDER_API FAVVegetationBinding
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Vegetation", meta = (Units = "m")) float SinkDepth = 0.1f;
 	/** Drawn on every slot in place of the meshes' own materials: one scan as black lava, pumice or ice. Needs the Nanite and instancing usage flags. */
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Vegetation") TSoftObjectPtr<UMaterialInterface> Material;
+	/** This species isn't drawn at all, not even as its generated plant or a placeholder: a gap looks better than a wrong plant. Needs a TypeName. */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Vegetation") bool bAbsent = false;
+
+	/** Leaves the species of its name out. */
+	bool LeavesOut() const { return bAbsent && !TypeName.IsNone(); }
 };
 
 /**
@@ -92,7 +97,7 @@ public:
 		const FAVVegetationBinding* ByKind = nullptr;
 		for (const FAVVegetationBinding& B : Bindings)
 		{
-			if (B.Meshes.IsEmpty())
+			if (B.Meshes.IsEmpty() && !B.LeavesOut())
 			{
 				continue;
 			}

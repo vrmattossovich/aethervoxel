@@ -622,12 +622,16 @@ void UAVVegetationSubsystem::ResetBody()
 
 namespace
 {
-	/** A binding whose meshes all load; a local binding with missing meshes falls through. */
+	/** A binding that decides: one of its meshes is there, or it leaves the species out. A local binding with missing meshes falls through. */
 	bool BindingLoads(const FAVVegetationBinding* B)
 	{
 		if (!B)
 		{
 			return false;
+		}
+		if (B->LeavesOut())
+		{
+			return true;
 		}
 		for (const TSoftObjectPtr<UStaticMesh>& M : B->Meshes)
 		{
@@ -782,6 +786,7 @@ void UAVVegetationSubsystem::ResolveVisuals()
 	int32 Placeholders = 0;
 	int32 GeneratedPlants = 0;
 	TArray<FString> PlaceholderNames;
+	TArray<FString> LeftOutNames;
 	const UAVServiceRegistry* Registry = UAVServiceRegistry::Get(this);
 	IAVVegetationMeshProvider* Provider = Registry ? Registry->Get<IAVVegetationMeshProvider>() : nullptr;
 	for (int32 T = 0; T < Types.Num(); ++T)
@@ -802,7 +807,12 @@ void UAVVegetationSubsystem::ResolveVisuals()
 		// (seagrass must not turn into the meadow grass bound to Grass).
 		const bool bNamedBinding = B && !B->TypeName.IsNone() && BindingLoads(B);
 		FAVVegetationMeshSet Generated;
-		if (UStaticMesh* Own = Type.Mesh.LoadSynchronous())
+		const bool bLeftOut = B && B->LeavesOut();
+		if (bLeftOut)
+		{
+			LeftOutNames.Add(Type.Name.ToString()); // no meshes: the scatter makes nothing of it
+		}
+		else if (UStaticMesh* Own = Type.Mesh.LoadSynchronous())
 		{
 			V.Meshes.Add(Own);
 		}
@@ -838,7 +848,7 @@ void UAVVegetationSubsystem::ResolveVisuals()
 			}
 		}
 		// No scan bound: the generated species of that name. Bound scans keep first place.
-		if (V.Meshes.IsEmpty() && CVarVegGenerated.GetValueOnGameThread())
+		if (V.Meshes.IsEmpty() && !bLeftOut && CVarVegGenerated.GetValueOnGameThread())
 		{
 			for (const FString& Path : GeneratedPlantPaths(Type.Name))
 			{
@@ -857,7 +867,7 @@ void UAVVegetationSubsystem::ResolveVisuals()
 			}
 		}
 		const bool bSeaLife = Type.Kind == EAVVegetationKind::Coral || Type.Kind == EAVVegetationKind::Kelp || (Type.bAquatic && Type.Kind == EAVVegetationKind::Grass);
-		if (V.Meshes.IsEmpty() && Settings->bUsePlaceholderMeshes && (!bSeaLife || CVarVegSeaLifePlaceholders.GetValueOnGameThread()))
+		if (V.Meshes.IsEmpty() && !bLeftOut && Settings->bUsePlaceholderMeshes && (!bSeaLife || CVarVegSeaLifePlaceholders.GetValueOnGameThread()))
 		{
 			if (UStaticMesh* Shape = LoadPlaceholderShape(Def.Shape))
 			{
@@ -984,6 +994,10 @@ void UAVVegetationSubsystem::ResolveVisuals()
 		*ActiveBody.ToString(), Types.Num(), GeneratedPlants, Placeholders, SlotMeshes.Num(), NaniteSlots, MaxScatterLod);
 	UE_LOG(LogAetherVoxel, Log, TEXT("AVRender: %d plant assets loaded in the background in %.0f ms, set up in %.1f ms on the game thread."),
 		MeshLoadCount, (ResolveStart - MeshLoadStart) * 1000.0, (FPlatformTime::Seconds() - ResolveStart) * 1000.0);
+	if (!LeftOutNames.IsEmpty())
+	{
+		UE_LOG(LogAetherVoxel, Log, TEXT("AVRender: left out by the library: %s"), *FString::Join(LeftOutNames, TEXT(", ")));
+	}
 	if (Placeholders > 0)
 	{
 		UE_LOG(LogAetherVoxel, Verbose, TEXT("AVRender: placeholder shapes for: %s"), *FString::Join(PlaceholderNames, TEXT(", ")));

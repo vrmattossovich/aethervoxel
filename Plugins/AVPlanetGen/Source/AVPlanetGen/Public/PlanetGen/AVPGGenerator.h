@@ -297,7 +297,7 @@ namespace AV::PlanetGen
 	 * Memo of lattice nodes (single thread). Open addressing, 16-slot probe runs.
 	 *
 	 * Every slot carries the epoch it was written in. Reset() starts a new epoch in O(1) (the
-	 * caches total ~1.7 MB; clearing them per call used to cost ~90 us, which dominated the
+	 * caches total ~2 MB; clearing them per call used to cost ~90 us, which dominated the
 	 * one-sample SampleColumns calls AVVoxel makes for LOD seams).
 	 *
 	 * Transient caches (bPersistent = false) treat every older slot as empty: one call's memo.
@@ -431,7 +431,7 @@ namespace AV::PlanetGen
 		// calls on a thread, so vertically stacked chunks and neighbours reuse the same columns.
 		// Cave keys carry no LOD, so that memo is per call.
 		NodeCache<SurfaceInfo> Surface{13, true};
-		NodeCache<MacroInfo> Macro{9, true};
+		NodeCache<MacroInfo> Macro{11, true};
 		NodeCache<CavePacked> Caves{12};
 		NodeCache<LakeSite> Lakes{7, true};
 		NodeCache<ValleySite> Valleys{6, true};
@@ -454,6 +454,9 @@ namespace AV::PlanetGen
 		const SurfaceInfo* LastSurface[4] = {};
 		uint64_t LastCaveKey = ~0ull;
 		const CavePacked* LastCave[8] = {};
+		uint64_t LastMacroKey = ~0ull;
+		const MacroInfo* LastMacro[4] = {};
+		double LastMacroHeights[16] = {}; // see PlanetGenerator::MacroHeights
 
 		/** Start a call for the generator with cache id Owner (see PlanetGenerator::CacheId). */
 		void Reset(uint32_t Owner = 0)
@@ -472,6 +475,7 @@ namespace AV::PlanetGen
 			CaveBlock.End();
 			LastSurfaceKey = ~0ull;
 			LastCaveKey = ~0ull;
+			LastMacroKey = ~0ull;
 		}
 	};
 
@@ -684,7 +688,7 @@ namespace AV::PlanetGen
 
 		/**
 		 * Heightfield, climate and biome in direction Dir (unit vector). Rocky worlds only.
-		 * Large-scale relief and climate noise come from the macro lattice (bilinear); everything
+		 * Large-scale relief and climate noise come from the macro lattice (see MacroAt); everything
 		 * with detail near the voxel scale (biome relief, detail, stamps) is evaluated here exactly.
 		 * Lod FarFromHere is LOD 0 without animal trails.
 		 */
@@ -1786,6 +1790,7 @@ namespace AV::PlanetGen
 		{
 			int32_t Face = 0;
 			int64_t I0 = 0, J0 = 0;
+			double TU = 0.0, TV = 0.0; // 0..1 across the cell
 			double W[4] = {0, 0, 0, 0};
 			uint64_t Keys[4] = {0, 0, 0, 0};
 
@@ -1802,6 +1807,12 @@ namespace AV::PlanetGen
 		 */
 		static uint64_t LodSalt(int32_t Lod) { return static_cast<uint64_t>(Lod + 1) << 56; }
 
+		static uint64_t NodeKey(int32_t Face, int64_t I, int64_t J, int64_t N, uint64_t Salt)
+		{
+			const uint64_t Stride = static_cast<uint64_t>(N + 1);
+			return ((static_cast<uint64_t>(Face) * Stride + static_cast<uint64_t>(I)) * Stride + static_cast<uint64_t>(J)) ^ Salt;
+		}
+
 		static LatticeCell Locate(const DVec3& Dir, int64_t N, uint64_t Salt)
 		{
 			const CubeSphere::FaceCoord F = CubeSphere::FromDirection(Dir);
@@ -1816,15 +1827,15 @@ namespace AV::PlanetGen
 			C.Face = F.Face;
 			C.I0 = I0;
 			C.J0 = J0;
+			C.TU = TU;
+			C.TV = TV;
 			C.W[0] = (1.0 - TU) * (1.0 - TV);
 			C.W[1] = TU * (1.0 - TV);
 			C.W[2] = (1.0 - TU) * TV;
 			C.W[3] = TU * TV;
-			const uint64_t Stride = static_cast<uint64_t>(N + 1);
 			for (int32_t K = 0; K < 4; ++K)
 			{
-				const uint64_t I = static_cast<uint64_t>(I0 + (K & 1)), J = static_cast<uint64_t>(J0 + (K >> 1));
-				C.Keys[K] = ((static_cast<uint64_t>(F.Face) * Stride + I) * Stride + J) ^ Salt;
+				C.Keys[K] = NodeKey(F.Face, I0 + (K & 1), J0 + (K >> 1), N, Salt);
 			}
 			return C;
 		}
@@ -1982,6 +1993,72 @@ namespace AV::PlanetGen
 			M.StrataOffset = Arch.Strata.WarpAmplitude > 0.0 ? EvalLayer(Arch.Strata.Warp, Seed, Q, MinWave).Value * Arch.Strata.WarpAmplitude : 0.0;
 		}
 
+		/** Weights of four nodes in a row for a curve through the middle two (Catmull-Rom): its slope never jumps. */
+		static void CurveWeights(double T, double (&W)[4])
+		{
+			W[0] = 0.5 * T * (T * (2.0 - T) - 1.0);
+			W[1] = 1.0 + 0.5 * T * T * (3.0 * T - 5.0);
+			W[2] = 0.5 * T * (1.0 + T * (4.0 - 3.0 * T));
+			W[3] = 0.5 * T * T * (T - 1.0);
+		}
+
+		/** The macro fields at a node of the macro lattice, from the memo or worked out into it (into Local when it is full). */
+		const MacroInfo& MacroNode(uint64_t Key, int32_t Face, int64_t I, int64_t J, int64_t N, int32_t Lod, SampleContext* Ctx, MacroInfo& Local) const
+		{
+			bool bFound = false;
+			MacroInfo* Hit = Ctx ? Ctx->Macro.FindOrClaim(Key, bFound) : nullptr;
+			if (!Hit)
+			{
+				Hit = &Local;
+			}
+			if (!bFound)
+			{
+				*Hit = EvalMacroNode(CubeSphere::ToCube(Face, CubeSphere::NodeCoord(I, N), CubeSphere::NodeCoord(J, N)).Normalized(), Lod);
+			}
+			return *Hit;
+		}
+
+		/**
+		 * BaseHeight at the 4 x 4 nodes around a cell. Beyond the edge of a cube face there is no node: the ground runs on
+		 * straight there, so both faces give the same height along the edge they share.
+		 */
+		void MacroHeights(const LatticeCell& Cell, int64_t N, int32_t Lod, const MacroInfo* const (&Node)[4], SampleContext* Ctx, double* H) const
+		{
+			const bool bU[4] = {Cell.I0 > 0, true, true, Cell.I0 + 2 <= N};
+			const bool bV[4] = {Cell.J0 > 0, true, true, Cell.J0 + 2 <= N};
+			for (int32_t J = 0; J < 4; ++J)
+			{
+				for (int32_t I = 0; I < 4; ++I)
+				{
+					if (!bU[I] || !bV[J])
+					{
+						continue;
+					}
+					if ((I == 1 || I == 2) && (J == 1 || J == 2))
+					{
+						H[4 * J + I] = Node[(I - 1) + 2 * (J - 1)]->BaseHeight;
+						continue;
+					}
+					const int64_t NI = Cell.I0 + I - 1, NJ = Cell.J0 + J - 1;
+					MacroInfo Local;
+					H[4 * J + I] = MacroNode(NodeKey(Cell.Face, NI, NJ, N, LodSalt(Lod)), Cell.Face, NI, NJ, N, Lod, Ctx, Local).BaseHeight;
+				}
+			}
+			for (int32_t J = 0; J < 4; ++J)
+			{
+				if (bV[J])
+				{
+					if (!bU[0]) H[4 * J] = 2.0 * H[4 * J + 1] - H[4 * J + 2];
+					if (!bU[3]) H[4 * J + 3] = 2.0 * H[4 * J + 2] - H[4 * J + 1];
+				}
+			}
+			for (int32_t I = 0; I < 4; ++I)
+			{
+				if (!bV[0]) H[I] = 2.0 * H[4 + I] - H[8 + I];
+				if (!bV[3]) H[12 + I] = 2.0 * H[8 + I] - H[4 + I];
+			}
+		}
+
 		MacroInfo MacroAt(const DVec3& Dir, int32_t Lod, SampleContext* Ctx) const
 		{
 			// Coarse LODs: once the macro lattice would be finer than two ground nodes, bilinear
@@ -1995,24 +2072,53 @@ namespace AV::PlanetGen
 			}
 			const int64_t N = CubeSphere::Resolution(Radius, MacroSpacing(Lod));
 			const LatticeCell Cell = Locate(Dir, N, LodSalt(Lod));
+			MacroInfo Local[4];
+			const MacroInfo* Node[4];
+			double LocalHeights[16];
+			double* Heights = Ctx ? Ctx->LastMacroHeights : LocalHeights;
+			if (Ctx && Ctx->LastMacroKey == Cell.Keys[0])
+			{
+				for (int32_t K = 0; K < 4; ++K)
+				{
+					Node[K] = Ctx->LastMacro[K];
+				}
+			}
+			else
+			{
+				bool bKept = Ctx != nullptr;
+				for (int32_t K = 0; K < 4; ++K)
+				{
+					Node[K] = &MacroNode(Cell.Keys[K], Cell.Face, Cell.I0 + (K & 1), Cell.J0 + (K >> 1), N, Lod, Ctx, Local[K]);
+					bKept = bKept && Node[K] != &Local[K];
+				}
+				MacroHeights(Cell, N, Lod, Node, Ctx, Heights);
+				if (Ctx)
+				{
+					// A full memo hands out no slot to remember: the next sample asks again.
+					Ctx->LastMacroKey = bKept ? Cell.Keys[0] : ~0ull;
+					for (int32_t K = 0; K < 4; ++K)
+					{
+						Ctx->LastMacro[K] = Node[K];
+					}
+				}
+			}
 			MacroInfo Out;
 			Out.CaveRegion = 0.0;
+			// The height runs through the nodes as a curve. Straight from node to node it had a crease along every line of the
+			// lattice, and a low sun drew them all: a grid of 8 m squares over bare slopes (Kanpeki, tundra and glacier, 2026-12-31).
+			double CU[4], CV[4];
+			CurveWeights(Cell.TU, CU);
+			CurveWeights(Cell.TV, CV);
+			for (int32_t J = 0; J < 4; ++J)
+			{
+				const double* Row = Heights + 4 * J;
+				Out.BaseHeight += CV[J] * (CU[0] * Row[0] + CU[1] * Row[1] + CU[2] * Row[2] + CU[3] * Row[3]);
+			}
 			for (int32_t K = 0; K < 4; ++K)
 			{
-				MacroInfo Local;
-				bool bFound = false;
-				MacroInfo* Hit = Ctx ? Ctx->Macro.FindOrClaim(Cell.Keys[K], bFound) : nullptr;
-				if (!Hit)
-				{
-					Hit = &Local;
-				}
-				if (!bFound)
-				{
-					*Hit = EvalMacroNode(Cell.NodeDirection(K, N), Lod);
-				}
+				const MacroInfo* Hit = Node[K];
 				const double W = Cell.W[K];
 				Out.Continentalness += Hit->Continentalness * W;
-				Out.BaseHeight += Hit->BaseHeight * W;
 				Out.BaseGrad += Hit->BaseGrad * W;
 				Out.Fall += Hit->Fall * W;
 				Out.TempNoise += Hit->TempNoise * W;

@@ -322,7 +322,7 @@ float3 Pt = Pm;
 // Parallax: near the eye the ground has depth. March the view ray through the heaviest layer's
 // relief on the plane that faces it, and shift every sample to where the ray lands.
 float ParK = saturate(1.6 - Depth * 0.01 / 7.0) * saturate(1.0 - Lod) * Parallax;
-[branch] if (ParK > 0.01 && Top[0] > 0 && Top[0] < 29)
+[branch] if (ParK > 0.01 && Top[0] > 0 && Top[0] != 29)
 {
     int id0 = Top[0];
     float3 Vt = normalize(CamV);
@@ -366,7 +366,7 @@ float Hmax = -1.0;
     Hl[t3] = -1.0;
     [branch] if (TopW[t3] > 0.001)
     {
-        [branch] if (id > 0 && id < 29)
+        [branch] if (id > 0 && id != 29)
         {
             float4 Ch = 0, Nr = 0;
             float3 Ns = 0;
@@ -405,7 +405,14 @@ float Hmax = -1.0;
             // sun that was a herringbone over the whole beach from 300 m up (Kanpeki). Fade it to the layer's mean.
             float Keep = saturate((Tile[id] / PixelM - 12.0) / 40.0);
             LCH[t3] = float4(lerp(max(Mean[id], 0.01), Ch.rgb, Keep), lerp(0.5, Ch.a, Keep));
-            LNR[t3] = float4(Nr.xy, Nr.z, lerp(0.95, Nr.w, Keep));
+            // The gloss repeats as well, and against a low sun it shows long before the colour does: rows of lines over bare tundra
+            // and snow, plain to see in the Roughness buffer (Kanpeki, 2026-12-31). It goes to its mean, the last mip, much earlier.
+            float KeepR = saturate((Tile[id] / PixelM - 40.0) / 120.0);
+            [branch] if (KeepR < 1.0)
+            {
+                Nr.z = lerp(TexNR.SampleLevel(TexNRSampler, float3(0.5, 0.5, id - 1), 16.0).z, Nr.z, KeepR);
+            }
+            LNR[t3] = float4(Nr.xyz, lerp(0.95, Nr.w, Keep));
             LN[t3] = normalize(lerp(Nv, normalize(Ns), Keep));
         }
         Hl[t3] = TopW[t3] + (LCH[t3].a - 0.5) * 0.6 * (1.0 - FarK);
@@ -432,7 +439,7 @@ float AltM = length(Pp) * 0.01;
         // Past 25 m the relief blurs away and repeats could show: the same texture 7 x larger (and
         // turned) adds large, slow shape to the colour.
         float Broad = saturate(Depth * 0.01 / 40.0 - 0.6) * (1.0 - FarK);
-        [branch] if (Broad > 0.0 && id > 0 && id < 29)
+        [branch] if (Broad > 0.0 && id > 0 && id != 29)
         {
             int Plane2 = Bw.x > Bw.y ? (Bw.x > Bw.z ? 0 : 2) : (Bw.y > Bw.z ? 1 : 2);
             float2 q = Gs.Uv(Plane2, Pm) / (Tile[id] * 16.0), qx = Gs.Uv(Plane2, Dx) / (Tile[id] * 16.0), qy = Gs.Uv(Plane2, Dy) / (Tile[id] * 16.0);
@@ -455,7 +462,7 @@ float AltM = length(Pp) * 0.01;
             // No meadow is one green: dry, straw-coloured rises and steeper banks, deep green where water stays. At the feet
             // the tufts have one colour of their own, so the ground holds back there.
             float Dry = smoothstep(0.34, 0.72, Macro * 0.55 + Mid * 0.15 + F0 * 0.30 + 0.8 * saturate(1.0 - dot(Nv, Up) - 0.02));
-            Blades *= lerp(float3(1.0, 1.0, 1.0), lerp(float3(0.74, 0.88, 0.86), float3(1.62, 1.20, 1.42), Dry), lerp(0.35, 1.0, Away));
+            Blades *= lerp(float3(1.0, 1.0, 1.0), lerp(TurfWet[id], TurfDry[id], Dry), lerp(0.35, 1.0, Away));
             // Clumps with shade between them, where the tufts are too thin to hide the ground and past the last of them. Half a
             // metre here, six metres there: all of one size they looked like camouflage from 30 m up (Kanpeki, 2026-12-31).
             float Grain = saturate(2.0 - PixelM / 0.35);
@@ -605,6 +612,10 @@ def terrain_hlsl(layers, ground=None):
     turf = [L.get("turf", {}) for L in layers]
     tables += hlsl_array("float3", "TurfCol", [[srgb_to_linear(c) for c in t.get("color_srgb", [0, 0, 0])] for t in turf],
                          lambda v: "float3(%.4f, %.4f, %.4f)" % tuple(v))
+    # What dry rises and damp hollows do to the colour of the blades. Straw has less far to go than green grass: with the same
+    # steps it was rust on the rises and a lawn in the hollows (Kanpeki, 2026-12-31).
+    tables += hlsl_array("float3", "TurfWet", [t.get("wet", [0.74, 0.88, 0.86]) for t in turf], lambda v: "float3(%.2f, %.2f, %.2f)" % tuple(v))
+    tables += hlsl_array("float3", "TurfDry", [t.get("dry", [1.62, 1.20, 1.42]) for t in turf], lambda v: "float3(%.2f, %.2f, %.2f)" % tuple(v))
     tables += hlsl_array("float", "TurfNear", [float(t.get("near", 0.0)) for t in turf], lambda v: "%.2f" % v)
     tables += hlsl_array("float", "TurfFar", [float(t.get("far", 0.0)) for t in turf], lambda v: "%.2f" % v)
     tables += hlsl_array("float", "Canopy", [float(L.get("canopy", 0.0)) for L in layers], lambda v: "%.2f" % v)
