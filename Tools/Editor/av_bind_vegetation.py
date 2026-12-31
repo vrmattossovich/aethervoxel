@@ -328,7 +328,7 @@ def make_look(type_name, look, meshes=()):
     through, as in ice or snow, "plant": see plant_look, with "sss" for the light through its leaves,
     "albedo" and "through": linear [r, g, b] means which the colour and the light through are brought to, measured on
     the first of the meshes, "mask": a texture channel such as "...:A" that cuts leaves out of cards, used only if the
-    mesh's own material is cut out too}. Written next to the local library.
+    mesh's own material is cut out too, "most": the strongest tint "albedo" may ask for (2)}. Written next to the local library.
     """
     lib = unreal.MaterialEditingLibrary
     name = "M_AVLook_" + "".join(ch for ch in type_name if ch.isalnum())
@@ -385,7 +385,7 @@ def make_look(type_name, look, meshes=()):
         tint = node(unreal.MaterialExpressionMultiply, -200, 0)
         t = look.get("tint", [1.0, 1.0, 1.0])
         if "plant" in look or "albedo" in look:
-            t = [a * b for a, b in zip(t, matched(name, meshes, look["colour"], look.get("albedo"), "leaf", 2.0, float(look.get("grey", 0.0))))]
+            t = [a * b for a, b in zip(t, matched(name, meshes, look["colour"], look.get("albedo"), "leaf", float(look.get("most", 2.0)), float(look.get("grey", 0.0))))]
         link(grey, "", tint, "A")
         link(node(unreal.MaterialExpressionConstant3Vector, -400, 220, constant=unreal.LinearColor(t[0], t[1], t[2], 1.0)), "", tint, "B")
         clamp = node(unreal.MaterialExpressionSaturate, -50, 0)
@@ -406,8 +406,9 @@ def make_look(type_name, look, meshes=()):
                 sss, sss_out = through, ""
             plant = dict(look["plant"])
             if "tall" not in plant and meshes:
-                plant["tall"] = max(unreal.load_asset(meshes[0]).get_bounding_box().max.z * 0.01, 0.05)
-                log("%s: %.2f m tall in the mesh" % (name, plant["tall"]))
+                box = unreal.load_asset(meshes[0]).get_bounding_box()
+                plant["tall"] = max(box.max.z * 0.01, 0.05)
+                log("%s: %.2f m tall in the mesh, reaching %.2f m under its origin" % (name, plant["tall"], -box.min.z * 0.01))
             last = plant_look(mat, lib, node, link, prop, last, "", sss, sss_out, plant)
         prop(last, "", unreal.MaterialProperty.MP_BASE_COLOR)
     if "mask" in look and meshes:
