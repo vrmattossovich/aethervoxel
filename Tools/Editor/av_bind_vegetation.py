@@ -33,6 +33,7 @@ the ONLY spec used, so a pack only replaces the types it lists (no kind fallback
 Without --local it is merged in front of the shared keywords. Keep pack-specific keyword files
 next to the pack under Content/ThirdParty, not in the repo. A type may also give "scale", "cull"
 (m), "sink" (m), "shadow" (true/false), "variants" (how many meshes at most) and "look" (see make_look) for its binding, and the file may give "pack" (FAVPackParameters fields).
+A type with "absent": true needs no keywords and isn't drawn at all: a gap instead of a generated or wrong plant.
 """
 
 import json
@@ -133,8 +134,8 @@ def load_spec(extra, local=False):
     for t in more.get("types", []):
         if t["name"] in by_name:
             base = by_name[t["name"]]
-            base["keywords"] = t["keywords"] + [k for k in base["keywords"] if k not in t["keywords"]]
-            for key in ("scale", "cull", "sink", "shadow"):
+            base["keywords"] = t.get("keywords", []) + [k for k in base["keywords"] if k not in t.get("keywords", [])]
+            for key in ("scale", "cull", "sink", "shadow", "absent"):
                 if key in t:
                     base[key] = t[key]
         else:
@@ -444,6 +445,7 @@ def make_binding(type_name, kind, paths, extra=None):
     b.set_editor_property("cast_shadow", bool(extra.get("shadow", kind not in NO_SHADOW)))
     b.set_editor_property("collision", kind in COLLIDES)
     b.set_editor_property("sink_depth", float(extra.get("sink", 0.25 if kind in ("Tree", "Rock") else 0.05)))
+    b.set_editor_property("absent", bool(extra.get("absent", False)))
     if extra.get("look"):
         b.set_editor_property("material", make_look(type_name, extra["look"], paths))
     return b
@@ -471,9 +473,10 @@ def main():
     for b in existing:
         tn = str(b.get_editor_property("type_name"))
         key = tn if tn != "None" else "kind:" + str(b.get_editor_property("kind"))
-        if b.get_editor_property("meshes") and key not in auto_names:
+        says = b.get_editor_property("meshes") or b.get_editor_property("absent")
+        if says and key not in auto_names:
             keep.append(b)  # edited by hand: leave it
-        elif add and b.get_editor_property("meshes"):
+        elif add and says:
             carried[key] = b
     kept_keys = set(str(b.get_editor_property("type_name")) for b in keep)
 
@@ -482,6 +485,12 @@ def main():
     unmatched = []
     for t in spec["types"]:
         if t["name"] in kept_keys:
+            continue
+        if t.get("absent"):
+            log("%-20s <- left out" % t["name"])
+            if not dry:
+                new.append(make_binding(t["name"], t["kind"], [], {"absent": True}))
+            written.append(t["name"])
             continue
         paths = matches(meshes, t["keywords"], int(t.get("variants", MAX_VARIANTS)))
         if paths:
