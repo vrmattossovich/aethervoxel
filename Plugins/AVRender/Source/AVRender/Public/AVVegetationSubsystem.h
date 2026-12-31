@@ -129,6 +129,8 @@ public:
 	void LineUp();
 	/** AV.Vegetation.Solid: walks the player's capsule at the nearest trees and rocks of every mesh and says what stopped it, and where. */
 	void CheckSolid();
+	/** AV.Vegetation.KeepCheck: collects garbage now and says whether every mesh and material the plants use is still there. */
+	void CheckKept() const;
 
 protected:
 	virtual bool DoesSupportWorldType(const EWorldType::Type WorldType) const override;
@@ -339,6 +341,7 @@ private:
 	FAVPackParameters PackParams;
 	UPROPERTY() TArray<TObjectPtr<UStaticMesh>> LoadedMeshes; // keeps every bound mesh alive while the body is active
 	UPROPERTY() TArray<TObjectPtr<UStaticMesh>> LastBodyMeshes; // and those of the body before it
+	UPROPERTY() TArray<TObjectPtr<UMaterialInterface>> LoadedMaterials; // the materials bindings name: Visuals alone does not keep them
 	TSharedPtr<FStreamableHandle> MeshLoad;
 	double MeshLoadStart = 0.0;
 	int32 MeshLoadCount = 0;

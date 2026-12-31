@@ -253,7 +253,7 @@ On the test PC:
 
 1. Walk 60 s through forest, meadow, shore and forest edge: no ring where grass ends, no bare discs, no grid.
 2. Look down from 50, 200 and 700 m: no edge between grass and ground colour.
-3. `AV.Vegetation.Sizes`, `AV.Vegetation.Solid`, `AV.Nanite.Audit`: PASS.
+3. `AV.Vegetation.Sizes`, `AV.Vegetation.Solid`, `AV.Vegetation.KeepCheck`, `AV.Nanite.Audit`: PASS.
 4. Standing, walking and sprinting speed against main on the same path; frames over 33 and 50 ms.
 5. Trails: follow one from cover to water, side view for floating plants, wheel and foot contact.
 6. Valleys: lake shore, foot of the falls, from the air and at dawn; water in its bed at every distance; mist without edges.
