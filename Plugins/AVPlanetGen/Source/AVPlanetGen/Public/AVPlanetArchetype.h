@@ -294,6 +294,8 @@ struct AVPLANETGEN_API FAVBiomeDef
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Trails") uint8 TrailMaterial = 3;
 	/** How far a second strand strays from the first in open country; 0 = one line. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Trails", meta = (ClampMin = "0", ClampMax = "4", Units = "m")) double TrailBraid = 0.0;
+	/** Share of the level ground that is a marsh with open pools between hummocks. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Water", meta = (ClampMin = "0", ClampMax = "1")) double Pools = 0.0;
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Materials", meta = (Units = "m")) double TopsoilDepth = 0.75;
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Materials", meta = (Units = "m")) double SoilDepth = 4.0;
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Materials", meta = (ClampMin = "0", ClampMax = "89", Units = "deg")) double CliffSlopeDegrees = 45.0;

@@ -106,6 +106,8 @@ struct AVCORE_API FAVWaterBody
 	UPROPERTY(BlueprintReadOnly, Category = "AetherVoxel|Water") bool bFrozen = false;
 	/** Set for a lake of irregular shape, which comes as several bodies side by side; ShoreRadius is then half a side. */
 	TSharedPtr<const FAVWaterSheet> Sheet;
+	/** From GetPools: a marsh's water, drawn only near the camera. */
+	bool bPool = false;
 };
 
 /** An alpine valley: its lake, and the stream that falls over its headwall into it. Plain struct: never reflected. */
@@ -268,6 +270,12 @@ public:
 	 * and cache by FAVWaterBody::Id.
 	 */
 	virtual void GetLakes(const FVector3d& FrameLocalPosition, double SearchRadius, TArray<FAVWaterBody>& Out) const = 0;
+
+	/**
+	 * The still water between the hummocks of a marsh, as sheets (FAVWaterBody::Sheet). Too many and too small to be
+	 * lakes: ask for those a walker can see. Some 80 ms for 900 m of marsh: call from a worker.
+	 */
+	virtual void GetPools(const FVector3d& FrameLocalPosition, double SearchRadius, TArray<FAVWaterBody>& Out) const {}
 
 	/**
 	 * Animal trails whose gathering place lies near FrameLocalPosition (at least those reaching within SearchRadius

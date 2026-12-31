@@ -51,9 +51,10 @@ namespace AV::PlanetGen::Tests
 		// Re-pinned 2026-12-24: tunnels keep their cover under beaches and the sea bed.
 		// Home re-pinned 2026-12-26: turf and soft rock edges from the ecology (materials only, distances identical), then
 		// alpine valleys and lasting snow (heights change inside a valley's reach only, materials also on high cold ground).
-		// Home (with its trails and map) re-pinned 2026-12-31: dry grass in savanna, scrub, tundra and alps (materials only).
+		// Home (with its trails and map) re-pinned 2026-12-31: dry grass in savanna, scrub, tundra and alps (materials only),
+		// then the pools and hummocks of its marshes (heights change in the wetland only; on the map its hills are lower too).
 		// Home and DuneWorld re-pinned 2026-12-25: tunnel mouths show soil and weathered rock (materials only).
-		{Presets::Id::TemperateHome, Presets::HomePlanetSeed, 0xa443b5af44c544efull},
+		{Presets::Id::TemperateHome, Presets::HomePlanetSeed, 0x40f2c53efb59e490ull},
 		// The moon, DuneWorld and the volcanic world re-pinned 2026-12-24: every biome altitude limit fades (SoftenBiomeBorders).
 		{Presets::Id::AirlessMoon, Presets::MoonSeed, 0x88dbfa34904b26ccull},
 		{Presets::Id::DuneWorld, Presets::HomePlanetSeed, 0x15e0cc59c25b4543ull},
@@ -2704,8 +2705,54 @@ namespace AV::PlanetGen::Tests
 		MapLakesHold(R, G, "Map planet", 1);
 	}
 
+	/** A marsh: pools with a sheet of water on each and none beside them, ground without steps, and few trees in it. */
+	inline void MarshHoldsWater(Reporter& R, const PlanetGenerator& G)
+	{
+		const double Radius = G.GetRadius();
+		const double La = 31.8976 / 57.29577951308232, Lo = -91.1438 / 57.29577951308232;
+		const DVec3 D{std::cos(La) * std::cos(Lo), std::cos(La) * std::sin(Lo), -std::sin(La)};
+		const DVec3 X = Cross(DVec3{0, 0, 1}, D).Normalized(), Y = Cross(D, X);
+		int32_t Wet = 0, Marsh = 0, Rough = 0;
+		double Deepest = 0.0;
+		constexpr int32_t N = 60;
+		for (int32_t K = 0; K < N * N; ++K)
+		{
+			const DVec3 P = D * Radius + X * ((K % N - N / 2) * 11.3) + Y * ((K / N - N / 2) * 11.3);
+			const SurfaceInfo S = G.QuerySurface(P.Normalized(), 1);
+			Marsh += S.Marsh > 0.5 ? 1 : 0;
+			Wet += S.bUnderwater ? 1 : 0;
+			Deepest = S.bUnderwater && S.WaterLevel - S.Height > Deepest ? S.WaterLevel - S.Height : Deepest;
+			const double Step = 0.05, Rise = (G.QuerySurface((P + X * Step).Normalized(), 1).Height - G.QuerySurface((P - X * Step).Normalized(), 1).Height) / (2.0 * Step);
+			Rough += std::abs(Rise - Dot(S.Gradient, X)) > 0.05 ? 1 : 0;
+		}
+		R.True("Marsh: pools cover a fifth to a half of it", Marsh > N * N / 2 && Wet * 5 > Marsh && Wet * 2 < Marsh);
+		R.True("Marsh: they are shallow enough to wade", Deepest > 0.4 && Deepest < 1.0);
+		R.True("Marsh: its ground is smooth and its slope exact", Rough < N * N / 200);
+
+		std::vector<PlanetGenerator::LakeSheet> Sheets;
+		G.PoolsNear(D * Radius, 300.0, Sheets);
+		int32_t Floating = 0, Missing = 0, Down = 0;
+		for (size_t K = 0; K < Sheets.size(); ++K)
+		{
+			const PlanetGenerator::LakeSheet& S = Sheets[K];
+			const int32_t Row = S.Steps + 1;
+			Down += Dot(Cross(S.Points[1] - S.Points[0], S.Points[static_cast<size_t>(Row)] - S.Points[0]), S.Centre) > 0.0 ? 0 : 1;
+			for (int32_t C = static_cast<int32_t>(K % 7); C < S.Steps * S.Steps; C += 7)
+			{
+				const size_t A = static_cast<size_t>(C / S.Steps * Row + C % S.Steps), B = A + static_cast<size_t>(Row);
+				const SurfaceInfo At = G.QuerySurface((S.Points[A] + S.Points[A + 1] + S.Points[B] + S.Points[B + 1]).Normalized(), 0);
+				const bool bOwn = At.bUnderwater && At.WaterLevel == S.Level;
+				const bool bDrawn = S.Wet[A] && S.Wet[A + 1] && S.Wet[B] && S.Wet[B + 1];
+				Floating += bDrawn && !bOwn && At.Height < S.Level - 0.02 ? 1 : 0;
+				Missing += !bDrawn && bOwn ? 1 : 0;
+			}
+		}
+		R.True("Marsh: its water comes as sheets that face up", Sheets.size() > 3 && Down == 0);
+		R.True("Marsh: no sheet hangs over lower ground, no pool is without one", Floating == 0 && Missing == 0);
+	}
+
 	/** The home planet's own map (Content/AVPlanets/Aster.avmap), for runners that can read the file. */
-	inline constexpr uint64_t GoldenMapHash = 0xc3bab54f39bec04eull;
+	inline constexpr uint64_t GoldenMapHash = 0xe340811e20e40249ull;
 	/** The forest at the start leaves room for a take-off: 440 m of level grass, 50 m wide, without a tree, a rock or a log. */
 	inline void StartMeadowTakesAnAircraft(Reporter& R, const PlanetGenerator& G, const DVec3& Start)
 	{
@@ -2805,6 +2852,7 @@ namespace AV::PlanetGen::Tests
 			&& std::abs(std::atan2(Start.Y, Start.X) * 57.29577951308232 - Def.StartLongitude) < 1e-6);
 		StartMeadowTakesAnAircraft(R, G, Start);
 		MapLakesHold(R, G, "Home map", 97);
+		MarshHoldsWater(R, G);
 		ValleysAreAlpine(R, G, MakeMapPlanet(Map, false));
 		MapLandLooksNatural(R, G, *Map);
 	}

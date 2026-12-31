@@ -39,6 +39,7 @@
 #include "Pure/AVDensity.h"
 #include "Pure/AVEnvironmentModel.h"
 
+#include <algorithm>
 #include <atomic>
 #include <cmath>
 #include <cstdint>
@@ -71,6 +72,7 @@ namespace AV::PlanetGen
 		double WaterLevel = -1.0e30;
 		/** Distance to the nearest lake centre in lake radii (capped at 4; 4 = no lake). */
 		double LakeT = 4.0;
+		double Marsh = 0.0; // share of a marsh's pools and hummocks in the ground (LakeT follows their water's edge)
 		uint64_t LakeId = 0;
 		bool bLakeFrozen = false;
 		/**
@@ -97,6 +99,14 @@ namespace AV::PlanetGen
 	};
 
 	constexpr double NoWater = -1.0e30;
+
+	/** One basin of a marsh: PlanetGenerator::PoolAt. */
+	struct PoolCell
+	{
+		bool bValid = false;
+		double U = 0.0, V = 0.0; // its middle, in cells of the grid
+		double Level = 0.0;      // water surface, m above the mean radius
+	};
 
 	/** A validated lake (see LakeDef). Pure function of (seed, archetype, lake cell). */
 	struct LakeSite
@@ -434,6 +444,7 @@ namespace AV::PlanetGen
 		NodeCache<MacroInfo> Macro{11, true};
 		NodeCache<CavePacked> Caves{12};
 		NodeCache<LakeSite> Lakes{7, true};
+		NodeCache<PoolCell> Pools{8, true};
 		NodeCache<ValleySite> Valleys{6, true};
 		NodeCache<RuinSite> Ruins{7, true};
 		RuinPartStates RuinStates[4];
@@ -465,6 +476,7 @@ namespace AV::PlanetGen
 			Macro.Reset(Owner);
 			Caves.Reset(Owner);
 			Lakes.Reset(Owner);
+			Pools.Reset(Owner);
 			Valleys.Reset(Owner);
 			Ruins.Reset(Owner);
 			for (RuinPartStates& St : RuinStates)
@@ -814,6 +826,10 @@ namespace AV::PlanetGen
 			{
 				ApplyLake(Lake, Q, Lod, H, G, S);
 			}
+			else if (Lod <= PoolMaxLod)
+			{
+				ApplyPools(Dir, Q, Lod, Ctx, H, G, S);
+			}
 			if (Map)
 			{
 				ApplyMapLake(Dir, Lod, H, G, S);
@@ -883,6 +899,7 @@ namespace AV::PlanetGen
 			SurfaceInfo S;
 			S.CaveRegion = 0.0;
 			S.LakeT = 0.0;
+			S.Marsh = 0.0;
 			S.Soil = S.Open = S.Light = S.Footing = 0.0;
 			int32_t Dominant = 0;
 			int32_t Wettest = 0;
@@ -898,6 +915,7 @@ namespace AV::PlanetGen
 				S.StrataOffset += Nd.StrataOffset * W;
 				S.CaveRegion += Nd.CaveRegion * W;
 				S.LakeT += Nd.LakeT * W;
+				S.Marsh += Nd.Marsh * W;
 				S.LakeCover += Nd.LakeCover * W;
 				S.Soil += Nd.Soil * W;
 				S.Open += Nd.Open * W;
@@ -1943,7 +1961,19 @@ namespace AV::PlanetGen
 			// Coasts keep the map's outline: added relief is low where the land meets the sea. (The gradients
 			// of the amplitudes are neglected: they change over kilometres.)
 			const double Shore = 0.2 + 0.8 * SmoothStep(0.0, 80.0, H < 0.0 ? -H : H);
-			const double Ridge = (D.RidgeShare * M.Rugged < D.RidgeMax ? D.RidgeShare * M.Rugged : D.RidgeMax) * Shore;
+			double Moist = Map->Moisture(P) + EvalLayer(Cm.MoistureNoise, Seed, Q).Value * D.MoistureNoise;
+			// Water gathers on low, level land that isn't dry: the marshes of the middle latitudes (25 to 50 degrees).
+			// Elsewhere it would turn savanna into rainforest, which the map doesn't show.
+			const double SinLat = (Q.Z < 0.0 ? -Q.Z : Q.Z) / Radius;
+			const double Basin = SmoothStep(0.38, 0.46, SinLat) * (1.0 - SmoothStep(0.7, 0.78, SinLat))
+				* (1.0 - SmoothStep(0.4 * D.MarshHeight, D.MarshHeight, H)) * (1.0 - SmoothStep(0.4 * D.MarshRelief, D.MarshRelief, M.Rugged));
+			if (Moist < D.MarshMoisture)
+			{
+				Moist += (D.MarshMoisture - Moist) * Basin * SmoothStep(0.16, 0.26, Moist);
+			}
+			// Water stands only where the land is flat: a marsh has filled its hollows with peat and silt.
+			const double Hilly = 1.0 - D.MarshLevelling * Basin * SmoothStep(0.5, 0.68, Moist);
+			const double Ridge = (D.RidgeShare * M.Rugged < D.RidgeMax ? D.RidgeShare * M.Rugged : D.RidgeMax) * Shore * Hilly;
 			if (Ridge > 0.0)
 			{
 				const NoiseSample R = EvalLayer(D.Ridges, Seed, Q, MinWave);
@@ -1954,8 +1984,8 @@ namespace AV::PlanetGen
 			if (D.HillHeight > 0.0)
 			{
 				const NoiseSample Hl = EvalLayer(D.Hills, Seed, Q, MinWave);
-				H += Hl.Value * D.HillHeight * Shore;
-				G += Hl.Gradient * (D.HillHeight * Shore);
+				H += Hl.Value * D.HillHeight * Shore * Hilly;
+				G += Hl.Gradient * (D.HillHeight * Shore * Hilly);
 			}
 			// Land of the map stays land: hills and dips together put a fifth of the lowest plains under water, as ponds of the sea.
 			const double Land = S.Value * D.HeightScale;
@@ -1977,17 +2007,6 @@ namespace AV::PlanetGen
 			M.BaseHeight = H;
 			M.BaseGrad = G;
 			M.TempNoise = Cm.TemperatureNoiseC > 0.0 ? EvalLayer(Cm.TemperatureNoise, Seed, Q).Value : 0.0;
-			double Moist = Map->Moisture(P) + EvalLayer(Cm.MoistureNoise, Seed, Q).Value * D.MoistureNoise;
-			if (Moist < D.MarshMoisture)
-			{
-				// Water gathers on low, level land that isn't dry: the marshes of the middle latitudes (25 to 50 degrees).
-				// Elsewhere it would turn savanna into rainforest, which the map doesn't show.
-				const double SinLat = (Q.Z < 0.0 ? -Q.Z : Q.Z) / Radius;
-				const double Marsh = SmoothStep(0.38, 0.46, SinLat) * (1.0 - SmoothStep(0.7, 0.78, SinLat))
-					* SmoothStep(0.16, 0.26, Moist) * (1.0 - SmoothStep(0.4 * D.MarshHeight, D.MarshHeight, H))
-					* (1.0 - SmoothStep(0.4 * D.MarshRelief, D.MarshRelief, M.Rugged));
-				Moist += (D.MarshMoisture - Moist) * Marsh;
-			}
 			M.MoistNoise = Moist; // see Climate()
 			M.CaveRegion = Arch.Caves.bEnabled ? EvalLayer(Arch.Caves.RegionMask, Seed, Q).Value : -1.0;
 			M.StrataOffset = Arch.Strata.WarpAmplitude > 0.0 ? EvalLayer(Arch.Strata.Warp, Seed, Q, MinWave).Value * Arch.Strata.WarpAmplitude : 0.0;
@@ -2514,6 +2533,200 @@ namespace AV::PlanetGen
 			}
 		}
 
+		// --- Pools of a marsh ---------------------------------------------------------------
+
+		/**
+		 * A marsh on nearly level land: low hummocks and pools between them in one sheet of still water. Where the
+		 * land falls, the water goes down in steps of PoolLift with a low dam at each, as in a fen on a gentle slope.
+		 * The water's level belongs to the Voronoi cells of one jittered point per cell of a grid on the cube faces,
+		 * seen through a warp; neighbours at the same level are one basin and show no border.
+		 */
+		static constexpr double PoolSize = 150.0;      // m, a cell of the grid at the middle of a cube face
+		static constexpr double PoolLift = 0.8;        // m between two levels
+		static constexpr double PoolFall = 3.5;        // m the land may drop over that length
+		static constexpr double PoolDepth = 0.95;      // m
+		static constexpr int32_t PoolMaxLod = 6;       // 32 m voxels
+		static constexpr int32_t PoolFlatLod = 4;      // 8 m voxels: pools and hummocks as one even ground with water in its colour
+		static constexpr double PoolStep = 0.2;        // cells: half as wide on each side is the change of level between two basins
+		static constexpr double PoolRim = 0.34;        // cells: the dam begins here
+
+		int64_t PoolGrid() const { return CubeSphere::Resolution(Radius, PoolSize); }
+
+		double PoolShare(const SurfaceInfo& S) const
+		{
+			const auto Of = [&](int32_t Biome) { return Biome >= 0 && Arch.Biomes[static_cast<size_t>(Biome)].Pools > 0.0 ? 1.0 : 0.0; };
+			return Of(S.Biome) * (1.0 - S.Blend2 - S.Blend3) + Of(S.Biome2) * S.Blend2 + Of(S.Biome3) * S.Blend3;
+		}
+
+		PoolCell PoolAt(int32_t Face, int64_t I, int64_t J, int64_t N, SampleContext* Ctx) const
+		{
+			const uint64_t H = CornerHash(SubSeed(Seed, 0x900135ull), I, J, Face);
+			bool bFound = false;
+			PoolCell* Slot = Ctx ? Ctx->Pools.FindOrClaim(CellKey(H, I, J, Face), bFound) : nullptr;
+			if (bFound)
+			{
+				return *Slot;
+			}
+			PoolCell C;
+			C.U = static_cast<double>(I) + 0.25 + 0.5 * HashToUnit(Mix64(H ^ 0x11));
+			C.V = static_cast<double>(J) + 0.25 + 0.5 * HashToUnit(Mix64(H ^ 0x22));
+			const double Half = 0.5 * static_cast<double>(N);
+			const DVec3 Dir = CubeSphere::ToCube(Face, C.U / Half - 1.0, C.V / Half - 1.0).Normalized();
+			// None along the edges of the cube faces, where the grid of the next face would have to join.
+			if (I >= 2 && J >= 2 && I + 2 < N && J + 2 < N && !MapLakeNear(Dir))
+			{
+				SurfaceInfo Cl;
+				const MacroInfo M0 = EvalMacroNode(Dir, LakeLevelLod);
+				Climate(Dir, M0, M0.BaseHeight, M0.Continentalness, Cl);
+				PickBiome(M0.BaseHeight, Cl, M0.Stray, M0.Inland);
+				const DVec3 Slope = M0.BaseGrad - Dir * Dot(M0.BaseGrad, Dir);
+				LakeSite Lake;
+				ValleySite Valley;
+				C.Level = FastFloor(M0.BaseHeight / PoolLift) * PoolLift + 0.2;
+				C.bValid = Cl.Biome >= 0 && PoolShare(Cl) > 0.4 && HashToUnit(H) < Arch.Biomes[static_cast<size_t>(Cl.Biome)].Pools &&
+					Slope.Length() * PoolSize < PoolFall && C.Level > 0.5 && !FindLakeSite(Dir * Radius, nullptr, Lake) && !FindValley(Dir * Radius, nullptr, Valley);
+			}
+			if (Slot)
+			{
+				*Slot = C;
+			}
+			return C;
+		}
+
+		/** Where a point lies among the basins. */
+		struct PoolPlace
+		{
+			double Level = 0.0;   // m, between the levels of the basins that meet here
+			double Share = 0.0;   // of basins that hold water
+			double Gap = 9.0;     // cells further to the nearest point with another level than to the nearest of all: 0 on the border
+			bool bOwn = false;    // the nearest point is a basin's
+			double Own = 0.0;     // m, its level
+			DVec3 LevelGradient, ShareGradient, GapGradient;
+		};
+
+		void PlaceAmongPools(const DVec3& Dir, const DVec3& Q, SampleContext* Ctx, PoolPlace& Out) const
+		{
+			const int64_t N = PoolGrid();
+			const double Half = 0.5 * static_cast<double>(N);
+			const CubeSphere::FaceCoord F = CubeSphere::FromDirection(Dir);
+			const NoiseLayer Bend{NoiseKind::Fbm, 85.0, 2, 2.0, 0.5, 0.0, 0xBE4Dull}, Bend2{NoiseKind::Fbm, 85.0, 2, 2.0, 0.5, 0.0, 0xBE4Eull};
+			const NoiseSample WU = EvalLayer(Bend, Seed, Q), WV = EvalLayer(Bend2, Seed, Q);
+			constexpr double Warp = 0.3;
+			const double U = (F.U + 1.0) * Half + Warp * WU.Value, V = (F.V + 1.0) * Half + Warp * WV.Value;
+			// d(U, V) / dQ: U = Dir.A / Dir.Normal
+			const DVec3 Normal = CubeSphere::ToCube(F.Face, 0.0, 0.0), A = CubeSphere::ToCube(F.Face, 1.0, 0.0) - Normal, B = CubeSphere::ToCube(F.Face, 0.0, 1.0) - Normal;
+			const double PerM = Half / (Dot(Dir, Normal) * Radius);
+			const DVec3 GU = (A - Normal * F.U) * PerM + WU.Gradient * Warp, GV = (B - Normal * F.V) * PerM + WV.Gradient * Warp;
+			const int64_t CI = static_cast<int64_t>(FastFloor(U)), CJ = static_cast<int64_t>(FastFloor(V));
+			PoolCell Cells[9];
+			double D[9];
+			DVec3 G[9];
+			int32_t Best = 0;
+			for (int32_t K = 0; K < 9; ++K)
+			{
+				Cells[K] = PoolAt(F.Face, CI + K % 3 - 1, CJ + K / 3 - 1, N, Ctx);
+				const double DU = U - Cells[K].U, DV = V - Cells[K].V;
+				D[K] = std::sqrt(DU * DU + DV * DV);
+				G[K] = D[K] > 1.0e-9 ? (GU * DU + GV * DV) * (1.0 / D[K]) : DVec3{};
+				Best = D[K] < D[Best] ? K : Best;
+			}
+			Out.bOwn = Cells[Best].bValid;
+			Out.Own = Cells[Best].Level;
+			for (int32_t K = 0; K < 9; ++K)
+			{
+				if ((Cells[K].bValid != Cells[Best].bValid || Cells[K].Level != Cells[Best].Level) && D[K] - D[Best] < Out.Gap)
+				{
+					Out.Gap = D[K] - D[Best];
+					Out.GapGradient = G[K] - G[Best];
+				}
+			}
+			double Sum = 0.0, Wet = 0.0, Level = 0.0;
+			DVec3 GSum{}, GWet{}, GLevel{};
+			for (int32_t K = 0; K < 9; ++K)
+			{
+				const double X = 1.0 - (D[K] - D[Best]) / PoolStep;
+				if (X <= 0.0)
+				{
+					continue;
+				}
+				const DVec3 GW = (G[K] - G[Best]) * (-2.0 * X / PoolStep);
+				Sum += X * X;
+				GSum += GW;
+				if (Cells[K].bValid)
+				{
+					Wet += X * X;
+					GWet += GW;
+					Level += X * X * Cells[K].Level;
+					GLevel += GW * Cells[K].Level;
+				}
+			}
+			Out.Share = Wet / Sum;
+			Out.ShareGradient = (GWet - GSum * Out.Share) * (1.0 / Sum);
+			if (Wet > 0.0)
+			{
+				Out.Level = Level / Wet;
+				Out.LevelGradient = (GLevel - GWet * Out.Level) * (1.0 / Wet);
+			}
+		}
+
+		void ApplyPools(const DVec3& Dir, const DVec3& Q, int32_t Lod, SampleContext* Ctx, double& H, DVec3& G, SurfaceInfo& S) const
+		{
+			// Nothing beyond the wetland (its share changes over 100 m and more).
+			const double Land = SmoothStep(0.25, 0.5, PoolShare(S));
+			if (Land <= 0.0 || !Arch.Lakes.bEnabled)
+			{
+				return;
+			}
+			PoolPlace P;
+			PlaceAmongPools(Dir, Q, Ctx, P);
+			const double W = P.Share * Land;
+			if (W <= 0.0)
+			{
+				return;
+			}
+			constexpr double RimHeight = 0.35;
+			double Rise = 0.15, DRise = 0.0, Broad = 0.12;
+			DVec3 GN{}, GBroad{};
+			if (Lod < PoolFlatLod)
+			{
+				const NoiseLayer Hummocks{NoiseKind::Fbm, 120.0, 6, 2.0, 0.62, 0.0, 0x4A35ull};
+				const NoiseSample N = EvalLayer(Hummocks, Seed, Q, 2.0 * VoxelSize(Lod));
+				// Flat beds and flat tops: x / (1 + |x|), with a deeper water side than a dry one.
+				const double X = 3.0 * N.Value + 0.05;
+				const double Size = X < 0.0 ? PoolDepth : 0.5, K = 1.0 / (1.0 + (X < 0.0 ? -X : X) / Size);
+				Rise = X * K;
+				DRise = 3.0 * K * K;
+				GN = N.Gradient;
+				// The dams are as uneven as the hummocks.
+				Broad = 0.12 + 0.5 * N.Value;
+				GBroad = Broad > 0.0 ? GN * 0.5 : DVec3{};
+				Broad = Broad > 0.0 ? Broad : 0.0;
+			}
+			double DRim = 0.0;
+			const double Inside = SmoothStep(PoolStep, PoolRim, P.Gap - Broad, &DRim);
+			const double Bed = P.Level + RimHeight + (Rise - RimHeight) * Inside;
+			const DVec3 GBed = P.LevelGradient + GN * (DRise * Inside) + (P.GapGradient - GBroad) * (DRim * (Rise - RimHeight));
+			const double Diff = Bed - H;
+			G = G * (1.0 - W) + GBed * W + P.ShareGradient * (Land * Diff);
+			H += W * Diff;
+			S.Marsh = W;
+			if (Lod >= PoolFlatLod)
+			{
+				S.LakeCover = 0.4 * W * Inside;
+				return;
+			}
+			// Reeds stand from 0.35 m of water to 0.3 m above it (LakeDef::ShoreVegetation*).
+			const double Over = H - P.Level;
+			const double At = Over < 0.0 ? 1.0 + Over / 8.75 : 1.0 + Over / 1.2;
+			S.LakeT = At + (4.0 - At) * (1.0 - W);
+			S.LakeT = S.LakeT < 4.0 ? S.LakeT : 4.0;
+			if (P.bOwn && P.Gap > PoolStep && W > 0.5 && P.Own > S.WaterLevel)
+			{
+				S.WaterLevel = P.Own;
+				S.LakeId = PoolWaterId;
+			}
+		}
+
 		// --- Lakes of a terrain map (private) -----------------------------------------------
 
 		/** Fine relief on the most rugged ground of a map, as a multiple of DetailHeight on top of it. */
@@ -2696,7 +2909,114 @@ namespace AV::PlanetGen
 			}
 		}
 
+		static constexpr uint64_t PoolWaterId = 0x9001000000000000ull;
+
+		/** The water of the marsh basins (see PoolAt) within SearchRadius of P: a sheet per 2 x 2 cells of their grid and level. Some 80 ms for 900 m of marsh: call from a worker. */
+		void PoolsNear(const DVec3& P, double SearchRadius, std::vector<LakeSheet>& Out) const
+		{
+			bool bAny = false;
+			for (const BiomeDef& B : Arch.Biomes)
+			{
+				bAny |= B.Pools > 0.0;
+			}
+			if (!bAny || !Arch.Lakes.bEnabled || Arch.Kind != WorldKind::Rocky || P.LengthSquared() < 1.0)
+			{
+				return;
+			}
+			const DVec3 Up = P.Normalized();
+			const int64_t N = PoolGrid();
+			const std::unique_ptr<SampleContext> Ctx = std::make_unique<SampleContext>(); // neighbours are asked for again and again
+			const double Half = 0.5 * static_cast<double>(N);
+			for (int32_t Face = 0; Face < 6; ++Face)
+			{
+				const double Depth = Dot(Up, CubeSphere::ToCube(Face, 0.0, 0.0));
+				if (Depth < 0.5)
+				{
+					continue;
+				}
+				const DVec3 On = Up / Depth, Normal = CubeSphere::ToCube(Face, 0.0, 0.0);
+				const double U = (Dot(On, CubeSphere::ToCube(Face, 1.0, 0.0) - Normal) + 1.0) * Half, V = (Dot(On, CubeSphere::ToCube(Face, 0.0, 1.0) - Normal) + 1.0) * Half;
+				const double Reach = SearchRadius / (Depth * Depth * Radius) * Half + 1.0; // cells get narrower towards the corners
+				const int64_t I0 = static_cast<int64_t>(U - Reach), I1 = static_cast<int64_t>(U + Reach), J0 = static_cast<int64_t>(V - Reach), J1 = static_cast<int64_t>(V + Reach);
+				for (int64_t J = J0 > 1 ? J0 & ~int64_t{1} : 0; J <= J1 && J + 1 < N; J += 2)
+				{
+					for (int64_t I = I0 > 1 ? I0 & ~int64_t{1} : 0; I <= I1 && I + 1 < N; I += 2)
+					{
+						const DVec3 Mid = CubeSphere::ToCube(Face, CubeSphere::NodeCoord(I + 1, N), CubeSphere::NodeCoord(J + 1, N)).Normalized();
+						if ((Mid - Up).Length() * Radius <= SearchRadius )
+						{
+							AddPoolSheets(Face, I, J, N, *Ctx, Out);
+						}
+					}
+				}
+			}
+		}
+
 	private:
+		void AddPoolSheets(int32_t Face, int64_t I, int64_t J, int64_t N, SampleContext& Ctx, std::vector<LakeSheet>& Out) const
+		{
+			constexpr int32_t Steps = 64;
+			const double Half = 0.5 * static_cast<double>(N);
+			Ctx.Reset(Id);
+			// The warp reaches less than one cell far.
+			double Levels[36];
+			int32_t NumLevels = 0;
+			for (int32_t K = 0; K < 36; ++K)
+			{
+				const int64_t CI = I + K % 6 - 2, CJ = J + K / 6 - 2;
+				const PoolCell C = PoolAt(Face, CI, CJ, N, &Ctx);
+				bool bKnown = !C.bValid;
+				for (int32_t L = 0; L < NumLevels; ++L) bKnown |= Levels[L] == C.Level;
+				if (!bKnown) Levels[NumLevels++] = C.Level;
+			}
+			if (NumLevels == 0)
+			{
+				return;
+			}
+			constexpr size_t Num = static_cast<size_t>(Steps + 1) * (Steps + 1);
+			std::vector<DVec3> Points(Num);
+			std::vector<double> At(Num, NoWater);
+			for (int32_t Y = 0; Y <= Steps; ++Y)
+			{
+				for (int32_t X = 0; X <= Steps; ++X)
+				{
+					// Seen from outside, the grid of an opposite face runs the other way round. Exact in binary: neighbours share their edge.
+					const double U = static_cast<double>(I) + 2.0 * static_cast<double>(Face & 1 ? Steps - X : X) / Steps, V = static_cast<double>(J) + 2.0 * static_cast<double>(Y) / Steps;
+					const size_t K = static_cast<size_t>(Y * (Steps + 1) + X);
+					Points[K] = CubeSphere::ToCube(Face, U / Half - 1.0, V / Half - 1.0).Normalized();
+					PoolPlace P;
+					PlaceAmongPools(Points[K], Points[K] * Radius, &Ctx, P);
+					if (P.bOwn && P.Gap > 0.9 * PoolStep)
+					{
+						At[K] = P.Own;
+					}
+				}
+			}
+			for (int32_t L = 0; L < NumLevels; ++L)
+			{
+				LakeSheet S;
+				bool bAny = false;
+				for (const double A : At)
+				{
+					S.Wet.push_back(A == Levels[L] ? 1 : 0);
+					bAny |= A == Levels[L];
+				}
+				if (!bAny)
+				{
+					continue;
+				}
+				S.Level = Levels[L];
+				S.LakeId = PoolWaterId;
+				S.Id = PoolWaterId ^ (static_cast<uint64_t>(Face) << 44) ^ (static_cast<uint64_t>(I) << 22) ^ static_cast<uint64_t>(J) ^
+					(static_cast<uint64_t>(FastFloor(S.Level / PoolLift)) << 52);
+				S.Steps = Steps;
+				S.Points = Points;
+				S.Centre = Points[Num / 2];
+				S.HalfWidth = PoolSize;
+				Out.push_back(std::move(S));
+			}
+		}
+
 		void AddLakeSheet(int32_t Lake, uint64_t SheetId, int32_t X, int32_t Y, int32_t Wide, int32_t High, int32_t Steps, std::vector<LakeSheet>& Out) const
 		{
 			LakeSheet S;
@@ -4556,13 +4876,13 @@ namespace AV::PlanetGen
 			{
 				// A lake below the voxel size: the ground's own surface with water blended in by the
 				// share of the cell the lake covers, so a 120 m pond is a faint tint on a 1 km cell.
-				Out.Material = bCliff ? B1.CliffMaterial : B1.SurfaceMaterial;
+				Out.Material = bCliff ? B1.CliffMaterial : (S.Marsh > 0.5 && S.Turf > 0.5 && B1.CoverMaterial != Mat::None ? B1.CoverMaterial : B1.SurfaceMaterial);
 				Out.SecondaryMaterial = S.bLakeFrozen ? Mat::Ice : Mat::Water;
 				const double C = S.LakeCover < 1.0 ? S.LakeCover : 1.0;
 				Out.Blend = static_cast<uint8_t>(C * 255.0 + 0.5);
 				return;
 			}
-			if (Lk.bEnabled && S.LakeT < 1.0 + Lk.ShoreBand && !bCliff)
+			if (Lk.bEnabled && S.LakeT < 1.0 + Lk.ShoreBand && !bCliff && S.Marsh < 0.05) // a marsh is mud and turf to the water's edge
 			{
 				// Lake bed (silt) and a sandy shore ring; below the topsoil the biome subsurface.
 				Out.Material = Depth >= Topsoil ? B1.SubsurfaceMaterial : (S.LakeT > 1.0 - Lk.ShoreBand ? Lk.ShoreMaterial : Lk.BedMaterial);

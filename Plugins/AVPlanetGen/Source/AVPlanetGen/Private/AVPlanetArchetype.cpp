@@ -194,6 +194,7 @@ void UAVPlanetArchetype::ToPure(PG::PlanetArchetype& O) const
 		P.TrailDepth = B.TrailDepth;
 		P.TrailMaterial = B.TrailMaterial;
 		P.TrailBraid = B.TrailBraid;
+		P.Pools = B.Pools;
 		P.TopsoilDepth = B.TopsoilDepth;
 		P.SoilDepth = B.SoilDepth;
 		P.CliffSlope = SlopeFromDegrees(B.CliffSlopeDegrees);
@@ -500,6 +501,7 @@ void UAVPlanetArchetype::FromPure(const PG::PlanetArchetype& In)
 		U.TrailDepth = B.TrailDepth;
 		U.TrailMaterial = B.TrailMaterial;
 		U.TrailBraid = B.TrailBraid;
+		U.Pools = B.Pools;
 		U.TopsoilDepth = B.TopsoilDepth;
 		U.SoilDepth = B.SoilDepth;
 		U.CliffSlopeDegrees = DegreesFromSlope(B.CliffSlope);

@@ -434,6 +434,11 @@ namespace AV::PlanetGen
 			{
 				continue;
 			}
+			// A marsh is shore all over: a tree here and there, not a wood.
+			if (bShore && V->Kind == VegetationKind::Tree && HashToUnit(Mix64(H ^ 0x11)) < 0.8 * S.Marsh)
+			{
+				continue;
+			}
 			// Neither trees nor rocks nor logs nor tall grass on the meadow by the start: an aircraft takes off there.
 			if ((!Pass.bSmall || V->bTallGrass) && HashToUnit(Mix64(H ^ 0xF)) < G.StartMeadow(Dir))
 			{
