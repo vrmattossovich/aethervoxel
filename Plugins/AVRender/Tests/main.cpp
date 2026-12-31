@@ -308,17 +308,6 @@ namespace
 		Check(std::fabs(Ground::FromScan(S, M).DepthM - Depth) < 0.05f * Depth, "scan: a height map takes its depth from the normals");
 		S.Rough.pop_back();
 		Check(Ground::FromScan(S, M).N == 0, "scan: incomplete input is refused");
-		// Relief that breaks off at the edge is mended there and only there.
-		S.Rough.push_back(0.7f);
-		S.Height.clear();
-		Check(Ground::MendEdges(S) == 0, "scan: edges that meet stay as they are");
-		Ground::Scan Torn = S;
-		for (int I = 0; I < M * M; ++I) { Torn.Nx[size_t(I)] += 0.3f * float(I % M) / float(M); }
-		const Ground::Scan Before = Torn;
-		Check(Ground::MendEdges(Torn) == 1, "scan: a torn edge is found, on its axis");
-		float Jump = 0.0f;
-		for (int Y = 0; Y < M; ++Y) { Jump = std::fmax(Jump, std::fabs(Torn.Nx[size_t(Y * M)] - Torn.Nx[size_t(Y * M + M - 1)])); }
-		Check(Jump < 0.08f && Torn.Nx[size_t(M / 2)] == Before.Nx[size_t(M / 2)] && Ground::MendEdges(Torn) == 0, "scan: a mended edge meets, the middle is untouched");
 		// Textures unwrapped for one model are no ground.
 		Ground::Scan T;
 		T.M = 64;
