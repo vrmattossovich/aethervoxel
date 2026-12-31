@@ -4317,8 +4317,13 @@ namespace AV::PlanetGen
 		/**
 		 * Topsoil of a world with an ecology: rock by slope, turf by the plants that grow there and bare
 		 * ground between, for each biome. A sample holds two materials, so the two heaviest stay.
+		 *
+		 * From CanopyLod on (voxels of 8 m, about 900 m away) the ground is what is seen from above: turf under trees
+		 * is hidden by their crowns, so the forest's own ground takes its place there, which the terrain material draws
+		 * as canopy. With it a quarter of every wood kept the colour of a meadow past the last drawn tree.
 		 */
-		void AssignEcologyGround(const SurfaceInfo& S, const BiomeDef& B1, const BiomeDef& B2, VoxelSample& Out) const
+		static constexpr int32_t CanopyLod = 4;
+		void AssignEcologyGround(const SurfaceInfo& S, const BiomeDef& B1, const BiomeDef& B2, int32_t Lod, VoxelSample& Out) const
 		{
 			uint8_t Ids[16] = {};
 			double Weights[16] = {};
@@ -4353,7 +4358,7 @@ namespace AV::PlanetGen
 			const bool bT1 = B1.CoverMaterial != Mat::None, bT2 = B2.CoverMaterial != Mat::None;
 			const BiomeDef& B3 = Arch.Biomes[static_cast<size_t>(S.Biome3 >= 0 ? S.Biome3 : S.Biome)];
 			const double WithTurf = (bT1 ? 1.0 - S.Blend2 - S.Blend3 : 0.0) + (bT2 ? S.Blend2 : 0.0) + (B3.CoverMaterial != Mat::None ? S.Blend3 : 0.0);
-			const double Turf = WithTurf > 1e-6 ? Saturate(S.Turf / WithTurf) : 0.0;
+			const double Turf = WithTurf > 1e-6 ? Saturate(S.Turf / WithTurf) * (Lod >= CanopyLod ? Saturate(S.Light) : 1.0) : 0.0;
 			const BiomeDef* Biomes[3] = {&B1, &B2, &B3};
 			const double Shares[3] = {1.0 - S.Blend2 - S.Blend3, S.Blend2, S.Blend3};
 			for (int32_t K = 0; K < (S.Blend3 > 0.0 ? 3 : 2); ++K)
@@ -4469,7 +4474,7 @@ namespace AV::PlanetGen
 				if (!Column.bTopsoil)
 				{
 					Column.Topsoil = VoxelSample{};
-					AssignEcologyGround(S, B1, B2, Column.Topsoil);
+					AssignEcologyGround(S, B1, B2, Lod, Column.Topsoil);
 					Column.bTopsoil = true;
 				}
 				Out.Material = Column.Topsoil.Material;

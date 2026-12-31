@@ -1201,6 +1201,29 @@ namespace AV::PlanetGen::Tests
 			}
 		}
 		R.True("Ecology: tall grass stands in the turf's place", Tufts[0] >= 60.0 && Tufts[1] >= 60.0 && Short[1] / Tufts[1] < 0.35 * Short[0] / Tufts[0]);
+
+		// From far off a wood is its crowns: turf shows in the glades only.
+		double Far[2] = {}, Near[2] = {};
+		int Spots = 0;
+		for (int I = 0; I < 60000 && Spots < 400; ++I)
+		{
+			const DVec3 D = Fibonacci(I, 60000);
+			const SurfaceInfo S = G.QuerySurface(D, 0);
+			if (S.Biome < 0 || S.bUnderwater || S.Blend2 > 0.02 || S.Slope > 0.2 || A.Biomes[static_cast<size_t>(S.Biome)].SurfaceMaterial != Mat::ForestFloor || S.Turf < 0.3)
+			{
+				continue;
+			}
+			++Spots;
+			for (int K = 0; K < 2; ++K)
+			{
+				const int32_t Lod = K == 0 ? 3 : 4;
+				const SurfaceInfo At = G.QuerySurface(D, Lod);
+				const VoxelSample V = G.Sample(D * (G.GetRadius() + At.Height), Lod);
+				const double Floor = (V.Material == Mat::ForestFloor ? 1.0 - V.Blend / 255.0 : 0.0) + (V.SecondaryMaterial == Mat::ForestFloor ? V.Blend / 255.0 : 0.0);
+				(K == 0 ? Near : Far)[S.Light > 0.8 ? 1 : 0] += Floor;
+			}
+		}
+		R.True("Ecology: far away the crowns hide the turf under them", Spots >= 100 && Far[0] > 1.3 * Near[0]);
 		R.True("Ecology: no plant past its slope limit", OnCliff == 0);
 		R.Near("Ecology: grass on the ground is where grass stands (1 - correlation)", 1.0 - Agree, 0.2);
 	}
