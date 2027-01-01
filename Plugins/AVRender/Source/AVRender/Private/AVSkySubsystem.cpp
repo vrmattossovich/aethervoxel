@@ -94,6 +94,10 @@ static TAutoConsoleVariable<bool> CVarExposure(TEXT("AV.Sky.Exposure"), true,
 	TEXT("Unbound post-process: wide auto-exposure range, darker nights, overcast grading."));
 static TAutoConsoleVariable<float> CVarNightExposureBias(TEXT("AV.Sky.NightExposureBias"), -0.75f,
 	TEXT("Exposure compensation at full night (stops): keeps nights dark after auto exposure adapts."));
+static TAutoConsoleVariable<float> CVarShadeFloor(TEXT("AV.Sky.DayShadeFloorEV"), -3.6f,
+	TEXT("By day in the open the exposure opens no wider than for this average (EV100): a slope in evening shade stays darker than one in the sun. -10 = no limit."));
+static TAutoConsoleVariable<float> CVarShadeWarmth(TEXT("AV.Sky.LowSunWarmth"), 1500.0f,
+	TEXT("Kelvin the white balance moves toward shade while the sun is low: under blue sky light alone brown ground looked green. 0 = none."));
 static TAutoConsoleVariable<float> CVarSnowExposureBias(TEXT("AV.Sky.SnowExposureBias"), 0.9f,
 	TEXT("Exposure compensation by day while standing on snow (stops): auto exposure alone renders snow grey."));
 static TAutoConsoleVariable<float> CVarShadeFill(TEXT("AV.Sky.ShadeFill"), 0.12f,
@@ -882,8 +886,14 @@ void UAVSkySubsystem::UpdatePostProcess(double Daylight)
 	const float Wet = Weather ? FMath::Max(Weather->GetLocal().Rain, Weather->GetLocal().Snow) : 0.0f;
 	const float Overcast = FMath::Clamp((Cover - 0.6f) / 0.4f, 0.0f, 1.0f) * float(Daylight);
 	FPostProcessSettings& S = PostVolume->Settings;
+	// The limits are EV100 only with the project's extended luminance range. Without it, as here, they are luminances: -10 was
+	// no number at all (the log of a negative one), and 18 was EV 4.2, which stays.
+	static const IConsoleVariable* Extended = IConsoleManager::Get().FindConsoleVariable(TEXT("r.DefaultFeature.AutoExposure.ExtendDefaultLuminanceRange"));
+	const bool bEV = Extended && Extended->GetInt() != 0;
+	// -10: moonlit nights can adapt (-4 left them black), and so can eyes in a cave.
+	const float LowestEV = FMath::Lerp(-10.0f, FMath::Clamp(CVarShadeFloor.GetValueOnGameThread(), -10.0f, 4.0f), float(Daylight) * ShadeOpenness);
 	S.bOverride_AutoExposureMinBrightness = true;
-	S.AutoExposureMinBrightness = -10.0f; // EV100: moonlit nights can adapt (-4 left them black)
+	S.AutoExposureMinBrightness = bEV ? LowestEV : FMath::Pow(2.0f, LowestEV);
 	S.bOverride_AutoExposureMaxBrightness = true;
 	S.AutoExposureMaxBrightness = 18.0f;
 	S.bOverride_AutoExposureSpeedUp = true;
@@ -927,7 +937,9 @@ void UAVSkySubsystem::UpdatePostProcess(double Daylight)
 	S.bOverride_ColorSaturation = true;
 	S.ColorSaturation = FVector4(1.0, 1.0, 1.0, bRainGrading ? 1.0 - 0.08 * Overcast - 0.03 * Wet : 1.0 - 0.18 * Overcast - 0.07 * Wet);
 	S.bOverride_WhiteTemp = true;
-	S.WhiteTemp = 6500.0f + 600.0f * Overcast;
+	// Full from 8 degrees of sun down, none from 25 up, and none at night.
+	const float LowSun = float(Daylight) * (1.0f - FMath::SmoothStep(8.0f, 25.0f, SunElevationDeg));
+	S.WhiteTemp = 6500.0f + 600.0f * Overcast + FMath::Clamp(CVarShadeWarmth.GetValueOnGameThread(), 0.0f, 6000.0f) * LowSun * (1.0f - Overcast);
 	// Motion blur off for a moment after camera jumps (teleports, rebases, respawns) and while the
 	// clock is warped: the sky moves without velocity there and streaked radially.
 	const UAVUniversalClockSubsystem* Clock = UAVUniversalClockSubsystem::Get(this);
