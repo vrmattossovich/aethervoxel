@@ -46,7 +46,25 @@ the mean, none in water):
 | Mediterranean scrub | 3.5 % | 3.0 % | 18 deg |
 | Beach | 10.1 % | 2.9 % | 4 deg |
 | Temperate grassland | 7.4 % | 2.6 % | 18 deg |
-| Wetland | 1.6 % | 0.4 % | 5 deg |
+| Wetland | 1.6 % | 0.3 % (0.4 % before the marshes were levelled) | 2 deg |
+
+## Marshes
+
+Where a marsh lies its ground is levelled: its hills and spurs are 8 % as high (`MarshLevelling`), and it needs land with
+less than 45 m of local relief (`MarshRelief`; with 90 m the median slope of the wetland was 5 %, no place for
+standing water). The wetland is 0.3 % of the land since.
+
+On its flattest parts (at most 3.5 m of fall over 150 m, about a third of it) lie pools between hummocks
+(`PlanetGenerator::ApplyPools`, `BiomeDef::Pools`). The ground there is one noise field around a level, pressed flat above and
+below: beds under 0.95 m of water and tops 0.5 m over it. The level belongs to the cells of a warped Voronoi grid and goes in steps of
+0.8 m, with an uneven dam where two levels meet; cells at one level run into each other. Single round ponds and
+one level per cell were tried first: the first looked like craters in rows, the second like rice paddies.
+
+The water is drawn as sheets of 300 m (`PoolsNear`), within `AV.Water.PoolSearchM` of the camera. From 8 m voxels on the
+marsh is flat ground a little over the water with water's colour blended in. `LakeT` follows the height over the water, so the lakes' reeds and
+cattails stand at every pool's edge: the cattails in clumps with wet feet, no tree deeper than 4 cm. Pools have water of their own
+(`Water::MarshSurfaceOptics`), dark with peat: in a lake's clear water the mud showed so well from above that full pools looked like bare
+ground. A test checks that no sheet hangs over lower ground and no pool is dry.
 
 ## Mountains, borders and coasts
 

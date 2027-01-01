@@ -19,6 +19,7 @@ existing World Position Offset (or connect it alone if there is none). Make sure
 base colour by lerp(1, 0.8, Flatten) so trampled blades read darker.
 """
 
+import hashlib
 import os
 import sys
 
@@ -69,14 +70,49 @@ def custom_node(func, x, y, desc, code, inputs, out_type, extra_outputs=()):
     return c
 
 
+STAMP = "AVTrailCode"
+CODE = hashlib.sha1(b"".join(open(os.path.join(HERE, n), "rb").read().replace(b"\r\n", b"\n")
+                             for n in ("av_setup_trails.py", "av_trails.py"))).hexdigest()
+
+
+def up_to_date(name):
+    """Untouched when its code is: every material that calls a function loses its link when the function is made anew."""
+    path = av_trails.TRAIL_DIR + "/" + name
+    return EAL.does_asset_exist(path) and EAL.get_metadata_tag(EAL.load_asset(path), STAMP) == CODE
+
+
 def fresh_function(name, desc):
     path = av_trails.TRAIL_DIR + "/" + name
     if EAL.does_asset_exist(path):
-        EAL.delete_asset(path)
-    f = TOOLS.create_asset(name, av_trails.TRAIL_DIR, unreal.MaterialFunction, unreal.MaterialFunctionFactoryNew())
+        # Cleared in place, not deleted: materials of packs and of av_bind_vegetation.py call it. Deleted and made
+        # again, it left them all without it, and their plants grey (Kanpeki, 2026-12-31).
+        f = EAL.load_asset(path)
+        for _ in range(12):  # one call can leave nodes behind
+            if MEL.get_num_material_expressions_in_function(f) == 0:
+                break
+            MEL.delete_all_material_expressions_in_function(f)
+        else:
+            raise RuntimeError("%s: old nodes could not be removed" % name)
+    else:
+        f = TOOLS.create_asset(name, av_trails.TRAIL_DIR, unreal.MaterialFunction, unreal.MaterialFunctionFactoryNew())
     f.set_editor_property("description", desc)
     f.set_editor_property("expose_to_library", True)
     return f
+
+
+def finish(f):
+    MEL.layout_material_function_expressions(f)
+    MEL.update_material_function(f)
+    EAL.set_metadata_tag(f, STAMP, CODE)
+    EAL.save_loaded_asset(f)
+    av_trails.log("saved " + f.get_path_name())
+    # The outputs are new nodes: a material made before may still ask for the old ones. Ours are rebuilt by the setup
+    # that follows; those outside /Game/AVRender are not, so say it where nobody can miss it.
+    users = [str(p) for p in EAL.find_package_referencers_for_asset(f.get_path_name(), False)]
+    users = [p for p in users if not p.startswith("/Game/AVRender/")]
+    if users:
+        unreal.log_error("[AetherVoxel] %s has changed and %d materials use it (%s%s): run av_bind_vegetation.py again with every "
+                         "local list, or their plants can turn grey." % (f.get_name(), len(users), ", ".join(users[:4]), ", ..." if len(users) > 4 else ""))
 
 
 def mpc_inputs(func, mpc, node, pairs, x, y):
@@ -135,10 +171,7 @@ def build_grass_function(targets, mpc):
     texture_inputs(f, targets[:2], c, ["T0", "T1"], -1000, 900)
     output(f, c, "", "WPO", 0, 0, "World position offset (cm): add to the material's own WPO")
     output(f, c, "Flatten", "Flatten", 0, 150, "0..1 how trampled this plant is")
-    MEL.layout_material_function_expressions(f)
-    MEL.update_material_function(f)
-    EAL.save_loaded_asset(f)
-    av_trails.log("saved " + f.get_path_name())
+    finish(f)
 
 
 def build_sample_function(targets, mpc):
@@ -155,17 +188,17 @@ def build_sample_function(targets, mpc):
     output(f, c, "Sand", "Sand", 0, 120, "metres of sand / soil pressed down here")
     output(f, c, "Flatten", "Flatten", 0, 240)
     output(f, c, "Heading", "Heading", 0, 360, "radians in the trail plane")
-    MEL.layout_material_function_expressions(f)
-    MEL.update_material_function(f)
-    EAL.save_loaded_asset(f)
-    av_trails.log("saved " + f.get_path_name())
+    finish(f)
 
 
 def main():
     mpc = av_mpc.ensure_sky_mpc()
     targets = av_trails.ensure_targets()
-    build_grass_function(targets, mpc)
-    build_sample_function(targets, mpc)
+    for name, build in (("MF_AVGrassInteraction", build_grass_function), ("MF_AVTrailSample", build_sample_function)):
+        if up_to_date(name):
+            av_trails.log("%s is up to date" % name)
+        else:
+            build(targets, mpc)
     av_trails.log("trail assets ready. Run Tools/Editor/av_setup_environment.py next (terrain + placeholder plants).")
 
 

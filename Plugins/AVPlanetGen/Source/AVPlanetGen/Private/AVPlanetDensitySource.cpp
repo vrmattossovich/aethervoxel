@@ -416,6 +416,34 @@ void UAVPlanetDensitySource::GetTrails(const FVector3d& FrameLocalPosition, doub
 	});
 }
 
+namespace
+{
+	/** Sheets of water of the generator as water bodies. R = the planet's mean radius, m. */
+	void AddSheets(const std::vector<AV::PlanetGen::PlanetGenerator::LakeSheet>& Sheets, double R, TArray<FAVWaterBody>& Out)
+	{
+		for (const AV::PlanetGen::PlanetGenerator::LakeSheet& L : Sheets)
+		{
+			FAVWaterBody& W = Out.AddDefaulted_GetRef();
+			W.Kind = EAVWaterKind::Lake;
+			W.Id = L.Id;
+			W.CentreDirection = FVector3d(L.Centre.X, L.Centre.Y, L.Centre.Z);
+			W.SurfaceRadius = R + L.Level;
+			W.ShoreRadius = L.HalfWidth;
+			W.bFrozen = L.bFrozen;
+			TSharedRef<FAVWaterSheet> Sheet = MakeShared<FAVWaterSheet>();
+			Sheet->Steps = L.Steps;
+			Sheet->Offsets.Reserve(int32(L.Points.size()));
+			for (const AV::DVec3& D : L.Points)
+			{
+				const AV::DVec3 Off = (D - L.Centre) * W.SurfaceRadius;
+				Sheet->Offsets.Add(FVector3f(float(Off.X), float(Off.Y), float(Off.Z)));
+			}
+			Sheet->Wet.Append(L.Wet.data(), int32(L.Wet.size()));
+			W.Sheet = Sheet;
+		}
+	}
+}
+
 void UAVPlanetDensitySource::GetLakes(const FVector3d& FrameLocalPosition, double SearchRadius, TArray<FAVWaterBody>& Out) const
 {
 	if (!HasSolidSurface())
@@ -442,25 +470,22 @@ void UAVPlanetDensitySource::GetLakes(const FVector3d& FrameLocalPosition, doubl
 	std::vector<AV::PlanetGen::PlanetGenerator::LakeSheet> Sheets;
 	Generator->MapLakesNear({FrameLocalPosition.X, FrameLocalPosition.Y, FrameLocalPosition.Z}, FMath::Min(SearchRadius, SheetsWithin),
 		SearchRadius <= 16000.0 ? FineWithin : 0.0, Sheets);
-	for (const AV::PlanetGen::PlanetGenerator::LakeSheet& L : Sheets)
+	AddSheets(Sheets, R, Out);
+}
+
+void UAVPlanetDensitySource::GetPools(const FVector3d& FrameLocalPosition, double SearchRadius, TArray<FAVWaterBody>& Out) const
+{
+	if (!HasSolidSurface())
 	{
-		FAVWaterBody& W = Out.AddDefaulted_GetRef();
-		W.Kind = EAVWaterKind::Lake;
-		W.Id = L.Id;
-		W.CentreDirection = FVector3d(L.Centre.X, L.Centre.Y, L.Centre.Z);
-		W.SurfaceRadius = R + L.Level;
-		W.ShoreRadius = L.HalfWidth;
-		W.bFrozen = L.bFrozen;
-		TSharedRef<FAVWaterSheet> Sheet = MakeShared<FAVWaterSheet>();
-		Sheet->Steps = L.Steps;
-		Sheet->Offsets.Reserve(int32(L.Points.size()));
-		for (const AV::DVec3& D : L.Points)
-		{
-			const AV::DVec3 Off = (D - L.Centre) * W.SurfaceRadius;
-			Sheet->Offsets.Add(FVector3f(float(Off.X), float(Off.Y), float(Off.Z)));
-		}
-		Sheet->Wet.Append(L.Wet.data(), int32(L.Wet.size()));
-		W.Sheet = Sheet;
+		return;
+	}
+	std::vector<AV::PlanetGen::PlanetGenerator::LakeSheet> Sheets;
+	Generator->PoolsNear({FrameLocalPosition.X, FrameLocalPosition.Y, FrameLocalPosition.Z}, SearchRadius, Sheets);
+	const int32 First = Out.Num();
+	AddSheets(Sheets, Generator->GetRadius(), Out);
+	for (int32 I = First; I < Out.Num(); ++I)
+	{
+		Out[I].bPool = true;
 	}
 }
 

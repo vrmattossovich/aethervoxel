@@ -43,6 +43,8 @@ static TAutoConsoleVariable<bool> CVarLakeWater(TEXT("AV.Water.LakeWater"), true
 	TEXT("Lakes, and ponds at sea level with no way to the sea, hold lake water (dark olive-brown) without the sea's swell in the\n")
 	TEXT("distance. 0 = sea water, as before."));
 static TAutoConsoleVariable<float> CVarLakeRadius(TEXT("AV.Water.LakeSearchKm"), 12.0f, TEXT("Lake search radius on the ground (km); grows with altitude."));
+static TAutoConsoleVariable<float> CVarPoolRadius(TEXT("AV.Water.PoolSearchM"), 900.0f,
+	TEXT("Water of marsh pools is drawn within this distance (m); farther off the ground carries its colour. 0 = none."));
 static TAutoConsoleVariable<bool> CVarRipples(TEXT("AV.Water.Ripples"), true, TEXT("Interactive ripples, wakes and foam around the camera."));
 static TAutoConsoleVariable<float> CVarSprayVisualScale(TEXT("AV.Water.SprayVisualScale"), 10.0f,
 	TEXT("Each simulated spray drop is drawn this many times its radius (a clump of spray, visible at a distance); clumps are at least 6 cm."));
@@ -314,6 +316,11 @@ void UAVWaterSubsystem::Deinitialize()
 		LakeQuery.Wait();
 		bLakeQueryInFlight = false;
 	}
+	if (bPoolQueryInFlight)
+	{
+		PoolQuery.Wait();
+		bPoolQueryInFlight = false;
+	}
 	DropInland();
 	if (UAVEventBus* Bus = UAVEventBus::Get(this))
 	{
@@ -376,6 +383,11 @@ void UAVWaterSubsystem::ResetBody()
 		LakeQuery.Wait();
 		bLakeQueryInFlight = false;
 	}
+	if (bPoolQueryInFlight)
+	{
+		PoolQuery.Wait();
+		bPoolQueryInFlight = false;
+	}
 	DropInland();
 	for (auto& It : Lakes)
 	{
@@ -395,6 +407,9 @@ void UAVWaterSubsystem::ResetBody()
 	}
 	bOceanBuilt = false;
 	bLakesQueried = false;
+	bPoolsQueried = false;
+	FoundLakes.Reset();
+	FoundPools.Reset();
 	Surface = nullptr;
 	SurfaceObject = nullptr;
 	bHasOcean = false;
@@ -432,7 +447,8 @@ void UAVWaterSubsystem::ResetBody()
 	{
 		OceanMID = UMaterialInstanceDynamic::Create(WaterMaterial, this, TEXT("AV_OceanMID"));
 		LakeMID = UMaterialInstanceDynamic::Create(WaterMaterial, this, TEXT("AV_LakeMID"));
-		for (UMaterialInstanceDynamic* M : {OceanMID.Get(), LakeMID.Get()})
+		PoolMID = UMaterialInstanceDynamic::Create(WaterMaterial, this, TEXT("AV_PoolMID"));
+		for (UMaterialInstanceDynamic* M : {OceanMID.Get(), LakeMID.Get(), PoolMID.Get()})
 		{
 			if (M && RippleTexture)
 			{
@@ -1004,7 +1020,8 @@ void UAVWaterSubsystem::BuildLake(const FAVWaterBody& W)
 	{
 		return;
 	}
-	UMaterialInterface* Open = LakeMID ? static_cast<UMaterialInterface*>(LakeMID) : WaterMaterial.Get();
+	UMaterialInstanceDynamic* Own = W.bPool ? PoolMID.Get() : LakeMID.Get();
+	UMaterialInterface* Open = Own ? static_cast<UMaterialInterface*>(Own) : WaterMaterial.Get();
 	UploadCap(C, Up, W.bFrozen ? IceMaterial.Get() : Open, W.bFrozen, Up.Origin);
 	C->SetVisibility(!bWaterHidden && !bLakesHidden);
 	FLakeEntry& Entry = Lakes.Add(W.Id, FLakeEntry{W, C});
@@ -1040,18 +1057,30 @@ void UAVWaterSubsystem::UpdateLakes(const AV::DVec3& Cam)
 	const double Radius = FMath::Clamp(CVarLakeRadius.GetValueOnGameThread() * 1000.0 + Alt * 8.0, 2000.0, 120000.0);
 
 	// Adopt a finished query: keep lakes we already have, build new ones, drop the rest.
-	if (bLakeQueryInFlight && LakeQuery.IsCompleted())
+	const bool bNewLakes = bLakeQueryInFlight && LakeQuery.IsCompleted(), bNewPools = bPoolQueryInFlight && PoolQuery.IsCompleted();
+	if (bNewLakes)
 	{
 		bLakeQueryInFlight = false;
-		const TArray<FAVWaterBody>& Found = LakeQuery.GetResult();
+		FoundLakes = MoveTemp(LakeQuery.GetResult());
+	}
+	if (bNewPools)
+	{
+		bPoolQueryInFlight = false;
+		FoundPools = MoveTemp(PoolQuery.GetResult());
+	}
+	if (bNewLakes || bNewPools)
+	{
 		LakesToKeep.Reset();
 		LakesToBuild.Reset();
-		for (const FAVWaterBody& W : Found)
+		for (const TArray<FAVWaterBody>* Found : {&FoundLakes, &FoundPools})
 		{
-			LakesToKeep.Add(W.Id);
-			if (!Lakes.Contains(W.Id))
+			for (const FAVWaterBody& W : *Found)
 			{
-				LakesToBuild.Add(W);
+				LakesToKeep.Add(W.Id);
+				if (!Lakes.Contains(W.Id))
+				{
+					LakesToBuild.Add(W);
+				}
 			}
 		}
 		const FVector3d Here(Cam.X, Cam.Y, Cam.Z);
@@ -1101,6 +1130,43 @@ void UAVWaterSubsystem::UpdateLakes(const AV::DVec3& Cam)
 		bLakesQueried = true;
 		LakesQueriedAt = Cam;
 		LakesQueryRadius = Radius;
+	}
+
+	// Pools reach as far as the ground shows them as hollows; from high up there are none.
+	const double PoolRadius = FMath::Sqrt(FMath::Max(0.0, FMath::Square(double(CVarPoolRadius.GetValueOnGameThread())) - Alt * Alt));
+	if (!bPoolQueryInFlight && (!bPoolsQueried || (Cam - PoolsQueriedAt).Length() > 150.0 || CVarPoolRadius.GetValueOnGameThread() != PoolsQueriedWith))
+	{
+		PoolsQueriedWith = CVarPoolRadius.GetValueOnGameThread();
+		bPoolsQueried = true;
+		PoolsQueriedAt = Cam;
+		if (PoolRadius > 0.0)
+		{
+			const IAVPlanetSurface* S = Surface;
+			const FVector3d At(Cam.X, Cam.Y, Cam.Z);
+			PoolQuery = UE::Tasks::Launch(UE_SOURCE_LOCATION, [S, At, PoolRadius]()
+			{
+				TArray<FAVWaterBody> Out;
+				S->GetPools(At, PoolRadius, Out);
+				return Out;
+			}, UE::Tasks::ETaskPriority::BackgroundNormal);
+			bPoolQueryInFlight = true;
+		}
+		else if (FoundPools.Num() > 0)
+		{
+			FoundPools.Reset();
+			for (auto It = Lakes.CreateIterator(); It; ++It)
+			{
+				if (It.Value().Body.bPool)
+				{
+					if (It.Value().Component)
+					{
+						It.Value().Component->DestroyComponent();
+					}
+					It.RemoveCurrent();
+				}
+			}
+			LakesToBuild.RemoveAll([](const FAVWaterBody& W) { return W.bPool; });
+		}
 	}
 
 	// Lakes are rebuilt only when found; on a rebase they need their positions re-applied.
@@ -1793,12 +1859,16 @@ void UAVWaterSubsystem::UpdateMaterialParameters()
 	};
 	Apply(OceanMID, OceanChop);
 	Apply(LakeMID, LakeChop);
+	Apply(PoolMID, LakeChop);
 	Apply(RiverMID, 0.0);
 	const bool bLakeWater = CVarLakeWater.GetValueOnGameThread();
-	if (LakeMID)
+	for (UMaterialInstanceDynamic* M : {LakeMID.Get(), PoolMID.Get()})
 	{
-		LakeMID->SetScalarParameterValue(TEXT("Lake"), bLakeWater ? 1.0f : 0.0f);
-		LakeMID->SetScalarParameterValue(TEXT("InlandOn"), 0.0f);
+		if (M)
+		{
+			M->SetScalarParameterValue(TEXT("Lake"), bLakeWater ? 1.0f : 0.0f);
+			M->SetScalarParameterValue(TEXT("InlandOn"), 0.0f);
+		}
 	}
 	if (OceanMID)
 	{
@@ -1820,6 +1890,12 @@ void UAVWaterSubsystem::UpdateMaterialParameters()
 			M->SetVectorParameterValue(TEXT("LakeAbsorption"), ToLinear(Lake.Absorption));
 			M->SetVectorParameterValue(TEXT("LakeScattering"), ToLinear(Lake.Scattering));
 		}
+	}
+	if (PoolMID)
+	{
+		const AV::Water::Optics Marsh = AV::Water::MarshSurfaceOptics();
+		PoolMID->SetVectorParameterValue(TEXT("LakeAbsorption"), ToLinear(Marsh.Absorption));
+		PoolMID->SetVectorParameterValue(TEXT("LakeScattering"), ToLinear(Marsh.Scattering));
 	}
 }
 

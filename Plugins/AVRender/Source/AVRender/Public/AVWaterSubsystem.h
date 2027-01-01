@@ -154,6 +154,7 @@ private:
 	/** Ocean and lake instances of M_AVWater (each with its own sea state, shared ripples). */
 	UPROPERTY() TObjectPtr<UMaterialInstanceDynamic> OceanMID;
 	UPROPERTY() TObjectPtr<UMaterialInstanceDynamic> LakeMID;
+	UPROPERTY() TObjectPtr<UMaterialInstanceDynamic> PoolMID; // a marsh's dark water
 	UPROPERTY() TObjectPtr<UMaterialInstanceDynamic> RiverMID;
 	bool bRiverMaterialTried = false;
 
@@ -195,6 +196,14 @@ private:
 	AV::DVec3 LakesQueriedAt;
 	double LakesQueryRadius = 0.0;
 	bool bLakesQueried = false;
+	// Pools of marshes: many, small, so only those near the camera are drawn, and asked for more often than the lakes.
+	TArray<FAVWaterBody> FoundLakes;
+	UE::Tasks::TTask<TArray<FAVWaterBody>> PoolQuery;
+	bool bPoolQueryInFlight = false;
+	AV::DVec3 PoolsQueriedAt;
+	float PoolsQueriedWith = -1.0f; // the search radius they were found with
+	bool bPoolsQueried = false;
+	TArray<FAVWaterBody> FoundPools;
 
 	/** Where the sea's sheet is only a pond (Pure/AVInlandWater.h): made on a worker, read by the material and the underwater view. */
 	void UpdateInland(const AV::DVec3& Cam);

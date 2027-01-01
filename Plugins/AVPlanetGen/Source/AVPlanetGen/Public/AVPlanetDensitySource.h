@@ -77,6 +77,7 @@ public:
 	virtual bool GetAtmosphere(FAVAtmosphereInfo& Out) const override;
 	virtual FAVSurfacePoint QuerySurface(const FVector3d& UnitDirection, int32 Lod) const override;
 	virtual void GetLakes(const FVector3d& FrameLocalPosition, double SearchRadius, TArray<FAVWaterBody>& Out) const override;
+	virtual void GetPools(const FVector3d& FrameLocalPosition, double SearchRadius, TArray<FAVWaterBody>& Out) const override;
 	virtual void GetTrails(const FVector3d& FrameLocalPosition, double SearchRadius, TArray<FAVTrailGroup>& Out) const override;
 	virtual void GetValleys(const FVector3d& FrameLocalPosition, double SearchRadius, TArray<FAVValley>& Out) const override;
 	virtual TConstArrayView<FAVVegetationType> GetVegetationTypes() const override { return VegetationTypes; }

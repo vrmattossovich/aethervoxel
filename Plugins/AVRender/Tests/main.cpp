@@ -1145,6 +1145,8 @@ namespace
 		const AV::DVec3 Top = AV::Water::LakeSurfaceOptics().Transmittance(5.0), TopGlow = AV::Water::LakeSurfaceOptics().Albedo();
 		Check(Top.X > 0.6 * Top.Y && Top.Z > 0.75 * Top.Y, "lake shallows seen from above are neither lime nor yellow");
 		Check(TopGlow.Y < 0.6 * Sea.Y && TopGlow.Y > 0.05 && TopGlow.X > 0.4 * TopGlow.Y, "a deep lake seen from above is dark, but not a black hole");
+		const AV::DVec3 Pool = AV::Water::MarshSurfaceOptics().Transmittance(1.0), Rim = AV::Water::MarshSurfaceOptics().Transmittance(0.1);
+		Check(Pool.X < 0.1 && Pool.Y < 0.1 && Rim.Y > 0.6, "half a metre of marsh water hides the mud, its rim doesn't"); // down and back up
 		// Over pale sand in the shallows and through the visor the water must not turn green: red stays near green.
 		const AV::DVec3 T = AV::Water::LakeOptics().Transmittance(2.0);
 		Check(T.X > 0.8 * T.Y && T.Z < T.X, "lake shallows are brownish, not bright green");

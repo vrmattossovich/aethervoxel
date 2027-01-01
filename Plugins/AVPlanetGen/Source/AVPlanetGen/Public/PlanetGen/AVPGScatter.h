@@ -434,6 +434,11 @@ namespace AV::PlanetGen
 			{
 				continue;
 			}
+			// A marsh is shore all over: a tree here and there, not a wood.
+			if (bShore && V->Kind == VegetationKind::Tree && HashToUnit(Mix64(H ^ 0x11)) < 0.8 * S.Marsh)
+			{
+				continue;
+			}
 			// Neither trees nor rocks nor logs nor tall grass on the meadow by the start: an aircraft takes off there.
 			if ((!Pass.bSmall || V->bTallGrass) && HashToUnit(Mix64(H ^ 0xF)) < G.StartMeadow(Dir))
 			{
@@ -442,6 +447,10 @@ namespace AV::PlanetGen
 			if (S.Slope * S.Footing > V->MaxSlope || S.Height < V->MinAltitude || S.Height > V->MaxAltitude || S.TemperatureC < V->MinTempC || S.TemperatureC > V->MaxTempC)
 			{
 				continue;
+			}
+			if (bShore && V->Kind == VegetationKind::Flower && S.Height > S.WaterLevel + 0.15)
+			{
+				continue; // cattails keep to the water's edge
 			}
 			const bool bAquatic = IsAquatic(*V);
 			double Scale = Lerp(V->MinScale, V->MaxScale, HashToUnit(Mix64(H ^ 0x6)));
@@ -454,7 +463,8 @@ namespace AV::PlanetGen
 			if (S.bUnderwater)
 			{
 				const double WaterDepth = S.WaterLevel - S.Height;
-				const bool bWades = bShore && WaterDepth < 0.6; // reeds stand in the shallows
+				// Reeds stand in the shallows, trees and shrubs with their feet wet at most.
+				const bool bWades = bShore && WaterDepth < (V->Kind == VegetationKind::Tree || V->Kind == VegetationKind::Shrub ? 0.04 : 0.6);
 				if (!bAquatic && !bWades)
 				{
 					continue; // land plant under water

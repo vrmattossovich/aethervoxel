@@ -66,7 +66,8 @@ namespace AV::PlanetGen
 		// Marshes: moisture rises to this much on land lower than MarshHeight (m) with less local relief than MarshRelief (m).
 		double MarshMoisture = 0.76;
 		double MarshHeight = 250.0;
-		double MarshRelief = 90.0;
+		double MarshRelief = 45.0;
+		double MarshLevelling = 0.92; // share of the hills a marsh has filled in
 		// Where a game starts, degrees; both 0 = found by FindSpawnDirection. A map is one certain world, so its start
 		// is chosen by hand: for what lies around it, which a quick search can't weigh.
 		double StartLatitude = 0.0, StartLongitude = 0.0;
@@ -318,6 +319,9 @@ namespace AV::PlanetGen
 		uint8_t TrailMaterial = 3;
 		/** Metres a second strand strays from the first in open country; 0 = one line. */
 		double TrailBraid = 0.0;
+
+		/** Share of this biome's level ground that is a marsh with open pools between hummocks (PlanetGenerator::FindPool). */
+		double Pools = 0.0;
 
 		/** Biome-local relief (dunes, karst, hummocks), blended across biome borders. */
 		NoiseLayer Relief{NoiseKind::Billow, 120.0, 3, 2.0, 0.45, 0.0, 81};

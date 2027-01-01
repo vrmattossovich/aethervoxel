@@ -250,6 +250,19 @@ namespace AV::Water
 	}
 
 	/**
+	 * A marsh's pools seen from above. Peat and rotting leaves stain them like strong tea: with a lake's water the mud under
+	 * half a metre showed as if the pool were dry. Here its rim shows the bed, and from 0.3 m down the pool is dark and
+	 * gives back the sky.
+	 */
+	inline Optics MarshSurfaceOptics()
+	{
+		Optics O;
+		O.Absorption = DVec3{2.6, 3.0, 4.6};
+		O.Scattering = DVec3{0.05, 0.05, 0.03};
+		return O;
+	}
+
+	/**
 	 * How much of the ripple caustics' bands (the thin-lens estimate on the bed) to draw at a bed depth: all of it in the
 	 * shallows, none from 5 m down. Further down many waves' focus overlaps and evens out; drawn anyway, one wake ring
 	 * over a 12 m bed was a white sheet two metres wide.

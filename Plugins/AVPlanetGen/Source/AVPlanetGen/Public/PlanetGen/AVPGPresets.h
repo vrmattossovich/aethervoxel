@@ -501,15 +501,15 @@ namespace AV::PlanetGen::Presets
 		Wetland.MinAltitude = 0.0;
 		Wetland.MaxAltitude = 300.0;
 		Wetland.CoverMaterial = Mat::Grass;
+		Wetland.Pools = 0.9;
 		Wetland.Vegetation = {
-			// Only where the ground is nearly under water. Most of a wetland is wet meadow; at 0.84 dry reeds stood
-			// all over it, far from any water. The reeds along the lakes are their own (Lakes.ShoreVegetation).
-			In(Veg("Reeds", VK::Grass, 110.0, 0.4, 0.8, 1.3, -1.0e9, 1.0e9, true), 0.0, 1.0, 0.98),
-			// It drowns in the wettest hollows: a few per cent of a wetland are open mud.
-			In(TurfOf("Meadow Grass", 230.0, 0.8, 0.8, 1.3), 0.0, 1.0, 0.3, 0.78),
+			// Wet meadow. The reeds in and around its pools are those of the lakes (Lakes.ShoreVegetation); here only the
+			// wettest hollows have some, or dry reeds would stand all over it, far from any water.
+			Patchy(In(Veg("Reeds", VK::Grass, 110.0, 0.4, 0.8, 1.3, -1.0e9, 1.0e9, true), 0.0, 1.0, 0.98), 38.0, 0.4, 21),
+			In(TurfOf("Meadow Grass", 230.0, 0.8, 0.8, 1.3), 0.0, 1.0, 0.3),
 			TallGrassOf("Wild Grass", 36.0, 0.2, 0.35, 0.85, 0.3),
 			Patchy(In(Veg("Moss Carpet", VK::Grass, 40.0, 0.9, 0.7, 1.2, -1.0e9, 1.0e9, true), 0.0, 1.0, 0.6), 9.0, 0.45, 12),
-			Veg("Swamp Cypress", VK::Tree, 0.8, 0.4, 0.8, 1.4),
+			In(Veg("Swamp Cypress", VK::Tree, 0.35, 0.4, 0.8, 1.4), 0.0, 1.0, 0.0, 0.85), // roots need air: none on the hummocks
 			Veg("Marsh Shrub", VK::Shrub, 4.0, 0.5, 0.6, 1.1),
 			Patchy(In(Veg("Nettle", VK::Shrub, 7.0, 0.5, 0.7, 1.3), 0.0, 1.0, 0.4, 0.8), 11.0, 0.3, 21)};
 
@@ -622,7 +622,7 @@ namespace AV::PlanetGen::Presets
 		A.Lakes.MinMoisture = 0.3;
 		A.Lakes.ShoreVegetation = {
 			Patchy(Veg("Reeds", VK::Grass, 140.0, 0.35, 0.8, 1.3, -1.0e9, 1.0e9, true), 38.0, 0.4, 21),
-			Patchy(Veg("Cattails", VK::Flower, 25.0, 0.35, 0.8, 1.2, -1.0e9, 1.0e9, true), 30.0, 0.35, 22),
+			Patchy(Veg("Cattails", VK::Flower, 220.0, 0.35, 0.8, 1.2, -1.0e9, 1.0e9, true), 6.0, 0.25, 22), // clumps
 			Veg("Willow", VK::Tree, 0.8, 0.3, 0.8, 1.3)};
 
 		A.Valleys.bEnabled = true;
